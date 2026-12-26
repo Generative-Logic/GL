@@ -5,7 +5,8 @@
 # Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
-from collections import Counter
+from collections import ChainMap, Counter
+from functools import lru_cache
 import argparse
 import os
 import re
@@ -194,6 +195,9 @@ class VerifierState:
     # Input indices: core_name → list of 0-based indices of input arguments
     input_indices: Dict[str, List[int]] = field(default_factory=dict)
 
+    # No-induction indices: core_name → set of 0-based indices marked `"induction": false`
+    no_induction_indices: Dict[str, Set[int]] = field(default_factory=dict)
+
     # Names of the configured expressions (every ConfigVisu.json entry with a
     # signature); their non-input positions disqualify an induction variable
     configured_cores: Set[str] = field(default_factory=set)
@@ -224,8 +228,30 @@ class VerifierState:
     # Per-chapter pointer set by verify_chapter; check_defset_consistency reads.
     current_resolved_defsets: Optional[Dict[str, Dict[str, str]]] = None
 
+    # Optional run-local and chapter-local acceleration indices (populated by
+    # run_verifier / verify_chapter and cleared in finally on exit; None outside).
+    _defset_expr_cache: Optional[Dict[int, Tuple[Dict[str, Dict[str, str]], Dict[str, bool]]]] = None
+    _chapter_exprs: Optional[Set[str]] = None
+    _chapter_expansions: Optional[Dict[Tuple[str, str], List[ProofLine]]] = None
+    _origin_norm_set: Optional[Set[str]] = None
+    _origin_alpha_set: Optional[Set[str]] = None
+
     # External theorems (raw + renamed forms)
     external_theorems: set = field(default_factory=set)
+
+    def merged_definitions_for_chapter(self) -> ChainMap:
+        """@brief Return a read-only precedence view over the chapter's GL binaries.
+
+        @details
+        Mirrors merging ``reversed(self.binaries_for_chapter())`` into a dict
+        (so the first binary in ``binaries_for_chapter()`` wins on key
+        collisions) without copying every binary dictionary on each row check.
+
+        @return ``ChainMap`` layering ``self.binaries_for_chapter()`` in lookup order.
+        @invariant Callers must treat the returned mapping as read-only (I-16).
+        @see binaries_for_chapter
+        """
+        return ChainMap(*self.binaries_for_chapter())
 
     def binaries_for_chapter(self) -> list:
         """@brief Return the GL binary(ies) the current chapter may consult.
@@ -1987,6 +2013,53 @@ def load_input_indices(config_dir: str) -> Dict[str, List[int]]:
     return result
 
 
+def load_no_induction_indices(config_dir: str) -> Dict[str, Set[int]]:
+    """@brief Load each configured expression's ``no_induction`` slot indices.
+
+    @details
+    Reads ``ConfigVisu.json`` in ``config_dir`` and maps each configured
+    expression that declares ``no_induction`` slots to the set of 0-based
+    argument positions matching those slot names in ``short_mpl``. Mirrors
+    ``CoreExpressionConfig::noInductionIndices`` in ``compiler.hpp`` so
+    ``_is_free_numeric_param_slot`` excludes explicitly marked non-induction
+    slots when ``no_induction`` metadata is present.
+
+    @param config_dir  Directory containing ``ConfigVisu.json``.
+    @return  Map ``core_name → set of 0-based no-induction slot indices``.
+             Empty if ``ConfigVisu.json`` is absent or declares none.
+
+    @see _is_free_numeric_param_slot
+    @see load_input_indices
+    """
+    import json
+    result: Dict[str, Set[int]] = {}
+    config_path = os.path.join(config_dir, "ConfigVisu.json")
+    if not os.path.isfile(config_path):
+        return result
+    with open(config_path, "r", encoding="utf-8") as f:
+        config = json.load(f)
+    for name, spec in config.items():
+        if not isinstance(spec, dict):
+            continue
+        marked = spec.get("no_induction", [])
+        if not marked:
+            continue
+        short_mpl = spec.get("short_mpl", "")
+        m = re.search(r'\[([^\]]*)\]', short_mpl)
+        assert m is not None, (
+            f"load_no_induction_indices: {name!r} has no bracketed short_mpl: {short_mpl!r}"
+        )
+        ordered = [a.strip() for a in m.group(1).split(',') if a.strip()]
+        indices = set()
+        for arg_name in marked:
+            assert arg_name in ordered, (
+                f"load_no_induction_indices: unknown slot {arg_name!r} in {name!r} ({ordered})"
+            )
+            indices.add(ordered.index(arg_name))
+        result[name] = indices
+    return result
+
+
 def load_configured_cores(config_dir: str) -> Set[str]:
     """@brief Load the names of the configured expressions.
 
@@ -2020,11 +2093,78 @@ def load_configured_cores(config_dir: str) -> Set[str]:
             if isinstance(spec, dict) and spec.get("short_mpl")}
 
 
+def _is_free_numeric_param_slot(
+    core: str,
+    position: int,
+    input_indices: Dict[str, List[int]],
+    output_indices: Optional[Dict[str, int]],
+    definition_sets: Optional[Dict[str, Dict[str, list]]],
+    no_induction_indices: Optional[Dict[str, Set[int]]] = None,
+) -> bool:
+    """@brief Whether @p position of @p core is a combinable ``(1)`` free
+    configuration parameter on a higher-order carrier (neither input, output,
+    nor ``no_induction``).
+
+    @details
+    Mirrors ``ScopeTypeResolver::isFreeNumericParamSlot`` in
+    ``logical_block/scope_type_resolver.hpp``: returns ``True`` when
+    @p core has at least one configured non-``(1)`` input slot, @p position is
+    not in ``input_indices[core]``, ``output_indices[core]``, or
+    ``no_induction_indices[core]``, and its ``ConfigVisu.json`` definition-set
+    entry is ``["(1)", True]``.
+
+    @param core                  Expression core name.
+    @param position              0-based argument slot index within @p core.
+    @param input_indices         Atomic/configured input-slot map.
+    @param output_indices        Configured output-slot map (or ``None``).
+    @param definition_sets       Batch/Visu definition sets with combinable flags
+                                 (or ``None``).
+    @param no_induction_indices  Optional configured ``no_induction`` slot-index
+                                 map (or ``None``).
+    @return  ``True`` when @p position qualifies as an induction-eligible free
+             numeric parameter of a higher-order carrier.
+    @see _find_digit_args
+    """
+    if definition_sets is None:
+        return False
+    assert output_indices is not None, (
+        "_is_free_numeric_param_slot: output_indices required when "
+        "definition_sets is provided")
+    core_inputs = input_indices.get(core, [])
+    if not core_inputs:
+        return False
+    if position in core_inputs:
+        return False
+    if output_indices.get(core) == position:
+        return False
+    if no_induction_indices is not None and position in no_induction_indices.get(core, ()):
+        return False
+    core_defs = definition_sets.get(core)
+    if not core_defs:
+        return False
+    has_higher_order_input = False
+    for idx in core_inputs:
+        in_spec = core_defs.get(str(idx + 1))
+        assert in_spec is not None and len(in_spec) >= 1, (
+            f"_is_free_numeric_param_slot: input slot {idx + 1} of {core!r} "
+            f"missing from definition_sets")
+        if in_spec[0] != "(1)":
+            has_higher_order_input = True
+            break
+    if not has_higher_order_input:
+        return False
+    pos_spec = core_defs.get(str(position + 1))
+    return bool(pos_spec and len(pos_spec) >= 2 and pos_spec[0] == "(1)" and pos_spec[1])
+
+
 def _find_digit_args(all_exprs: List[str],
                      anchor_expr: str,
                      input_indices: Dict[str, List[int]],
                      configured_cores: Set[str],
-                     resolved_defsets: Dict[str, Dict[str, str]]) -> set:
+                     resolved_defsets: Dict[str, Dict[str, str]],
+                     output_indices: Optional[Dict[str, int]] = None,
+                     definition_sets: Optional[Dict[str, Dict[str, list]]] = None,
+                     no_induction_indices: Optional[Dict[str, Set[int]]] = None) -> set:
     """@brief Find the digit-arg set for an induction theorem.
 
     @details
@@ -2033,45 +2173,61 @@ def _find_digit_args(all_exprs: List[str],
     recursion sub-block per digit-arg. The "digit args" are the
     variable names that index induction.
 
-    Definition: ``digit_args = (typed_input_args - anchor_args) -
+    Definition: ``digit_args = (typed_candidate_args - anchor_args) -
     non_input_args`` where:
 
-    - ``typed_input_args`` = union over every expression in
-      ``all_exprs`` of the arg values at the operator's input
+    - ``typed_candidate_args`` = union over every expression in
+      ``all_exprs`` of: (a) the arg values at the operator's input
       positions (per ``input_indices``) that are typed ``(1)``: an
       ordinary input by its position's label (D-413), an ``=``
       argument by the typing of the whole chain (I-267: an operator
       slot fixes its argument, ``=`` joins its two arguments, a group
-      nothing fixes takes ``=``'s own label).
+      nothing fixes takes ``=``'s own label); and (b) for configured
+      cores (`configured_cores`), the arg values at free numeric
+      configuration parameter slots on higher-order carriers
+      (``_is_free_numeric_param_slot``: at least one configured non-``(1)``
+      input slot, combinable, ``(1)``, neither input, output, nor listed in
+      ``no_induction_indices``).
     - ``anchor_args`` = the args of the theorem's anchor row (the
       anchor's variables are externally fixed; not induction
       variables).
     - ``non_input_args`` = union over every configured expression
       (``configured_cores``) of its arg values at every position
-      that is not one of its input positions: the output position
-      and every position that is neither input nor output. An
-      induction variable is always an input
-      (D-580); a property's
-      non-input arguments are never digit args (D-565 retired).
+      that is neither an input position nor a free numeric
+      parameter slot (``_is_free_numeric_param_slot``): output slots,
+      ``no_induction_indices`` slots, non-combinable ``(1)`` slots,
+      and non-``(1)`` non-input slots.
 
     The subtraction is set-based. Expressions that are not configured
     contribute nothing.
 
-    @param all_exprs         Premises + head of an induction theorem.
-    @param anchor_expr       The theorem's anchor row (first premise
-                             of the induction implication).
-    @param input_indices     Atomic-operator input-position index map.
-    @param configured_cores  Names of the configured expressions
-                             (``load_configured_cores``).
-    @param resolved_defsets  The chapter's resolved definition sets
-                             (``state.current_resolved_defsets``):
-                             operator → 1-based position → type label.
+    @param all_exprs             Premises + head of an induction theorem.
+    @param anchor_expr           The theorem's anchor row (first premise
+                                 of the induction implication).
+    @param input_indices         Atomic-operator input-position index map.
+    @param configured_cores      Names of the configured expressions
+                                 (``load_configured_cores``).
+    @param resolved_defsets      The chapter's resolved definition sets
+                                 (``state.current_resolved_defsets``):
+                                 operator → 1-based position → type label.
+    @param output_indices        Optional output-position index map
+                                 (``state.output_indices``).
+    @param definition_sets       Optional ``ConfigVisu.json`` definition-set
+                                 metadata with combinable flags
+                                 (``state.definition_sets``).
+    @param no_induction_indices  Optional configured ``no_induction`` slot
+                                 index map (``load_no_induction_indices``).
     @return  Set of digit-arg variable names.
     @throws  _DefsetMismatch when the chain gives one variable two types.
 
     @see _find_immutable_args — extends this set by propagation.
+    @see _is_free_numeric_param_slot
     @see check_recursion — primary consumer.
     """
+    if definition_sets is not None:
+        assert output_indices is not None, (
+            "_find_digit_args: output_indices required when "
+            "definition_sets is provided")
     # Type the whole chain once, as the prover's typeLeafInto pass does.
     groups = _DefsetGroups()
     for expr in all_exprs:
@@ -2084,8 +2240,8 @@ def _find_digit_args(all_exprs: List[str],
     all_input_args: set = set()
     for expr in all_exprs:
         core = _extract_core_name(expr)
+        args = _extract_args(expr)
         if core in input_indices:
-            args = _extract_args(expr)
             for idx in input_indices[core]:
                 # I-19: an input-index registered for `core` must be reachable
                 # in every actual call site of `core`. A missing arg slot is a
@@ -2104,14 +2260,20 @@ def _find_digit_args(all_exprs: List[str],
                 if label != "(1)":
                     continue
                 all_input_args.add(args[idx])
+        if core in configured_cores:
+            for position, arg in enumerate(args):
+                if _is_free_numeric_param_slot(
+                    core, position, input_indices, output_indices,
+                    definition_sets, no_induction_indices
+                ):
+                    all_input_args.add(arg)
 
     # Remove anchor args
     for a in _extract_args(anchor_expr):
         all_input_args.discard(a)
 
-    # An induction variable is always an input: subtract every arg at a
-    # non-input position (output, or neither input nor output) of a
-    # configured expression.
+    # Subtract every arg sitting at a slot that is neither an input position nor
+    # a free numeric parameter slot of a configured expression.
     non_input_args: set = set()
     for expr in all_exprs:
         core = _extract_core_name(expr)
@@ -2119,7 +2281,10 @@ def _find_digit_args(all_exprs: List[str],
             continue
         inputs = set(input_indices.get(core, []))
         for position, arg in enumerate(_extract_args(expr)):
-            if position not in inputs:
+            if position not in inputs and not _is_free_numeric_param_slot(
+                core, position, input_indices, output_indices,
+                definition_sets, no_induction_indices
+            ):
                 non_input_args.add(arg)
 
     return all_input_args - non_input_args
@@ -2213,91 +2378,162 @@ def _twin_induction_partner(thm_premises: List[str], thm_head: str,
     return None
 
 
-def _find_immutable_args(chain_exprs: List[str],
-                         digit_args: set,
-                         ind_var: str,
-                         input_indices: Dict[str, List[int]],
-                         output_indices: Dict[str, int]) -> set:
-    """@brief Find args whose values never change across an induction step.
+def _find_immutable_args(
+    chain_exprs: List[str],
+    digit_args: set,
+    ind_var: str,
+    input_indices: Dict[str, List[int]],
+    output_indices: Dict[str, int],
+    premise_exprs: Optional[List[str]] = None,
+    anchor_args: Optional[set] = None,
+    free_digits: Optional[set] = None,
+    definition_sets: Optional[Dict[str, Dict[str, list]]] = None,
+    no_induction_indices: Optional[Dict[str, Set[int]]] = None,
+) -> set:
+    """@brief Find the args a weak induction hypothesis keeps fixed.
 
     @details
-    Python port of the C++ ``findImmutableArgs`` from
-    ``conjecturer.cpp``. The "immutable args" are variables that
-    survive an induction-step substitution unchanged — they are
-    NOT the induction variable and are not derived from it.
+    Python port of the prover's ``ProofGridBuilder::findImmutableArgs``
+    (``proof/proof_grid_builder.cpp``): a value that changes with the
+    induction variable is never fixed
+    (D-1012). The "immutable args" are
+    variables that survive an induction-step substitution unchanged — they
+    are NOT the induction variable and are not derived from it.
 
-    Algorithm (least-fixed-point closure):
+    Combines configured inputs and (when ``definition_sets`` is supplied)
+    combinable free ``(1)`` parameter slots (``_is_free_numeric_param_slot``)
+    as the operator driving slots.
 
-    1. Initialize ``immutables = digit_args - {ind_var}``. The
-       induction variable itself is excluded — every step changes
-       it (``v1 → s(v1)``). Every other digit arg starts immutable
-       by definition.
+    Algorithm, repeated until no conflict is left:
 
-    2. Iterate until no change:
+    1. **Varying args.** ``varying`` starts as ``{ind_var}`` plus
+       ``free_digits``. Over the operator premises of ``premise_exprs``
+       (cores with both input and output positions), a premise with an
+       input in ``varying`` puts its output into ``varying``, to a
+       fixpoint.
 
-       For every expression in ``chain_exprs``:
-         - Extract its core name and args.
-         - Look up its input/output positions.
-         - If the operator HAS both input and output positions:
-           - Check whether all input-position args are already in
-             ``immutables``.
-           - If yes, the operator's output is deterministic
-             function of immutable inputs → add the output arg to
-             ``immutables``.
+    2. **Fixed args.** ``immutables = digit_args - varying``, closed
+       forward over the operator premises of ``premise_exprs``
+       (excluding the conclusion head, matching
+       ``ProofGridBuilder::findImmutableArgs``): an operator premise
+       whose driving slots are all immutable adds its output arg, unless
+       that output varies.
 
-    3. Termination: each iteration can only grow ``immutables``;
-       the set is bounded by the total var population; therefore
-       at most ``O(|vars|)`` iterations.
+    3. **Conflict.** An operator premise whose output varies and whose
+       driving slots (inputs + combinable free parameters) are all immutable
+       or in ``anchor_args`` (``D-1145``) would
+       fix a value that changes. The first such premise in ``premise_exprs``
+       order puts its driving slots that are not in ``anchor_args`` into
+       ``varying``, and the computation repeats from step 1. Without a
+       conflict ``immutables`` is the result. A premise whose driving slots
+       are only partly immutable changes nothing.
+
+    Termination: every conflict grows ``varying``, which is bounded by
+    the theorem's variables.
 
     Used by the recursion checker's ``check_induction_condition``
     branch to compute the "untouchables" set that must not be
     rewritten when substituting ``ind_var → x_var`` in the
     successor-step reconstruction.
 
-    @param chain_exprs     Premises + head of the induction theorem.
+    @param chain_exprs     Premises + head of the induction theorem
+                           (used as fallback for ``premise_exprs`` when
+                           omitted by direct callers).
     @param digit_args      Set of digit-arg names from
                            ``_find_digit_args``.
     @param ind_var         The induction variable name.
     @param input_indices   Atomic-operator input-position index map.
     @param output_indices  Atomic-operator output-position index map.
-    @return  Set of immutable variable names (digit args + every
-             reachable closure under the operator inference rule).
+    @param premise_exprs   Premises of the induction theorem (defaults to
+                           ``chain_exprs`` when omitted).
+    @param anchor_args     Args of the theorem's anchor row (defaults to empty);
+                           a conflict never makes them vary.
+    @param free_digits     Digit args the hypothesis leaves universal (a
+                           twin partner of ``ind_var``, D-587).
+    @param definition_sets       Optional ``ConfigVisu.json`` definition-set
+                                 metadata with combinable flags
+                                 (``state.definition_sets``).
+    @param no_induction_indices  Optional configured ``no_induction`` slot-index
+                                 map (``state.no_induction_indices``).
+    @return  Set of immutable variable names.
 
     @see _find_digit_args
+    @see _is_free_numeric_param_slot
     @see check_recursion
     """
-    immutables = set(digit_args)
-    immutables.discard(ind_var)
+    def operator_args(expr: str):
+        """@brief The input args and the output arg of an operator row.
+        @param expr One premise or head row.
+        @return ``(inputs, output)``, or None for a row that is no operator.
+        """
+        core = _extract_core_name(expr)
+        if core not in input_indices or core not in output_indices:
+            return None
+        args = _extract_args(expr)
+        # I-19: input / output indices registered for `core` must be
+        # reachable in every actual call site. Same producer contract as
+        # _find_digit_args.
+        for idx in input_indices[core]:
+            assert idx < len(args), (
+                f"_find_immutable_args: input index {idx} >= arity "
+                f"{len(args)} for core {core!r} in {expr!r}")
+        inputs = [args[idx] for idx in input_indices[core]]
+        if definition_sets is not None:
+            for pos in range(len(args)):
+                if _is_free_numeric_param_slot(
+                        core, pos, input_indices, output_indices,
+                        definition_sets, no_induction_indices):
+                    inputs.append(args[pos])
+        out_idx = output_indices[core]
+        assert out_idx < len(args), (
+            f"_find_immutable_args: output index {out_idx} >= arity "
+            f"{len(args)} for core {core!r} in {expr!r}")
+        return inputs, args[out_idx]
 
-    changed = True
-    while changed:
-        changed = False
-        for expr in chain_exprs:
-            core = _extract_core_name(expr)
-            if core not in input_indices or core not in output_indices:
-                continue
-            args = _extract_args(expr)
-            # I-19: input / output indices registered for `core` must be
-            # reachable in every actual call site. Same producer contract as
-            # _find_digit_args.
-            all_immutable = True
-            for idx in input_indices[core]:
-                assert idx < len(args), (
-                    f"_find_immutable_args: input index {idx} >= arity "
-                    f"{len(args)} for core {core!r} in {expr!r}")
-                if args[idx] not in immutables:
-                    all_immutable = False
-                    break
-            if all_immutable:
-                out_idx = output_indices[core]
-                assert out_idx < len(args), (
-                    f"_find_immutable_args: output index {out_idx} >= arity "
-                    f"{len(args)} for core {core!r} in {expr!r}")
-                if args[out_idx] not in immutables:
-                    immutables.add(args[out_idx])
+    if premise_exprs is None:
+        premise_exprs = chain_exprs
+    if anchor_args is None:
+        anchor_args = set()
+    if free_digits is None:
+        free_digits = set()
+
+    premise_operators = [op for op in map(operator_args, premise_exprs) if op is not None]
+
+    varying = {ind_var} | set(free_digits)
+    while True:
+        changed = True
+        while changed:
+            changed = False
+            for inputs, output in premise_operators:
+                if output not in varying and any(arg in varying for arg in inputs):
+                    varying.add(output)
                     changed = True
 
-    return immutables
+        immutables = set(digit_args) - varying
+        changed = True
+        while changed:
+            changed = False
+            for inputs, output in premise_operators:
+                if output in varying or output in immutables:
+                    continue
+                if all(arg in immutables for arg in inputs):
+                    immutables.add(output)
+                    changed = True
+
+        conflict = False
+        for inputs, output in premise_operators:
+            if output not in varying or not all(
+                arg in immutables or arg in anchor_args for arg in inputs
+            ):
+                continue
+            for arg in inputs:
+                if arg not in anchor_args and arg not in varying:
+                    varying.add(arg)
+                    conflict = True
+            if conflict:
+                break
+        if not conflict:
+            return immutables
 
 
 # ---------------------------------------------------------------------------
@@ -2514,11 +2750,11 @@ def _reconstruct_implication(chain_exprs: List[str], head: str) -> str:
     """@brief Reassemble ``(>[bound1]premise1(>[bound2]premise2...))`` chain.
 
     @details
-    Python port of the C++ ``reconstructImplication`` rule used by
-    the prover to materialise an implication from a flat
-    premise-list + head. The reconstruction also DECIDES which
-    variable binds at which layer, following the
-    "bind-at-first-multi-occurrence" convention.
+    Python port of the retired sparse binder rule: a name is bound
+    when it occurs more than once ("bind-at-first-multi-occurrence").
+    The prover's ``reconstructImplication`` now forwards to
+    ``reconstructImplicationFullBind``, which binds every name it does
+    not fix (I-4). No checker calls this function.
 
     Algorithm:
 
@@ -2543,16 +2779,13 @@ def _reconstruct_implication(chain_exprs: List[str], head: str) -> str:
     slots (``N``, ``s``, ``+``, …), and integer literals
     (``i0``, ``i1``, …) all stay free.
 
-    Used by the recursion checker's ``check_induction_condition``
-    branch to rebuild the expected successor-step implication after
-    substituting ``ind_var → x_var``.
+    ``check_recursion`` rebuilds the weak hypothesis itself, with the
+    full-bind rule.
 
     @param chain_exprs  Premise list in outer-to-inner order.
     @param head         The conclusion.
-    @return  Fully-formed implication string with optimised binder
+    @return  Fully-formed implication string with the sparse binder
              placement.
-
-    @see check_recursion — primary consumer.
     """
     all_exprs = chain_exprs + [head]
     counter: Dict[str, int] = {}
@@ -3430,6 +3663,9 @@ def _try_expand(binary_entry: dict, right_expr: str,
     return False
 
 
+_ARG_TOKEN_RE = re.compile(r'(?<=[\[,])([^,\[\]]+)(?=[\],])')
+
+
 def _replace_arg_safe_multi(expr: str, subst: Dict[str, str]) -> str:
     """@brief Bulk variant of ``_replace_arg_safe`` — multiple renames in one pass.
 
@@ -3437,8 +3673,10 @@ def _replace_arg_safe_multi(expr: str, subst: Dict[str, str]) -> str:
     Builds a single regex alternation over every key in ``subst``
     (each key escaped) and substitutes via lookup. Same bracket-
     guard look-around as ``_replace_arg_safe`` ensures only
-    argument-position tokens are rewritten. Empty ``subst`` is a
-    no-op fast path.
+    argument-position tokens are rewritten. Empty ``subst`` or ``expr``
+    containing neither ``[`` nor ``,`` is a no-op fast path; standard
+    delimiter-free non-empty keys use the precompiled ``_ARG_TOKEN_RE`` scanner
+    instead of recompiling a regex pattern on every call.
 
     Used by every reformulation/expansion helper that needs to
     substitute a signature → actual map (``u_1 → real_arg``,
@@ -3448,8 +3686,10 @@ def _replace_arg_safe_multi(expr: str, subst: Dict[str, str]) -> str:
     @param subst  Map ``old_arg_name → new_arg_name``.
     @return  Rewritten expression. Identity if ``subst`` empty.
     """
-    if not subst:
+    if not subst or ("[" not in expr and "," not in expr):
         return expr
+    if not any(not k or "," in k or "[" in k or "]" in k for k in subst):
+        return _ARG_TOKEN_RE.sub(lambda m: subst.get(m.group(1), m.group(1)), expr)
     pattern = r'(?<=[\[,])(' + '|'.join(re.escape(k) for k in subst) + r')(?=[\],])'
     return re.compile(pattern).sub(
         lambda m: subst.get(m.group(1), m.group(1)), expr)
@@ -3499,14 +3739,16 @@ def _build_implication_fullbind(premises: List[str], head: str,
 
 def _counterexample_children(compact: str, compound: str,
                              entry: dict) -> Optional[List[str]]:
-    """@brief Check a one-witness negative implication and return its children.
+    """@brief Check a counterexample negative implication and return its children.
 
-    @details Reconstruct the entire quantified chain with one shared witness,
-    keeping every free argument literal. Zero/multiple binders, changed signs,
-    changed parameter relationships and malformed expansions are rejected.
-    Returning None is the checker's defined invalid-proof verdict.
+    @details Reconstruct the entire quantified chain with its shared witnesses
+    (one in unforced mode, one or more in forced mode), keeping every free
+    argument literal and rejecting any local occurring only in the head. Zero
+    binders, changed signs, swapped/duplicate binders, captured parameters and
+    malformed expansions are rejected. Returning None is the checker's defined
+    invalid-proof verdict.
     @param compact Negated implication instance cited by the expansion.
-    @param compound Recorded negated universal with its concrete witness binder.
+    @param compound Recorded negated universal with its concrete witness binders.
     @param entry Compiled implication definition.
     @return Ordered premises and negated head, or None for an invalid proof.
     @invariant No child is independently alpha-renamed; witness sharing is exact.
@@ -3516,16 +3758,27 @@ def _counterexample_children(compact: str, compound: str,
     elements = entry.get('elements', [])
     sig_args = _extract_args(entry.get('signature', ''))
     actual_args = _extract_args(compact)
-    locals_ = {a for element in elements for a in _extract_args(element)
-               if not a.startswith('u_')}
-    if len(elements) < 2 or len(sig_args) != len(actual_args) or len(locals_) != 1:
+    if len(elements) < 2 or len(sig_args) != len(actual_args):
         return None
+    locals_: List[str] = []
+    seen_locals = set()
+    for element in elements[:-1]:
+        for arg in _extract_args(element):
+            if not arg.startswith('u_') and arg not in seen_locals:
+                seen_locals.add(arg)
+                locals_.append(arg)
+    if not locals_:
+        return None
+    for arg in _extract_args(elements[-1]):
+        if not arg.startswith('u_') and arg not in seen_locals:
+            return None
     binders = [a for group in re.findall(r'\(>\[([^\]]*)\]', compound)
                for a in group.split(',') if a]
-    if len(binders) != 1 or binders[0] in actual_args:
+    if (len(binders) != len(locals_) or len(set(binders)) != len(binders)
+            or any(b in actual_args for b in binders)):
         return None
     subst = dict(zip(sig_args, actual_args))
-    subst[next(iter(locals_))] = binders[0]
+    subst.update(zip(locals_, binders))
     instantiated = [_replace_arg_safe_multi(e, subst) for e in elements]
     expected = '!' + _build_implication_fullbind(
         instantiated[:-1], instantiated[-1], set(actual_args))
@@ -3634,7 +3887,10 @@ def check_expansion(line: ProofLine, chapter: List[ProofLine],
         return False
 
     # Right expression must exist as a left-side expression in chapter
-    if not any(ch_line.expression == right_expr for ch_line in chapter):
+    if state._chapter_exprs is not None:
+        if right_expr not in state._chapter_exprs:
+            return False
+    elif not any(ch_line.expression == right_expr for ch_line in chapter):
         return False
 
     # --- An introduction compact citing the compact of the rule it serves
@@ -3911,7 +4167,12 @@ def check_disintegration(line: ProofLine, chapter: List[ProofLine],
         return False
 
     # Find expansion line where compound is left side
-    for ch_line in chapter:
+    expansion_rows = (
+        state._chapter_expansions.get((compound, compound_ns), ())
+        if state._chapter_expansions is not None
+        else chapter
+    )
+    for ch_line in expansion_rows:
         if (ch_line.expression == compound
                 and ch_line.namespace == compound_ns
                 and ch_line.tag == "expansion"
@@ -4237,11 +4498,14 @@ def check_task_formulation(line: ProofLine, chapter: List[ProofLine],
     theorem's head.
 
     **Contradiction-scope seed case.** A scope whose last payload is
-    ``contradiction_<!X>`` (negated-compound integration) hypothesises
-    the POSITIVE compact ``X`` inside the marked child scope; that
-    seed is the scope's own task formulation. Accepted iff the
-    payload's seed is negated and ``line.expression`` is exactly its
-    un-negated form.
+    ``contradiction_<!X>`` or ``contradiction_<X>`` (negated-compound or
+    positive-compound contradiction integration) hypothesises the complement
+    seed (POSITIVE compact ``X`` when the payload is ``contradiction_<!X>``,
+    or NEGATED compact ``!X`` when the payload is ``contradiction_<X>``) inside
+    the marked child scope; that seed is the scope's own task formulation.
+    A positive product has two producers, the positive-compound
+    contradiction integration and the step-head reductio of an induction
+    step block (D-1014).
 
     **Namespace gate.** Otherwise must be ``"main"``. Task
     formulations live only at the theorem root; descendant scopes
@@ -4258,9 +4522,12 @@ def check_task_formulation(line: ProofLine, chapter: List[ProofLine],
     if _tf_cut >= 0:
         _tf_payload = line.namespace[_tf_cut + len("_boundary_"):]
         if _tf_payload.startswith("contradiction_"):
-            _tf_neg = _tf_payload[len("contradiction_"):]
-            return (_tf_neg.startswith('!')
-                    and line.expression == _tf_neg[1:])
+            _tf_product = _tf_payload[len("contradiction_"):]
+            if _tf_product.startswith('!(') and len(_tf_product) > 3:
+                return line.expression == _tf_product[1:]
+            if _tf_product.startswith('(') and len(_tf_product) > 2:
+                return line.expression == "!" + _tf_product
+            return False
         return False
     if line.namespace != "main":
         return False
@@ -4643,6 +4910,70 @@ def check_symmetry_of_inequality(line: ProofLine, chapter: List[ProofLine],
     return result_args[0] == source_args[1] and result_args[1] == source_args[0]
 
 
+def check_equality_contraposition(line: ProofLine, chapter: List[ProofLine],
+                                  state: VerifierState) -> bool:
+    """@brief Verify an ``equality contraposition`` row derives ``!(=[a,b])``.
+
+    @details
+    Derives ``!(=[a,b])`` from a positive simple atom ``(P[...,a,...])`` and
+    a negated simple atom ``!(P[...,b,...])`` of the same non-``=``, non-anchor
+    predicate and arity that agree at every argument position except one where
+    ``a != b`` and the two arguments equal the result pair ``(a, b)``.
+
+    **Row layout.**
+    ::
+        line.expression  = !(=[a,b])
+        line.namespace   = result scope
+        rest[0]          = (P[...,a,...])
+        rest[1]          = positive source scope
+        rest[2]          = !(P[...,b,...])
+        rest[3]          = negative source scope
+
+    Both source scopes must match or be a strict ancestor prefix of
+    ``line.namespace`` (D-33 widening).
+
+    @param line     The equality-contraposition row.
+    @param chapter  Sibling rows (unused).
+    @param state    Global state (unused).
+    @return  True iff the row is a valid equality contraposition at an
+             admissible scope.
+    """
+    if len(line.rest) != 4:
+        return False
+
+    pos_expr, pos_ns = line.rest[0], line.rest[1]
+    neg_expr, neg_ns = line.rest[2], line.rest[3]
+
+    if not _ns_matches_or_strict_prefix(pos_ns, line.namespace):
+        return False
+    if not _ns_matches_or_strict_prefix(neg_ns, line.namespace):
+        return False
+
+    result_args = _equality_args(line.expression, negated=True)
+    if result_args is None or result_args[0] == result_args[1]:
+        return False
+
+    pos = _simple_atom(pos_expr)
+    neg = _simple_atom(neg_expr)
+    if pos is None or neg is None:
+        return False
+    if pos[0] is not False or neg[0] is not True:
+        return False
+    if pos[1] != neg[1] or pos[1] == "=" or pos[1].startswith("Anchor"):
+        return False
+    if len(pos[2]) != len(neg[2]) or not pos[2]:
+        return False
+
+    diff_indices = [
+        idx for idx, (pa, na) in enumerate(zip(pos[2], neg[2])) if pa != na
+    ]
+    if len(diff_indices) != 1:
+        return False
+
+    k = diff_indices[0]
+    return (pos[2][k], neg[2][k]) == result_args
+
+
 def _strong_induction_hypothesis(thm_expr: str, ind_var: str,
                                  product: bool = False) -> str:
     """@brief Rebuild a hypothesis a strong-induction step chapter asserts.
@@ -4742,15 +5073,17 @@ def check_recursion(line: ProofLine, chapter: List[ProofLine],
          immutable set ``untouchables = anchor_args ∪ {x_var} ∪
          immutables``. A twin partner of ``ind_var``
          (``_twin_induction_partner``) is left out of the immutables
-         and bound at its first occurrence even when only one premise
-         holds it: the prover's weak hypothesis is universal in it,
-         and the prover binds every name that is not fixed
-         (``ImplicationBuilder::reconstructImplicationFullBind``,
-         D-587).
+         (D-587). Every name outside the untouchables is bound at the
+         first premise where it appears, also when only one premise
+         holds it: the prover binds every name that is not fixed
+         (``ImplicationBuilder::reconstructImplicationFullBind``).
        - Substitutes ``ind_var → x_var`` in every non-anchor
          premise and the head.
-       - Reconstructs the implication with bound-var optimization
-         (``reconstructImplication`` rule).
+       - Reconstructs the implication as the prover does
+         (``ImplicationBuilder::reconstructImplicationFullBind``):
+         every name that is not fixed is bound at the first premise
+         that holds it, also when no other premise or the head holds
+         it; a name of the head alone has no premise to be bound at.
        - Normalizes both the reconstructed expression and
          ``line.expression``; compares via ``_normalize_expr_list``.
 
@@ -4777,7 +5110,6 @@ def check_recursion(line: ProofLine, chapter: List[ProofLine],
 
     @see _find_digit_args
     @see _find_immutable_args
-    @see _reconstruct_implication
     """
     if line.namespace != "main":
         return False
@@ -4849,7 +5181,10 @@ def check_recursion(line: ProofLine, chapter: List[ProofLine],
             digit_args = _find_digit_args(
                 all_thm_exprs, thm_premises[0],
                 state.input_indices, state.configured_cores,
-                state.current_resolved_defsets)
+                state.current_resolved_defsets,
+                output_indices=state.output_indices,
+                definition_sets=state.definition_sets,
+                no_induction_indices=state.no_induction_indices)
             # A twin partner of ind_var is universal in the weak hypothesis
             # (D-587).
             partner = _twin_induction_partner(
@@ -4857,7 +5192,11 @@ def check_recursion(line: ProofLine, chapter: List[ProofLine],
             immutables = _find_immutable_args(
                 all_thm_exprs,
                 digit_args - {partner} if partner is not None else digit_args,
-                ind_var, state.input_indices, state.output_indices)
+                ind_var, state.input_indices, state.output_indices,
+                list(thm_premises), anchor_args,
+                {partner} if partner is not None else set(),
+                definition_sets=state.definition_sets,
+                no_induction_indices=state.no_induction_indices)
 
             untouchables = set(anchor_args)
             untouchables.add(x_var)
@@ -4868,28 +5207,24 @@ def check_recursion(line: ProofLine, chapter: List[ProofLine],
                            for e in thm_premises[1:]]
             head_expr = _replace_arg_safe(thm_head, ind_var, x_var)
 
-            # Reconstruct implication (C++ reconstructImplication logic):
-            # bound vars = vars in >1 expression, excluding untouchables,
-            # placed at first expression where they appear
+            # Reconstruct the implication with the prover's one binder rule
+            # (I-4, ImplicationBuilder::reconstructImplicationFullBind):
+            # every name the hypothesis leaves universal, that is every name
+            # outside the untouchables, is bound at the first premise where
+            # it appears. That includes a name that occurs in one premise
+            # only: a value the premise names, or a twin partner (D-587).
             all_exprs = chain_exprs + [head_expr]
-            counter: Dict[str, int] = {}
+            universal_vars: set = set()
             for expr in all_exprs:
                 for a in _extract_args(expr):
-                    if a in untouchables:
-                        continue
-                    counter[a] = counter.get(a, 0) + 1
-            multi_vars = {a for a, c in counter.items() if c > 1}
-            # The twin partner is universal in the weak hypothesis, also
-            # when it occurs in its own premise only
-            # (D-587).
-            if partner is not None and partner in counter:
-                multi_vars.add(partner)
+                    if a not in untouchables:
+                        universal_vars.add(a)
 
             placed: set = set()
             when_removed: List[List[str]] = [[] for _ in range(len(chain_exprs))]
             for idx, expr in enumerate(all_exprs):
                 for a in _extract_args(expr):
-                    if a in multi_vars and a not in placed:
+                    if a in universal_vars and a not in placed:
                         placed.add(a)
                         if idx < len(chain_exprs):
                             when_removed[idx].append(a)
@@ -6139,19 +6474,36 @@ def check_validity_name(line: ProofLine, chapter: List[ProofLine],
     The ``validity name`` tag emits a row whose ``line.expression``
     is the compact integration name (e.g.
     ``(some_implication_compact[args])``) and whose ``rest[0]`` is
-    the head that compact expands to. The verifier locates the
-    matching ``expansion for integration`` row and confirms its
-    LEFT side's disintegrated head equals ``rest[0]``.
+    the head that compact expands to. The verifier looks through the
+    ``expansion for integration`` rows of that compact in the row's
+    own namespace and confirms that one of them has a LEFT side whose
+    disintegrated head equals ``rest[0]``.
+
+    A chapter can hold more than one expansion of the same compact
+    goal, with different bound names: the base chapter of an
+    induction holds the expansion made by the parent block (bound
+    names ``repl_lev_3_*``) and the one made by the base block
+    (bound names ``repl_lev_4_*``), and its proof may use premise
+    elements of both. The validity-name row cites the head of the
+    expansion its proof closed, which need not be the first one in
+    the chapter, so every expansion of the compact in the row's
+    namespace is a candidate. An expansion of the compact in another
+    namespace is none: the subproof the row discharges was opened by
+    an expansion at the scope where the row stands.
 
     **Algorithm.**
 
     1. ``len(rest) >= 1`` required.
-    2. Iterate every chapter row; find one tagged
-       ``"expansion for integration"`` whose ``rest[0]``
-       (post-strip) equals ``line.expression``.
+    2. Iterate every chapter row; consider each one tagged
+       ``"expansion for integration"`` whose namespace equals
+       ``line.namespace`` and whose ``rest[0]`` (post-strip) equals
+       ``line.expression``.
     3. Disintegrate that expansion row's ``expression`` (post-strip)
        to extract its head.
-    4. Accept iff the extracted head equals ``rest[0]``.
+    4. Accept as soon as one extracted head equals ``rest[0]``;
+       reject when no expansion row of the compact in the row's
+       namespace has that head, including when there is no such
+       expansion row at all.
 
     Used as a cross-reference helper: every integration row's compact
     must have a corresponding validity-name row asserting the
@@ -6160,8 +6512,8 @@ def check_validity_name(line: ProofLine, chapter: List[ProofLine],
     @param line     The validity-name row.
     @param chapter  All chapter rows.
     @param state    Global state (unused).
-    @return  True iff the expected expansion row exists and its head
-             matches.
+    @return  True iff some expansion row of the compact in the row's
+             namespace has a head equal to ``rest[0]``.
     """
     if len(line.rest) < 1:
         return False
@@ -6171,11 +6523,13 @@ def check_validity_name(line: ProofLine, chapter: List[ProofLine],
 
     for ch_line in chapter:
         if (ch_line.tag == "expansion for integration"
+                and ch_line.namespace == line.namespace
                 and len(ch_line.rest) >= 1
                 and _strip_integration_goal(ch_line.rest[0]) == impl_name):
             head = disintegrate_implication_head(
                 _strip_integration_goal(ch_line.expression))
-            return head == target_expr
+            if head == target_expr:
+                return True
 
     return False
 
@@ -8463,10 +8817,7 @@ def check_contraposition_auxiliary(line: ProofLine, chapter: List[ProofLine],
             build_contraposition_plan(target, sources[0])
         else:
             assert line.tag == 'implication grouping'
-            definitions = {}
-            for binary in reversed(state.binaries_for_chapter()):
-                definitions.update(binary)
-            build_grouping_plan(target, sources, definitions)
+            build_grouping_plan(target, sources, state.merged_definitions_for_chapter())
     except (AssertionError, ValueError, KeyError):
         return False
     return True
@@ -8494,9 +8845,7 @@ def check_definition_projection(line: ProofLine, chapter: List[ProofLine],
     if not any(row is not line and row.expression == line.rest[0]
                and row.namespace == line.namespace for row in chapter):
         return False
-    definitions = {}
-    for binary in reversed(state.binaries_for_chapter()):
-        definitions.update(binary)
+    definitions = state.merged_definitions_for_chapter()
     try:
         build_definition_projection_plan(parse_mpl(line.expression),
                                          parse_mpl(line.rest[0]), definitions)
@@ -8607,9 +8956,7 @@ def check_table_join(line: ProofLine, chapter: List[ProofLine],
         distinct.append(tuple(item.inner.arguments))
     if not isinstance(target, Atom) or len(tables) < 2:
         return False
-    definitions = {}
-    for binary in reversed(state.binaries_for_chapter()):
-        definitions.update(binary)
+    definitions = state.merged_definitions_for_chapter()
     try:
         build_table_join_plan(target, tables, distinct, definitions)
     except (AssertionError, ValueError, KeyError):
@@ -8634,6 +8981,7 @@ TAG_CHECKERS = {
     "equality2":                        check_equality2,
     "symmetry of equality":             check_symmetry_of_equality,
     "symmetry of inequality":           check_symmetry_of_inequality,
+    "equality contraposition":          check_equality_contraposition,
     "recursion":                        check_recursion,
     "theorem":                          check_theorem_tag,
     "reformulation for integration and": check_reformulation_for_integration_and,
@@ -8923,13 +9271,27 @@ def verify_chapter(chapter_file: str, lines: List[ProofLine],
         state.counter_for("vacuous truth trace").record(True)
 
     # 8. Dispatch every line to its tag checker
-    for line in lines:
-        tag = line.tag
-        if tag in TAG_CHECKERS:
-            passed = TAG_CHECKERS[tag](line, lines, state)
-            state.counter_for(tag).record(passed)
-        else:
-            state.counter_for(f"<unknown:{tag}>").record(False)
+    chapter_exprs: Set[str] = {ch_line.expression for ch_line in lines}
+    chapter_expansions: Dict[Tuple[str, str], List[ProofLine]] = {}
+    for ch_line in lines:
+        if (ch_line.tag == "expansion"
+                and len(ch_line.rest) >= 2
+                and ch_line.rest[1] == ch_line.namespace):
+            chapter_expansions.setdefault(
+                (ch_line.expression, ch_line.namespace), []).append(ch_line)
+    state._chapter_exprs = chapter_exprs
+    state._chapter_expansions = chapter_expansions
+    try:
+        for line in lines:
+            tag = line.tag
+            if tag in TAG_CHECKERS:
+                passed = TAG_CHECKERS[tag](line, lines, state)
+                state.counter_for(tag).record(passed)
+            else:
+                state.counter_for(f"<unknown:{tag}>").record(False)
+    finally:
+        state._chapter_exprs = None
+        state._chapter_expansions = None
 
     # 9. General origin check: every expression referenced as a dependency
     #    (in rest fields) must have its own derivation line at the cited
@@ -8968,31 +9330,38 @@ def verify_chapter(chapter_file: str, lines: List[ProofLine],
                 and i + 1 < len(line.rest) and line.rest[i + 1] == "main"
             )
             if is_registered_rule_citation:
-                norm_dep = _normalize_expr_list([dep])
-                # Cross-batch refs may carry alpha-equivalent but textually
-                # distinct bound-var names (e.g. incubator chapter row uses
-                # `i2` where the Peano global list stored `v1`).
-                # Compare modulo alpha-renaming of every >[...] bound variable.
-                alpha_dep = _alpha_canonicalize_bound_vars(dep)
-                # w/W -> v/V revert for cited theorem-anchor implications.
-                # The processor renames non-anchor inner bvars from v/V to
-                # w/W in cells at column >= 3 (citation form). The registry
-                # stores v/V; reverting before the membership check keeps
-                # the fast path intact instead of relying solely on the
-                # _normalize_expr_list fold (which also handles it).
-                dep_v = (_revert_w_to_v_in_theorem_citation(dep)
-                         if _is_theorem_anchor_impl_local(dep) else dep)
-                registry = state.global_theorems.keys() | state.external_theorems
-                found = (
-                    dep in state.global_theorems
-                    or dep in state.external_theorems
-                    or dep_v in state.global_theorems
-                    or dep_v in state.external_theorems
-                    or any(_normalize_expr_list([gt]) == norm_dep
-                           for gt in registry)
-                    or any(_alpha_canonicalize_bound_vars(gt) == alpha_dep
-                           for gt in registry)
-                )
+                if dep in state.global_theorems or dep in state.external_theorems:
+                    found = True
+                else:
+                    # w/W -> v/V revert for cited theorem-anchor implications.
+                    # The processor renames non-anchor inner bvars from v/V to
+                    # w/W in cells at column >= 3 (citation form). The registry
+                    # stores v/V; reverting before the membership check keeps
+                    # the fast path intact instead of relying solely on the
+                    # _normalize_expr_list fold (which also handles it).
+                    dep_v = (_revert_w_to_v_in_theorem_citation(dep)
+                             if _is_theorem_anchor_impl_local(dep) else dep)
+                    if dep_v in state.global_theorems or dep_v in state.external_theorems:
+                        found = True
+                    else:
+                        norm_dep = _normalize_expr_list([dep])
+                        # Cross-batch refs may carry alpha-equivalent but textually
+                        # distinct bound-var names (e.g. incubator chapter row uses
+                        # `i2` where the Peano global list stored `v1`).
+                        # Compare modulo alpha-renaming of every >[...] bound variable.
+                        alpha_dep = _alpha_canonicalize_bound_vars(dep)
+                        if (state._origin_norm_set is not None
+                                and state._origin_alpha_set is not None):
+                            found = (norm_dep[0] in state._origin_norm_set
+                                     or alpha_dep in state._origin_alpha_set)
+                        else:
+                            registry = state.global_theorems.keys() | state.external_theorems
+                            found = (
+                                any(_normalize_expr_list([gt]) == norm_dep
+                                    for gt in registry)
+                                or any(_alpha_canonicalize_bound_vars(gt) == alpha_dep
+                                       for gt in registry)
+                            )
                 state.counter_for("origin").record(found)
                 continue
             state.counter_for("origin").record(False)
@@ -9409,6 +9778,57 @@ def _parse_subtree(s: str, idx_box: List[int],
     return
 
 
+def _resolve_defset_composites(
+        atomic_seeds: Dict[str, Dict[str, str]],
+        merged_binary: Dict[str, dict],
+        seed_resolved: Optional[Dict[str, Dict[str, str]]] = None,
+) -> Dict[str, Dict[str, str]]:
+    """@brief Resolve composite operator definition sets via fixed-point propagation.
+
+    @details
+    Seeds ``resolved`` from ``seed_resolved`` (when no entry in
+    ``shared_binary`` was overridden) or ``atomic_seeds``, queues every
+    composite in ``merged_binary`` not already in ``resolved`` with at least one
+    non-empty element, and repeatedly invokes ``_try_derive_from_elements``
+    until no further composite resolves.
+
+    @param atomic_seeds Atomic operator definition-set table from ``ConfigVisu.json``.
+    @param merged_binary Combined operator dictionary to resolve against.
+    @param seed_resolved Optional pre-resolved dictionary whose entries remain valid.
+    @return Dictionary mapping each resolved operator name to its per-position type labels.
+    @see build_resolved_defsets_per_tag, _try_derive_from_elements
+    """
+    resolved: Dict[str, Dict[str, str]] = (
+        dict(seed_resolved) if seed_resolved is not None else dict(atomic_seeds)
+    )
+    composites: Dict[str, dict] = {}
+    for op_name, spec in merged_binary.items():
+        if op_name in resolved:
+            continue  # atomic baseline (or valid shared seed) wins
+        if not isinstance(spec, dict):
+            continue
+        elements = spec.get("elements") or []
+        if not any(e for e in elements if e):
+            continue
+        composites[op_name] = spec
+
+    while True:
+        progress = False
+        for op_name, spec in list(composites.items()):
+            if op_name in resolved:
+                composites.pop(op_name, None)
+                continue
+            derived = _try_derive_from_elements(spec, resolved)
+            if derived is not None:
+                resolved[op_name] = derived
+                composites.pop(op_name, None)
+                progress = True
+        if not progress:
+            break
+
+    return resolved
+
+
 def build_resolved_defsets_per_tag(
         definition_sets: Dict[str, Dict[str, list]],
         gl_binaries: Dict[str, dict]
@@ -9431,21 +9851,15 @@ def build_resolved_defsets_per_tag(
     1. **Atomic seed.** Convert ``definition_sets`` (the ConfigVisu
        atomic table with ``[type_label, combinable]`` pairs) into a
        simpler ``var → type_label`` map per operator.
-    2. **Per-tag composite resolution.** For each tag:
-       a. Merge ``GL_binary_shared.json`` (if present, keyed as
-          ``shared``) with the tag's own binary. Per-tag entries
-          override shared on collision — per-batch is authoritative
-          for its own chapters.
-       b. Start the resolved map with the atomic seed.
-       c. Collect remaining composites (ops with non-empty
-          ``elements`` not already in the atomic seed).
-       d. Fixed-point iterate ``_try_derive_from_elements`` until
-          no progress: each composite whose elements all reference
-          already-resolved ops gets resolved.
-       e. Composites that never resolve (because their elements
-          reference operators with no atomic defsets) are dropped
-          silently — ``check_defset_consistency`` skips them at the
-          row level.
+    2. **Per-tag composite resolution.** Resolve ``shared`` once via
+       ``_resolve_defset_composites``; for each other tag:
+       a. If every tag entry equals ``shared``'s entry, reuse a copy of
+          ``shared``'s resolved map directly.
+       b. If no tag entry overrides an existing ``shared`` entry with a
+          different spec, seed ``_resolve_defset_composites`` with
+          ``shared``'s resolved map so only newly added or previously
+          unresolved composites are evaluated.
+       c. Otherwise resolve the merged dictionary from ``atomic_seeds``.
     3. **Atomic-only fallback.** Returned alongside as the second
        tuple element. Used for chapters whose theorem doesn't
        disclose an anchor (the per-tag selection therefore fails);
@@ -9471,47 +9885,31 @@ def build_resolved_defsets_per_tag(
     }
 
     shared_binary = gl_binaries.get("shared", {}) or {}
+    shared_resolved = _resolve_defset_composites(atomic_seeds, shared_binary)
 
     per_tag: Dict[str, Dict[str, Dict[str, str]]] = {}
     for tag in gl_binaries.keys():
-        # Build a per-tag "operator superset": shared first (so per-tag
-        # overrides apply on collision), then this tag's own binary.
+        if tag == "shared":
+            per_tag[tag] = dict(shared_resolved)
+            continue
+        tag_bin = gl_binaries[tag]
+        if all(shared_binary.get(op) == spec for op, spec in tag_bin.items()):
+            per_tag[tag] = dict(shared_resolved)
+            continue
+        has_override = any(
+            op in shared_binary and shared_binary[op] != spec
+            for op, spec in tag_bin.items()
+        )
         merged_binary: Dict[str, dict] = {}
         for op_name, spec in shared_binary.items():
             merged_binary[op_name] = spec
-        if tag != "shared":
-            for op_name, spec in gl_binaries[tag].items():
-                merged_binary[op_name] = spec  # per-tag wins on collision
-
-        # Resolve composites in merged_binary against atomic_seeds + ones
-        # already resolved this pass. Fixed-point iteration.
-        resolved: Dict[str, Dict[str, str]] = dict(atomic_seeds)
-        composites: Dict[str, dict] = {}
-        for op_name, spec in merged_binary.items():
-            if op_name in resolved:
-                continue  # atomic baseline wins for known atomics
-            if not isinstance(spec, dict):
-                continue
-            elements = spec.get("elements") or []
-            if not any(e for e in elements if e):
-                continue
-            composites[op_name] = spec
-
-        while True:
-            progress = False
-            for op_name, spec in list(composites.items()):
-                if op_name in resolved:
-                    composites.pop(op_name, None)
-                    continue
-                derived = _try_derive_from_elements(spec, resolved)
-                if derived is not None:
-                    resolved[op_name] = derived
-                    composites.pop(op_name, None)
-                    progress = True
-            if not progress:
-                break
-
-        per_tag[tag] = resolved
+        for op_name, spec in tag_bin.items():
+            merged_binary[op_name] = spec  # per-tag wins on collision
+        per_tag[tag] = _resolve_defset_composites(
+            atomic_seeds,
+            merged_binary,
+            seed_resolved=None if has_override else shared_resolved,
+        )
 
     return per_tag, atomic_seeds
 
@@ -9646,21 +10044,45 @@ def check_defset_consistency(line: ProofLine, state: VerifierState) -> bool:
     for i in range(0, len(line.rest), 2):
         exprs.append(line.rest[i])
 
+    if state._defset_expr_cache is not None:
+        resolved_id = id(resolved)
+        entry = state._defset_expr_cache.get(resolved_id)
+        if entry is None or entry[0] is not resolved:
+            cache_map: Optional[Dict[str, bool]] = {}
+            state._defset_expr_cache[resolved_id] = (resolved, cache_map)
+        else:
+            cache_map = entry[1]
+    else:
+        cache_map = None
     for expr in exprs:
         if not expr:
             continue
+        if cache_map is not None:
+            cached_ok = cache_map.get(expr)
+            if cached_ok is not None:
+                if not cached_ok:
+                    return False
+                continue
         s = "".join(c for c in expr if c not in " \t\n\r")
         if not s:
+            if cache_map is not None:
+                cache_map[expr] = True
             continue
         try:
             _parse_subtree(s, [0], {}, _DefsetGroups(), [0], resolved)
         except _DefsetMismatch:
+            if cache_map is not None:
+                cache_map[expr] = False
             return False
         except (AssertionError, IndexError):
             # Parse-shape anomaly — treat as non-failure (the producer-side
             # checks would have already caught syntactic problems). Surface
             # via the unknown-op skip convention.
+            if cache_map is not None:
+                cache_map[expr] = True
             continue
+        if cache_map is not None:
+            cache_map[expr] = True
     return True
 
 
@@ -9723,6 +10145,23 @@ def _rebound_variables(expr: str) -> Optional[List[str]]:
     return rebound
 
 
+@lru_cache(maxsize=65536)
+def _has_no_rebound_variables(cell: str) -> bool:
+    """@brief Cached predicate checking that one cell binds every name at most once per chain.
+
+    @details
+    Delegates to ``_rebound_variables`` and returns ``True`` only for an empty
+    rebound-variable list (rejecting both rebound names and malformed cells
+    where ``_rebound_variables`` returns ``None``). Bounded LRU caching avoids
+    re-scanning identical proof expressions shared across rows and chapters.
+
+    @param cell One MPL expression cell.
+    @return ``True`` iff ``_rebound_variables(cell) == []``.
+    @see _rebound_variables, check_bound_variable_uniqueness
+    """
+    return _rebound_variables(cell) == []
+
+
 def check_bound_variable_uniqueness(line: ProofLine) -> bool:
     """@brief Per-row check that no cell binds a name twice along a scope chain.
 
@@ -9745,7 +10184,7 @@ def check_bound_variable_uniqueness(line: ProofLine) -> bool:
     for i in range(0, len(line.rest), 2):
         cells.append(line.rest[i])
     for cell in cells:
-        if _rebound_variables(cell) != []:
+        if not _has_no_rebound_variables(cell):
             return False
     return True
 
@@ -10110,6 +10549,7 @@ def run_verifier(base_dir: str,
                   else _run_folder_of(base_dir, "configs", os.path.join(script_dir, _MAIN_RUN, "configs")))
     state.output_indices = load_output_indices(config_dir)
     state.input_indices = load_input_indices(config_dir)
+    state.no_induction_indices = load_no_induction_indices(config_dir)
     state.configured_cores = load_configured_cores(config_dir)
     state.definition_sets = load_definition_sets(config_dir)
     # The anchors' slot names are the constants every variable test leaves alone.
@@ -10144,46 +10584,57 @@ def run_verifier(base_dir: str,
                 if line:
                     state.external_theorems.add(line)
 
-    # Enumerate chapter files
-    _exclude = {"global_theorem_list.txt", "external_theorems.txt"}
-    chapter_files = sorted(
-        [f for f in os.listdir(base_dir)
-         if f.endswith(".txt") and f not in _exclude],
-        key=chapter_sort_key,
-    )
+    # Precompute run-local caches for defset checking and registered-rule origin fallbacks.
+    state._defset_expr_cache = {}
+    try:
+        registry_entries = state.global_theorems.keys() | state.external_theorems
+        state._origin_norm_set = {_normalize_expr_list([gt])[0] for gt in registry_entries}
+        state._origin_alpha_set = {_alpha_canonicalize_bound_vars(gt) for gt in registry_entries}
 
-    # Build chapter → theorem mapping, and check that the chapters prove
-    # exactly the primary manifest (sibling lists only add citable theorems).
-    chapter_thm_map = build_chapter_theorem_map(
-        chapter_files, primary_theorem_list)
-    check_chapter_coverage(chapter_files, primary_theorem_list, state)
+        # Enumerate chapter files
+        _exclude = {"global_theorem_list.txt", "external_theorems.txt"}
+        chapter_files = sorted(
+            [f for f in os.listdir(base_dir)
+             if f.endswith(".txt") and f not in _exclude],
+            key=chapter_sort_key,
+        )
 
-    # Cross-chapter theorem-usage graph, accumulated over the chapter
-    # loop and cycle-checked after it (theorem usage termination).
-    resolve_citation = build_theorem_citation_resolver(state)
-    usage_order: List[str] = []
-    usage_edges: Dict[str, Set[str]] = {}
+        # Build chapter → theorem mapping, and check that the chapters prove
+        # exactly the primary manifest (sibling lists only add citable theorems).
+        chapter_thm_map = build_chapter_theorem_map(
+            chapter_files, primary_theorem_list)
+        check_chapter_coverage(chapter_files, primary_theorem_list, state)
 
-    # Process every chapter
-    for cf in chapter_files:
-        filepath = os.path.join(base_dir, cf)
-        lines = parse_chapter_file(filepath)
-        base = cf.replace(".txt", "")
-        parts = base.split("_", 1)
-        chapter_type = parts[1] if len(parts) > 1 else "unknown"
-        chapter_thm = chapter_thm_map.get(cf)
+        # Cross-chapter theorem-usage graph, accumulated over the chapter
+        # loop and cycle-checked after it (theorem usage termination).
+        resolve_citation = build_theorem_citation_resolver(state)
+        usage_order: List[str] = []
+        usage_edges: Dict[str, Set[str]] = {}
 
-        verify_chapter(cf, lines, chapter_type, state, chapter_thm)
+        # Process every chapter
+        for cf in chapter_files:
+            filepath = os.path.join(base_dir, cf)
+            lines = parse_chapter_file(filepath)
+            base = cf.replace(".txt", "")
+            parts = base.split("_", 1)
+            chapter_type = parts[1] if len(parts) > 1 else "unknown"
+            chapter_thm = chapter_thm_map.get(cf)
 
-        if chapter_thm is not None:
-            thm_expr = chapter_thm[0]
-            if thm_expr not in usage_edges:
-                usage_order.append(thm_expr)
-                usage_edges[thm_expr] = set()
-            usage_edges[thm_expr].update(
-                collect_theorem_usage_citations(lines, resolve_citation))
+            verify_chapter(cf, lines, chapter_type, state, chapter_thm)
 
-    check_theorem_usage_termination(usage_order, usage_edges, state)
+            if chapter_thm is not None:
+                thm_expr = chapter_thm[0]
+                if thm_expr not in usage_edges:
+                    usage_order.append(thm_expr)
+                    usage_edges[thm_expr] = set()
+                usage_edges[thm_expr].update(
+                    collect_theorem_usage_citations(lines, resolve_citation))
+
+        check_theorem_usage_termination(usage_order, usage_edges, state)
+    finally:
+        state._defset_expr_cache = None
+        state._origin_norm_set = None
+        state._origin_alpha_set = None
 
     return state
 

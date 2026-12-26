@@ -1,0 +1,17 @@
+(bitWord[N,+,i0,i2,n,R])	main	implication	(>[](sequence[N,+,i0,n,R])(>[](bitSeq[N,+,i2,R])(bitWord[N,+,i0,i2,n,R])))	main	(bitSeq[N,+,i2,R])	main	(sequence[N,+,i0,n,R])	main
+(bitSeq[N,+,i2,R])	main	contradiction	(strictOrder[N,+,m,i2])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	!(strictOrder[N,+,m,i2])	main_boundary_contradiction_(bitSeq[N,+,i2,R])
+(>[](sequence[N,+,i0,n,R])(>[](bitSeq[N,+,i2,R])(bitWord[N,+,i0,i2,n,R])))	main	expansion	(implication7684[N,+,i0,n,R,i2])	main
+(implication7684[N,+,i0,n,R,i2])	main	reformulation for integration and	(&(sequence[N,+,i0,n,R])(bitSeq[N,+,i2,R]))_integration_goal	main
+(&(sequence[N,+,i0,n,R])(bitSeq[N,+,i2,R]))_integration_goal	main	expansion for integration	(bitWord[N,+,i0,i2,n,R])_integration_goal	main
+(sequence[N,+,i0,n,R])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,R]))(implication7704[P,Q,R,i0,i1,q]))	main
+(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,R]))(implication7704[P,Q,R,i0,i1,q]))	main	expansion	(muxWord[N,+,i0,i1,n,q,P,Q,R])	main
+(strictOrder[N,+,m,i2])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ĩ,q̃,P̃,Q̃,c̃](muxCell[i0,i1,ĩ,q̃,P̃,Q̃,c̃])(strictOrder[N,+,c̃,i2])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(muxCell[i0,i1,i,q,P,Q,m])	main_boundary_contradiction_(bitSeq[N,+,i2,R])
+(muxCell[i0,i1,i,q,P,Q,m])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,q̃,P̃,Q̃,R̃](muxWord[N,+,i0,i1,ñ,q̃,P̃,Q̃,R̃])(>[x̃,ỹ](in2[x̃,ỹ,R̃])(muxCell[i0,i1,x̃,q̃,P̃,Q̃,ỹ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[i,m,R])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	(muxWord[N,+,i0,i1,n,q,P,Q,R])	main
+(in2[i,m,R])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	disintegration	!(>[i,m](in2[i,m,R])(strictOrder[N,+,m,i2]))	main_boundary_contradiction_(bitSeq[N,+,i2,R])
+!(strictOrder[N,+,m,i2])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	disintegration	!(>[i,m](in2[i,m,R])(strictOrder[N,+,m,i2]))	main_boundary_contradiction_(bitSeq[N,+,i2,R])
+!(>[i,m](in2[i,m,R])(strictOrder[N,+,m,i2]))	main_boundary_contradiction_(bitSeq[N,+,i2,R])	expansion	!(bitSeq[N,+,i2,R])	main_boundary_contradiction_(bitSeq[N,+,i2,R])
+!(bitSeq[N,+,i2,R])	main_boundary_contradiction_(bitSeq[N,+,i2,R])	task formulation
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,q,P,Q,c](muxCell[i0,i1,i,q,P,Q,c])(strictOrder[N,+,c,i2])))	main	theorem
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,q,P,Q,R](muxWord[N,+,i0,i1,n,q,P,Q,R])(>[x,y](in2[x,y,R])(muxCell[i0,i1,x,q,P,Q,y]))))	main	theorem
+(muxWord[N,+,i0,i1,n,q,P,Q,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

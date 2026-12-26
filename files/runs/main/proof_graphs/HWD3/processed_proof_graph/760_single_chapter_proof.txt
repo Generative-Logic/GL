@@ -1,0 +1,13 @@
+(classCarry[N,*,e,S,R])	main	validity name	(in2[x,y,R])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])
+(in2[x,y,R])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(>[](in[x̃,N])(>[](preorder[N,*,e,x̃])(in2[x̃,ỹ,R]))))	main	(in2[x,y,P])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	(in[x,N])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	(preorder[N,*,e,x])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])
+(in2[x,y,P])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,S])(>[](in[x̃,N])(>[](preorder[N,*,e,x̃])(in2[x̃,ỹ,P]))))	main	(in2[x,y,S])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	(in[x,N])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	(preorder[N,*,e,x])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])
+(in2[x,y,S])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	premise element	(>[x,y](in2[x,y,S])(>[](in[x,N])(>[](preorder[N,*,e,x])(in2[x,y,R]))))_integration_goal	main
+(in[x,N])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	premise element	(>[x,y](in2[x,y,S])(>[](in[x,N])(>[](preorder[N,*,e,x])(in2[x,y,R]))))_integration_goal	main
+(preorder[N,*,e,x])	main_boundary_(classCarry[N,*,e,S,R])_subproof_(classCarry[N,*,e,S,R])	premise element	(>[x,y](in2[x,y,S])(>[](in[x,N])(>[](preorder[N,*,e,x])(in2[x,y,R]))))_integration_goal	main
+(>[x,y](in2[x,y,S])(>[](in[x,N])(>[](preorder[N,*,e,x])(in2[x,y,R]))))_integration_goal	main	expansion for integration	(classCarry[N,*,e,S,R])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(>[](in[x̃,N])(>[](preorder[N,*,e,x̃])(in2[x̃,ỹ,R]))))	main	expansion	(classCarry[N,*,e,P,R])	main
+(>[x̃,ỹ](in2[x̃,ỹ,S])(>[](in[x̃,N])(>[](preorder[N,*,e,x̃])(in2[x̃,ỹ,P]))))	main	expansion	(classCarry[N,*,e,S,P])	main
+(classCarry[N,*,e,S,P])	main	disintegration	(&(&(&(&(&(sequence[N,+,i0,n,P₁])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,P]))(sequence[N,+,i0,n,S]))(classCarry[N,*,e,S,P]))(implication19528[S,N,+,*,k,e,i0,i1,P₁,Q,P]))	main
+(&(&(&(&(&(sequence[N,+,i0,n,P₁])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,P]))(sequence[N,+,i0,n,S]))(classCarry[N,*,e,S,P]))(implication19528[S,N,+,*,k,e,i0,i1,P₁,Q,P]))	main	expansion	(downLevel[N,+,*,i0,i1,n,k,e,P₁,Q,P,S])	main
+(downLevel[N,+,*,i0,i1,n,k,e,P₁,Q,P,S])	main	task formulation
+(classCarry[N,*,e,P,R])	main	task formulation

@@ -7,6 +7,8 @@
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../logical_block/statement_arrivals.hpp"
 #include "watch_processor.hpp"
+#include "equivalence_processor.hpp"
+#include "integration_processor.hpp"
 namespace gl {
 /// @brief Bind inputs for watch processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -16,8 +18,11 @@ namespace gl {
 /// @param caseLedger Borrowed CaseLedger interface or state; must outlive this component.
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
+/// @param definitions Borrowed CompiledDefinitionRegistry; must outlive this component.
+/// @param equivalenceProcessor Borrowed EquivalenceProcessor interface or state; must outlive this component.
+/// @param integrationProcessor Borrowed IntegrationProcessor interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-WatchProcessor::WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), parameters(parameters), caseLedger(caseLedger), caseProcessor(caseProcessor), proofHistory(proofHistory) {}
+WatchProcessor::WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory, const CompiledDefinitionRegistry& definitions, EquivalenceProcessor& equivalenceProcessor, IntegrationProcessor& integrationProcessor) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), parameters(parameters), caseLedger(caseLedger), caseProcessor(caseProcessor), proofHistory(proofHistory), definitions(definitions), equivalenceProcessor(equivalenceProcessor), integrationProcessor(integrationProcessor) {}
 
 /// @brief Compose a canonical form and its proof bridge at a visible scope.
 ///
@@ -168,7 +173,20 @@ int32_t WatchProcessor::canonicalFormCached(Memory& mb,
     if (const int32_t* stored = cache.forms.find(key)) return *stored;
     int32_t form = 0;
     if (anchorScope != scopeId && sameCanonicalSpelling(mb, origId, anchorScope, scopeId)) {
-        form = canonicalFormCached(mb, cache, origId, anchorScope, anchorScope);
+        const int64_t anchorKey = packInt32Pair(origId, anchorScope);
+        if (const int32_t* anchorStored = cache.forms.find(anchorKey)) {
+            form = *anchorStored;
+        } else {
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(strings);
+            int32_t levelCount = 0;
+            const CanonicalForm canonical = canonicalizer.canonicalFormAtScope(mb.nameMap.decodeView(origId),
+                mb.nameMap.decodeView(anchorScope), mb, strings, nullptr, levelCount, 0, false, false);
+            if (canonical.changed) form = cache.texts.mint(canonical.text);
+            cache.forms.insert(anchorKey, form);
+        }
     } else {
         const unsigned slot = (gl::WorkerContext::coreId() >= 0)
             ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
@@ -352,7 +370,7 @@ void WatchProcessor::importAncestorNegationsForClass(Memory& mb,
         const int64_t value = packInt32Pair(canonical, row.originalId);
         {
             RT_SCOPE_HERE("NEG_IMPORT_LEDGER");
-            mb.negationLedger.insertSorted(key, value, [](int64_t a, int64_t b) { return a < b; });
+            mb.negationLedger.insertSorted(key, value);
         }
         const int64_t dependencyKey=packStatementKey(row.originalId,scopeId);
         {
@@ -436,7 +454,14 @@ void WatchProcessor::importNegationIntoDescendantClassScopes(Memory& mb,
         /// negation ledger — byte for byte the block `drainStagedEquiProducts`
         /// committed inline before. Writes no history: the caller records
         /// the row's own origin. A row already carrying a levels row asserts
-        /// (the callers probe `known` first).
+        /// (the callers probe `known` first). Like the statement door's
+        /// fresh-row write, the commit records the output of a row at `main`
+        /// that names the value of a compound operator or of a given function
+        /// at a named index
+        /// (`IntegrationProcessor::recordNamedValue`,
+        /// D-1038,
+        /// D-1039): a class rewrite's row
+        /// keeps its value named under the new canonical name.
         ///
         /// @param mb      The owning LB.
         /// @param text    The row's text.
@@ -444,7 +469,8 @@ void WatchProcessor::importNegationIntoDescendantClassScopes(Memory& mb,
         /// @param lv      Ascending level run.
         /// @param lvN     Its length (> 0).
         /// @return The committed row (id form).
-        /// @see drainStagedEquiProducts; writeWatchTwinCanonical.
+        /// @see drainStagedEquiProducts; writeWatchTwinCanonical;
+        ///      IntegrationProcessor::recordNamedValue.
 IntEncodedExpr WatchProcessor::commitDerivedLocalRow(Memory& mb,
     StrSpan text, NameId scopeId, const int* lv, int32_t lvN) {
     assert(lvN > 0 && ((lvN == 1 && lv[0] == -1) || lv[0] >= 0)
@@ -461,10 +487,14 @@ IntEncodedExpr WatchProcessor::commitDerivedLocalRow(Memory& mb,
     const int64_t pk = packStatementKey(origId, scopeId);
     assert(mb.intStatementLevelsMap.lookup(pk) == 0
         && "derived-row commit: the row is already known");
-    mb.intStatementLevelsMap.assignSetRange(pk, lv, lv + lvN);
+    mb.intStatementLevelsMap.assignSet(pk, lv, lvN);
+    ++mb.lbMemory.statementLevelsMutEpoch;
     gl::StatementRegistryOperations::publishKnownStatementKey(mb, pk, /*local=*/true);
     mb.intLocalEncodedStatementsSet.mint(pk);
     const IntEncodedExpr ie = encodeExpression(text, StrSpan(tName), mb.nameMap);
+    // A rewritten row known at main names its value under its canonical
+    // output name (D-1038).
+    integrationProcessor.recordNamedValue(mb, ie);
     this->recordNegationWatchFor(mb, ie);
     mb.intEncodedStatements.push_back(ie);
     mb.intLocalEncodedStatements.push_back(ie);
@@ -477,6 +507,9 @@ IntEncodedExpr WatchProcessor::commitDerivedLocalRow(Memory& mb,
 /// materialized twin is local, carries all applied equality levels, and enters
 /// the ordinary negation and OR fact notifications. OR callers can include
 /// equality and inequality refuters while other callers preserve their spelling.
+/// A twin that is a negated equality is registered together with its mirror at
+/// the twin's scope (`commitNegatedEqualityMirror`), as the negated-equality
+/// gateway registers every such pair.
 /// @param mb Owning block and known registries.
 /// @param srcOrigId Known source expression.
 /// @param srcScopeId Scope where the source is known.
@@ -533,9 +566,87 @@ bool WatchProcessor::writeWatchTwinCanonical(Memory& mb, NameId srcOrigId,
         addOriginEncoded(mb.exprOriginMap, mb.originInterner, br.text,
             StrSpan(atName), OriginTag::equality1, deps, 1 + br.eqN, cap);
     }
+    // br.text rides this function's string scratch scope, below every scope
+    // the commit and the history write open, so it is still live here.
+    if (startsWithSpan(br.text, "!(=[", 4))
+        commitNegatedEqualityMirror(mb, br.text, atScopeId, lv, lvN);
     (void)twin;
     caseProcessor.ordisMerge(br.text, StrSpan(atName), lv, lvN, mb);
     return true;
+}
+
+/// @brief Complete a negated-equality twin's pair: register its mirror
+///        `!(=[b,a])` at the twin's scope.
+///
+/// @details
+/// The canonical twin writer commits one row through `commitDerivedLocalRow`,
+/// not through the negated-equality gateway
+/// `EquivalenceProcessor::addNegatedEquality`, which registers a negated
+/// equality and its mirror together at one scope (I-12). This call completes
+/// the pair the way the gateway does. A reflexive negation `!(=[a,a])` has no
+/// mirror: defined no-op (the join batch's reflexive witness stays with the
+/// gateway). A mirror already known at exactly @p scopeId (the gateway's
+/// exact-scope test): defined no-op, the pair is complete. Otherwise the
+/// mirror, built on the slot's string scratch arena with an explicit length,
+/// is committed with the twin's level run and, when history is kept, gets
+/// the gateway's mirror history line: `symmetry of inequality` citing the
+/// twin at the same scope.
+///
+/// @param mb       The owning LB.
+/// @param twinText The twin's text `!(=[a,b])`; its bytes must stay valid
+///                 across a NameMap mint (string scratch, never a NameMap
+///                 view).
+/// @param scopeId  The twin's scope id (minted).
+/// @param lv       The twin's ascending level run.
+/// @param lvN      Its length (> 0).
+/// @return (void)
+/// @invariant After the call a negated-equality twin and its mirror are
+///            both known at the scope; heap-free.
+/// @see EquivalenceProcessor::addNegatedEquality; writeWatchTwinCanonical;
+///      commitDerivedLocalRow.
+void WatchProcessor::commitNegatedEqualityMirror(Memory& mb, StrSpan twinText,
+    NameId scopeId, const int* lv, int32_t lvN) {
+    assert(startsWithSpan(twinText, "!(=[", 4)
+        && "commitNegatedEqualityMirror: the twin must be a negated equality");
+    assert(scopeId != 0 && "commitNegatedEqualityMirror: the scope id must be minted");
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    const int32_t argN = getArgsSpans(twinText, args, ExecutionParameters::MAX_ARITY);
+    assert(argN == 2 && "commitNegatedEqualityMirror: a negated equality has two arguments");
+    if (equalSpans(args[0], args[1])) return;   // a reflexive negation has no mirror
+    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+        ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : scratchArenas().slotCount() - 1;
+    ScratchArena& strArena = scratchArenas().forSlot(slot);
+    ScratchScope scope(strArena);
+    const int32_t mirrorLen = 4 + args[1].len + 1 + args[0].len + 2;
+    char* buf = strArena.allocBytes(mirrorLen);
+    int32_t at = 0;
+    buf[at++] = '!'; buf[at++] = '('; buf[at++] = '='; buf[at++] = '[';
+    std::memcpy(buf + at, args[1].ptr, static_cast<std::size_t>(args[1].len));
+    at += args[1].len;
+    buf[at++] = ',';
+    std::memcpy(buf + at, args[0].ptr, static_cast<std::size_t>(args[0].len));
+    at += args[0].len;
+    buf[at++] = ']'; buf[at++] = ')';
+    assert(at == mirrorLen && "commitNegatedEqualityMirror: mirror fill diverged from its length");
+    const ScratchString mirror = ScratchString::wrap(strArena, buf, mirrorLen);
+    // The scope name is cited after the commit mints the mirror into the
+    // NameMap: an owned copy, not a NameMap view (I-3).
+    const StrSpan scopeView = mb.nameMap.decodeView(scopeId);
+    const ScratchString scopeName =
+        ScratchString::copyFrom(strArena, scopeView.ptr, scopeView.len);
+    if (lookupStatementFlags(mb.intKnownStatements, mb.nameMap,
+            StrSpan(mirror), StrSpan(scopeName)) != nullptr)
+        return;                                 // the pair is complete
+    commitDerivedLocalRow(mb, StrSpan(mirror), scopeId, lv, lvN);
+    if (parameters.trackHistory) {
+        const OriginDep deps[1] = { OriginDep{ twinText, StrSpan(scopeName) } };
+        const int cap = parameters.compressor_mode
+            ? parameters.compressor_max_origins_per_expr
+            : parameters.max_origin_per_expr;
+        addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(mirror),
+            StrSpan(scopeName), OriginTag::symmetryOfInequality, deps, 1, cap);
+    }
 }
 
 /// @brief Materialize a statement's LITERAL spelling from its
@@ -663,8 +774,12 @@ bool WatchProcessor::writeLiteralTwin(Memory& mb, NameId goalOrigId,
 /// @details
 /// Retains the actual source and both canonicalization bridges without adding
 /// a target statement. The source and target must have the same canonical form
-/// at the live branch. Saved support and combined levels survive branch freeze;
-/// ordinary convergence publishes the parent conclusion and exact dependencies.
+/// at the live branch, read in the equality view (`canonicalFormAtScope` with
+/// `rewriteEqualities`), so an equality goal whose sides are one name at the
+/// branch matches the reflexive witness row of that name; for any other shape
+/// the view changes nothing. Saved support and combined levels survive branch
+/// freeze; ordinary convergence publishes the parent conclusion and exact
+/// dependencies.
 ///
 /// @param mb The resident owning logical block.
 /// @param targetId The fixed parent conclusion's expression identifier.
@@ -692,8 +807,13 @@ void WatchProcessor::bookOrEqualitySupport(Memory& mb, NameId targetId,
     WatchBridge source, conclusion;
     int levels[256];
     int32_t levelCount = 0;
-    canonicalWatchFormAt(mb, sourceId, branchId, arena, source, levels, levelCount, 256);
-    canonicalWatchFormAt(mb, targetId, branchId, arena, conclusion, levels, levelCount, 256);
+    // The equality view: an equality goal whose sides are one name at the
+    // branch matches its reflexive witness (D-921);
+    // any other shape reads the same form without it.
+    canonicalWatchFormAt(mb, sourceId, branchId, arena, source, levels, levelCount, 256,
+        /*rewriteEqualities=*/true);
+    canonicalWatchFormAt(mb, targetId, branchId, arena, conclusion, levels, levelCount, 256,
+        /*rewriteEqualities=*/true);
     assert(equalSpans(source.text, conclusion.text)
         && "OR contribution requires equal branch-local canonical forms");
     assert(source.eqN + conclusion.eqN > 0);
@@ -752,6 +872,116 @@ void WatchProcessor::bookOrEqualitySupport(Memory& mb, NameId targetId,
     caseProcessor.ordisMerge(StrSpan(text), StrSpan(branch), levels, levelCount, mb);
 }
 
+/// @brief Serve an ancestor goal at a live OR case in the case's canonical
+///        names when no known row served it there (a join batch only).
+///
+/// @details
+/// A class of an OR case can rename a variable of the case's goal scope; the
+/// goal's text and its integration rule keep the old name, and a join batch
+/// stages no second spelling (D-863). The goal's canonical form at the case
+/// is read in the equality view:
+/// - **(a) Reflexivity.** A positive equality whose two sides are one name at
+///   the case holds there by reflexivity. The witness row `(=[n,n])` is
+///   written at `main` (`EquivalenceProcessor::registerReflexiveWitness`,
+///   D-866) when it is not known there, and the goal is booked for the case
+///   with that row as its source (`bookOrEqualitySupport`). A goal whose sides
+///   are one name already at its own scope is left to `dischargeToBeProved`
+///   (`GoalProcessor::classScopeOfEqualityGoal`).
+/// - **(b) Integration in the case's names.** A positive goal whose compiled
+///   entity is not atomic and whose canonical form differs from its text and
+///   is not known at the case or above gets the integration of that form
+///   prepared at the case scope, every argument fixed, with the goal as the
+///   original integration goal (I-392). The receipt
+///   `LbMemory::caseGoalIntegrations` (form, case) makes this happen once;
+///   the receipt leaves with the case scope. The canonical form is no goal at
+///   the case (I-330); once the integration rule fires, the watch's next
+///   comparison books the goal for the case as an ordinary hit.
+/// An unchanged form, a non-reflexive equality, a negated goal and an atomic
+/// goal are defined no-ops (D-921).
+///
+/// @param mb The resident owning logical block.
+/// @param goalId The goal's expression identifier.
+/// @param goalScope The goal's scope, the case's innermost goal scope.
+/// @param branchId The live OR case scope, a strict descendant of @p goalScope.
+/// @return Nothing.
+/// @invariant Called only in a batch that runs the join engine, for a goal
+///            registered at @p goalScope (both asserted).
+/// @see materializeWatchHits, bookOrEqualitySupport,
+///      IntegrationProcessor::prepareIntegration.
+void WatchProcessor::serveCaseGoalInCanonicalNames(Memory& mb, NameId goalId,
+    NameId goalScope, NameId branchId) {
+    assert(parameters.inference_engine == InferenceEngine::join
+        && "serveCaseGoalInCanonicalNames: only a join batch serves a goal in a case's names");
+    assert(mb.intToBeProved.lookup(packStatementKey(goalId, goalScope)) != 0
+        && "serveCaseGoalInCanonicalNames: the goal is registered at its scope");
+    assert(mb.nameMap.isStrictAncestor(goalScope, branchId));
+    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+    ScratchArena& arena = scratchArenas().forSlot(slot);
+    ScratchScope scratch(arena);
+    // The form rides the string arena, a different arena than the name map
+    // the steps below mint into (I-3).
+    WatchBridge atCase;
+    int32_t noLevels = 0;
+    canonicalWatchFormAt(mb, goalId, branchId, arena, atCase, nullptr, noLevels, 0,
+        /*rewriteEqualities=*/true, /*collectProofEvidence=*/false);
+    if (!atCase.changed) return;
+    const StrSpan form = atCase.text;
+
+    if (startsWithSpan(form, "(=[", 3)) {
+        // (a) The sides are one name at the case: reflexivity.
+        if (!isReflexiveEquality(form)) return;
+        WatchBridge atGoal;
+        canonicalWatchFormAt(mb, goalId, goalScope, arena, atGoal, nullptr, noLevels, 0,
+            /*rewriteEqualities=*/true, /*collectProofEvidence=*/false);
+        if (atGoal.changed && isReflexiveEquality(atGoal.text)) return;
+        const auto witnessKnown = [&](NameId witness) {
+            return witness != 0
+                && mb.intKnownStatements.find(StatementKey{ witness, NameMap::MAIN_ID }) != nullptr;
+        };
+        if (!witnessKnown(mb.nameMap.lookup(form))) {
+            StrSpan sides[2];
+            const int32_t sideN = getArgsSpans(form, sides, 2);
+            assert(sideN == 2);
+            (void)sideN;
+            equivalenceProcessor.registerReflexiveWitness(mb, sides[0]);
+        }
+        const NameId witness = mb.nameMap.lookup(form);
+        assert(witnessKnown(witness)
+            && "serveCaseGoalInCanonicalNames: the reflexive witness is known at main");
+        bookOrEqualitySupport(mb, goalId, branchId, witness, NameMap::MAIN_ID);
+        return;
+    }
+
+    // (b) A positive compound goal: its integration in the case's names.
+    if (form.len > 0 && form.ptr[0] == '!') return;
+    const StaticLogicalEntity* entity = definitions.staticImage().compiledEntity(extractExpressionUniversalSpan(form));
+    if (entity == nullptr || entity->category == EntityCategory::Atomic) return;
+    {
+        const NameId known = mb.nameMap.lookup(form);
+        if (known != 0 && gl::StatementKnowledge::ancestorKnown(mb, known, branchId, /*includeSelf=*/true))
+            return;
+    }
+    const int64_t receipt = packStatementKey(mb.nameMap.encode(form), branchId);
+    if (mb.lbMemory.caseGoalIntegrations.lookup(receipt) != 0) return;
+    mb.lbMemory.caseGoalIntegrations.mint(receipt);
+    // Copies before the preparation mints names (I-3).
+    const StrSpan caseView = mb.nameMap.decodeView(branchId);
+    const ScratchString caseName = ScratchString::copyFrom(arena, caseView.ptr, caseView.len);
+    const StrSpan goalView = mb.nameMap.decodeView(goalId);
+    const ScratchString goalText = ScratchString::copyFrom(arena, goalView.ptr, goalView.len);
+    // Every argument is fixed: the sorted-unique run of the form's arguments
+    // is the unchangeable set, as at the goal door.
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    int32_t argN = getArgsSpans(form, args, ExecutionParameters::MAX_ARITY);
+    std::sort(args, args + argN, [](StrSpan a, StrSpan b) { return compareSpans(a, b) < 0; });
+    argN = static_cast<int32_t>(std::unique(args, args + argN,
+        [](StrSpan a, StrSpan b) { return equalSpans(a, b); }) - args);
+    integrationProcessor.prepareIntegration(form, args, argN, mb, StrSpan(caseName),
+        /*rootGoal=*/StrSpan(), /*typedEqualityGoal=*/false, /*twoChangeables=*/false,
+        /*splitSets=*/nullptr, /*splitN=*/0, /*originalGoal=*/StrSpan(goalText));
+}
+
 /// @brief The per-step watch drain: turn every canonical
         ///        contradiction / goal pair into the exact pair the sweeps
         ///        fire on.
@@ -782,6 +1012,13 @@ void WatchProcessor::bookOrEqualitySupport(Memory& mb, NameId targetId,
         /// end. Existing ancestor goals are also compared at every live OR
         /// case. These hits call `bookOrEqualitySupport` instead of writing
         /// either twin: actual facts and local equalities enter bookkeeping.
+        /// (g) In a join batch every goal a live OR case still awaits after
+        /// the hits — each goal compared there, and each positive equality
+        /// goal, which stays out of the goal ledger — is served in the case's
+        /// canonical names (`serveCaseGoalInCanonicalNames`,
+        /// D-921), after the pending
+        /// lists are cleared, so the rows its preparations deposit wait for
+        /// the next drain.
         /// With `skip_eq_classes` there are no classes and the exact
         /// sweeps already see every pair: the lists are just cleared.
         ///
@@ -789,7 +1026,8 @@ void WatchProcessor::bookOrEqualitySupport(Memory& mb, NameId targetId,
         /// @param coreId The worker slot (scratch arenas).
         /// @return (void)
         /// @invariant Never discharges, never writes another LB; every row
-        ///            it writes is a derived local row with a bridge.
+        ///            it writes is a derived local row with a bridge, except
+        ///            the reflexive witness row of (g) at `main` (D-866).
         /// @see stageWatchArrival; recanonicalizeWatchLedgers.
 void WatchProcessor::materializeWatchHits(Memory& mb, int coreId) {
     if (parameters.skip_eq_classes) {
@@ -821,6 +1059,24 @@ void WatchProcessor::materializeWatchHits(Memory& mb, int coreId) {
     // Canonical forms of this drain. The probes and the sweep change no
     // class; a scope first initialized by an arrival import renews it.
     CanonicalFormCache forms(gArena);
+    // (g) the goals a live OR case awaits in a join batch.
+    struct CaseGoal { NameId goal, goalScope, branch; };
+    PagedVector<CaseGoal> caseGoals(&gArena, &dirty);
+    const bool joinBatch = parameters.inference_engine == InferenceEngine::join;
+    // A live OR case below the goal scope G awaits the goal g: G is its
+    // innermost goal scope, the only one that counts for its resolution
+    // (D-549); it is neither frozen, dead, filtered nor ignored; and it
+    // neither knows g nor has booked it.
+    const auto caseAwaitsGoal = [&](NameId g, NameId G, NameId branch) -> bool {
+        if (!mb.nameMap.isStrictAncestor(G, branch)) return false;
+        if (gl::StatementKnowledge::innermostGoalScope(mb, branch) != G) return false;
+        if (mb.frozenOrBranches.lookup(branch) != 0
+            || mb.pendingDeadOrBranches.lookup(branch) != 0
+            || mb.intValidityNamesToFilter.lookup(branch) != 0
+            || mb.phase3IgnoresScope(branch)) return false;
+        return !gl::StatementKnowledge::ancestorKnown(mb, g, branch, true)
+            && mb.lbMemory.orSupportFacts.lookup(StatementKey{ g, branch }) == 0;
+    };
 
     // The scope a ledger entry's row lives at: the shallowest scope at or
     // above `runScope` where it is known (an imported entry's row sits at
@@ -937,17 +1193,25 @@ void WatchProcessor::materializeWatchHits(Memory& mb, int coreId) {
                 probeEntry(g, G, G, core, 1);
                 for (int32_t bi = 1; bi <= mb.orLiveBranches.count(); ++bi) {
                     const NameId branch = mb.orLiveBranches.decode(bi);
-                    if (!mb.nameMap.isStrictAncestor(G, branch)) continue;
-                    // Only the branch's innermost goal scope counts for its
-                    // resolution (D-549).
-                    if (gl::StatementKnowledge::innermostGoalScope(mb, branch) != G) continue;
-                    if (mb.frozenOrBranches.lookup(branch) != 0
-                        || mb.pendingDeadOrBranches.lookup(branch) != 0
-                        || mb.intValidityNamesToFilter.lookup(branch) != 0
-                        || mb.phase3IgnoresScope(branch)) continue;
-                    if (gl::StatementKnowledge::ancestorKnown(mb, g, branch, true)
-                        || mb.lbMemory.orSupportFacts.lookup(StatementKey{ g, branch }) != 0) continue;
+                    if (!caseAwaitsGoal(g, G, branch)) continue;
                     probeEntry(g, G, branch, core, 2);
+                    if (joinBatch) caseGoals.push_back(CaseGoal{ g, G, branch });
+                }
+            }
+        }
+        // A positive equality goal stays out of the goal ledger
+        // (`watchShaped`); in a join batch the live OR cases that await it
+        // are served by reflexivity in (g)
+        // (D-921).
+        if (joinBatch && mb.orLiveBranches.count() > 0) {
+            for (int32_t id = 1; id <= mb.intToBeProved.count(); ++id) {
+                const StatementKey goal = Codec<StatementKey>::decode(mb.intToBeProved.keyAt(id));
+                if (mb.phase3IgnoresScope(goal.validity)) continue;
+                if (!startsWithSpan(mb.nameMap.decodeView(goal.orig), "(=[", 3)) continue;
+                for (int32_t bi = 1; bi <= mb.orLiveBranches.count(); ++bi) {
+                    const NameId branch = mb.orLiveBranches.decode(bi);
+                    if (caseAwaitsGoal(goal.orig, goal.validity, branch))
+                        caseGoals.push_back(CaseGoal{ goal.orig, goal.validity, branch });
                 }
             }
         }
@@ -1056,6 +1320,16 @@ void WatchProcessor::materializeWatchHits(Memory& mb, int coreId) {
     }
     mb.pendingWatchArrivals.clear();
     mb.pendingWatchRechecks.clear();
+    // (g) a goal no hit served at a live OR case, in the case's canonical
+    // names (D-921). It runs after the
+    // lists are cleared: the rows its preparations deposit are staged for the
+    // next drain. A booking above may have served the goal or changed the
+    // case, so the case is asked again.
+    for (int32_t c = 0; c < caseGoals.size() && mb.isActive; ++c) {
+        const CaseGoal cg = caseGoals[c];
+        if (!caseAwaitsGoal(cg.goal, cg.goalScope, cg.branch)) continue;
+        serveCaseGoalInCanonicalNames(mb, cg.goal, cg.goalScope, cg.branch);
+    }
     gArena.popTo(gMark);
 }
 
@@ -1099,8 +1373,7 @@ void WatchProcessor::recordWatchCanonical(WatchLedger& ledger, Memory& mb,
     assert(origId != 0 && scopeId != 0 && coreId != 0 && canonId != 0
         && "recordWatchCanonical: every id must be minted");
     ledger.insertSorted(watchKey(scopeId, coreId),
-        packInt32Pair(canonId, origId),
-        [](int64_t a, int64_t b) { return a < b; });
+        packInt32Pair(canonId, origId));
     if (&ledger == &mb.negationLedger) {
         const int64_t key = packStatementKey(origId,scopeId);
         canonicalTemplates.indexCanonicalText(mb.lbMemory.canonicalUses.watches,key,scopeId,mb.nameMap.decodeView(origId));
@@ -1109,7 +1382,8 @@ void WatchProcessor::recordWatchCanonical(WatchLedger& ledger, Memory& mb,
 }
 
 /// @brief Whether a watch run holds an exact packed entry.
-/// @details Binary search over the ascending, sorted-unique run.
+/// @details Order-32 B+tree lookup (`WatchLedgerMap::containsValue`) over the
+/// ascending, sorted-unique run.
 /// @param ledger `mb.negationLedger` or `mb.goalLedger`.
 /// @param key `watchKey(scope, core)`.
 /// @param value `packInt32Pair(canonicalId, originalId)`.
@@ -1118,12 +1392,7 @@ bool WatchProcessor::watchRunContainsValue(const WatchLedger& ledger,
     int64_t key, int64_t value) {
     const int32_t run = ledger.lookup(key);
     if (run == 0) return false;
-    int32_t lo = 0, hi = ledger.runLen(run);
-    while (lo < hi) {
-        const int32_t mid = lo + (hi - lo) / 2;
-        if (ledger.valueAt(run, mid) < value) lo = mid + 1; else hi = mid;
-    }
-    return lo < ledger.runLen(run) && ledger.valueAt(run, lo) == value;
+    return ledger.containsValue(run, value);
 }
 
 /// @brief Remove a statement's entry from a watch ledger.
@@ -1176,10 +1445,10 @@ bool WatchProcessor::clearWatch(WatchLedger& ledger, Memory& mb,
         ///        id.
         ///
         /// @details
-        /// Binary search over the run of `watchKey(scopeId, coreId)` on the
-        /// packed value (canonical id in the high half), so a hit costs
-        /// log(run). Non-minting; a scope or core never interned has no
-        /// run.
+        /// Order-32 B+tree lower-bound lookup (`WatchLedgerMap::lowerBoundValue`)
+        /// over the run of `watchKey(scopeId, coreId)` on the packed value
+        /// (canonical id in the high half), so a hit costs `O(log_32(run))`.
+        /// Non-minting; a scope or core never interned has no run.
         ///
         /// @param ledger  `mb.negationLedger` or `mb.goalLedger`.
         /// @param scopeId The scope probed.
@@ -1195,17 +1464,11 @@ bool WatchProcessor::watchRunHasCanonical(const WatchLedger& ledger,
     if (scopeId == 0 || coreId == 0 || canonId == 0) return false;
     const int32_t row = ledger.lookup(watchKey(scopeId, coreId));
     if (row == 0) return false;
-    const int32_t n = ledger.runLen(row);
     // Lower bound of the contiguous block for canonId (original half 0 is
     // below every minted original).
     const int64_t probe = packInt32Pair(canonId, 0);
-    int32_t lo = 0, hi = n;
-    while (lo < hi) {
-        const int32_t mid = lo + (hi - lo) / 2;
-        if (ledger.valueAt(row, mid) < probe) lo = mid + 1; else hi = mid;
-    }
-    if (lo >= n) return false;
-    const int64_t v = ledger.valueAt(row, lo);
+    int64_t v = 0;
+    if (!ledger.lowerBoundValue(row, probe, v)) return false;
     if (gl::CaseLedger::ledgerCanonicalId(v) != canonId) return false;
     *origOut = gl::CaseLedger::ledgerOriginalId(v);
     return true;

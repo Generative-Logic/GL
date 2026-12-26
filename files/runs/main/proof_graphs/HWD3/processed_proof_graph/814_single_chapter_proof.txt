@@ -1,0 +1,18 @@
+(sumBitOut[N,i0,i1,a,b,c])	main	implication	(>[c₂](in[c₂,N])(>[c₁](xorGate[i0,i1,a,b,c₁])(>[](xorGate[i0,i1,c₁,c,c₂])(sumBitOut[N,i0,i1,a,b,c]))))	main	(in[x,N])	main	(xorGate[i0,i1,a,b,c₃])	main	(xorGate[i0,i1,c₃,c,x])	main
+(>[c₂](in[c₂,N])(>[c₁](xorGate[i0,i1,a,b,c₁])(>[](xorGate[i0,i1,c₁,c,c₂])(sumBitOut[N,i0,i1,a,b,c]))))	main	expansion	(implication20204[N,i0,i1,a,b,c])	main
+(implication20204[N,i0,i1,a,b,c])	main	reformulation for integration flattened	(sumBitOut[N,i0,i1,a,b,c])_integration_goal	main
+(in[x,N])	main	disintegration	!(>[x](in[x,N])!(faY[N,i0,i1,a,b,c,x]))	main
+(xorGate[i0,i1,a,b,c₃])	main	disintegration	!(>[c₃](xorGate[i0,i1,a,b,c₃])!(existence38[i0,i1,a,b,c₃,c,x,c₄]))	main
+(xorGate[i0,i1,c₃,c,x])	main	disintegration	(&(xorGate[i0,i1,c₃,c,x])(orGate[i0,i1,a₁,b₁,c₄]))	main
+(&(xorGate[i0,i1,c₃,c,x])(orGate[i0,i1,a₁,b₁,c₄]))	main	expansion	(and32[i0,i1,c₃,c,x,a₁,b₁,c₄])	main
+(and32[i0,i1,c₃,c,x,a₁,b₁,c₄])	main	disintegration	!(>[b₁](andGate[i0,i1,c₃,c,b₁])!(and32[i0,i1,c₃,c,x,a₁,b₁,c₄]))	main
+!(>[b₁](andGate[i0,i1,c₃,c,b₁])!(and32[i0,i1,c₃,c,x,a₁,b₁,c₄]))	main	expansion	(existence37[i0,i1,c₃,c,x,a₁,c₄])	main
+(existence37[i0,i1,c₃,c,x,a₁,c₄])	main	disintegration	!(>[a₁](andGate[i0,i1,a,b,a₁])!(existence37[i0,i1,c₃,c,x,a₁,c₄]))	main
+!(>[a₁](andGate[i0,i1,a,b,a₁])!(existence37[i0,i1,c₃,c,x,a₁,c₄]))	main	expansion	(existence38[i0,i1,a,b,c₃,c,x,c₄])	main
+(existence38[i0,i1,a,b,c₃,c,x,c₄])	main	disintegration	!(>[c₃](xorGate[i0,i1,a,b,c₃])!(existence38[i0,i1,a,b,c₃,c,x,c₄]))	main
+!(>[c₃](xorGate[i0,i1,a,b,c₃])!(existence38[i0,i1,a,b,c₃,c,x,c₄]))	main	expansion	(fullAdder[i0,i1,a,b,c,x,c₄])	main
+(fullAdder[i0,i1,a,b,c,x,c₄])	main	disintegration	!(>[c₄](in[c₄,N])!(fullAdder[i0,i1,a,b,c,x,c₄]))	main
+!(>[c₄](in[c₄,N])!(fullAdder[i0,i1,a,b,c,x,c₄]))	main	expansion	(faY[N,i0,i1,a,b,c,x])	main
+(faY[N,i0,i1,a,b,c,x])	main	disintegration	!(>[x](in[x,N])!(faY[N,i0,i1,a,b,c,x]))	main
+!(>[x](in[x,N])!(faY[N,i0,i1,a,b,c,x]))	main	expansion	(faX[N,i0,i1,a,b,c])	main
+(faX[N,i0,i1,a,b,c])	main	task formulation

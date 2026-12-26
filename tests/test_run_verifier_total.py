@@ -67,6 +67,7 @@ def full_run_log(graphs):
             patch.object(run_modes, "batch_config_path", side_effect=lambda tag: tag), \
             patch.object(run_modes, "configuration_reader", side_effect=lambda tag: tag), \
             patch.object(run_modes, "_finish_full_graphs", side_effect=finalization(graphs)), \
+            patch.object(run_modes, "verify_run_hardware", return_value=0), \
             contextlib.redirect_stdout(printed):
         failures = run_modes.full_run(batches=[{"name": "IncubatorPeano1", "config": "IncubatorPeano1"},
                                                {"name": "Peano", "config": "Peano", "parent": "IncubatorPeano1"}])

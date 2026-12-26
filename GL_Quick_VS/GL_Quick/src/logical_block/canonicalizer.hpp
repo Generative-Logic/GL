@@ -14,6 +14,8 @@
 #include "canonical_form.hpp"
 #include "statement_knowledge.hpp"
 #include "resolved_statement_tokens.hpp"
+#include <cstdlib>
+#include <cstring>
 namespace gl {
 namespace tests { struct CanonicalizerFixture; }
 
@@ -242,11 +244,9 @@ template <class ClassT>
         ///   merges may legitimately have eqArgs that go outside
         ///   either class's variable set during the merge transient.
         ///
-        /// Origin entries from `classB.equalityOriginMap` are appended
-        /// into `classA.equalityOriginMap` via `addOrigin`, respecting
-        /// the cap-full preference policy. Cross-pair `equality2` history
-        /// cites each bridge equality at the scope where its body origin row
-        /// lives; an ancestor class can contribute one side of a branch merge.
+        /// Cross-pair `equality2` history cites each bridge equality at the
+        /// scope where its body origin row lives; an ancestor class can
+        /// contribute one side of a branch merge.
         ///
         /// @param classA  Target — the in-flight merged-class arena accumulator
         ///                (`MergeClassAccum`); absorbs `classB` in place.
@@ -283,13 +283,45 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                 return false;
             };
             const auto bSubsetA = [&]() {              // classB subset of classA ?
-                for (int32_t i = 0; i < classB.memberCount(); ++i)
-                    if (!accumHasId(classA, classB.memberId(i))) return false;
+                const int32_t nA = classA.members.size();
+                const int32_t nB = classB.memberCount();
+                if (nB > nA) return false;
+                if (static_cast<int64_t>(nA) * nB <= 64) {
+                    for (int32_t i = 0; i < nB; ++i)
+                        if (!accumHasId(classA, classB.memberId(i))) return false;
+                    return true;
+                }
+                const unsigned setSlot = (gl::WorkerContext::coreId() >= 0)
+                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                    : genScratchArenas().slotCount() - 1;
+                ScratchArena& setArena = genScratchArenas().forSlot(setSlot);
+                ScratchScope setScope(setArena);
+                NameIdScratchSet setA;
+                setA.init(&setArena, nA);
+                for (int32_t i = 0; i < nA; ++i) setA.insert(classA.members[i]);
+                for (int32_t i = 0; i < nB; ++i)
+                    if (!setA.contains(classB.memberId(i))) return false;
                 return true;
             };
             const auto aSubsetB = [&]() {              // classA subset of classB ?
-                for (int32_t i = 0; i < classA.members.size(); ++i)
-                    if (!viewHasId(classB, classA.members[i])) return false;
+                const int32_t nA = classA.members.size();
+                const int32_t nB = classB.memberCount();
+                if (nA > nB) return false;
+                if (static_cast<int64_t>(nA) * nB <= 64) {
+                    for (int32_t i = 0; i < nA; ++i)
+                        if (!viewHasId(classB, classA.members[i])) return false;
+                    return true;
+                }
+                const unsigned setSlot = (gl::WorkerContext::coreId() >= 0)
+                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                    : genScratchArenas().slotCount() - 1;
+                ScratchArena& setArena = genScratchArenas().forSlot(setSlot);
+                ScratchScope setScope(setArena);
+                NameIdScratchSet setB;
+                setB.init(&setArena, nB);
+                for (int32_t i = 0; i < nB; ++i) setB.insert(classB.memberId(i));
+                for (int32_t i = 0; i < nA; ++i)
+                    if (!setB.contains(classA.members[i])) return false;
                 return true;
             };
             const auto eqArgsSubsetB = [&]() {         // eqArgIds subset of classB ?
@@ -311,18 +343,20 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                 // Cross-vN early exit: ancestor class already a subset of the
                 // descendant mergedClass — nothing to add (I-31: classB stays
                 // at its scope; classA's origins unaffected).
+                RT_SCOPE_HERE("EQ_MERGE_SUBSET_A");
                 if (bSubsetA()) return;
             }
 
-            // A subset of B: members B union A, levels (B | A), origins
-            // (B-base + A). The accumulator holds A, so `mergeLevelsBBase` keeps
-            // A's keys + adds B-only keys (overwriteLevels REPLACE), and
-            // `mergeOriginsBBase` seeds B then appends A below cap.
-            if (aSubsetB()) {
-                classA.unionMembersFromView(classB, memoryBlock.nameMap);
-                classA.mergeLevelsBBase(classB);
-                classA.mergeOriginsBBase(classB, cap);
-                return;
+            // A subset of B: members B union A, levels (B | A). The accumulator
+            // holds A, so `mergeLevelsBBase` keeps A's keys + adds B-only keys
+            // (A-wins per-key replace).
+            {
+                RT_SCOPE_HERE("EQ_MERGE_SUBSET_B");
+                if (aSubsetB()) {
+                    classA.assignMembersFromView(classB);
+                    classA.mergeLevelsBBase(classB);
+                    return;
+                }
             }
 
             // Same-vN contract: eqArgs must NOT be subset of classB (otherwise
@@ -378,8 +412,8 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
             const StrSpan commonSpan = memoryBlock.nameMap.decodeView(commonArgId);
 
             // Build the merged-pair levels + equality2 origin history in a
-            // SECOND accumulator — the former heap `mergedMap` / `mergedOriginMap`
-            // temporaries. The member loops run in memberIds storage order
+            // SECOND accumulator — the former heap `mergedMap` temporary.
+            // The member loops run in memberIds storage order
             // (decoded-lex), the emission order the exprOriginMap depends on.
             const unsigned mergedSlot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
@@ -387,6 +421,9 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
             ScratchArena& mergedArena = genScratchArenas().forSlot(mergedSlot);
             MergeClassAccum mergedAccum(&mergedArena);
 
+            {
+            RT_SCOPE_HERE("EQ_MERGE_PAIRS");
+            RT_NOTE_ITERATIONS_HERE(static_cast<int64_t>(classA.members.size()) * classB.memberCount());
             for (int32_t ai = 0; ai < classA.members.size(); ++ai) {
                 const NameId idA = classA.members[ai];
                 if (idA == commonArgId) continue;
@@ -436,9 +473,8 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                         mergedAccum.setLevel(packEqPairKey(idA, idB), run, m);
                     }
 
-                    // Cross-pair equality2 emission gate (I-32) — same strings +
-                    // gate as the heap form; the `mergedOriginMap` / `classB`
-                    // origin probes become the accumulator / view `hasOrigin`.
+                    // Cross-pair equality2 emission gate (I-32) — gates on
+                    // `exprOriginMap` directly (`equalityOriginMap` retired).
                     // The `exprOriginMap` side-effect writes are preserved.
                     if (parameters.trackHistory) {
                         // L3: the equality2 goal forms `(=[X,Y])` AND the RECORD
@@ -516,18 +552,16 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                             { or2Left, citationScopeFor(or2Left) },
                             { or2Right, citationScopeFor(or2Right) } };
 
+                        // Known: a row of the block's origin map holds the key.
                         auto alreadyKnown = [&](const StrSpan original) -> bool {
                             int64_t pk = 0;
                             if (!lookupOriginKey(memoryBlock.originInterner,
                                     original, validityName, pk)) {
                                 return false;
                             }
-                            if (mergedAccum.hasOrigin(pk)) return true;
-                            if (classB.hasOrigin(pk)) return true;
                             const int32_t oid = memoryBlock.exprOriginMap.lookup(pk);
-                            if (oid != 0
-                                && memoryBlock.exprOriginMap.runLen(oid) > 0) return true;
-                            return false;
+                            return oid != 0
+                                && memoryBlock.exprOriginMap.runLen(oid) > 0;
                         };
 
                         // Each new cross-pair row also goes to the outgoing
@@ -535,9 +569,6 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                         // would not ship it, while the rows that cite it do
                         // ship (D-720).
                         if (!alreadyKnown(eq1s)) {
-                            mergedAccum.addOriginEnc(memoryBlock.originInterner,
-                                eq1s, vnSpan, OriginTag::equality2,
-                                or1Deps, 2, cap);
                             addOriginEncoded(memoryBlock.exprOriginMap,
                                 memoryBlock.originInterner, eq1s, vnSpan,
                                 OriginTag::equality2, or1Deps, 2, cap);
@@ -545,9 +576,6 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                                 OriginTag::equality2, or1Deps, 2, cap);
                         }
                         if (!alreadyKnown(eq2s)) {
-                            mergedAccum.addOriginEnc(memoryBlock.originInterner,
-                                eq2s, vnSpan, OriginTag::equality2,
-                                or2Deps, 2, cap);
                             addOriginEncoded(memoryBlock.exprOriginMap,
                                 memoryBlock.originInterner, eq2s, vnSpan,
                                 OriginTag::equality2, or2Deps, 2, cap);
@@ -557,16 +585,15 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                     }
                 }
             }
+            }
 
-            // classA := members (B ∪ A); levels (mergedMap | (B | A)); origins
-            // (mergedOriginMap-base + (B-base + A)). Each fold keeps A's keys /
-            // appends the source's — mergeLevelsBBase/FromAccum (REPLACE),
-            // mergeOriginsBBase/FromAccum (MERGE below cap).
+            // classA := members (B ∪ A); levels (mergedMap | (B | A)). Each fold
+            // keeps A's keys / appends the source's — mergeLevelsBBase/FromAccum
+            // (REPLACE).
+            RT_SCOPE_HERE("EQ_MERGE_FOLD");
             classA.unionMembersFromView(classB, memoryBlock.nameMap);
             classA.mergeLevelsBBase(classB);
             classA.mergeLevelsFromAccum(mergedAccum);
-            classA.mergeOriginsBBase(classB, cap);
-            classA.mergeOriginsFromAccum(mergedAccum, cap);
         }
 
 /// @brief Write every run a refresh held, in one pass over the class
@@ -609,11 +636,31 @@ inline void flushCanonicalRuns(Memory& mb, const CanonicalRunOverlay& held,
             }, arena);
         }
 
+/// @brief Whether rebuilding a one-input component returns its previous
+        ///        record unchanged.
+        ///
+        /// @details With class blobs carrying only members and per-pair levels,
+        /// a one-input rebuild reproduces @p previous iff the two blobs are
+        /// byte-equal.
+        /// @param input The component's single input record.
+        /// @param previous The scope's previous record with the input's members.
+        /// @return True when the rebuild returns @p previous byte for byte.
+        /// @see rebuildCanonicalScope.
+static bool singleInputKeepsRecord(const EquivalenceClassView& input,
+                const EquivalenceClassView& previous) {
+            return input.len == previous.len
+                && std::memcmp(input.p, previous.p, static_cast<std::size_t>(input.len)) == 0;
+        }
+
 /// @brief Rebuild one scope's complete canonicalization classes.
         ///
         /// @details Combines its parent's maintained canonical classes with its
         /// own application classes. Overlaps close transitively; independent
         /// components remain separate. The write is one complete cold-map run.
+        /// A component of one input whose previous record holds the same
+        /// member bytes and satisfies `singleInputKeepsRecord` (exact blob
+        /// byte equality) copies that previous record verbatim without merging
+        /// or re-serializing; member records follow as for every output.
         /// Only equality provenance is produced by the existing merge helper;
         /// application classes, their waterlines and their deltas are untouched.
         /// With @p held, a changed run is held there instead of written, and a
@@ -690,18 +737,20 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                 }
             }
             assert(inputCount == count);
-            const int cap = parameters.compressor_mode
-                ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
             int32_t outputCount = 0, byteCount = 0;
-            for (int32_t seed = 0; seed < count; ++seed) {
-                if (used[seed]) continue;
-                MergeClassAccum merged(&arena);
+            // The full rebuild of the component seeded at `seed`: every input
+            // it overlaps is merged in, pass by pass in input order.
+            // @return The number of inputs of the component.
+            const auto buildComponent = [&](int32_t seed, MergeClassAccum& merged) -> int32_t {
                 const EquivalenceClassView first{inputs[seed].ptr, inputs[seed].len};
+                int32_t componentInputs = 1;
                 {
                     RT_SCOPE_HERE("CLASS_VIEW_MERGE");
-                    merged.unionMembersFromView(first, mb.nameMap);
-                    merged.mergeLevelsBBase(first);
-                    merged.mergeOriginsBBase(first, cap);
+                    {
+                        RT_SCOPE_HERE("CLASS_VIEW_SEED");
+                        merged.unionMembersFromView(first, mb.nameMap);
+                        merged.mergeLevelsBBase(first);
+                    }
                     used[seed] = 1;
                     bool grew = true;
                     while (grew) {
@@ -721,50 +770,84 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                             const int32_t bridgeCount = extra == 0 ? 1 : 2;
                             if (bridgeCount == 2 && compareSpans(mb.nameMap.decodeView(bridge[0]),
                                 mb.nameMap.decodeView(bridge[1])) > 0) std::swap(bridge[0], bridge[1]);
-                            mergeTwoEquivalenceClasses(merged, next, bridge, bridgeCount,
-                                nullptr, 0, mb, StrSpan(scopeText), StrSpan(scopeText));
+                            {
+                                RT_SCOPE_HERE("CLASS_VIEW_PAIR_MERGE");
+                                mergeTwoEquivalenceClasses(merged, next, bridge, bridgeCount,
+                                    nullptr, 0, mb, StrSpan(scopeText), StrSpan(scopeText));
+                            }
+                            ++componentInputs;
                             used[i] = 1;
                             grew = true;
                         }
                     }
                 }
-                // Previously documented equality paths stay available when a
-                // complete component is rebuilt from its application sources.
-                // History is carried only for writing; membership never reads it.
-                {
-                    RT_SCOPE_HERE("CLASS_VIEW_PRIOR_ORIGINS");
-                    const int32_t previousBucket = mb.canonicalEquivalenceClassesMap.lookup(scope);
-                    const int32_t previousCount = previousBucket == 0 ? 0 : mb.canonicalEquivalenceClassesMap.runLen(previousBucket);
-                    for (int32_t prior = 0; prior < previousCount; ++prior) {
-                        int32_t priorLength = 0;
-                        const char* priorBytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(previousBucket, prior, priorLength, arena);
-                        const EquivalenceClassView old{priorBytes, priorLength};
-                        bool included = true;
-                        for (int32_t member = 0; member < old.memberCount() && included; ++member) {
-                            bool found = false;
-                            for (int32_t k = 0; k < merged.members.size() && !found; ++k)
-                                found = merged.members[k] == old.memberId(member);
-                            included = found;
-                        }
-                        // A prior record whose origin lines equal the
-                        // component's leaves them unchanged when merged
-                        // (MergeClassAccum::originLinesEqual).
-                        if (included && !merged.originLinesEqual(old)) merged.mergeOriginsBBase(old, cap);
-                    }
-                }
                 assert(merged.members.size() >= 2
                     && "rebuildCanonicalScope: a stored equivalence class has two or more members");
-                const int32_t length = merged.serializedSize();
-                char* bytes = arena.resolve(arena.alloc(length, 1));
-                assert(merged.serializeInto(bytes) == length);
-                outputs[outputCount++] = StrSpan(bytes, length);
-                byteCount += length;
-                {
-                    RT_SCOPE_HERE("CLASS_VIEW_ORIGIN_WRITE");
-                    merged.forEachOriginSorted([&](int64_t key, auto lines) {
-                        exprOriginRunReplace(mb.exprOriginMap, key, lines, cap, arena);
-                    });
+                return componentInputs;
+            };
+            // The previous record of the scope that the component seeded at
+            // `seed` reproduces, or -1. Only a component of one input is
+            // decided here: its rebuild reads nothing but the input and the
+            // previous records it includes (no pair merge, so no history),
+            // and `singleInputKeepsRecord` decides from their bytes whether
+            // the rebuild returns the previous record unchanged. A component
+            // that includes a second previous record is rebuilt.
+            const int32_t previousBucket = mb.canonicalEquivalenceClassesMap.lookup(scope);
+            const int32_t previousCount = previousBucket == 0 ? 0 : mb.canonicalEquivalenceClassesMap.runLen(previousBucket);
+            const auto keptRecord = [&](int32_t seed) -> int32_t {
+                RT_SCOPE_HERE("CLASS_VIEW_REUSE_TEST");
+                const EquivalenceClassView input{inputs[seed].ptr, inputs[seed].len};
+                for (int32_t i = 0; i < count; ++i) {
+                    if (used[i] || i == seed) continue;
+                    const EquivalenceClassView next{inputs[i].ptr, inputs[i].len};
+                    for (int32_t m = 0; m < input.memberCount(); ++m)
+                        if (classHasMember(next, input.memberId(m))) return -1;
                 }
+                const int32_t memberBytes = input.levelsOffset();
+                int32_t kept = -1;
+                bool keeps = false;
+                for (int32_t j = 0; j < previousCount; ++j) {
+                    ScratchScope peekFrame(arena);
+                    int32_t length = 0;
+                    const char* bytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(previousBucket, j, length, arena);
+                    const EquivalenceClassView old{bytes, length};
+                    bool included = true;
+                    for (int32_t member = 0; member < old.memberCount() && included; ++member)
+                        included = classHasMember(input, old.memberId(member));
+                    if (!included) continue;
+                    if (kept >= 0 || old.levelsOffset() != memberBytes
+                        || std::memcmp(old.p, input.p, static_cast<std::size_t>(memberBytes)) != 0) return -1;
+                    kept = j;
+                    keeps = singleInputKeepsRecord(input, old);
+                }
+                return keeps ? kept : -1;
+            };
+            for (int32_t seed = 0; seed < count; ++seed) {
+                if (used[seed]) continue;
+                const int32_t kept = keptRecord(seed);
+                MergeClassAccum merged(&arena);
+                StrSpan output;
+                if (kept >= 0) {
+                    // The component reproduces its previous record: copy it verbatim.
+                    RT_SCOPE_HERE("CLASS_VIEW_REUSE");
+                    used[seed] = 1;
+                    int32_t length = 0;
+                    const char* previous = mb.canonicalEquivalenceClassesMap.peekRecordBytes(previousBucket, kept, length, arena);
+                    char* bytes = arena.resolve(arena.alloc(length, 1));
+                    std::memcpy(bytes, previous, static_cast<std::size_t>(length));
+                    output = StrSpan(bytes, length);
+                } else {
+                    const int32_t componentInputs = buildComponent(seed, merged);
+                    assert((kept < 0 || componentInputs == 1)
+                        && "rebuildCanonicalScope: a reused component has one input");
+                    (void)componentInputs;
+                    const int32_t length = merged.serializedSize();
+                    char* bytes = arena.resolve(arena.alloc(length, 1));
+                    assert(merged.serializeInto(bytes) == length);
+                    output = StrSpan(bytes, length);
+                }
+                outputs[outputCount++] = output;
+                byteCount += output.len;
             }
             std::sort(outputs, outputs + outputCount, [&](StrSpan a, StrSpan b) {
                 const EquivalenceClassView left{a.ptr, a.len}, right{b.ptr, b.len};
@@ -845,7 +928,8 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                             uses.memberVersions.upsert(key, ++uses.version);
                             if ((viewFlags & 1) != 0) {
                                 RT_SCOPE_HERE("CANONICAL_COMPARISON_INVALIDATION");
-                                uses.invalidateComparisonMember(scope, mb.nameMap.decodeView(member));
+                                uses.invalidateComparisonMember(scope, mb.nameMap.decodeView(member),
+                                    normal != 0 && normal != member);
                             }
                         }
                         if (flags != 0 && fresh != nullptr) fresh->push_back(CanonicalMemberChange{scope, member, flags});
@@ -866,19 +950,31 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
 
 /// @brief Initialize a newly created scope's canonicalization classes.
         ///
-        /// @details Initializes parent buckets first and then builds the target
-        /// bucket. Existing buckets are maintained by equality updates, so this
-        /// creation boundary never rebuilds them. Application buckets are untouched.
+        /// @details Walks uninitialized ancestor scopes iteratively toward the
+        /// root (bounded by `ExecutionParameters::MAX_SCOPE_DEPTH`, matching
+        /// `equalityScopeChain`), then invokes `rebuildCanonicalScope` in
+        /// parent-first order. Existing buckets are maintained by equality
+        /// updates, so this creation boundary never rebuilds them. Application
+        /// buckets are untouched.
         /// @param mb Owning block.
         /// @param scope Scope already present in the validity forest.
         /// @return Nothing.
+        /// @invariant Zero recursion and zero heap allocation; asserts the
+        ///            uninitialized ancestor chain fits `MAX_SCOPE_DEPTH` (I-140).
         /// @see rebuildCanonicalScope, updateEquivalenceClasses.
 inline void initializeCanonicalScope(Memory& mb, NameId scope) {
             assert(scope != 0);
-            if (mb.canonicalEquivalenceClassesMap.lookup(scope) != 0) return;
-            const NameId parent = mb.nameMap.parentOf(scope);
-            if (parent != 0) initializeCanonicalScope(mb, parent);
-            rebuildCanonicalScope(mb, scope);
+            NameId pending[ExecutionParameters::MAX_SCOPE_DEPTH];
+            int32_t pendingCount = 0;
+            for (NameId at = scope; at != 0; at = mb.nameMap.parentOf(at)) {
+                if (mb.canonicalEquivalenceClassesMap.lookup(at) != 0) break;
+                assert(pendingCount < ExecutionParameters::MAX_SCOPE_DEPTH
+                    && "initializeCanonicalScope: scope deeper than MAX_SCOPE_DEPTH");
+                pending[pendingCount++] = at;
+            }
+            for (int32_t i = pendingCount - 1; i >= 0; --i) {
+                rebuildCanonicalScope(mb, pending[i]);
+            }
         }
 
 private:
@@ -1143,7 +1239,8 @@ public:
         /// @see liveCanonicalMemberAt, canonicalFormAtScope,
         ///      EqualityPropagation::stageReadSpellings — the consumers.
 static inline EquivalenceClassView canonicalClassContaining(const Memory& mb,
-            int32_t bucketId, NameId member, ScratchArena& arena) {
+            int32_t bucketId, NameId member, ScratchArena& arena,
+            int32_t* outClassIdx = nullptr) {
             assert(bucketId != 0 && member != 0);
             const int32_t classCount = mb.canonicalEquivalenceClassesMap.runLen(bucketId);
             for (int32_t ci = 0; ci < classCount; ++ci) {
@@ -1151,7 +1248,10 @@ static inline EquivalenceClassView canonicalClassContaining(const Memory& mb,
                 const char* bytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(
                     bucketId, ci, length, arena);
                 const EquivalenceClassView view{ bytes, length };
-                if (classHasMember(view, member)) return view;
+                if (classHasMember(view, member)) {
+                    if (outClassIdx != nullptr) *outClassIdx = ci;
+                    return view;
+                }
             }
             assert(false && "canonicalClassContaining: recorded member has no class in the scope's bucket");
             return EquivalenceClassView{ nullptr, 0 };
@@ -1265,18 +1365,17 @@ NameId representativeAt(const Memory& mb, NameId member, NameId scope,
         /// rule install's own gate then sees a canonical carrier; a cohort
         /// opens on the canonical signature).
         ///
-        /// The token scan is a memo-independent `buildSpecialTokenScanView`
-        /// over the raw bytes (a deposit may not be interned in the LB's
-        /// NameMap). The scan's special tokens and the statement's bracket
-        /// tokens are resolved to NameMap ids once per call
-        /// (`resolveStatementTokens`) and walked once, in the order and with
-        /// the per-token rule of `forEachNonCanonicalMemberTokenCore` (special
-        /// runs with the tier assert, bracket tokens of normal kind). Each
-        /// token's class representative comes from the recorded
-        /// representatives (`liveCanonicalMemberAt`): one probe per token
-        /// instead of a membership walk and a representative choice for every
-        /// class of the view. A pair's class view is located in the bucket
-        /// only when evidence is collected. For each applied pair the class's per-pair levels
+        /// All four `NameKind` tiers (`Normal`, `IntLev`, `ItLev`, `Forced`)
+        /// are whole bracket tokens produced by `collectExprTokens` over the
+        /// statement's brackets, so a single allocation-free `collectExprTokens`
+        /// pass resolves each token once in `NameMap` and reads its recorded
+        /// class representative (`canonicalMemberRepresentatives`, falling back
+        /// to a live `chooseCanonicalId` peek only if the recorded representative
+        /// turned weak). Statements with no non-canonical token return immediately
+        /// without touching gen-scratch. When at least one token rewrites, pairs
+        /// are sorted ascending by member spelling (`compareSpans`) and a pair's
+        /// class view is located in the bucket only when evidence is collected.
+        /// For each applied pair the class's per-pair levels
         /// (`forEachLevel(packEqPairKey(member, canonical))`) are unioned
         /// into the caller's ascending-unique level run
         /// (`insertLevelSorted` — negatives skipped), the levels-gate
@@ -1371,17 +1470,6 @@ inline CanonicalForm canonicalFormAtScope(
             const int32_t cc = mb.canonicalEquivalenceClassesMap.runLen(bucketId);
             if (cc == 0) return res;
 
-            const unsigned gSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& gArena = genScratchArenas().forSlot(gSlot);
-            ScratchScope gScope(gArena);
-
-            const SpecialTokenScanView scan =
-                buildSpecialTokenScanView(statement, gArena);
-            const ResolvedStatementTokens tokens =
-                resolveStatementTokens(scan, statement, mb, gArena);
-
             // One record per applied substitution pair.
             struct CanonPair {
                 StrSpan from;
@@ -1392,37 +1480,47 @@ inline CanonicalForm canonicalFormAtScope(
             CanonPair cp[ExecutionParameters::MAX_ARITY];
             int32_t pairN = 0;
 
-            // The per-token rule of forEachNonCanonicalMemberTokenCore with each
-            // token's class representative read from the recorded
-            // representatives (liveCanonicalMemberAt) instead of walking every
-            // class of the view: the same pairs, the same kind probes.
-            const auto visit = [&](StrSpan token, NameId tokenId, bool special,
-                                   NameKind tier) {
-                if (tokenId == 0) return false;            // never interned -> not a member
-                const NameId canonId = liveCanonicalMemberAt(mb, tokenId, vid, bucketId, gArena, anchorInfo.arity);
-                if (canonId == 0) return false;            // no class, or no strong member
-                if (special) {
-                    assert(mb.eqClassNameCaches.kindOf(tokenId, mb.nameMap) == tier
-                        || (tier == NameKind::IntLev && mb.eqClassNameCaches.kindOf(tokenId, mb.nameMap) == NameKind::Forced));
-                } else if (mb.eqClassNameCaches.kindOf(tokenId, mb.nameMap) != NameKind::Normal) {
-                    return false;                          // special tiers walked above
+            struct LazyGenArenaGuard {
+                ScratchArena* arena = nullptr;
+                LbArena::Mark mark{};
+                ~LazyGenArenaGuard() {
+                    if (arena != nullptr) arena->rewind(mark);
                 }
-                if (tokenId == canonId) return false;
+                ScratchArena& get() {
+                    if (arena == nullptr) {
+                        const unsigned gSlot = (gl::WorkerContext::coreId() >= 0)
+                            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                            : genScratchArenas().slotCount() - 1;
+                        arena = &genScratchArenas().forSlot(gSlot);
+                        mark = arena->mark();
+                    }
+                    return *arena;
+                }
+            } lazyGen;
+
+            // Every NameKind tier (Normal, IntLev, ItLev, Forced) consists of
+            // whole bracket tokens returned by collectExprTokens, and cp is
+            // sorted by compareSpans(a.from, b.from) below.
+            collectExprTokens(statement, [&](StrSpan token) {
+                const NameId tokenId = mb.nameMap.lookup(token);
+                if (tokenId == 0) return;
+                const int64_t* recorded = mb.lbMemory.canonicalMemberRepresentatives.find(
+                    packStatementKey(tokenId, vid));
+                if (recorded == nullptr) return;
+                NameId canonId = canonicalRecordNormal(*recorded);
+                if (canonId == 0) return;
+                if (mb.intWeakVariables.contains(packStatementKey(canonId, vid))) {
+                    canonId = chooseCanonicalId(
+                        canonicalClassContaining(mb, bucketId, tokenId, lazyGen.get()),
+                        mb, vid, anchorInfo.arity);
+                    if (canonId == 0) return;
+                }
+                if (tokenId == canonId) return;
                 for (int32_t k = 0; k < pairN; ++k)
-                    if (cp[k].fromId == tokenId) return false;
+                    if (cp[k].fromId == tokenId) return;
                 assert(pairN < ExecutionParameters::MAX_ARITY
                     && "canonicalFormAtScope: substitution pairs exceed MAX_ARITY");
                 cp[pairN++] = CanonPair{ token, mb.nameMap.decodeView(canonId), tokenId, canonId };
-                return false;                              // collect all, never stop
-            };
-            tokens.forEachInt([&](StrSpan token, NameId tokenId) {
-                return visit(token, tokenId, true, classifyName(token));
-            });
-            tokens.forEachIt([&](StrSpan token, NameId tokenId) {
-                return visit(token, tokenId, true, NameKind::ItLev);
-            });
-            tokens.forEachNormal([&](StrSpan token, NameId tokenId) {
-                return visit(token, tokenId, false, NameKind::Normal);
             });
             if (pairN == 0) return res;
 
@@ -1459,7 +1557,7 @@ inline CanonicalForm canonicalFormAtScope(
             }
 
             // The {-1} non-derived tier is TRANSPARENT to the union (the
-            // enumerateEqClassRewrites sink's discipline): strip the
+            // spelling-staging sink's discipline): strip the
             // leading non-derived marker before real pair levels merge in
             // — a level run is either exactly {-1} or all-values-≥0,
             // never mixed (the addStatement door asserts it) — and
@@ -1475,7 +1573,7 @@ inline CanonicalForm canonicalFormAtScope(
             }
             for (int32_t k = 0; k < pairN; ++k) {
                 const EquivalenceClassView cls =
-                    canonicalClassContaining(mb, bucketId, cp[k].fromId, gArena);
+                    canonicalClassContaining(mb, bucketId, cp[k].fromId, lazyGen.get());
                 if (collectLevels) {
                     cls.forEachLevel(packEqPairKey(cp[k].fromId, cp[k].canonId),
                         [&](int lv) {

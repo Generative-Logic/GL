@@ -1188,7 +1188,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": [],
@@ -1243,7 +1243,6 @@
     "short_mpl": "(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "k",
       "P"
     ],
     "output_args": [
@@ -1253,53 +1252,6 @@
       "P",
       "n"
     ],
-    "max_size_expression_building": 5,
-    "max_size_expression_finished": 5
-  },
-  "hasPrimeFactorization": {
-    "arity": 8,
-    "definition_sets": {
-      "1": [
-        "P(1)",
-        false
-      ],
-      "2": [
-        "P(x(1)(1))",
-        false
-      ],
-      "3": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "4": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "5": [
-        "(1)",
-        false
-      ],
-      "6": [
-        "(1)",
-        false
-      ],
-      "7": [
-        "(1)",
-        false
-      ],
-      "8": [
-        "(1)",
-        true
-      ]
-    },
-    "full_mpl": "hasPrimeFactorization.mpl",
-    "short_mpl": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,n])",
-    "max_count_per_conjecture": 0,
-    "input_args": [
-      "n"
-    ],
-    "output_args": [],
-    "uniquely_definable": [],
     "max_size_expression_building": 5,
     "max_size_expression_finished": 5
   },
@@ -1952,6 +1904,180 @@
     "output_args": [],
     "uniquely_definable": []
   },
+  "termSeq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "termSeq.mpl",
+    "short_mpl": "(termSeq[N,+,*,i0,n,W,A,T])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "T"
+    ],
+    "uniquely_definable": [
+      "T"
+    ]
+  },
+  "termAt": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "termAt.mpl",
+    "short_mpl": "(termAt[*,i,W,A,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [
+      "t"
+    ],
+    "uniquely_definable": [
+      "t"
+    ]
+  },
+  "onlyValue": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "onlyValue.mpl",
+    "short_mpl": "(onlyValue[i,x,f])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "adderLaw": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "adderLaw.mpl",
+    "short_mpl": "(adderLaw[N,s,+,*,i0,k,j,W,A,B,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k",
+      "j"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
   "patterns_to_exclude": [],
   "slot_values": {},
   "uniform_slots": {},
@@ -2027,12 +2153,9 @@
   "prover_parameters": {
     "maxIterationNumberProof": 200,
     "max_origin_per_expr": 30,
-    "max_partition_size": 1,
     "mirror_refutation": true,
-    "sizeAllPermutationsAna": 8,
     "strong_induction": false,
     "try_contradiction_negated_head": true,
-    "allow_multiplication": false,
     "compressor_max_origins_per_expr": 30,
     "debug": false,
     "inductionMaxAdmissionDepth": 1,

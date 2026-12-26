@@ -46,15 +46,17 @@ TEST(prover_initialization, prepares_an_empty_grid_with_the_original_mail_policy
     gl::tests::ProverFixture engine("Peano");
     std::vector<std::string> conjectures;
     std::unordered_map<std::string, std::string> mapping;
+    std::vector<uint16_t> stratumLevels;
     engine.proofGridBuilder.prepareBatch(conjectures, mapping,
         engine.orTheoremBuilder, engine.globalDependencies,
         engine.blockMailProcessor, engine.dormantLogicBlocksAtGridBuild,
-        engine.rollingMailHistoryEnabled);
+        engine.rollingMailHistoryEnabled, stratumLevels);
     ASSERT_TRUE(conjectures.empty());
     ASSERT_TRUE(mapping.empty());
     ASSERT_EQ(engine.permanentBodies.size(), size_t(1));
     ASSERT_EQ(engine.dormantLogicBlocksAtGridBuild, 0);
     ASSERT_TRUE(engine.rollingMailHistoryEnabled);
+    ASSERT_TRUE(stratumLevels.empty());
 }
 
 TEST(prover_initialization, reports_completion_without_changing_proof_results) {
@@ -181,6 +183,7 @@ bool sameReuse(const gl::CompilationReuseState& a, const gl::CompilationReuseSta
         && a.compiledOrReuse == b.compiledOrReuse
         && a.namedCompilationOrder == b.namedCompilationOrder
         && a.namedCompilationNames == b.namedCompilationNames
+        && a.renamedExistences == b.renamedExistences
         && a.compilationNamesFrozen == b.compilationNamesFrozen;
 }
 
@@ -301,13 +304,16 @@ TEST(prover_initialization, parallel_seeding_is_deterministic_and_builds_the_seq
         ASSERT_EQ(s.intToBeProved.empty(), a.intToBeProved.empty());
         ASSERT_EQ(s.recursionHypothesisId, a.recursionHypothesisId);
         ASSERT_EQ(s.contradictionTheoremId, a.contradictionTheoremId);
+        ASSERT_EQ(s.stepReductioAuxyIndex, a.stepReductioAuxyIndex);
         ASSERT_EQ(a.exprKey(), b.exprKey());
         ASSERT_EQ(a.intEncodedStatements.size(), b.intEncodedStatements.size());
         ASSERT_EQ(a.intToBeProved.empty(), b.intToBeProved.empty());
         ASSERT_EQ(a.recursionAuxyImplId, b.recursionAuxyImplId);
         ASSERT_EQ(a.inductionDoubleChainId, b.inductionDoubleChainId);
-        ASSERT_EQ(a.overallHashMemory.varsInAdmissionMapKeys.count(),
-                  b.overallHashMemory.varsInAdmissionMapKeys.count());
+        ASSERT_EQ(a.overallHashMemory.hasWildcardIntegrationKey,
+                  b.overallHashMemory.hasWildcardIntegrationKey);
+        ASSERT_EQ(a.overallHashMemory.hasRelationFallbackIntegrationKey,
+                  b.overallHashMemory.hasRelationFallbackIntegrationKey);
     }
 }
 
@@ -439,4 +445,60 @@ TEST(prover_initialization, seed_eviction_follows_the_last_task_of_a_childless_b
     ea.permanentBodies.resize(bodiesBefore);
     ea.parameters.allow_ssd_deload = true;
     ea.proofGridBuilder.setBuildEvictionReserveForTest(-1);
+}
+
+TEST(static_mappings_table, matches_oracle_and_reclaims_blocks) {
+    gl::StaticMappingsTable table;
+    ASSERT_EQ(table.blocksHeld(), int64_t(0));
+    ASSERT_EQ(table.bytesUsed(), int64_t(0));
+    ASSERT_TRUE(table.find(1, 1) == nullptr);
+
+    const std::pair<int, int> cases[] = { { 1, 1 }, { 4, 4 }, { 5, 12 }, { 6, 6 } };
+    for (const auto& [n, m] : cases) {
+        table.build(n, m);
+        const auto oracle = gl::tests::ProverInitializationFixture::mappings(n, m);
+        ASSERT_TRUE(table.find(0, 1) == nullptr);
+        ASSERT_TRUE(table.find(1, 0) == nullptr);
+        ASSERT_TRUE(table.find(n, 1) == nullptr);
+        ASSERT_TRUE(table.find(1, m) == nullptr);
+        if (n == 1 || m == 1) {
+            ASSERT_EQ(table.blocksHeld(), int64_t(0));
+            ASSERT_EQ(table.bytesUsed(), int64_t(0));
+            ASSERT_TRUE(oracle.empty());
+            continue;
+        }
+        ASSERT_TRUE(table.blocksHeld() > 0);
+        ASSERT_TRUE(table.bytesUsed() > 0);
+        for (int i = 1; i < n; ++i) {
+            for (int j = 1; j < m; ++j) {
+                const int64_t key = gl::packInt32Pair(i, j);
+                const auto it = oracle.find(key);
+                ASSERT_TRUE(it != oracle.end());
+                const gl::StaticMappingSlice* slice = table.find(i, j);
+                ASSERT_TRUE(slice != nullptr);
+                ASSERT_EQ(slice->rowCount, static_cast<int32_t>(it->second.size()));
+                ASSERT_EQ(slice->rowLen, static_cast<int32_t>(i));
+                for (int32_t r = 0; r < slice->rowCount; ++r) {
+                    const int* got = table.row(*slice, r);
+                    const auto& exp = it->second[static_cast<std::size_t>(r)];
+                    ASSERT_EQ(static_cast<int32_t>(exp.size()), slice->rowLen);
+                    for (int32_t c = 0; c < slice->rowLen; ++c) {
+                        ASSERT_EQ(got[c], exp[static_cast<std::size_t>(c)]);
+                    }
+                }
+            }
+        }
+        gl::StaticMappingsTable copy;
+        copy.build(n, m);
+        ASSERT_TRUE(table == copy);
+        ASSERT_FALSE(table != copy);
+    }
+
+    gl::StaticMappingsTable smaller;
+    smaller.build(3, 3);
+    ASSERT_TRUE(table != smaller);
+    table.clear();
+    ASSERT_EQ(table.blocksHeld(), int64_t(0));
+    ASSERT_EQ(table.bytesUsed(), int64_t(0));
+    ASSERT_TRUE(table.find(1, 1) == nullptr);
 }

@@ -1,0 +1,12 @@
+(xorOut[N,i0,i1,x,y])	main	or convergence	(or4[x,i0,i1])	main	(xorOut[N,i0,i1,i0,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	(=[x,i0])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	(xorOut[N,i0,i1,i1,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))	(=[x,i1])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i0])(>[x](or4[x,i0,i1])(xorOut[N,i0,i1,a,x]))))	main	theorem
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i1])(>[x](or4[x,i0,i1])(xorOut[N,i0,i1,a,x]))))	main	theorem
+(xorOut[N,i0,i1,i0,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	equality1	(xorOut[N,i0,i1,x,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	(=[x,i0])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))
+(xorOut[N,i0,i1,x,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã](=[ã,i0])(>[x̃](or4[x̃,i0,i1])(xorOut[N,i0,i1,ã,x̃]))))	main	(=[x,i0])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(or4[y,i0,i1])	main
+(=[x,i0])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i0]))	or disintegration	(or4[x,i0,i1])	main
+(xorOut[N,i0,i1,i1,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))	equality1	(xorOut[N,i0,i1,x,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))	(=[x,i1])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))
+(xorOut[N,i0,i1,x,y])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã](=[ã,i1])(>[x̃](or4[x̃,i0,i1])(xorOut[N,i0,i1,ã,x̃]))))	main	(=[x,i1])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(or4[y,i0,i1])	main
+(=[x,i1])	main_boundary_ordis_(or4[x,i0,i1])_((=[x,i1]))	or disintegration	(or4[x,i0,i1])	main
+(or4[y,i0,i1])	main	task formulation
+(or4[x,i0,i1])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

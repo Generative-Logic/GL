@@ -39,11 +39,16 @@ namespace gl {
     /// carries id 0, so such an atom matches no row).
     struct CeJoinRule {
         static constexpr int32_t kMaxPremises = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS;
-        static constexpr int32_t kMaxVariables = (kMaxPremises + 1) * ExecutionParameters::MAX_ARITY;
+        static constexpr int32_t kMaxExPremises = 4;
+        static constexpr int32_t kMaxVariables = (kMaxPremises + kMaxExPremises + 1) * ExecutionParameters::MAX_ARITY;
         JoinAtom premises[kMaxPremises];
         int32_t premiseCount{ 0 };
+        JoinAtom exPremises[kMaxExPremises];
+        int32_t exPremiseCount{ 0 };
         JoinAtom head;
         int32_t variableCount{ 0 };
+        int32_t exVariableStart{ 0 };
+        bool hasUnboundOuterHeadVar{ false };
     };
 
     /// @brief What the fact join found for one conjecture.
@@ -60,6 +65,75 @@ namespace gl {
         int64_t firings{ 0 };
     };
 
+    /// @brief Inner `joinDescend` visitor evaluating existential domain tuples
+    ///        for one outer firing of a conjecture with an existential head.
+    ///
+    /// @details
+    /// Given a conjecture conclusion `!(>[v_1](D_1)...(>[v_r](D_r) L))` (which
+    /// asserts that some domain tuple `(v_1..v_r)` satisfies `D_1..D_r` and
+    /// `head`, where `head` is `!L`), every complete binding over
+    /// `exPremises` marks `sawDomain = true`. If `head` holds in `table`, the
+    /// existential is witnessed (`sawPositive = true`, stop early). Otherwise,
+    /// its explicit negation must hold (`table.holds(!head)`); if absent, the
+    /// domain tuple is unknown (`allNegated = false`, stop early).
+    ///
+    /// @see CeJoinVisitor, CeFactJoin::judge.
+    struct CeExistentialInnerVisitor {
+        /// The pass's fact rows.
+        const JoinRowTable& table;
+        /// Positive existential goal atom (`!L` for inner literal `L`).
+        const JoinAtom& head;
+        /// True once at least one domain tuple matched `exPremises`.
+        bool sawDomain{ false };
+        /// True if any matching domain tuple witnessed `head`.
+        bool sawPositive{ false };
+        /// True while every matching domain tuple carried explicit `!head`.
+        bool allNegated{ true };
+
+        /// @brief Accept every fitting domain row in the inner existential join.
+        ///
+        /// @details
+        /// The existential join tests every domain tuple matching `exPremises`
+        /// over the shared fact table.
+        ///
+        /// @param premise The inner premise index (unused).
+        /// @param row     The candidate row index (unused).
+        /// @param depth   The recursion depth (unused).
+        /// @return True.
+        bool accept(int32_t premise, int32_t row, int32_t depth) const {
+            (void)premise;
+            (void)row;
+            (void)depth;
+            return true;
+        }
+
+        /// @brief Check one matching domain tuple for witness or explicit negation.
+        ///
+        /// @details
+        /// Marks `sawDomain`, stops early on positive `head` (`sawPositive = true`),
+        /// and stops early on missing explicit `!head` (`allNegated = false`).
+        ///
+        /// @param binding Variable bindings covering outer and existential variables.
+        /// @param rowOf   Matched row indices for `exPremises` (unused).
+        /// @return True to continue scanning domain tuples; false once decided.
+        bool complete(const NameId* binding, const int32_t* rowOf) {
+            (void)rowOf;
+            sawDomain = true;
+            const JoinRow witness = joinAtomRow(head, binding);
+            if (table.holds(witness)) {
+                sawPositive = true;
+                return false;
+            }
+            JoinRow opposite = witness;
+            opposite.negation = 1 - opposite.negation;
+            if (!table.holds(opposite)) {
+                allNegated = false;
+                return false;
+            }
+            return true;
+        }
+    };
+
     /// @brief The visitor of `joinDescend` with which the fact join judges
     ///        one conjecture.
     ///
@@ -67,23 +141,31 @@ namespace gl {
     /// `CeFactJoin::judge` binds the conjecture's premises over the fact
     /// rows with the shared join core: every row that fits a premise may
     /// stand there (`accept`), and each complete binding is one firing
-    /// (`complete`). A firing refutes the conjecture when the table holds
-    /// the conclusion under the binding with the opposite sign. The walk
-    /// stops at the first refutation, and at the first firing when
-    /// `firstFiringEnds` is set: for a conjecture no assignment can refute
-    /// (`CeFactJoin::refutable`), the pass needs only whether it fired.
+    /// (`complete`). For a flat head (`exPremiseCount == 0`), a firing refutes
+    /// the conjecture when the table holds the conclusion under the binding with
+    /// the opposite sign. For a nested existential head (`exPremiseCount > 0`),
+    /// it runs an inner `joinDescend` over `exPremises` and refutes the
+    /// conjecture when at least one domain tuple matches, none witnesses `head`,
+    /// and every matching tuple carries explicit `!head`. The walk stops at the
+    /// first refutation, and at the first firing when `firstFiringEnds` is set.
     ///
     /// One visitor judges one conjecture on one thread. It reads the table
     /// and the conclusion and writes only its own verdict.
     struct CeJoinVisitor {
         /// The pass's fact rows.
         const JoinRowTable& table;
-        /// The conjecture's conclusion.
+        /// The conjecture's conclusion (or positive existential goal atom).
         const JoinAtom& head;
         /// True when the walk ends at the first firing.
         bool firstFiringEnds;
         /// The firings counted so far and whether one refuted the conjecture.
         CeJoinVerdict verdict;
+        /// Optional existential domain premises (`nullptr` for flat heads).
+        const JoinAtom* exPremises{ nullptr };
+        /// Number of existential domain premises (`0` for flat heads).
+        int32_t exPremiseCount{ 0 };
+        /// Total bound variables (`<= CeJoinRule::kMaxVariables`).
+        int32_t variableCount{ 0 };
 
         /// @brief Whether a row that fits a premise may stand there.
         ///
@@ -106,14 +188,12 @@ namespace gl {
         /// @brief Count one firing and test the conclusion under it.
         ///
         /// @details
-        /// Counts the firing, then asks whether the table holds the
-        /// conclusion's row under @p binding with the opposite sign
-        /// (`joinAtomRow`); when it does, the conjecture is refuted. A
-        /// conclusion argument without a value (a variable no premise binds,
-        /// or a fixed name no fact uses) is 0, which no row carries, so such
-        /// a firing refutes nothing.
+        /// Counts the firing. Stops at the first firing if `firstFiringEnds` is
+        /// set. For existential heads (`exPremiseCount > 0`), joins
+        /// `exPremises` via `CeExistentialInnerVisitor`; for flat heads, asks
+        /// whether `table` holds `!head` under @p binding.
         ///
-        /// @param binding The variables' values; every premise is matched.
+        /// @param binding The variables' values; every outer premise is matched.
         /// @param rowOf   Per premise, the index of its row (not read).
         /// @return False when the walk ends, because the conjecture is
         ///         refuted or because the first firing ends the walk; true
@@ -121,10 +201,23 @@ namespace gl {
         bool complete(const NameId* binding, const int32_t* rowOf) {
             (void)rowOf;
             ++verdict.firings;
+            if (firstFiringEnds) return false;
+            if (exPremiseCount > 0) {
+                NameId exBinding[CeJoinRule::kMaxVariables];
+                for (int32_t v = 0; v < variableCount; ++v) exBinding[v] = binding[v];
+                bool exMatched[CeJoinRule::kMaxExPremises];
+                for (int32_t k = 0; k < exPremiseCount; ++k) exMatched[k] = false;
+                int32_t exRowOf[CeJoinRule::kMaxExPremises];
+                CeExistentialInnerVisitor inner{ table, head };
+                joinDescend(table, exPremises, exPremiseCount, 0, exMatched, exBinding, exRowOf, inner);
+                if (inner.sawDomain && !inner.sawPositive && inner.allNegated)
+                    verdict.refuted = true;
+                return !verdict.refuted;
+            }
             JoinRow opposite = joinAtomRow(head, binding);
             opposite.negation = 1 - opposite.negation;
             if (table.holds(opposite)) verdict.refuted = true;
-            return !verdict.refuted && !firstFiringEnds;
+            return !verdict.refuted;
         }
     };
 
@@ -162,36 +255,152 @@ namespace gl {
         return 0;
     }
 
-    /// @brief Read a conjecture that is a chain of atoms as the fact join
-    ///        takes it.
+    /// @brief Parse comma-separated bound variable spans from a `(>[...]` binder
+    ///        and advance past `]`.
     ///
     /// @details
-    /// The conjecture is `(>[slots](Anchor[slots])BODY)`, where BODY is the
-    /// conclusion or `(>[variables](premise)BODY)`. Every premise and the
-    /// conclusion must be an atom, `(name[args])` or `!(name[args])` with no
-    /// expression inside; then the conjecture is read into @p rule. An
-    /// argument that a `>[...]` after the anchor binds is a variable, numbered
-    /// by its first appearance in an atom; an argument that is one of the
-    /// anchor premise's arguments is fixed to the fact tables' name of that
-    /// slot (`N`, `i0`, `s`, `+`, `*`, `i1`, `i2`, `id`, in slot order). Names
-    /// are looked up in @p names without minting, so workers read conjectures
-    /// at the same time.
+    /// Reads every non-empty token between `position + 3` (`[`) and `]` up to
+    /// @p end, appending spans into @p bound and returning false if `[` lacks a
+    /// matching `]` before @p end or if @p boundCount would exceed `kMaxVariables`.
+    ///
+    /// @param text       Source character buffer.
+    /// @param end        Exclusive upper bound within @p text.
+    /// @param position   Current index at `(>[`; updated to index past `]`.
+    /// @param bound      Array receiving bound variable spans.
+    /// @param boundCount Current number of spans in @p bound; updated in place.
+    /// @return True on valid binder syntax within capacity; false otherwise.
+    inline bool ceReadBoundVariables(
+        const char* text,
+        int32_t end,
+        int32_t& position,
+        StrSpan* bound,
+        int32_t& boundCount)
+    {
+        int32_t close = position + 3;
+        int32_t first = close;
+        for (; close < end && text[close] != ']'; ++close) {
+            if (text[close] != ',') continue;
+            if (close > first) {
+                if (boundCount == CeJoinRule::kMaxVariables) return false;
+                bound[boundCount++] = StrSpan(text + first, close - first);
+            }
+            first = close + 1;
+        }
+        if (close >= end) return false;
+        if (close > first) {
+            if (boundCount == CeJoinRule::kMaxVariables) return false;
+            bound[boundCount++] = StrSpan(text + first, close - first);
+        }
+        position = close + 1;
+        return true;
+    }
+
+    /// @brief Parse a single atom span `(name[args])` or `!(name[args])` into a
+    ///        `JoinAtom` for `ceReadJoinRule`.
+    ///
+    /// @details
+    /// Rejects compound expressions containing inner `(`. Resolves each argument
+    /// first against outer variables (`bound[0..outerBoundCount-1]`), then if
+    /// @p allowExBound against existential variables (`bound[outerBoundCount..boundCount-1]`),
+    /// and finally against the anchor slots. When an outer variable has not yet
+    /// been numbered during outer-premise parsing, @p missingOuterVar is set if
+    /// we are inside an existential conclusion so `refutable` skips refutation.
+    ///
+    /// @param expression      Balanced atom span.
+    /// @param names           Fact-table string table for predicate/fixed-id lookup.
+    /// @param bound           Bound variable spans (outer first, then existential).
+    /// @param outerBoundCount Number of outer variable spans in @p bound.
+    /// @param boundCount      Total bound variable spans in @p bound.
+    /// @param anchorArguments Anchor slot argument spans.
+    /// @param anchorSlots     Number of anchor slots (`1..8`).
+    /// @param numbered        Variable spans already assigned rule indices.
+    /// @param numberedCount   Count of assigned variables; updated in place.
+    /// @param allowExBound    Whether existential variables may appear in this atom.
+    /// @param freezeOuterVars If true, unnumbered outer variables flag @p missingOuterVar
+    ///                        instead of stealing existential variable slots.
+    /// @param atom            Output `JoinAtom`.
+    /// @param missingOuterVar Set true if an outer variable unrepresented in outer
+    ///                        premises appears under @p freezeOuterVars.
+    /// @return True when @p expression is a valid atom over known variables/slots.
+    inline bool ceParseJoinAtom(
+        const StrSpan& expression,
+        const ColdStringTable& names,
+        const StrSpan* bound,
+        int32_t outerBoundCount,
+        int32_t boundCount,
+        const StrSpan* anchorArguments,
+        int32_t anchorSlots,
+        StrSpan* numbered,
+        int32_t& numberedCount,
+        bool allowExBound,
+        bool freezeOuterVars,
+        JoinAtom& atom,
+        bool& missingOuterVar)
+    {
+        static const char* const kAnchorFactNames[8] = { "N", "i0", "s", "+", "*", "i1", "i2", "id" };
+        static const int32_t kAnchorFactNameLength[8] = { 1, 2, 1, 1, 1, 2, 2, 2 };
+        atom = JoinAtom{};
+        const int32_t open = expression.ptr[0] == '!' ? 1 : 0;
+        atom.negation = open;
+        for (int32_t k = open + 1; k < expression.len; ++k)
+            if (expression.ptr[k] == '(') return false;
+        const StrSpan name = extractExpressionSpan(expression);
+        if (name.len <= 0) return false;
+        atom.nameId = names.lookup(name);
+        StrSpan arguments[ExecutionParameters::MAX_ARITY];
+        atom.arity = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
+        const int32_t varLimit = allowExBound ? boundCount : outerBoundCount;
+        for (int32_t a = 0; a < atom.arity; ++a) {
+            int32_t variable = 0;
+            while (variable < varLimit && !equalSpans(bound[variable], arguments[a])) ++variable;
+            if (variable < varLimit) {
+                int32_t number = 0;
+                while (number < numberedCount && !equalSpans(numbered[number], arguments[a])) ++number;
+                if (number == numberedCount) {
+                    if (variable < outerBoundCount && freezeOuterVars) {
+                        missingOuterVar = true;
+                        atom.variable[a] = -1;
+                        atom.fixedId[a] = 0;
+                        continue;
+                    }
+                    if (numberedCount == CeJoinRule::kMaxVariables) return false;
+                    numbered[numberedCount++] = arguments[a];
+                }
+                atom.variable[a] = number;
+                continue;
+            }
+            int32_t slot = 0;
+            while (slot < anchorSlots && !equalSpans(anchorArguments[slot], arguments[a])) ++slot;
+            if (slot == anchorSlots) return false;
+            atom.variable[a] = -1;
+            atom.fixedId[a] = names.lookup(StrSpan(kAnchorFactNames[slot], kAnchorFactNameLength[slot]));
+        }
+        return true;
+    }
+
+    /// @brief Read a conjecture that is a chain of atoms (plus an optional
+    ///        nested existential conclusion) as the fact join takes it.
+    ///
+    /// @details
+    /// The conjecture is `(>[slots](Anchor[slots])BODY)`, where BODY is a
+    /// premise chain ending either in a flat atom conclusion or in a multi-binder
+    /// nested existential `!(>[v_1](D_1)...(>[v_r](D_r) L))` (`2 <= r <= kMaxExPremises`,
+    /// where `D_1..D_r` and `L` are atoms; single-binder existentials resolve via
+    /// `StructuralCompiler::tryResolveExistenceHeadForCe` or remain held out). For
+    /// a multi-binder existential conclusion, the positive goal atom `rule.head`
+    /// is `!L` (flipping `L`'s negation). Names are looked up in @p names without
+    /// minting, so workers read conjectures concurrently.
     ///
     /// Allocates nothing: spans into @p conjecture and stack arrays.
     ///
     /// @param conjecture The conjecture's text.
     /// @param names The fact rows' name table (`CeFactJoin::names`).
-    /// @param rule Receives the premises, the conclusion and the variable count.
-    /// @return True when the conjecture was read. False when it is no chain
-    ///         of atoms over variables and anchor slots within the rule's
-    ///         bounds (a nested expression, an argument that is neither, an
-    ///         anchor of more than eight slots, more premises than a rule
-    ///         holds); @p rule is then unspecified, and the pass keeps the
-    ///         conjecture unjudged (`Prover::runCeFactJoinRound`).
+    /// @param rule Receives premises, optional existential premises, conclusion,
+    ///             and variable counts.
+    /// @return True when the conjecture was read; false if unsupported syntax or
+    ///         bounds exceeded (kept unjudged by `Prover::runCeFactJoinRound`).
     /// @see CeFactJoin::judge, Prover::filterConjecturesWithCE.
     inline bool ceReadJoinRule(const StrSpan& conjecture, const ColdStringTable& names, CeJoinRule& rule) {
-        static const char* const kAnchorFactNames[8] = { "N", "i0", "s", "+", "*", "i1", "i2", "id" };
-        static const int32_t kAnchorFactNameLength[8] = { 1, 2, 1, 1, 1, 2, 2, 2 };
         const char* const text = conjecture.ptr;
         const int32_t length = conjecture.len;
         // "(>[slots]" then the anchor premise.
@@ -208,33 +417,16 @@ namespace gl {
         if (anchorSlots < 1 || anchorSlots > 8) return false;
         position += anchorLength;
 
-        // The atoms: every premise after the anchor, then the conclusion.
+        // Outer premises and final head expression (flat atom or `!(>[...]...)`).
         StrSpan atoms[CeJoinRule::kMaxPremises + 1];
         int32_t atomCount = 0;
-        // The variables bound after the anchor, as spans into the text.
         StrSpan bound[CeJoinRule::kMaxVariables];
         int32_t boundCount = 0;
-        // One closing parenthesis of the conjecture belongs to each implication read.
         int32_t end = length - 1;
         if (end < position || text[end] != ')') return false;
         while (position + 2 < end && text[position] == '(' && text[position + 1] == '>'
                && text[position + 2] == '[') {
-            int32_t close = position + 3;
-            int32_t first = close;
-            for (; close < end && text[close] != ']'; ++close) {
-                if (text[close] != ',') continue;
-                if (close > first) {
-                    if (boundCount == CeJoinRule::kMaxVariables) return false;
-                    bound[boundCount++] = StrSpan(text + first, close - first);
-                }
-                first = close + 1;
-            }
-            if (close >= end) return false;
-            if (close > first) {
-                if (boundCount == CeJoinRule::kMaxVariables) return false;
-                bound[boundCount++] = StrSpan(text + first, close - first);
-            }
-            position = close + 1;
+            if (!ceReadBoundVariables(text, end, position, bound, boundCount)) return false;
             const int32_t premiseLength = ceBalancedExpressionLength(conjecture, position);
             if (premiseLength == 0 || atomCount == CeJoinRule::kMaxPremises) return false;
             atoms[atomCount++] = StrSpan(text + position, premiseLength);
@@ -243,42 +435,71 @@ namespace gl {
             if (end < position || text[end] != ')') return false;
         }
         if (ceBalancedExpressionLength(conjecture, position) != end - position) return false;
-        atoms[atomCount++] = StrSpan(text + position, end - position);
+        const StrSpan finalSpan(text + position, end - position);
+        const int32_t outerBoundCount = boundCount;
 
-        StrSpan numbered[CeJoinRule::kMaxVariables];   // the variables by first appearance in an atom
+        StrSpan numbered[CeJoinRule::kMaxVariables];   // variables by first appearance
         int32_t numberedCount = 0;
-        rule.premiseCount = atomCount - 1;
+        bool dummyMissing = false;
+        rule.premiseCount = atomCount;
+        rule.exPremiseCount = 0;
+        rule.hasUnboundOuterHeadVar = false;
         for (int32_t n = 0; n < atomCount; ++n) {
-            const StrSpan& expression = atoms[n];
-            JoinAtom& atom = n + 1 < atomCount ? rule.premises[n] : rule.head;
-            atom = JoinAtom{};
-            const int32_t open = expression.ptr[0] == '!' ? 1 : 0;
-            atom.negation = open;
-            // An atom has no expression inside it.
-            for (int32_t k = open + 1; k < expression.len; ++k)
-                if (expression.ptr[k] == '(') return false;
-            const StrSpan name = extractExpressionSpan(expression);
-            if (name.len <= 0) return false;
-            atom.nameId = names.lookup(name);
-            StrSpan arguments[ExecutionParameters::MAX_ARITY];
-            atom.arity = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
-            for (int32_t a = 0; a < atom.arity; ++a) {
-                int32_t variable = 0;
-                while (variable < boundCount && !equalSpans(bound[variable], arguments[a])) ++variable;
-                if (variable < boundCount) {
-                    int32_t number = 0;
-                    while (number < numberedCount && !equalSpans(numbered[number], arguments[a])) ++number;
-                    if (number == numberedCount) numbered[numberedCount++] = arguments[a];
-                    atom.variable[a] = number;
-                    continue;
-                }
-                int32_t slot = 0;
-                while (slot < anchorSlots && !equalSpans(anchorArguments[slot], arguments[a])) ++slot;
-                if (slot == anchorSlots) return false;
-                atom.variable[a] = -1;
-                atom.fixedId[a] = names.lookup(StrSpan(kAnchorFactNames[slot], kAnchorFactNameLength[slot]));
-            }
+            if (!ceParseJoinAtom(atoms[n], names, bound, outerBoundCount, boundCount,
+                                 anchorArguments, anchorSlots, numbered, numberedCount,
+                                 false, false, rule.premises[n], dummyMissing))
+                return false;
         }
+        rule.exVariableStart = numberedCount;
+
+        const bool isNestedEx = finalSpan.len >= 4 && finalSpan.ptr[0] == '!'
+            && finalSpan.ptr[1] == '(' && finalSpan.ptr[2] == '>'
+            && finalSpan.ptr[3] == '[';
+        if (!isNestedEx) {
+            if (!ceParseJoinAtom(finalSpan, names, bound, outerBoundCount, boundCount,
+                                 anchorArguments, anchorSlots, numbered, numberedCount,
+                                 false, false, rule.head, dummyMissing))
+                return false;
+            rule.variableCount = numberedCount;
+            return true;
+        }
+
+        // Unwrap `!(>[v_1](D_1)...(>[v_r](D_r) L))` inside outer `!`.
+        const char* const exText = finalSpan.ptr;
+        int32_t exPos = 1;
+        int32_t exEnd = finalSpan.len;
+        StrSpan exAtoms[CeJoinRule::kMaxExPremises];
+        int32_t exCount = 0;
+        while (exPos + 2 < exEnd && exText[exPos] == '(' && exText[exPos + 1] == '>'
+               && exText[exPos + 2] == '[') {
+            const int32_t prevBoundCount = boundCount;
+            if (!ceReadBoundVariables(exText, exEnd, exPos, bound, boundCount)) return false;
+            for (int32_t i = prevBoundCount; i < boundCount; ++i)
+                for (int32_t j = 0; j < prevBoundCount; ++j)
+                    if (equalSpans(bound[i], bound[j])) return false;
+            const int32_t dLen = ceBalancedExpressionLength(finalSpan, exPos);
+            if (dLen == 0 || exCount == CeJoinRule::kMaxExPremises) return false;
+            exAtoms[exCount++] = StrSpan(exText + exPos, dLen);
+            exPos += dLen;
+            --exEnd;
+            if (exEnd < exPos || exText[exEnd] != ')') return false;
+        }
+        if (exCount < 2 || ceBalancedExpressionLength(finalSpan, exPos) != exEnd - exPos) return false;
+        const StrSpan innerHeadSpan(exText + exPos, exEnd - exPos);
+
+        rule.exPremiseCount = exCount;
+        for (int32_t k = 0; k < exCount; ++k) {
+            if (!ceParseJoinAtom(exAtoms[k], names, bound, outerBoundCount, boundCount,
+                                 anchorArguments, anchorSlots, numbered, numberedCount,
+                                 true, true, rule.exPremises[k], rule.hasUnboundOuterHeadVar))
+                return false;
+        }
+        if (!ceParseJoinAtom(innerHeadSpan, names, bound, outerBoundCount, boundCount,
+                             anchorArguments, anchorSlots, numbered, numberedCount,
+                             true, true, rule.head, rule.hasUnboundOuterHeadVar))
+            return false;
+        // `!(∀ v. D ⇒ L)` asserts `∃ v. D ∧ ¬L`: positive goal atom flips `L`'s sign.
+        rule.head.negation = 1 - rule.head.negation;
         rule.variableCount = numberedCount;
         return true;
     }
@@ -429,12 +650,21 @@ namespace gl {
             assert(rule.variableCount >= 0 && rule.variableCount <= CeJoinRule::kMaxVariables);
             assert(table.reflexiveNameId == 0 && table.next == nullptr && table.orderCount == 0
                 && "CeFactJoin::judge: the fact rows are one table without reflexivity or further orders");
+            assert(rule.exPremiseCount >= 0 && rule.exPremiseCount <= CeJoinRule::kMaxExPremises);
             NameId binding[CeJoinRule::kMaxVariables];   // 0: not bound
             for (int32_t v = 0; v < rule.variableCount; ++v) binding[v] = 0;
             bool matched[CeJoinRule::kMaxPremises];
             for (int32_t k = 0; k < rule.premiseCount; ++k) matched[k] = false;
             int32_t rowOf[CeJoinRule::kMaxPremises];
-            CeJoinVisitor visitor{ table, rule.head, !refutable(rule, binding), CeJoinVerdict{} };
+            CeJoinVisitor visitor{
+                table,
+                rule.head,
+                !refutable(rule, binding),
+                CeJoinVerdict{},
+                rule.exPremiseCount > 0 ? rule.exPremises : nullptr,
+                rule.exPremiseCount,
+                rule.variableCount
+            };
             joinDescend(table, rule.premises, rule.premiseCount, 0, matched, binding, rowOf, visitor);
             return visitor.verdict;
         }
@@ -443,13 +673,10 @@ namespace gl {
         ///
         /// @details
         /// A necessary condition, read without a join: every variable of the
-        /// conclusion appears in a premise, and the fact table holds a row of
-        /// the conclusion's predicate with the opposite sign, the same arity
-        /// and the conclusion's leading fixed names. When it fails, no
-        /// assignment's negated conclusion is a fact row. The rows are the
-        /// candidates of the conclusion with the opposite sign while no
-        /// variable is bound (`JoinRowTable::candidates`): its fixed names up
-        /// to its first variable narrow them.
+        /// conclusion appears in a premise (outer premise for outer variables,
+        /// existential domain premise for existential variables), and the fact
+        /// table holds a row of `rule.head` with the opposite sign, the same
+        /// arity and its leading fixed names.
         ///
         /// @param rule    The conjecture (`ceReadJoinRule`).
         /// @param unbound The conjecture's variables, none bound (every
@@ -457,15 +684,28 @@ namespace gl {
         ///                `judge` passes its bindings before the join.
         /// @return False when no assignment can refute the conjecture.
         bool refutable(const CeJoinRule& rule, const NameId* unbound) const {
+            if (rule.hasUnboundOuterHeadVar) return false;
+            const auto inOuterPremises = [&rule](int32_t variable) {
+                for (int32_t k = 0; k < rule.premiseCount; ++k)
+                    for (int32_t b = 0; b < rule.premises[k].arity; ++b)
+                        if (rule.premises[k].variable[b] == variable) return true;
+                return false;
+            };
+            const auto inExPremises = [&rule](int32_t variable) {
+                for (int32_t k = 0; k < rule.exPremiseCount; ++k)
+                    for (int32_t b = 0; b < rule.exPremises[k].arity; ++b)
+                        if (rule.exPremises[k].variable[b] == variable) return true;
+                return false;
+            };
             for (int32_t a = 0; a < rule.head.arity; ++a) {
                 const int32_t variable = rule.head.variable[a];
                 if (variable < 0) continue;
                 assert(unbound[variable] == 0 && "CeFactJoin::refutable: a conclusion variable is bound");
-                bool inPremise = false;
-                for (int32_t k = 0; k < rule.premiseCount && !inPremise; ++k)
-                    for (int32_t b = 0; b < rule.premises[k].arity && !inPremise; ++b)
-                        inPremise = rule.premises[k].variable[b] == variable;
-                if (!inPremise) return false;
+                if (variable < rule.exVariableStart) {
+                    if (!inOuterPremises(variable)) return false;
+                } else {
+                    if (!inExPremises(variable)) return false;
+                }
             }
             JoinAtom opposite = rule.head;
             opposite.negation = 1 - opposite.negation;

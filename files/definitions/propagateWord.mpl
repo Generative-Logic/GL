@@ -1,0 +1,26 @@
+(propagateWord[N,s,+,i0,i1,n,A,B,V]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,B])
+		(&
+			!(>[m]
+				(in2[n,m,s])
+				!(sequence[N,+,i0,m,V])
+			)
+			(>[i,a]
+				(in2[i,a,A])
+				(>[b]
+					(in2[i,b,B])
+					(>[j]
+						(in2[i,j,s])
+						(>[v]
+							(in2[j,v,V])
+							(xorGate[i0,i1,a,b,v])
+						)
+					)
+				)
+			)
+		)
+	)
+)

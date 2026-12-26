@@ -1,0 +1,25 @@
+(hasMinimum[N,+,X])	main	implication	(>[ã,b̃](in3[ã,b̃,x,+])(>[]!(=[ã,x])(>[X̃](subset[X̃,N])(>[](in[ã,X̃])(hasMinimum[N,+,X̃])))))	main	!(=[y,x])	main	(in3[y,b,x,+])	main	(in[y,X])	main	(subset[X,N])	main
+!(=[y,x])	main	symmetry of inequality	!(=[x,y])	main
+!(=[x,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ](in[ñ,N])(>[m̃]!(preorder[N,+,ñ,m̃])!(=[ñ,m̃]))))	main	!(preorder[N,+,x,y])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in[x,N])	main
+(in3[y,b,x,+])	main	disintegration	!(>[b](in[b,N])!(in3[y,b,x,+]))	main
+!(>[b](in[b,N])!(in3[y,b,x,+]))	main	expansion	(preorder[N,+,y,x])	main
+(preorder[N,+,y,x])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ](in[ñ,N])(>[m̃](in[m̃,N])(>[]!(preorder[N,+,ñ,m̃])(preorder[N,+,m̃,ñ])))))	main	!(preorder[N,+,x,y])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in[x,N])	main	(in[y,N])	main
+(in[y,N])	main	implication	(>[x̃](in[x̃,X])(in[x̃,N]))	main	(in[y,X])	main
+!(preorder[N,+,x,y])	main	disintegration	!(>[y](in[y,X])(preorder[N,+,x,y]))	main
+(in[y,X])	main	disintegration	!(>[y](in[y,X])(preorder[N,+,x,y]))	main
+!(>[y](in[y,X])(preorder[N,+,x,y]))	main	expansion	!(implication41[X,N,+,x])	main
+!(implication41[X,N,+,x])	main	implication	(>[](in[x,X])!(implication41[X,N,+,x]))	main	(in[x,X])	main
+(>[](in[x,X])!(implication41[X,N,+,x]))	main	disintegration	!(&(in[x,X])(implication41[X,N,+,x]))	main
+!(&(in[x,X])(implication41[X,N,+,x]))	main	expansion	!(minimum[N,+,X,x])	main
+!(minimum[N,+,X,x])	main	implication	(>[m̃](in[m̃,N])!(minimum[N,+,X,m̃]))	main	(in[x,N])	main
+(in[x,N])	main	implication	(>[x̃](in[x̃,X])(in[x̃,N]))	main	(in[x,X])	main
+(>[x̃](in[x̃,X])(in[x̃,N]))	main	expansion	(subset[X,N])	main
+(>[m̃](in[m̃,N])!(minimum[N,+,X,m̃]))	main	expansion	(implication7975[N,+,X])	main
+(implication7975[N,+,X])	main	expansion	!(hasMinimum[N,+,X])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(>[m]!(preorder[N,+,n,m])!(=[n,m]))))	main	theorem
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(>[m](in[m,N])(>[]!(preorder[N,+,n,m])(preorder[N,+,m,n])))))	main	theorem
+!(hasMinimum[N,+,X])	main	task formulation
+(>[ã,b̃](in3[ã,b̃,x,+])(>[]!(=[ã,x])(>[X̃](subset[X̃,N])(>[](in[ã,X̃])(hasMinimum[N,+,X̃])))))	main	recursion
+(in[x,X])	main	task formulation
+(subset[X,N])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

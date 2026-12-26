@@ -1,0 +1,19 @@
+(bez1[N,+,*,i1,b,a])	main	implication	(>[x](in[x,N])(>[y](in[y,N])(>[](or12[N,+,*,i1,b,x,a,y])(bez1[N,+,*,i1,b,a]))))	main	(in[z,N])	main	(in[t,N])	main	(or12[N,+,*,i1,b,t,a,z])	main
+(>[x](in[x,N])(>[y](in[y,N])(>[](or12[N,+,*,i1,b,x,a,y])(bez1[N,+,*,i1,b,a]))))	main	expansion	(implication6545[N,+,*,i1,b,a])	main
+(or12[N,+,*,i1,b,t,a,z])	main	or convergence	(or12[N,+,*,i1,a,z,b,t])	main	(or12[N,+,*,i1,b,t,a,z])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,b,t,a,z]))	(or12[N,+,*,i1,b,t,a,z])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,a,z,b,t]))
+(or12[N,+,*,i1,b,t,a,z])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,b,t,a,z]))	implication	(>[u,y₁](bezEq[N,+,*,i1,b,u,a,y₁])(or12[N,+,*,i1,b,u,a,y₁]))	main	(bezEq[N,+,*,i1,b,t,a,z])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,b,t,a,z]))
+(bezEq[N,+,*,i1,b,t,a,z])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,b,t,a,z]))	or disintegration	(or12[N,+,*,i1,a,z,b,t])	main
+(or12[N,+,*,i1,b,t,a,z])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,a,z,b,t]))	implication	(>[x₁,z₁](bezEq[N,+,*,i1,a,x₁,b,z₁])(or12[N,+,*,i1,b,z₁,a,x₁]))	main	(bezEq[N,+,*,i1,a,z,b,t])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,a,z,b,t]))
+(bezEq[N,+,*,i1,a,z,b,t])	main_boundary_ordis_(or12[N,+,*,i1,a,z,b,t])_((bezEq[N,+,*,i1,a,z,b,t]))	or disintegration	(or12[N,+,*,i1,a,z,b,t])	main
+(>[u,y₁](bezEq[N,+,*,i1,b,u,a,y₁])(or12[N,+,*,i1,b,u,a,y₁]))	main	expansion	(implication6546[N,+,*,i1,b,a])	main
+(implication6546[N,+,*,i1,b,a])	main	expansion	(implication6545[N,+,*,i1,b,a])	main
+(>[x₁,z₁](bezEq[N,+,*,i1,a,x₁,b,z₁])(or12[N,+,*,i1,b,z₁,a,x₁]))	main	expansion	(implication6547[N,+,*,i1,a,b])	main
+(implication6547[N,+,*,i1,a,b])	main	expansion	(implication6545[N,+,*,i1,b,a])	main
+(implication6545[N,+,*,i1,b,a])	main	reformulation for integration flattened	(bez1[N,+,*,i1,b,a])_integration_goal	main
+(in[z,N])	main	disintegration	!(>[z](in[z,N])!(existence14[N,+,*,i1,a,z,b]))	main
+(in[t,N])	main	disintegration	!(>[t](in[t,N])!(or12[N,+,*,i1,a,z,b,t]))	main
+(or12[N,+,*,i1,a,z,b,t])	main	disintegration	!(>[t](in[t,N])!(or12[N,+,*,i1,a,z,b,t]))	main
+!(>[t](in[t,N])!(or12[N,+,*,i1,a,z,b,t]))	main	expansion	(existence14[N,+,*,i1,a,z,b])	main
+(existence14[N,+,*,i1,a,z,b])	main	disintegration	!(>[z](in[z,N])!(existence14[N,+,*,i1,a,z,b]))	main
+!(>[z](in[z,N])!(existence14[N,+,*,i1,a,z,b]))	main	expansion	(bez1[N,+,*,i1,a,b])	main
+(bez1[N,+,*,i1,a,b])	main	task formulation

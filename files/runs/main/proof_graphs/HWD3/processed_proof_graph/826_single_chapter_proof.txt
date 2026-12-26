@@ -1,0 +1,11 @@
+(faX[N,i0,i1,x,y,z])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](xorGate[i0,i1,ã,b̃,c̃])(>[](andOut[N,i0,i1,ã,b̃])(>[x̃](or4[x̃,i0,i1])(faX[N,i0,i1,ã,b̃,x̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(andOut[N,i0,i1,x,y])	main	(or4[z,i0,i1])	main	(xorGate[i0,i1,x,y,c])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[](andOut[N,i0,i1,a,b])(>[x](or4[x,i0,i1])(faX[N,i0,i1,a,b,x])))))	main	theorem
+(xorGate[i0,i1,x,y,c])	main	disintegration	!(>[c](in[c,N])!(xorGate[i0,i1,x,y,c]))	main
+!(>[c](in[c,N])!(xorGate[i0,i1,x,y,c]))	main	expansion	(xorOut[N,i0,i1,x,y])	main
+(andOut[N,i0,i1,x,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃](or4[x̃,i0,i1])(>[ỹ](or4[ỹ,i0,i1])(andOut[N,i0,i1,x̃,ỹ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(or4[y,i0,i1])	main	(or4[x,i0,i1])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](or4[x,i0,i1])(>[y](or4[y,i0,i1])(andOut[N,i0,i1,x,y]))))	main	theorem
+(xorOut[N,i0,i1,x,y])	main	task formulation
+(or4[z,i0,i1])	main	task formulation
+(or4[y,i0,i1])	main	task formulation
+(or4[x,i0,i1])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

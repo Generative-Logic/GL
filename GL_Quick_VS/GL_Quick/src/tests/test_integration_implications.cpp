@@ -8,6 +8,7 @@
 #include "prover_fixture.hpp"
 #include "compiled_definition_fixture.hpp"
 #include "compact_rule_processor_fixture.hpp"
+#include "demand_built_rule_registry_fixture.hpp"
 #include "../compiler/integration_rule_compiler.hpp"
 #include "../compiler/implication_builder.hpp"
 #include "../logical_block/flat_integration_walk.hpp"
@@ -317,6 +318,33 @@ TEST(integration_implications, seeded_registry_registers_atomic_definitions_firs
 
 // The extensionality entity of a set type carries its one-level rule:
 // both subset implications imply the equality.
+// A rule at the storage cap compiles: an and of 63 or 64 elements gives a
+// one-level rule of that many premises, compiled through `compactOf` into an
+// implication entity of 64 or 65 elements (premises and head) whose compact
+// expands back to the rule (D-1107).
+TEST(integration_implications, a_one_level_rule_of_sixty_four_premises_compiles) {
+    for (const int32_t premiseN : { 63, 64 }) {
+        gl::tests::ProverFixture analyzer("FTA");
+        gl::LogicalEntity entity;
+        entity.category = "and";
+        entity.signature = "(in2[u_1,u_2,u_3])";
+        entity.arity = 3;
+        for (int32_t k = 0; k < premiseN; ++k)
+            entity.elements.push_back("(in2[u_1,x" + std::to_string(k) + ",u_3])");
+        const std::vector<gl::IntegrationImplication> family =
+            analyzer.integrationRuleCompiler.compileIntegrationFamily(entity, false);
+        ASSERT_TRUE(!family.empty() && family[0].kind == gl::IntegrationRuleKind::OneLevel);
+        const std::string rule = gl::ImplicationBuilder::reconstructImplicationFullBind(entity.elements,
+            entity.signature);
+        ASSERT_TRUE(gl::IntegrationRuleCompiler::sameUpToBoundNames(
+            analyzer.integrationRuleCompiler.expandIntegrationCompact(family[0].compact), rule));
+        const gl::LogicalEntity* implication = analyzer.definitions.compiledEntity(
+            gl::extractExpressionUniversalSpan(gl::StrSpan(family[0].compact)));
+        ASSERT_TRUE(implication != nullptr && implication->category == "implication");
+        ASSERT_EQ(implication->elements.size(), static_cast<std::size_t>(premiseN + 1));
+    }
+}
+
 TEST(integration_implications, typed_equality_entity_carries_its_extensionality_rule) {
     gl::tests::ProverFixture analyzer("FTA");
     analyzer.structuralCompiler.ensureTypedEqualityEntity(gl::StrSpan(std::string("P(1)")));
@@ -820,4 +848,394 @@ TEST(integration_implications, case_b_installs_the_compiled_family_with_carriers
             }
         ASSERT_EQ(disjunctGoals, 2);
     }
+}
+
+// Direct check of IntegrationProcessor::integrationCompactInstalledAtScope across
+// unminted names, exact scope hits, ancestor propagation (includeAncestors),
+// and sibling isolation (D-1003).
+TEST(integration_implications, integration_compact_installed_at_scope) {
+    gl::tests::ProverFixture analyzer("FTA");
+    const gl::LogicalEntity* bez1 = analyzer.definitions.compiledEntity(gl::StrSpan("bez1", 4));
+    ASSERT_TRUE(bez1 != nullptr);
+    std::vector<std::string> storage;
+    const std::vector<gl::StrSpan> owners = signatureOwners(*bez1, storage);
+    gl::Memory memory;
+    const gl::StrSpan mainScope("main", 4);
+    const gl::NameId childId = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("child", 5));
+    const std::string childScope = memory.nameMap.decodeView(childId).toStdString();
+    const gl::NameId siblingId = memory.nameMap.encodePush(childId, gl::StrSpan("leaf", 4));
+    const std::string leafScope = memory.nameMap.decodeView(siblingId).toStdString();
+
+    gl::ScratchArena& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(arena);
+    const gl::ScratchString compact = analyzer.integrationBuilder.fillIntegrationCompactScratch(arena,
+        gl::StrSpan(bez1->integrationImplications[0].compact), owners.data(), static_cast<int32_t>(owners.size()));
+    const std::string clean = gl::DefinitionExpansion::removeUPrefixFromArguments(gl::StrSpan(compact).toStdString());
+    const gl::StrSpan cleanSpan(clean);
+
+    // Unminted compact / scope returns false.
+    ASSERT_FALSE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, mainScope, false));
+    ASSERT_FALSE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, gl::StrSpan("unminted_scope", 14), true));
+
+    // Install only at childScope (NOT main, NOT leaf directly).
+    const std::string goal = "(served[x])";
+    gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    int32_t premiseN = 0;
+    gl::StrSpan head;
+    ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact),
+        gl::StrSpan(childScope), gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound,
+        nullptr, 0, arena, premises, gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
+
+    ASSERT_FALSE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, mainScope, true));
+    ASSERT_TRUE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, gl::StrSpan(childScope), false));
+    ASSERT_FALSE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, gl::StrSpan(leafScope), false));
+    ASSERT_TRUE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, gl::StrSpan(leafScope), true));
+
+    // Another sibling under main must not see childScope's install.
+    const gl::NameId otherId = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("other", 5));
+    const std::string otherScope = memory.nameMap.decodeView(otherId).toStdString();
+    ASSERT_FALSE(gl::IntegrationProcessor::integrationCompactInstalledAtScope(
+        memory, cleanSpan, gl::StrSpan(otherScope), true));
+}
+
+// Occupied-witness existence continuations install one occupied introduction
+// compact per distinct witness while staying blocked by an installed universal
+// OneLevel compact, duplicate witnesses, or D-746 known existences
+// (D-1003).
+TEST(integration_implications, case_b_occupied_existence_installs_distinct_witnesses) {
+    gl::tests::ProverFixture analyzer("FTA");
+    analyzer.parameters.trackHistory = false;
+    const gl::LogicalEntity* seq = analyzer.definitions.compiledEntity(gl::StrSpan("sequence", 8));
+    ASSERT_TRUE(seq != nullptr && seq->category == "existence");
+    ASSERT_TRUE(seq->integrationImplications.size() >= 2);
+    ASSERT_TRUE(seq->integrationImplications[0].kind == gl::IntegrationRuleKind::OneLevel);
+    ASSERT_TRUE(seq->integrationImplications[1].kind == gl::IntegrationRuleKind::Occupied);
+
+    const std::string markedGoal = "(sequence[1,4,2,9,marker])";
+    const gl::StrSpan mainScope("main", 4);
+    const std::string elem0PrefixStr("(interval[u_1,u_4,u_2,u_9,");
+    const gl::StrSpan elem0Prefix(elem0PrefixStr);
+    (void)elem0Prefix;
+
+    // 1. Two occupied continuations with distinct witnesses install two carriers,
+    //    without duplicating mb.integrationPrepared or reinstalling at a child.
+    {
+        gl::Memory memory;
+        const gl::NameId childId = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("child", 5));
+        const std::string childScope = memory.nameMap.decodeView(childId).toStdString();
+
+        auto runOccupied = [&](const char* e0, const char* e1, const std::string& scope, bool cont) {
+            TableFixture f;
+            f.addEntity("existence", "(sequence[u_1,u_4,u_2,u_9,u_10])", { e0, e1 });
+            f.wi.setMarkedGoal(gl::StrSpan(markedGoal));
+            f.wi.setGoal(gl::StrSpan(markedGoal));
+            analyzer.integrationProcessor.prepareIntegrationCore2(
+                f.wi, nullptr, 0, memory, gl::StrSpan(scope), gl::StrSpan(), cont);
+        };
+
+        runOccupied("(interval[u_1,u_4,u_2,u_9,u_w1])", "(fXY[u_10,u_w1,u_1])", "main", false);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(1));
+        ASSERT_EQ(memory.integrationPrepared.count(), 1);
+
+        runOccupied("(interval[u_1,u_4,u_2,u_9,u_w2])", "(fXY[u_10,u_w2,u_1])", "main", true);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(2));
+        ASSERT_EQ(memory.integrationPrepared.count(), 1);
+
+        // Duplicate witness on main or child continuation adds nothing.
+        runOccupied("(interval[u_1,u_4,u_2,u_9,u_w2])", "(fXY[u_10,u_w2,u_1])", "main", true);
+        runOccupied("(interval[u_1,u_4,u_2,u_9,u_w2])", "(fXY[u_10,u_w2,u_1])", childScope, true);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(2));
+    }
+
+    // 2. Bound (OneLevel) preparation covers all witnesses: subsequent occupied
+    //    continuations install nothing on main or child scopes.
+    {
+        gl::Memory memory;
+        const gl::NameId childId = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("child", 5));
+        const std::string childScope = memory.nameMap.decodeView(childId).toStdString();
+
+        auto runCaseB = [&](const char* e0, const char* e1, const std::string& scope, bool cont) {
+            TableFixture f;
+            f.addEntity("existence", "(sequence[u_1,u_4,u_2,u_9,u_10])", { e0, e1 });
+            f.wi.setMarkedGoal(gl::StrSpan(markedGoal));
+            f.wi.setGoal(gl::StrSpan(markedGoal));
+            analyzer.integrationProcessor.prepareIntegrationCore2(
+                f.wi, nullptr, 0, memory, gl::StrSpan(scope), gl::StrSpan(), cont);
+        };
+
+        runCaseB("(interval[u_1,u_4,u_2,u_9,pi_lev_0_0])", "(fXY[u_10,pi_lev_0_0,u_1])", "main", false);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(1));
+
+        runCaseB("(interval[u_1,u_4,u_2,u_9,u_w3])", "(fXY[u_10,u_w3,u_1])", "main", true);
+        runCaseB("(interval[u_1,u_4,u_2,u_9,u_w3])", "(fXY[u_10,u_w3,u_1])", childScope, true);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(1));
+    }
+
+    // 3. D-746 guard: once the existence is known at main, an occupied
+    //    continuation installs no additional witness compact.
+    {
+        gl::Memory memory;
+        memory.level = 0;
+        const auto runOccupied = [&](const char* e0, const char* e1, bool cont) {
+            TableFixture f;
+            f.addEntity("existence", "(sequence[u_1,u_4,u_2,u_9,u_10])", { e0, e1 });
+            f.wi.setMarkedGoal(gl::StrSpan(markedGoal));
+            f.wi.setGoal(gl::StrSpan(markedGoal));
+            analyzer.integrationProcessor.prepareIntegrationCore2(
+                f.wi, nullptr, 0, memory, mainScope, gl::StrSpan(), cont);
+        };
+
+        runOccupied("(interval[u_1,u_4,u_2,u_9,u_w1])", "(fXY[u_10,u_w1,u_1])", false);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(1));
+
+        const std::string knownSeq = "(sequence[1,4,2,9,10])";
+        gl::upsertStatementKey(memory.intKnownStatements,
+            gl::packStatementKey(memory.nameMap.encode(gl::StrSpan(knownSeq)), gl::NameMap::MAIN_ID),
+            /*local=*/true, /*external=*/false);
+        runOccupied("(interval[u_1,u_4,u_2,u_9,u_w4])", "(fXY[u_10,u_w4,u_1])", true);
+        ASSERT_EQ(carriers(memory).size(), static_cast<std::size_t>(1));
+    }
+}
+
+// Direct Rule-18 unit tests for Cluster 6A CompactRuleProcessor helpers covering
+// record decoding, level loading, carrier argument detection, origin capacity,
+// scratch copies surviving NameMap mints, ownerless assertions, limit checks,
+// and scope presence checks.
+TEST(integration_implications, cluster6a_record_level_scratch_and_limit_helpers) {
+    using Fixture = gl::tests::CompactRuleProcessorFixture;
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId childId = memory.nameMap.encodePush(mainId, gl::StrSpan("c6a_child", 9));
+    gl::ScratchArena& generalArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::ScratchArena& stringArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+
+    // 1. readCompactExpansionRecord decodes stored bytes and rewinds generalArena.
+    const int64_t carrierKey = gl::packStatementKey(
+        memory.nameMap.encode(gl::StrSpan("(implication77[a])", 18)), mainId);
+    const int32_t ruleStateId = memory.lbStateInterner.encode(gl::StrSpan("(>[](p[a])(q[a]))", 17));
+    const int32_t scopeStateId = memory.lbStateInterner.encode(gl::StrSpan("main", 4));
+    Fixture::appendCompactExpansionByIds(memory, carrierKey, ruleStateId, scopeStateId, gl::RuleInstallKind::Local);
+    const int32_t runId = memory.compactExpansions.lookup(carrierKey);
+    ASSERT_TRUE(runId != 0);
+    const gl::ArenaOffset readMark = generalArena.cursor();
+    const gl::CompactExpansionRec decoded = Fixture::readCompactExpansionRecord(memory, runId, 0, generalArena);
+    ASSERT_EQ(generalArena.cursor(), readMark);
+    ASSERT_EQ(decoded.implTextId, ruleStateId);
+    ASSERT_EQ(decoded.scopeId, scopeStateId);
+    ASSERT_TRUE(decoded.kind == gl::RuleInstallKind::Local);
+
+    // 2. loadStatementLevelRun handles absent key, singleton -1 sentinel, and normal level runs.
+    int levelBuffer[16] = {};
+    ASSERT_EQ(Fixture::loadStatementLevelRun(memory, carrierKey, levelBuffer, 16), 0);
+    const int sentinelLevel = -1;
+    const gl::NameId sentinelExpr = memory.nameMap.encode(gl::StrSpan("(implication78[a])", 18));
+    memory.intStatementLevelsMap.assignSet(gl::StatementKey{ sentinelExpr, mainId }, &sentinelLevel, 1);
+    ASSERT_EQ(Fixture::loadStatementLevelRun(memory, gl::packStatementKey(sentinelExpr, mainId), levelBuffer, 16), 0);
+    const int normalLevels[2] = { 1, 4 };
+    const gl::NameId normalExpr = memory.nameMap.encode(gl::StrSpan("(implication79[a])", 18));
+    memory.intStatementLevelsMap.assignSet(gl::StatementKey{ normalExpr, mainId }, normalLevels, 2);
+    ASSERT_EQ(Fixture::loadStatementLevelRun(memory, gl::packStatementKey(normalExpr, mainId), levelBuffer, 16), 2);
+    ASSERT_EQ(levelBuffer[0], 1);
+    ASSERT_EQ(levelBuffer[1], 4);
+
+    // 3. carrierHasArguments distinguishes closed zero-argument carriers from argument-bearing carriers.
+    ASSERT_FALSE(Fixture::carrierHasArguments(gl::StrSpan("(implication1[])", 16)));
+    ASSERT_TRUE(Fixture::carrierHasArguments(gl::StrSpan("(implication1[a])", 17)));
+    ASSERT_TRUE(Fixture::carrierHasArguments(gl::StrSpan("(a)", 3)));
+
+    // 4. originHistoryCapacity follows compressor_mode.
+    const bool savedCompressorMode = analyzer.parameters.compressor_mode;
+    const int savedCompressorCap = analyzer.parameters.compressor_max_origins_per_expr;
+    const int savedNormalCap = analyzer.parameters.max_origin_per_expr;
+    analyzer.parameters.compressor_mode = false;
+    analyzer.parameters.max_origin_per_expr = 7;
+    analyzer.parameters.compressor_max_origins_per_expr = 13;
+    ASSERT_EQ(Fixture::originHistoryCapacity(analyzer.compactRuleProcessor), 7);
+    analyzer.parameters.compressor_mode = true;
+    ASSERT_EQ(Fixture::originHistoryCapacity(analyzer.compactRuleProcessor), 13);
+    analyzer.parameters.compressor_mode = savedCompressorMode;
+    analyzer.parameters.max_origin_per_expr = savedNormalCap;
+    analyzer.parameters.compressor_max_origins_per_expr = savedCompressorCap;
+
+    // 5. copyNameToScratch survives subsequent NameMap mints (I-3).
+    {
+        gl::ScratchScope copyFrame(stringArena);
+        const gl::NameId originalNameId = memory.nameMap.encode(gl::StrSpan("cluster6aStableToken", 20));
+        const gl::ScratchString copied = Fixture::copyNameToScratch(memory.nameMap, originalNameId, stringArena);
+        for (int idx = 0; idx < 32; ++idx) {
+            const std::string extra = "cluster6aMintPadding_" + std::to_string(idx);
+            (void)memory.nameMap.encode(gl::StrSpan(extra));
+        }
+        ASSERT_TRUE(gl::equalSpans(gl::StrSpan(copied), gl::StrSpan("cluster6aStableToken", 20)));
+    }
+
+    // 6. assertNoOwnerlessRuleRemovalsPending succeeds on clean block state.
+    Fixture::assertNoOwnerlessRuleRemovalsPending(memory);
+
+    // 7. canonicalCompactWithinLimits covers no-"it_", iteration-limit pass/fail, and secondary-limit pass/fail.
+    const int savedMaxIter = analyzer.parameters.maxIterationNumberVariable;
+    const int savedMaxSecondary = analyzer.parameters.maxNumberSecondaryVariables;
+    ASSERT_TRUE(Fixture::canonicalCompactWithinLimits(analyzer.compactRuleProcessor, memory,
+        gl::StrSpan("(implication80[a,b])", 20), mainId));
+    const std::string iterCompact = "(implication80[it_3_lev_1_1,a])";
+    const int32_t measuredPatterns = gl::AdmissionPolicy::countPatternOccurrences(
+        gl::StrSpan(iterCompact), memory, mainId);
+    analyzer.parameters.maxIterationNumberVariable = 2;
+    analyzer.parameters.maxNumberSecondaryVariables = measuredPatterns + 1;
+    ASSERT_FALSE(Fixture::canonicalCompactWithinLimits(analyzer.compactRuleProcessor, memory,
+        gl::StrSpan(iterCompact), mainId));
+    analyzer.parameters.maxIterationNumberVariable = 3;
+    ASSERT_TRUE(Fixture::canonicalCompactWithinLimits(analyzer.compactRuleProcessor, memory,
+        gl::StrSpan(iterCompact), mainId));
+    ASSERT_EQ(measuredPatterns, 1);
+    analyzer.parameters.maxNumberSecondaryVariables = measuredPatterns - 1;
+    ASSERT_FALSE(Fixture::canonicalCompactWithinLimits(analyzer.compactRuleProcessor, memory,
+        gl::StrSpan(iterCompact), mainId));
+    analyzer.parameters.maxIterationNumberVariable = savedMaxIter;
+    analyzer.parameters.maxNumberSecondaryVariables = savedMaxSecondary;
+
+    // 8. statementCanonicalPresentAtScope covers id 0, absent, self statement carrier, and ancestor-known.
+    ASSERT_FALSE(Fixture::statementCanonicalPresentAtScope(memory, 0, childId));
+    const gl::NameId absentId = memory.nameMap.encode(gl::StrSpan("(implication81[a])", 18));
+    ASSERT_FALSE(Fixture::statementCanonicalPresentAtScope(memory, absentId, childId));
+    const int64_t selfCarrierKey = gl::packStatementKey(absentId, childId);
+    Fixture::appendCompactExpansionByIds(memory, selfCarrierKey, ruleStateId, scopeStateId, gl::RuleInstallKind::Local);
+    ASSERT_TRUE(Fixture::statementCanonicalPresentAtScope(memory, absentId, childId));
+    const gl::NameId ancestorId = memory.nameMap.encode(gl::StrSpan("(implication82[a])", 18));
+    memory.intKnownStatements.insert(gl::StatementKey{ ancestorId, mainId }, gl::StatementFlags{ true, false });
+    ASSERT_TRUE(Fixture::statementCanonicalPresentAtScope(memory, ancestorId, childId));
+    ASSERT_FALSE(Fixture::statementCanonicalPresentAtScope(memory, ancestorId, mainId));
+}
+
+// Direct Rule-18 unit tests for Cluster 6A CompactRuleProcessor helpers covering
+// pending carrier sorting/skipping across set and map containers, demand-built
+// newly-held callbacks, copy hold-and-record, and origin plus mail-out writes.
+TEST(integration_implications, cluster6a_carrier_loop_copy_and_origin_helpers) {
+    using Fixture = gl::tests::CompactRuleProcessorFixture;
+    gl::tests::DemandBuiltRuleRegistryFixture::clear();
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId scopeAlpha = memory.nameMap.encodePush(mainId, gl::StrSpan("c6a_alpha", 9));
+    const gl::NameId scopeIgnored = memory.nameMap.encodePush(mainId, gl::StrSpan("c6a_ignored", 11));
+    gl::ScratchArena& generalArena = gl::workerGenScratch();
+
+    // 1. drainPendingCanonicalCarriers handles empty no-ops, Phase-3-ignored skipping,
+    //    regular pendingNoDemand drain, and integration carrier drain with container resets.
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ColdHashSet<gl::PodKeyStore<gl::NameId>> ignoredRoots(&generalArena, &dirty);
+    ignoredRoots.mint(scopeIgnored);
+    memory.phase3IgnoredOrRoots = &ignoredRoots;
+
+    const gl::NameId exprB = memory.nameMap.encode(gl::StrSpan("(implicationB[1])", 17));
+    const gl::NameId exprA = memory.nameMap.encode(gl::StrSpan("(implicationA[1])", 17));
+    const int64_t keyBMain = gl::packStatementKey(exprB, mainId);
+    const int64_t keyAAlpha = gl::packStatementKey(exprA, scopeAlpha);
+    const int64_t keyAMain = gl::packStatementKey(exprA, mainId);
+    const int64_t keyAIgnored = gl::packStatementKey(exprA, scopeIgnored);
+
+    // Pre-mark non-ignored regular carriers as expanded so expandCanonicalCompact fast-returns cleanly.
+    const gl::StrSpan stubRule("(>[](x[1])(y[1]))", 17);
+    const gl::StrSpan mainText("main", 4);
+    const gl::StrSpan alphaText = memory.nameMap.decodeView(scopeAlpha);
+    Fixture::appendCompactExpansion(memory, gl::StrSpan("(implicationA[1])", 17), mainText,
+        stubRule, mainText, gl::RuleInstallKind::Local);
+    Fixture::appendCompactExpansion(memory, gl::StrSpan("(implicationA[1])", 17), alphaText,
+        stubRule, mainText, gl::RuleInstallKind::Local);
+    Fixture::appendCompactExpansion(memory, gl::StrSpan("(implicationB[1])", 17), mainText,
+        stubRule, mainText, gl::RuleInstallKind::Local);
+
+    gl::TypedColdSet<int64_t> pendingSet(&generalArena, &dirty);
+    gl::TypedColdSet<int64_t> pendingNoDemand(&generalArena, &dirty);
+    // Empty no-op check.
+    Fixture::drainPendingCanonicalCarriers<false>(analyzer.compactRuleProcessor, memory, pendingSet, &pendingNoDemand);
+    ASSERT_TRUE(pendingSet.empty());
+
+    pendingSet.mint(keyBMain);
+    pendingSet.mint(keyAAlpha);
+    pendingSet.mint(keyAMain);
+    pendingSet.mint(keyAIgnored);
+    pendingNoDemand.mint(keyAAlpha);
+    Fixture::drainPendingCanonicalCarriers<false>(analyzer.compactRuleProcessor, memory, pendingSet, &pendingNoDemand);
+    ASSERT_TRUE(pendingSet.empty());
+    ASSERT_TRUE(pendingNoDemand.contains(keyAAlpha));
+
+    // Integration drain: rewrite b -> a at main; pre-mark (implication1[a]) as Integration so expand returns.
+    gl::TypedColdMap<int64_t, int64_t> pendingMap(&generalArena, &dirty);
+    // Empty no-op check.
+    Fixture::drainPendingCanonicalCarriers<true>(analyzer.compactRuleProcessor, memory, pendingMap, nullptr);
+    ASSERT_TRUE(pendingMap.empty());
+
+    gl::EquivalenceClass eqClass;
+    eqClass.setMembersFromNames({ "a", "b" }, memory.nameMap);
+    memory.canonicalEquivalenceClassesMap.assignRun(mainId, { eqClass });
+    const gl::NameId intExprRaw = memory.nameMap.encode(gl::StrSpan("(implication1[b])", 17));
+    const int64_t keyIntMain = gl::packStatementKey(intExprRaw, mainId);
+    const int64_t keyIntIgnored = gl::packStatementKey(intExprRaw, scopeIgnored);
+    const int32_t goalId = memory.valueInterner.encode(gl::StrSpan("(goalC6a[a])", 12));
+    Fixture::appendCompactExpansion(memory, gl::StrSpan("(implication1[a])", 17), mainText,
+        stubRule, mainText, gl::RuleInstallKind::Integration);
+    pendingMap.upsert(keyIntMain, gl::packInt32Pair(goalId, static_cast<int32_t>(gl::RuleInstallKind::Integration)));
+    pendingMap.upsert(keyIntIgnored, gl::packInt32Pair(goalId, static_cast<int32_t>(gl::RuleInstallKind::Integration)));
+    Fixture::drainPendingCanonicalCarriers<true>(analyzer.compactRuleProcessor, memory, pendingMap, nullptr);
+    memory.phase3IgnoredOrRoots = nullptr;
+    ASSERT_TRUE(pendingMap.empty());
+
+    // 2. recordNewlyHeldDemandBuiltRule writes equality-introduction levels in exact order.
+    static const char kEqIntroText[] = "(>[1,2](=[1,2])(or[1,2]))";
+    gl::DemandBuiltRule eqIntro;
+    eqIntro.kind = gl::DemandBuiltKind::EqualityIntroduction;
+    eqIntro.textLength = static_cast<int32_t>(std::strlen(kEqIntroText));
+    std::memcpy(eqIntro.text, kEqIntroText, static_cast<std::size_t>(eqIntro.textLength));
+    eqIntro.head = gl::DemandBuiltSlice{ 15, 9 };
+    eqIntro.boundCount = 2;
+    eqIntro.bound[0] = gl::DemandBuiltSlice{ 3, 1 };
+    eqIntro.bound[1] = gl::DemandBuiltSlice{ 5, 1 };
+    ASSERT_TRUE(gl::DemandBuiltRuleRegistry::instance().add(eqIntro));
+    const int32_t eqIntroStateId = memory.lbStateInterner.encode(gl::StrSpan(kEqIntroText, eqIntro.textLength));
+    const int32_t mainStateId = memory.lbStateInterner.encode(gl::StrSpan("main", 4));
+    memory.expandedImplications.mint(gl::LbStatePairKey{ eqIntroStateId, mainStateId });
+    const int introLevels[2] = { 2, 5 };
+    Fixture::recordNewlyHeldDemandBuiltRule(analyzer.compactRuleProcessor, memory,
+        gl::StrSpan(kEqIntroText, eqIntro.textLength), gl::StrSpan("main", 4), introLevels, 2);
+    const int64_t packedEqIntroKey = gl::packInt32Pair(eqIntroStateId, mainStateId);
+    const int32_t levelRow = memory.equalityIntroductionLevels.lookup(packedEqIntroKey);
+    ASSERT_TRUE(levelRow != 0);
+    ASSERT_EQ(memory.equalityIntroductionLevels.runLen(levelRow), 2);
+    ASSERT_EQ(memory.equalityIntroductionLevels.valueAt(levelRow, 0), 2);
+    ASSERT_EQ(memory.equalityIntroductionLevels.valueAt(levelRow, 1), 5);
+    gl::tests::DemandBuiltRuleRegistryFixture::clear();
+
+    // 3. holdAndRecordCompactCopy updates both expandedImplications and compactExpansions.
+    const int64_t keyCopyMain = gl::packStatementKey(
+        memory.nameMap.encode(gl::StrSpan("(implicationCopy[1])", 20)), mainId);
+    const gl::StrSpan copyRule("(>[](a[1])(b[1]))", 17);
+    Fixture::holdAndRecordCompactCopy(memory, keyCopyMain, copyRule, mainStateId, gl::RuleInstallKind::StrongCopyLocal);
+    const int32_t copyStateId = memory.lbStateInterner.encode(copyRule);
+    ASSERT_TRUE(memory.expandedImplications.lookup(gl::LbStatePairKey{ copyStateId, mainStateId }) != 0);
+    const int32_t runId = memory.compactExpansions.lookup(keyCopyMain);
+    ASSERT_TRUE(runId != 0);
+    const gl::CompactExpansionRec recorded = Fixture::readCompactExpansionRecord(memory, runId, 0, generalArena);
+    ASSERT_EQ(recorded.implTextId, copyStateId);
+    ASSERT_EQ(recorded.scopeId, mainStateId);
+    ASSERT_TRUE(recorded.kind == gl::RuleInstallKind::StrongCopyLocal);
+
+    // 4. recordOriginAndMailOut records the origin row in both exprOriginMap and mailOut.
+    const gl::StrSpan exprText("(c6aOriginExpr[1])", 18);
+    const gl::StrSpan depText("(c6aOriginDep[1])", 17);
+    const gl::StrSpan mainSpan("main", 4);
+    const gl::OriginDep dependencies[1] = { { depText, mainSpan } };
+    const int32_t exprBefore = memory.exprOriginMap.count();
+    const int32_t mailBefore = memory.mailOut.origins_.count();
+    Fixture::recordOriginAndMailOut(memory, exprText, mainSpan, gl::OriginTag::expansion, dependencies, 1, 8);
+    ASSERT_EQ(memory.exprOriginMap.count(), exprBefore + 1);
+    ASSERT_EQ(memory.mailOut.origins_.count(), mailBefore + 1);
+    ASSERT_TRUE(memory.mailOutPending);
 }

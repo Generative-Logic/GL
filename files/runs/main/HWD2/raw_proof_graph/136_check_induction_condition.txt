@@ -1,0 +1,16 @@
+(tailInv[1,3,4,5,2,9,12,13,11,10])	main	induction scope	(tailInv[1,3,4,5,2,9,12,13,11,10])	main_boundary_if_(preorder[1,4,rec,9])(sequence[1,4,2,9,10])(weights[1,3,4,5,2,6,7,9,11])(zeroAbove[1,4,2,12,9,10])_shot_(tailInv[1,3,4,5,2,9,12,rec,11,10])
+(tailInv[1,3,4,5,2,9,12,13,11,10])	main_boundary_if_(preorder[1,4,rec,9])(sequence[1,4,2,9,10])(weights[1,3,4,5,2,6,7,9,11])(zeroAbove[1,4,2,12,9,10])_shot_(tailInv[1,3,4,5,2,9,12,rec,11,10])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11](weights[1,3,4,5,2,6,7,9,11])(>[12](zeroAbove[1,4,2,12,9,10])(>[13,14](in2[13,14,3])(>[](tailInv[1,3,4,5,2,9,12,13,11,10])(tailInv[1,3,4,5,2,9,12,14,11,10])))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[rec,13,3])	main	(sequence[1,4,2,9,10])	main	(tailInv[1,3,4,5,2,9,12,rec,11,10])	main_boundary_if_(preorder[1,4,rec,9])(sequence[1,4,2,9,10])(weights[1,3,4,5,2,6,7,9,11])(zeroAbove[1,4,2,12,9,10])_shot_(tailInv[1,3,4,5,2,9,12,rec,11,10])	(weights[1,3,4,5,2,6,7,9,11])	main	(zeroAbove[1,4,2,12,9,10])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11](weights[1,3,4,5,2,6,7,9,11])(>[12](zeroAbove[1,4,2,12,9,10])(>[13,14](in2[13,14,3])(>[](tailInv[1,3,4,5,2,9,12,13,11,10])(tailInv[1,3,4,5,2,9,12,14,11,10])))))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in2[rec,13,3])	main	recursion
+(sequence[1,4,2,9,10])	main	task formulation
+(tailInv[1,3,4,5,2,9,12,rec,11,10])	main_boundary_if_(preorder[1,4,rec,9])(sequence[1,4,2,9,10])(weights[1,3,4,5,2,6,7,9,11])(zeroAbove[1,4,2,12,9,10])_shot_(tailInv[1,3,4,5,2,9,12,rec,11,10])	implication	(>[9,10](sequence[u_1,u_4,u_2,9,10])(>[11](weights[u_1,u_3,u_4,u_5,u_2,u_6,u_7,9,11])(>[12](zeroAbove[u_1,u_4,u_2,12,9,10])(>[](preorder[u_1,u_4,u_rec,9])(tailInv[u_1,u_3,u_4,u_5,u_2,9,12,u_rec,11,10])))))	main	(preorder[1,4,rec,9])	main	(sequence[1,4,2,9,10])	main	(weights[1,3,4,5,2,6,7,9,11])	main	(zeroAbove[1,4,2,12,9,10])	main
+(>[9,10](sequence[u_1,u_4,u_2,9,10])(>[11](weights[u_1,u_3,u_4,u_5,u_2,u_6,u_7,9,11])(>[12](zeroAbove[u_1,u_4,u_2,12,9,10])(>[](preorder[u_1,u_4,u_rec,9])(tailInv[u_1,u_3,u_4,u_5,u_2,9,12,u_rec,11,10])))))	main	recursion
+(preorder[1,4,rec,9])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[9](preorder[1,4,8,9])(preorder[1,4,7,9]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(preorder[1,4,13,9])	main	(preorder[1,4,rec,13])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,13,9])	main	task formulation
+(preorder[1,4,rec,13])	main	disintegration	(&(preorder[1,4,rec,13])!(=[rec,13]))	main
+(&(preorder[1,4,rec,13])!(=[rec,13]))	main	expansion	(strictOrder[1,4,rec,13])	main
+(strictOrder[1,4,rec,13])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[rec,13,3])	main
+(weights[1,3,4,5,2,6,7,9,11])	main	task formulation
+(zeroAbove[1,4,2,12,9,10])	main	task formulation

@@ -15,8 +15,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +30,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +38,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -88,6 +83,8 @@ namespace gl {
 class CaseLedger;
 class CaseProcessor;
 class ProofHistory;
+class EquivalenceProcessor;
+class IntegrationProcessor;
 namespace tests { struct WatchProcessorFixture; }
 /// @brief Watch Processor operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
@@ -102,8 +99,11 @@ public:
 /// @param caseLedger Borrowed CaseLedger interface or state; must outlive this component.
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
+/// @param definitions Borrowed CompiledDefinitionRegistry; must outlive this component.
+/// @param equivalenceProcessor Borrowed EquivalenceProcessor interface or state; must outlive this component.
+/// @param integrationProcessor Borrowed IntegrationProcessor interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory);
+WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory, const CompiledDefinitionRegistry& definitions, EquivalenceProcessor& equivalenceProcessor, IntegrationProcessor& integrationProcessor);
 
 private:
 /// @brief Pack a watch-ledger key.
@@ -345,7 +345,14 @@ public:
         /// negation ledger — byte for byte the block `drainStagedEquiProducts`
         /// committed inline before. Writes no history: the caller records
         /// the row's own origin. A row already carrying a levels row asserts
-        /// (the callers probe `known` first).
+        /// (the callers probe `known` first). Like the statement door's
+        /// fresh-row write, the commit records the output of a row at `main`
+        /// that names the value of a compound operator or of a given function
+        /// at a named index
+        /// (`IntegrationProcessor::recordNamedValue`,
+        /// D-1038,
+        /// D-1039): a class rewrite's row
+        /// keeps its value named under the new canonical name.
         ///
         /// @param mb      The owning LB.
         /// @param text    The row's text.
@@ -353,7 +360,8 @@ public:
         /// @param lv      Ascending level run.
         /// @param lvN     Its length (> 0).
         /// @return The committed row (id form).
-        /// @see drainStagedEquiProducts; writeWatchTwinCanonical.
+        /// @see drainStagedEquiProducts; writeWatchTwinCanonical;
+        ///      IntegrationProcessor::recordNamedValue.
 IntEncodedExpr commitDerivedLocalRow(Memory& mb, StrSpan text,
             NameId scopeId, const int* lv, int32_t lvN);
 
@@ -363,6 +371,9 @@ public:
 /// materialized twin is local, carries all applied equality levels, and enters
 /// the ordinary negation and OR fact notifications. OR callers can include
 /// equality and inequality refuters while other callers preserve their spelling.
+/// A twin that is a negated equality is registered together with its mirror at
+/// the twin's scope (`commitNegatedEqualityMirror`), as the negated-equality
+/// gateway registers every such pair.
 /// @param mb Owning block and known registries.
 /// @param srcOrigId Known source expression.
 /// @param srcScopeId Scope where the source is known.
@@ -371,6 +382,39 @@ public:
 /// @return True when a new canonical row is materialized.
 bool writeWatchTwinCanonical(Memory& mb, NameId srcOrigId,
             NameId srcScopeId, NameId atScopeId, bool rewriteEqualities = false);
+
+private:
+/// @brief Complete a negated-equality twin's pair: register its mirror
+///        `!(=[b,a])` at the twin's scope.
+///
+/// @details
+/// The canonical twin writer commits one row through `commitDerivedLocalRow`,
+/// not through the negated-equality gateway
+/// `EquivalenceProcessor::addNegatedEquality`, which registers a negated
+/// equality and its mirror together at one scope (I-12). This call completes
+/// the pair the way the gateway does. A reflexive negation `!(=[a,a])` has no
+/// mirror: defined no-op (the join batch's reflexive witness stays with the
+/// gateway). A mirror already known at exactly @p scopeId (the gateway's
+/// exact-scope test): defined no-op, the pair is complete. Otherwise the
+/// mirror, built on the slot's string scratch arena with an explicit length,
+/// is committed with the twin's level run and, when history is kept, gets
+/// the gateway's mirror history line: `symmetry of inequality` citing the
+/// twin at the same scope.
+///
+/// @param mb       The owning LB.
+/// @param twinText The twin's text `!(=[a,b])`; its bytes must stay valid
+///                 across a NameMap mint (string scratch, never a NameMap
+///                 view).
+/// @param scopeId  The twin's scope id (minted).
+/// @param lv       The twin's ascending level run.
+/// @param lvN      Its length (> 0).
+/// @return (void)
+/// @invariant After the call a negated-equality twin and its mirror are
+///            both known at the scope; heap-free.
+/// @see EquivalenceProcessor::addNegatedEquality; writeWatchTwinCanonical;
+///      commitDerivedLocalRow.
+void commitNegatedEqualityMirror(Memory& mb, StrSpan twinText,
+            NameId scopeId, const int* lv, int32_t lvN);
 
 private:
 /// @brief Materialize a statement's LITERAL spelling from its
@@ -401,8 +445,12 @@ private:
 /// @details
 /// Retains the actual source and both canonicalization bridges without adding
 /// a target statement. The source and target must have the same canonical form
-/// at the live branch. Saved support and combined levels survive branch freeze;
-/// ordinary convergence publishes the parent conclusion and exact dependencies.
+/// at the live branch, read in the equality view (`canonicalFormAtScope` with
+/// `rewriteEqualities`), so an equality goal whose sides are one name at the
+/// branch matches the reflexive witness row of that name; for any other shape
+/// the view changes nothing. Saved support and combined levels survive branch
+/// freeze; ordinary convergence publishes the parent conclusion and exact
+/// dependencies.
 ///
 /// @param mb The resident owning logical block.
 /// @param targetId The fixed parent conclusion's expression identifier.
@@ -414,6 +462,46 @@ private:
 /// @see ordisMerge, materializeWatchHits, orBranchGoalsResolved.
 void bookOrEqualitySupport(Memory& mb, NameId targetId,
             NameId branchId, NameId sourceId, NameId sourceScope);
+
+private:
+/// @brief Serve an ancestor goal at a live OR case in the case's canonical
+///        names when no known row served it there (a join batch only).
+///
+/// @details
+/// A class of an OR case can rename a variable of the case's goal scope; the
+/// goal's text and its integration rule keep the old name, and a join batch
+/// stages no second spelling (D-863). The goal's canonical form at the case
+/// is read in the equality view:
+/// - **(a) Reflexivity.** A positive equality whose two sides are one name at
+///   the case holds there by reflexivity. The witness row `(=[n,n])` is
+///   written at `main` (`EquivalenceProcessor::registerReflexiveWitness`,
+///   D-866) when it is not known there, and the goal is booked for the case
+///   with that row as its source (`bookOrEqualitySupport`). A goal whose sides
+///   are one name already at its own scope is left to `dischargeToBeProved`
+///   (`GoalProcessor::classScopeOfEqualityGoal`).
+/// - **(b) Integration in the case's names.** A positive goal whose compiled
+///   entity is not atomic and whose canonical form differs from its text and
+///   is not known at the case or above gets the integration of that form
+///   prepared at the case scope, every argument fixed, with the goal as the
+///   original integration goal (I-392). The receipt
+///   `LbMemory::caseGoalIntegrations` (form, case) makes this happen once;
+///   the receipt leaves with the case scope. The canonical form is no goal at
+///   the case (I-330); once the integration rule fires, the watch's next
+///   comparison books the goal for the case as an ordinary hit.
+/// An unchanged form, a non-reflexive equality, a negated goal and an atomic
+/// goal are defined no-ops (D-921).
+///
+/// @param mb The resident owning logical block.
+/// @param goalId The goal's expression identifier.
+/// @param goalScope The goal's scope, the case's innermost goal scope.
+/// @param branchId The live OR case scope, a strict descendant of @p goalScope.
+/// @return Nothing.
+/// @invariant Called only in a batch that runs the join engine, for a goal
+///            registered at @p goalScope (both asserted).
+/// @see materializeWatchHits, bookOrEqualitySupport,
+///      IntegrationProcessor::prepareIntegration.
+void serveCaseGoalInCanonicalNames(Memory& mb, NameId goalId,
+            NameId goalScope, NameId branchId);
 
 public:
 /// @brief The per-step watch drain: turn every canonical
@@ -446,6 +534,13 @@ public:
         /// end. Existing ancestor goals are also compared at every live OR
         /// case. These hits call `bookOrEqualitySupport` instead of writing
         /// either twin: actual facts and local equalities enter bookkeeping.
+        /// (g) In a join batch every goal a live OR case still awaits after
+        /// the hits — each goal compared there, and each positive equality
+        /// goal, which stays out of the goal ledger — is served in the case's
+        /// canonical names (`serveCaseGoalInCanonicalNames`,
+        /// D-921), after the pending
+        /// lists are cleared, so the rows its preparations deposit wait for
+        /// the next drain.
         /// With `skip_eq_classes` there are no classes and the exact
         /// sweeps already see every pair: the lists are just cleared.
         ///
@@ -453,7 +548,8 @@ public:
         /// @param coreId The worker slot (scratch arenas).
         /// @return (void)
         /// @invariant Never discharges, never writes another LB; every row
-        ///            it writes is a derived local row with a bridge.
+        ///            it writes is a derived local row with a bridge, except
+        ///            the reflexive witness row of (g) at `main` (D-866).
         /// @see stageWatchArrival; recanonicalizeWatchLedgers.
 void materializeWatchHits(Memory& mb, int coreId);
 
@@ -494,7 +590,8 @@ void recordWatchCanonical(WatchLedger& ledger, Memory& mb, NameId origId,
 
 private:
 /// @brief Whether a watch run holds an exact packed entry.
-/// @details Binary search over the ascending, sorted-unique run.
+/// @details Order-32 B+tree lookup (`WatchLedgerMap::containsValue`) over the
+/// ascending, sorted-unique run.
 /// @param ledger `mb.negationLedger` or `mb.goalLedger`.
 /// @param key `watchKey(scope, core)`.
 /// @param value `packInt32Pair(canonicalId, originalId)`.
@@ -527,10 +624,10 @@ private:
         ///        id.
         ///
         /// @details
-        /// Binary search over the run of `watchKey(scopeId, coreId)` on the
-        /// packed value (canonical id in the high half), so a hit costs
-        /// log(run). Non-minting; a scope or core never interned has no
-        /// run.
+        /// Order-32 B+tree lower-bound lookup (`WatchLedgerMap::lowerBoundValue`)
+        /// over the run of `watchKey(scopeId, coreId)` on the packed value
+        /// (canonical id in the high half), so a hit costs `O(log_32(run))`.
+        /// Non-minting; a scope or core never interned has no run.
         ///
         /// @param ledger  `mb.negationLedger` or `mb.goalLedger`.
         /// @param scopeId The scope probed.
@@ -640,6 +737,9 @@ const ProverParameters& parameters;
 CaseLedger& caseLedger;
 CaseProcessor& caseProcessor;
 ProofHistory& proofHistory;
+const CompiledDefinitionRegistry& definitions;
+EquivalenceProcessor& equivalenceProcessor;
+IntegrationProcessor& integrationProcessor;
 };
 }
 #include "../logical_block/case_ledger.hpp"

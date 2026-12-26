@@ -1,0 +1,10 @@
+(faCOut[N,i0,i1,a,b,c])	main	implication	(>[y](in[y,N])(>[x](in[x,N])(>[](fullAdder[i0,i1,a,b,c,x,y])(faCOut[N,i0,i1,a,b,c]))))	main	(fullAdder[i0,i1,a,b,c,x₁,y₁])	main	(in[x₁,N])	main	(in[y₁,N])	main
+(>[y](in[y,N])(>[x](in[x,N])(>[](fullAdder[i0,i1,a,b,c,x,y])(faCOut[N,i0,i1,a,b,c]))))	main	expansion	(implication19953[N,i0,i1,a,b,c])	main
+(implication19953[N,i0,i1,a,b,c])	main	reformulation for integration flattened	(faCOut[N,i0,i1,a,b,c])_integration_goal	main
+(in[x₁,N])	main	disintegration	!(>[x₁](in[x₁,N])!(faY[N,i0,i1,a,b,c,x₁]))	main
+(fullAdder[i0,i1,a,b,c,x₁,y₁])	main	disintegration	!(>[y₁](in[y₁,N])!(fullAdder[i0,i1,a,b,c,x₁,y₁]))	main
+(in[y₁,N])	main	disintegration	!(>[y₁](in[y₁,N])!(fullAdder[i0,i1,a,b,c,x₁,y₁]))	main
+!(>[y₁](in[y₁,N])!(fullAdder[i0,i1,a,b,c,x₁,y₁]))	main	expansion	(faY[N,i0,i1,a,b,c,x₁])	main
+(faY[N,i0,i1,a,b,c,x₁])	main	disintegration	!(>[x₁](in[x₁,N])!(faY[N,i0,i1,a,b,c,x₁]))	main
+!(>[x₁](in[x₁,N])!(faY[N,i0,i1,a,b,c,x₁]))	main	expansion	(faX[N,i0,i1,a,b,c])	main
+(faX[N,i0,i1,a,b,c])	main	task formulation

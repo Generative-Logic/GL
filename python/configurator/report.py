@@ -19,10 +19,10 @@ import json
 import re
 
 import run_tree
+import tree_books
 from configurator import model
 
-# A run's proof books, relative to its folder `files/runs/<run>/`: the main and the incubator book, which the full run
-# and the shortcut both write.
+# The two proof-book families per branch under `files/runs/<run>/books/<tip>/` (`main` and `incubator`).
 BOOKS = run_tree.BOOKS
 
 # The run's verifier total, the last count a run prints when its verification
@@ -34,50 +34,91 @@ BOOKS = run_tree.BOOKS
 RUN_VERIFIER_TOTAL = re.compile(r"(?:All proof graphs verified\.\s+|verification: )(\d+) checks, (\d+) failures")
 
 
-def book_folder(run_name, book):
-    """@brief The folder of one proof book of a run.
+def books_folder(run_name):
+    """@brief The folder holding all proof books and the Proof Library page of a run.
 
     @details
-    Every run keeps its outputs in its own folder, so its books are its own:
-    the full run and the shortcut both write the run's main and incubator
-    books (`run_tree.book_dirs`); the shortcut's replace the full run's.  The
-    GUI serves them under `/proofs/<run>/<book>/`.
+    Every run stores its branch proof books (`<tip>/`) and its unified Proof
+    Library (`index.html`) under `files/runs/<run>/books/`.  The GUI serves this
+    root under `/proofs/<run>/`.
 
     @param run_name The run's name.
-    @param book A key of `BOOKS`.
-    @return The book's folder.
-    @invariant The book is one of `BOOKS` (asserted).
+    @return The run's `books/` folder.
     """
-    assert book in BOOKS, f"no proof book {book!r}"
-    return model.run_dir(run_name) / BOOKS[book]
+    return run_tree.books_dir(model.run_dir(run_name))
+
+
+def book_folder(run_name, tip, family="main"):
+    """@brief The folder of one proof book of a branch of a run.
+
+    @details
+    Every run keeps its outputs in its own folder, and each branch `tip` of the
+    run keeps its main proof book under `files/runs/<run>/books/<tip>/` and
+    its incubator book under `files/runs/<run>/books/<tip>/incubator/`
+    (`run_tree.book_dir`).  The GUI serves them under `/proofs/<run>/<tip>/`.
+
+    @param run_name The run's name.
+    @param tip The branch's tip batch name.
+    @param family Either `"main"` or `"incubator"`.
+    @return The book's folder.
+    @invariant `tip` is a safe single folder name and `family` is one of `BOOKS` (asserted).
+    """
+    assert family in BOOKS, f"no proof book {family!r}"
+    return run_tree.book_dir(model.run_dir(run_name), tip, family)
 
 
 def books(run_name):
-    """@brief Which proof books of a run exist: each book's index page.
+    """@brief Which per-branch proof books of a run exist, in tree order of the run's tips.
+
+    @details
+    Loads the run's tree from `run.json` and checks each tip's `index.html` for
+    both the main and incubator book families, paired with the branch's human
+    `book_title` (`run_tree.book_title`).  Returns an empty list when no
+    `run.json` exists for `run_name` (such as synthetic test run names).
 
     @param run_name The run's name.
-    @return Dict book name -> True when its `index.html` exists.
+    @return List of dicts `{"tip", "title", "main", "incubator"}` in tree order.
     """
-    return {name: (book_folder(run_name, name) / "index.html").is_file() for name in BOOKS}
+    if not (model.run_dir(run_name) / "run.json").is_file():
+        return []
+    batches = model.load_run(run_name)["batches"]
+    return [
+        {
+            "tip": tip,
+            "title": run_tree.book_title(batches, tip),
+            "main": (book_folder(run_name, tip, "main") / "index.html").is_file(),
+            "incubator": (book_folder(run_name, tip, "incubator") / "index.html").is_file(),
+        }
+        for tip in run_tree.tips(batches)
+    ]
 
 
 def books_written(run_name, since):
-    """@brief Which proof books of a run were written at or after a moment: each book's index page.
+    """@brief Which per-branch proof books of a run were written at or after `since`.
 
     @details
-    A run writes each of its books' index pages anew once its proofs are
-    processed.  A run that fails before then leaves the books of an earlier
-    run in place; one that fails after (the verifier reported failures, so
-    `main.py` exits with 1 once every output is written) leaves its own.
-    The run page's end dialog tells the two apart with this answer, so a
-    failed run never offers an earlier run's book as its own.
+    A run writes each of its branch books' index pages anew once its proofs
+    are processed.  A run that fails before then leaves the books of an earlier
+    run in place; one that fails after leaves its own.  The run page's end
+    dialog uses this map per tip so a failed run never offers an earlier run's
+    book as its own.  Returns an empty map when no `run.json` exists for
+    `run_name`.
 
     @param run_name The run's name.
     @param since A moment in seconds since the epoch: the start of the run.
-    @return Dict book name -> True when its `index.html` exists and was modified at or after `since`.
+    @return Dict mapping each branch tip to `{"main": bool, "incubator": bool}`.
     """
-    pages = {name: book_folder(run_name, name) / "index.html" for name in BOOKS}
-    return {name: page.is_file() and page.stat().st_mtime >= since for name, page in pages.items()}
+    if not (model.run_dir(run_name) / "run.json").is_file():
+        return {}
+    batches = model.load_run(run_name)["batches"]
+    written = {}
+    for tip in run_tree.tips(batches):
+        written[tip] = {
+            family: ((page := book_folder(run_name, tip, family) / "index.html").is_file()
+                     and page.stat().st_mtime >= since)
+            for family in tree_books.FAMILIES
+        }
+    return written
 
 
 def batch_seconds(timing_lines, tag):
@@ -140,8 +181,10 @@ def run_report(log_text, timing_text, batches, run_name, shortcut=False):
     @param shortcut Whether the run was the run's shortcut.
     @return Dict: `batches` (one dict per batch: `tag`, `theorems`, `prover`
         and the seconds of `batch_seconds`), `overall` seconds, `verifier`
-        (`checks`, `failures`) and `lean` (`passed` / `failed`), each None
-        when the log does not have it, `shortcut` and `books`.
+        (`checks`, `failures`), `lean` (`passed` / `failed`) and `hardware`
+        (a full tree run's hardware round trip: `passed` of `circuits`, or
+        "not run" on a computer without the OSS CAD Suite), each None when
+        the log does not have it, `shortcut` and `books`.
     """
     timing = [json.loads(line) for line in timing_text.splitlines() if line.strip()]
     theorems = [int(n) for n in re.findall(r"Number proven theorems:\s*(\d+)", log_text)]
@@ -154,9 +197,13 @@ def run_report(log_text, timing_text, batches, run_name, shortcut=False):
     overall = re.findall(r"Overall runtime:\s*([0-9.]+)", log_text)
     checks = RUN_VERIFIER_TOTAL.findall(log_text)
     lean = re.findall(r"\[lean-export\] kernel check (passed|failed)", log_text)
+    circuits = re.findall(r"^\[hardware-roundtrip\] .*: (\d+)/(\d+) circuits ", log_text, re.MULTILINE)
+    hardware = ({"passed": int(circuits[-1][0]), "circuits": int(circuits[-1][1])} if circuits else
+                "not run" if "[hardware-roundtrip] not run: " in log_text else None)
     return {"batches": rows,
             "overall": float(overall[-1]) if overall else None,
             "verifier": {"checks": int(checks[-1][0]), "failures": int(checks[-1][1])} if checks else None,
             "lean": lean[-1] if lean else None,
+            "hardware": hardware,
             "shortcut": shortcut,
             "books": books(run_name)}

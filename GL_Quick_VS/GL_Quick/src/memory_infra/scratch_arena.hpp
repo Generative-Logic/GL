@@ -180,6 +180,24 @@ namespace gl {
     ///                  (`logicalCores + 1`).
     void initGenScratchArenas(unsigned slotCount);
 
+    /// @brief The process-wide work-queue scratch-arena registry — one
+    ///        per-worker arena dedicated to deferred `LogicalBlockWorkQueue`
+    ///        items and payloads.
+    ///
+    /// @details
+    /// Kept isolated from both `scratchArenas()` and `genScratchArenas()` so
+    /// deferred task payloads (`StrSpan` copies, `OriginDep` arrays, and
+    /// `PagedVector<LogicalBlockWorkItem>` pages) remain valid across inner
+    /// inner `ScratchScope` rewinds and `workerGenScratch()` mark pops while
+    /// preserving the single-arena lifetime model. Initialized alongside
+    /// `genScratchArenas()` by `initGenScratchArenas` and returned to the pool
+    /// at task end via `releaseSlotScratch`.
+    ///
+    /// @return The singleton registry (constructed on first use; initialized via
+    ///         `initGenScratchArenas` before work-queue allocation).
+    /// @see `genScratchArenas()`, `LogicalBlockWorkQueue`, `releaseSlotScratch`.
+    ScratchArenaRegistry& workQueueScratchArenas();
+
     /// @brief The process-wide compaction scratch-arena registry — one
     ///        permutation scratch per worker slot for `LbArena::compactPages`.
     ///

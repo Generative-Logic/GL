@@ -127,20 +127,18 @@ static int32_t listLastRemovedArgsLE(const LogicalEntity& le,
 static int32_t listLastRemovedArgsLE(StrSpan category,
             const StrSpan* elements, int32_t elemN, StrSpan* out, int32_t cap);
 
-/// @brief Scratch-arena twin of @ref makeMarkedExpr — replace @p var with
-        ///        the literal "marker" in @p expr, result on @p arena.
+/// @brief Replace @p var with the literal "marker" in @p expr, result on @p arena.
         ///
         /// @details
-        /// Byte-identical to @ref makeMarkedExpr: one `var -> "marker"`
-        /// `StrReplacement` through `replaceKeysScratch` instead of
-        /// `replaceKeysToString` ("marker" is a static literal slice, so no arena is
-        /// needed for the value). Result is a `ScratchString` on @p arena.
+        /// Executes one `var -> "marker"` `StrReplacement` through `replaceKeysScratch`
+        /// ("marker" is a static literal slice, so no arena is needed for the value).
+        /// Result is a `ScratchString` on @p arena.
         ///
         /// @param arena Per-slot scratch arena receiving the result.
         /// @param expr  Canonical MPL expression span.
         /// @param var   Variable name to mark.
         /// @return The marked expression as a `ScratchString` on @p arena.
-        /// @see makeMarkedExpr, replaceKeysScratch
+        /// @see replaceKeysScratch
 static inline ScratchString makeMarkedExprScratch(ScratchArena& arena,
             const StrSpan& expr, const StrSpan& var);
 
@@ -773,20 +771,18 @@ private:
 } // namespace gl
 
 namespace gl {
-/// @brief Scratch-arena twin of @ref makeMarkedExpr — replace @p var with
-        ///        the literal "marker" in @p expr, result on @p arena.
+/// @brief Replace @p var with the literal "marker" in @p expr, result on @p arena.
         ///
         /// @details
-        /// Byte-identical to @ref makeMarkedExpr: one `var -> "marker"`
-        /// `StrReplacement` through `replaceKeysScratch` instead of
-        /// `replaceKeysToString` ("marker" is a static literal slice, so no arena is
-        /// needed for the value). Result is a `ScratchString` on @p arena.
+        /// Executes one `var -> "marker"` `StrReplacement` through `replaceKeysScratch`
+        /// ("marker" is a static literal slice, so no arena is needed for the value).
+        /// Result is a `ScratchString` on @p arena.
         ///
         /// @param arena Per-slot scratch arena receiving the result.
         /// @param expr  Canonical MPL expression span.
         /// @param var   Variable name to mark.
         /// @return The marked expression as a `ScratchString` on @p arena.
-        /// @see makeMarkedExpr, replaceKeysScratch
+        /// @see replaceKeysScratch
 inline ScratchString DefinitionExpansion::makeMarkedExprScratch(ScratchArena& arena,
             const StrSpan& expr, const StrSpan& var) {
             const StrReplacement pairs[1] = { { var, StrSpan("marker", 6) } };

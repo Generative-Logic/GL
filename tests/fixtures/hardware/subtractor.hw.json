@@ -1,0 +1,535 @@
+{
+  "format": "gl-hardware-1",
+  "mpl_folder": "files/definitions",
+  "top": "subtractor",
+  "modules": [
+    {
+      "name": "notGate",
+      "kind": "truth_table",
+      "ports": [
+        {
+          "name": "a",
+          "direction": "input"
+        },
+        {
+          "name": "c",
+          "direction": "output"
+        }
+      ],
+      "rows": [
+        {
+          "inputs": {
+            "a": 0
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i0])(=[c,i1]))"
+        },
+        {
+          "inputs": {
+            "a": 1
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i1])(=[c,i0]))"
+        }
+      ]
+    },
+    {
+      "name": "notWord",
+      "kind": "array",
+      "parameter": "n",
+      "ports": [
+        {
+          "name": "A",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "B",
+          "direction": "output",
+          "range": "[n:0]"
+        }
+      ],
+      "index": "i",
+      "words": [
+        {
+          "name": "A",
+          "high": 0,
+          "direction": "input",
+          "split": false
+        },
+        {
+          "name": "B",
+          "high": 0,
+          "direction": "output",
+          "split": false
+        }
+      ],
+      "cell": {
+        "module": "notGate",
+        "connections": {
+          "a": {
+            "word": "A",
+            "offset": 0
+          },
+          "c": {
+            "word": "B",
+            "offset": 0
+          }
+        },
+        "mpl": "(notGate[i0,i1,a,b])"
+      }
+    },
+    {
+      "name": "xorGate",
+      "kind": "truth_table",
+      "ports": [
+        {
+          "name": "a",
+          "direction": "input"
+        },
+        {
+          "name": "b",
+          "direction": "input"
+        },
+        {
+          "name": "c",
+          "direction": "output"
+        }
+      ],
+      "rows": [
+        {
+          "inputs": {
+            "a": 0,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i0])(&(=[b,i0])(=[c,i0])))"
+        },
+        {
+          "inputs": {
+            "a": 0,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i0])(&(=[b,i1])(=[c,i1])))"
+        },
+        {
+          "inputs": {
+            "a": 1,
+            "b": 0
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i1])(&(=[b,i0])(=[c,i1])))"
+        },
+        {
+          "inputs": {
+            "a": 1,
+            "b": 1
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i1])(&(=[b,i1])(=[c,i0])))"
+        }
+      ]
+    },
+    {
+      "name": "andGate",
+      "kind": "truth_table",
+      "ports": [
+        {
+          "name": "a",
+          "direction": "input"
+        },
+        {
+          "name": "b",
+          "direction": "input"
+        },
+        {
+          "name": "c",
+          "direction": "output"
+        }
+      ],
+      "rows": [
+        {
+          "inputs": {
+            "a": 0,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i0])(&(=[b,i0])(=[c,i0])))"
+        },
+        {
+          "inputs": {
+            "a": 0,
+            "b": 1
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i0])(&(=[b,i1])(=[c,i0])))"
+        },
+        {
+          "inputs": {
+            "a": 1,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i1])(&(=[b,i0])(=[c,i0])))"
+        },
+        {
+          "inputs": {
+            "a": 1,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i1])(&(=[b,i1])(=[c,i1])))"
+        }
+      ]
+    },
+    {
+      "name": "orGate",
+      "kind": "truth_table",
+      "ports": [
+        {
+          "name": "a",
+          "direction": "input"
+        },
+        {
+          "name": "b",
+          "direction": "input"
+        },
+        {
+          "name": "c",
+          "direction": "output"
+        }
+      ],
+      "rows": [
+        {
+          "inputs": {
+            "a": 0,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[a,i0])(&(=[b,i0])(=[c,i0])))"
+        },
+        {
+          "inputs": {
+            "a": 0,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i0])(&(=[b,i1])(=[c,i1])))"
+        },
+        {
+          "inputs": {
+            "a": 1,
+            "b": 0
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i1])(&(=[b,i0])(=[c,i1])))"
+        },
+        {
+          "inputs": {
+            "a": 1,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[a,i1])(&(=[b,i1])(=[c,i1])))"
+        }
+      ]
+    },
+    {
+      "name": "fullAdder",
+      "kind": "structural",
+      "ports": [
+        {
+          "name": "a",
+          "direction": "input"
+        },
+        {
+          "name": "b",
+          "direction": "input"
+        },
+        {
+          "name": "c",
+          "direction": "input"
+        },
+        {
+          "name": "x",
+          "direction": "output"
+        },
+        {
+          "name": "y",
+          "direction": "output"
+        }
+      ],
+      "wires": [
+        "t",
+        "u",
+        "v"
+      ],
+      "instances": [
+        {
+          "name": "xorGate_1",
+          "module": "xorGate",
+          "connections": {
+            "a": "a",
+            "b": "b",
+            "c": "t"
+          },
+          "mpl": "(xorGate[i0,i1,a,b,t])"
+        },
+        {
+          "name": "andGate_1",
+          "module": "andGate",
+          "connections": {
+            "a": "a",
+            "b": "b",
+            "c": "u"
+          },
+          "mpl": "(andGate[i0,i1,a,b,u])"
+        },
+        {
+          "name": "andGate_2",
+          "module": "andGate",
+          "connections": {
+            "a": "t",
+            "b": "c",
+            "c": "v"
+          },
+          "mpl": "(andGate[i0,i1,t,c,v])"
+        },
+        {
+          "name": "xorGate_2",
+          "module": "xorGate",
+          "connections": {
+            "a": "t",
+            "b": "c",
+            "c": "x"
+          },
+          "mpl": "(xorGate[i0,i1,t,c,x])"
+        },
+        {
+          "name": "orGate_1",
+          "module": "orGate",
+          "connections": {
+            "a": "u",
+            "b": "v",
+            "c": "y"
+          },
+          "mpl": "(orGate[i0,i1,u,v,y])"
+        }
+      ]
+    },
+    {
+      "name": "rippleCarry",
+      "kind": "array",
+      "parameter": "n",
+      "ports": [
+        {
+          "name": "A",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "B",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "C_0",
+          "direction": "input"
+        },
+        {
+          "name": "C",
+          "direction": "output",
+          "range": "[n+1:1]"
+        },
+        {
+          "name": "S",
+          "direction": "output",
+          "range": "[n:0]"
+        }
+      ],
+      "index": "i",
+      "words": [
+        {
+          "name": "A",
+          "high": 0,
+          "direction": "input",
+          "split": false
+        },
+        {
+          "name": "B",
+          "high": 0,
+          "direction": "input",
+          "split": false
+        },
+        {
+          "name": "C",
+          "high": 1,
+          "direction": "output",
+          "split": true
+        },
+        {
+          "name": "S",
+          "high": 0,
+          "direction": "output",
+          "split": false
+        }
+      ],
+      "cell": {
+        "module": "fullAdder",
+        "connections": {
+          "a": {
+            "word": "A",
+            "offset": 0
+          },
+          "b": {
+            "word": "B",
+            "offset": 0
+          },
+          "c": {
+            "word": "C",
+            "offset": 0
+          },
+          "x": {
+            "word": "S",
+            "offset": 0
+          },
+          "y": {
+            "word": "C",
+            "offset": 1
+          }
+        },
+        "mpl": "(fullAdder[i0,i1,a,b,c,x,y])"
+      }
+    },
+    {
+      "name": "subtractor",
+      "kind": "array_structure",
+      "parameter": "n",
+      "ports": [
+        {
+          "name": "A",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "B",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "C",
+          "direction": "output",
+          "range": "[n+1:1]"
+        },
+        {
+          "name": "D",
+          "direction": "output",
+          "range": "[n:0]"
+        }
+      ],
+      "words": [
+        {
+          "name": "A",
+          "high": 0,
+          "direction": "input",
+          "split": false,
+          "inner": false
+        },
+        {
+          "name": "B",
+          "high": 0,
+          "direction": "input",
+          "split": false,
+          "inner": false
+        },
+        {
+          "name": "C",
+          "high": 1,
+          "direction": "output",
+          "split": true,
+          "inner": false,
+          "zero": 1
+        },
+        {
+          "name": "D",
+          "high": 0,
+          "direction": "output",
+          "split": false,
+          "inner": false
+        },
+        {
+          "name": "E",
+          "high": 0,
+          "direction": "output",
+          "split": false,
+          "inner": true
+        }
+      ],
+      "instances": [
+        {
+          "name": "notWord_1",
+          "module": "notWord",
+          "parameters": {
+            "n": "n"
+          },
+          "connections": {
+            "A": "B",
+            "B": "E"
+          },
+          "mpl": "(notWord[N,+,i0,i1,n,B,E])"
+        },
+        {
+          "name": "rippleCarry_1",
+          "module": "rippleCarry",
+          "parameters": {
+            "n": "n"
+          },
+          "connections": {
+            "A": "A",
+            "B": "E",
+            "C_0": 1,
+            "C": "C",
+            "S": "D"
+          },
+          "mpl": "(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])"
+        }
+      ],
+      "facts": [
+        {
+          "word": "C",
+          "value": 1,
+          "mpl": "(in2[i0,i1,C])"
+        }
+      ]
+    }
+  ]
+}

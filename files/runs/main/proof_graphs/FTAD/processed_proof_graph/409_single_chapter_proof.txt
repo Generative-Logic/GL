@@ -1,0 +1,8 @@
+(preorder[N,*,a,b])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,*,ñ,m̃])(>[k̃](preorder[N,*,m̃,k̃])(preorder[N,*,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,*,c,b])	main	(preorder[N,*,a,c])	main
+(preorder[N,*,a,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(preorder[N,*,b̃,c̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[b,a,c,*])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(preorder[N,*,b,c])))	main	theorem
+(in3[b,a,c,*])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in3[b̃,ã,c̃,*])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,*])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,*,c,b])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

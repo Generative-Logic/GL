@@ -1,0 +1,8 @@
+(tailEq[N,s,+,*,i0,d,c,U,Q])	main	validity name	(placeVal[N,s,+,*,i0,d,U,Q,x])	main_boundary_(tailEq[N,s,+,*,i0,d,c,U,Q])_subproof_(tailEq[N,s,+,*,i0,d,c,U,Q])
+(placeVal[N,s,+,*,i0,d,U,Q,x])	main_boundary_(tailEq[N,s,+,*,i0,d,c,U,Q])_subproof_(tailEq[N,s,+,*,i0,d,c,U,Q])	implication	(>[c̃](in3[d,r,c̃,+])(>[](preorder[N,+,c̃,n])(>[x̃](placeVal[N,s,+,*,i0,c̃,U,Q,x̃])(placeVal[N,s,+,*,i0,d,U,Q,x̃]))))	main	(in3[d,r,c,+])	main	(placeVal[N,s,+,*,i0,c,U,Q,x])	main_boundary_(tailEq[N,s,+,*,i0,d,c,U,Q])_subproof_(tailEq[N,s,+,*,i0,d,c,U,Q])	(preorder[N,+,c,n])	main
+(placeVal[N,s,+,*,i0,c,U,Q,x])	main_boundary_(tailEq[N,s,+,*,i0,d,c,U,Q])_subproof_(tailEq[N,s,+,*,i0,d,c,U,Q])	premise element	(>[x](placeVal[N,s,+,*,i0,c,U,Q,x])(placeVal[N,s,+,*,i0,d,U,Q,x]))_integration_goal	main
+(>[x](placeVal[N,s,+,*,i0,c,U,Q,x])(placeVal[N,s,+,*,i0,d,U,Q,x]))_integration_goal	main	expansion for integration	(tailEq[N,s,+,*,i0,d,c,U,Q])_integration_goal	main
+(>[c̃](in3[d,r,c̃,+])(>[](preorder[N,+,c̃,n])(>[x̃](placeVal[N,s,+,*,i0,c̃,U,Q,x̃])(placeVal[N,s,+,*,i0,d,U,Q,x̃]))))	main	expansion	(tailInv[N,s,+,*,i0,n,d,r,U,Q])	main
+(preorder[N,+,c,n])	main	task formulation
+(in3[d,r,c,+])	main	task formulation
+(tailInv[N,s,+,*,i0,n,d,r,U,Q])	main	task formulation

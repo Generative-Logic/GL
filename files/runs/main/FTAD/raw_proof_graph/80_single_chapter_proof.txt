@@ -1,0 +1,19 @@
+(preorder[1,4,13,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(preorder[1,4,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[force_lev_3_0,13,9,4])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(preorder[1,4,10,11])))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[force_lev_3_0,13,9,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10,11](in3[10,11,8,4])(>[12](in3[11,12,9,4])(in3[10,7,12,4])))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[10,9,11,4])	main	(in3[13,12,11,4])	main	(in3[force_lev_3_0,10,12,4])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in3[10,9,11,4])	main	equality1	(in3[10,9,11_copy,4])	main	(=[11_copy,11])	main
+(in3[10,9,11_copy,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,10,11_copy,4])	main
+(in3[9,10,11_copy,4])	main	equality1	(in3[9,10,11,4])	main	(=[11,11_copy])	main
+(in3[9,10,11,4])	main	task formulation
+(=[11,11_copy])	main	variable copy
+(=[11_copy,11])	main	symmetry of equality	(=[11,11_copy])	main
+(in3[13,12,11,4])	main	equality1	(in3[13,12,11_copy,4])	main	(=[11_copy,11])	main
+(in3[13,12,11_copy,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[12,13,11_copy,4])	main
+(in3[12,13,11_copy,4])	main	equality1	(in3[12,13,11,4])	main	(=[11,11_copy])	main
+(in3[12,13,11,4])	main	task formulation
+(in3[force_lev_3_0,10,12,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[10,force_lev_3_0,12,4])	main
+(in3[10,force_lev_3_0,12,4])	main	disintegration	!(>[force_lev_3_0](in[force_lev_3_0,1])!(in3[10,force_lev_3_0,12,4]))	main
+!(>[force_lev_3_0](in[force_lev_3_0,1])!(in3[10,force_lev_3_0,12,4]))	main	expansion	(preorder[1,4,10,12])	main
+(preorder[1,4,10,12])	main	task formulation

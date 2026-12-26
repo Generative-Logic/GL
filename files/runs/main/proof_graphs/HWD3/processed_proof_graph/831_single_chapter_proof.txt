@@ -1,0 +1,8 @@
+(rcOut[N,s,+,i0,i1,n,P,Q,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,P̃,Q̃](bitWords[N,+,i0,i2,ñ,P̃,Q̃])(>[ỹ](in2[ñ,ỹ,s])(>[c̃,ỹ₁](carryInto[N,s,+,i0,i1,i2,ỹ,P̃,Q̃,c̃,ỹ₁])(rcOut[N,s,+,i0,i1,ñ,P̃,Q̃,c̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(bitWords[N,+,i0,i2,n,P,Q])	main	(carryInto[N,s,+,i0,i1,i2,y,P,Q,c,y₁])	main	(in2[n,y,s])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[y](in2[n,y,s])(>[c,y₁](carryInto[N,s,+,i0,i1,i2,y,P,Q,c,y₁])(rcOut[N,s,+,i0,i1,n,P,Q,c])))))	main	theorem
+(carryInto[N,s,+,i0,i1,i2,y,P,Q,c,y₁])	main	disintegration	!(>[y₁](in[y₁,N])!(carryInto[N,s,+,i0,i1,i2,y,P,Q,c,y₁]))	main
+!(>[y₁](in[y₁,N])!(carryInto[N,s,+,i0,i1,i2,y,P,Q,c,y₁]))	main	expansion	(cinOut[N,s,+,i0,i1,i2,y,P,Q,c])	main
+(cinOut[N,s,+,i0,i1,i2,y,P,Q,c])	main	task formulation
+(in2[n,y,s])	main	task formulation
+(bitWords[N,+,i0,i2,n,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

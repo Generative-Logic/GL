@@ -15,8 +15,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +30,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +38,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -170,10 +165,11 @@ public:
 ///        anchor — is stored in `nestedStore`'s log (the anchor LB's,
 ///        read by every LB below it) instead of `store`'s. Null = no
 ///        split (every theorem goes to `store`).
+/// @param collectInstalledSpellings When false (and `parameters.trackHistory`
+///        is false), skips rebuilding each compact's canonical full-bind
+///        spelling and returns an empty vector.
 /// @return The installed spelling of every theorem, parallel to
-///         @p provedTheorems: the full-bind reconstruction of its
-///         compact's registry elements, the text a fired rule is cited
-///         by (empty for an empty list).
+///         @p provedTheorems (or empty when @p collectInstalledSpellings is false).
 /// @invariant The batch's level sets are empty (I-51); only
 ///            `statements` + `exprOriginMap` are stored (D-137 rule 3).
 ///            Compacts are compiled in list order regardless of the
@@ -183,7 +179,8 @@ public:
 std::vector<std::string> broadcastTheorems(const std::vector<std::string>& provedTheorems,
                                const std::string& originTag,
                                Memory& store,
-                               Memory* nestedStore);
+                               Memory* nestedStore,
+                               bool collectInstalledSpellings = true);
 
 public:
 /// @brief Collect the mail ancestors an LB registers with `MailLog`
@@ -263,7 +260,62 @@ public:
 /// @see broadcastTheorems, the deferred-compaction drain in
 ///      `proveKernel`.
 bool anchorOnlyRule(const std::string& theorem) const;
+
+public:
+/// @brief Filter loaded incubator proved theorems to those whose leading anchor
+///        premise is reachable from this batch's anchor.
+///
+/// @details
+/// Scans raw MPL bridge implications of the form `(>[...](AnchorX[...])(AnchorY[...]))`
+/// across @p provedTheorems, @p conjectures, and @p externalTheorems to build the
+/// directed reachability closure starting at @p batchAnchorName, and keeps every
+/// entry in @p provedTheorems whose leading anchor premise lies in that closure (plus
+/// any non-anchor-prefixed theorem conservatively), preserving input order. Prevents
+/// disjunct-anchor incubator batches (e.g. `AnchorIncubator3` rules on an
+/// `AnchorIncubator15` grid) from broadcasting thousands of unusable rules into the
+/// prover (`D-951`).
+///
+/// @param provedTheorems   Theorems loaded from earlier batches (raw MPL).
+/// @param conjectures      Supplied/generated conjectures of the current batch.
+/// @param externalTheorems External theorems loaded into the current batch.
+/// @param batchAnchorName  Anchor core name of the current batch (empty disables filtering).
+/// @return Filtered copy of @p provedTheorems preserving relative order.
+/// @invariant Pure function of its string inputs; no runtime state is mutated.
+/// @see Prover::analyzeExpressions, broadcastTheorems, collectMailAncestors.
+static std::vector<std::string> filterReachableIncubatorProvedTheorems(
+    const std::vector<std::string>& provedTheorems,
+    const std::vector<std::string>& conjectures,
+    const std::vector<std::string>& externalTheorems,
+    const std::string& batchAnchorName);
+
+/// @brief Filter compiled incubator proved theorems to those whose head (or
+///        equality-head operator) has `incubatorBroadcast == true`.
+///
+/// @details
+/// Disintegrates each compiled implication in @p compiledProved under
+/// `definitions.configurations()` and checks
+/// `definitions.allowsIncubatorBroadcast(chain, head)`. Theorems targeting an
+/// MPL marked `incubator_broadcast = false` are excluded from the load-time
+/// incubator broadcast while preserving input order for all remaining theorems.
+///
+/// @param compiledProved Compiled proved theorems loaded from earlier incubator batches.
+/// @param definitions    Compiled definition registry for the current batch.
+/// @return Filtered copy of @p compiledProved preserving relative order.
+/// @invariant Pure read of @p definitions; no runtime state is mutated.
+/// @see CompiledDefinitionRegistry::allowsIncubatorBroadcast,
+///      Prover::analyzeExpressions, broadcastTheorems.
+static std::vector<std::string> filterBroadcastableIncubatorProvedTheorems(
+    const std::vector<std::string>& compiledProved,
+    const CompiledDefinitionRegistry& definitions);
 private:
+/// @brief Whether a pre-disintegrated implication chain represents an anchor-only rule.
+/// @details Inspects a 1- or 2-premise chain whose first premise is an `(Anchor...)` predicate.
+/// @param chain Disintegrated premise links.
+/// @param head  Implication head string.
+/// @return True iff the rule is anchor-only.
+bool anchorOnlyRuleFromChain(
+    const std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>& chain,
+    const std::string& head) const;
 
 LogicBlockIdentity& blockIdentity;
 Memory& body;
@@ -358,8 +410,10 @@ inline void BlockMailProcessor::fillMailOut(Memory& memoryBlock) {
                     // Flag-5 relay: a shipped delta statement staged in
                     // pendingRelay carries the relay flag + generation stamp
                     // on its deposit (D-284); erased below.
-                    const int32_t prId = memoryBlock.pendingRelayIter.lookup(
-                        static_cast<int32_t>(ie.originalId));
+                    const int32_t prId = memoryBlock.pendingRelayIter.count() > 0
+                        ? memoryBlock.pendingRelayIter.lookup(
+                              static_cast<int32_t>(ie.originalId))
+                        : 0;
                     if (prId != 0) {
                         memoryBlock.setMailOutStatementFlag(origView, valView,
                             kMailStatementFlagExternalDisintegrate,
@@ -372,7 +426,8 @@ inline void BlockMailProcessor::fillMailOut(Memory& memoryBlock) {
                     // by unfolding a conjecture premise ships with flag 6;
                     // every descendant with proof work opens its case
                     // split. Erased below.
-                    if (memoryBlock.lbMemory.pendingUnconditionalOrdis.lookup(ie.originalId) != 0) {
+                    if (memoryBlock.lbMemory.pendingUnconditionalOrdis.count() > 0
+                        && memoryBlock.lbMemory.pendingUnconditionalOrdis.lookup(ie.originalId) != 0) {
                         memoryBlock.setMailOutStatementFlag(origView, valView,
                             kMailStatementFlagUnconditionalOrdis, -1);
                         ordisShippedKeys.push_back(ie.originalId);

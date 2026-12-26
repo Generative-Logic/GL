@@ -14,8 +14,10 @@
 // the goal-demand install and the interception of a gate rule's firing.
 
 #include "../memory.hpp"
+#include "../logical_block/marked_premise_groups.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
 #include "../prover.hpp"
 
 #include <cstring>
@@ -78,9 +80,11 @@ namespace {
     ///        the elements `(sq[u_1,u_9,marker])`, `(an[...])` and
     ///        `(fv[pi_v,u_1])`; the and `(an[...])` holds the universal
     ///        `(im[...])` over the witness's elements: `(in2[1,2,marker])` and
-    ///        `(in2[1,3,u_2])` imply @p head.
+    ///        `(in2[1,3,u_2])` imply @p head. With @p extraPremises the
+    ///        implication holds that many more premises `(in2[1,10,u_2])`,
+    ///        `(in2[1,11,u_2])`, ... before its head.
     void buildInstruction(gl::WorkInstruction& wi, const std::string& head = "(in3[3,u_6,2,u_5])",
-                          bool secondWitnessPremise = false) {
+                          bool secondWitnessPremise = false, int32_t extraPremises = 0) {
         int32_t mark = wi.elemMark();
         wi.addElement(sp(kKey));
         wi.addElement(sp("(an[marker,u_2,u_9,pi_v])"));
@@ -93,6 +97,10 @@ namespace {
         mark = wi.elemMark();
         wi.addElement(sp("(in2[1,2,marker])"));
         wi.addElement(secondWitnessPremise ? sp("(in2[1,3,marker])") : sp("(in2[1,3,u_2])"));
+        for (int32_t k = 0; k < extraPremises; ++k) {
+            const std::string extra = "(in2[1," + std::to_string(10 + k) + ",u_2])";
+            wi.addElement(gl::StrSpan(extra));
+        }
         wi.addElement(gl::StrSpan(head));
         wi.commitEntity(sp("implication"), sp("(im[marker,u_2,u_5,u_6])"), sp(""), 4, mark);
         wi.setMarkedGoal(sp(kGoal));
@@ -107,14 +115,16 @@ namespace {
         std::string identity;
     };
 
-    /// @brief The gate rules of the fixture's instruction built with @p head.
+    /// @brief The gate rules of the fixture's instruction built with @p head
+    ///        and @p extraPremises more premises of its implication.
     std::vector<GateRule> gateRules(CatchGateFixture& f, const std::string& head = "(in3[3,u_6,2,u_5])",
-                                    bool secondWitnessPremise = false, int32_t* valueElements = nullptr) {
+                                    bool secondWitnessPremise = false, int32_t* valueElements = nullptr,
+                                    int32_t extraPremises = 0) {
         gl::ScratchArena& arena = pages();
         gl::ScratchScope frame(arena);
         gl::ScratchScope stringFrame(strings());
         gl::WorkInstruction wi(&arena);
-        buildInstruction(wi, head, secondWitnessPremise);
+        buildInstruction(wi, head, secondWitnessPremise, extraPremises);
         std::vector<GateRule> out;
         const int32_t n = f.analyzer.admissionMemory.forEachCatchGateRule(f.memory, wi, 0, strings(),
             [&](int32_t element, const gl::StrSpan* key, int32_t keyN, gl::StrSpan markedArg, gl::StrSpan identity) {
@@ -210,8 +220,6 @@ TEST(catch_gate, catch_existence_entity_finds_the_binding_existence) {
 TEST(catch_gate, lemma_goal_and_applicability_conditions) {
     CatchGateFixture f;
     gl::AdmissionMemory& am = f.analyzer.admissionMemory;
-    ASSERT_TRUE(am.catchServesLemmaGoal(f.memory, sp(kGoal)));
-    ASSERT_FALSE(am.catchServesLemmaGoal(f.memory, sp("(goal74[1,8])")));
     const gl::StrSpan arriving = sp("(ap[9,t1,force_lev_5_7,1])");
     ASSERT_TRUE(am.hypothesisCatchApplies(f.memory, f.ifScope, sp(kKey), sp(kGoal), arriving));
     ASSERT_FALSE(am.hypothesisCatchApplies(f.memory, gl::NameMap::MAIN_ID, sp(kKey), sp(kGoal), arriving));
@@ -319,6 +327,66 @@ TEST(catch_gate, gate_rules_of_a_value_element) {
     ASSERT_EQ(valueElements, 0);
 }
 
+// A gate rule of more than eight premises is visited like a short one
+// (D-1107): with eight more premises of the
+// implication the gate rule holds nine other premises and the atomic head,
+// ten premises, then the witness premise.
+TEST(catch_gate, a_gate_rule_of_ten_premises_is_visited) {
+    CatchGateFixture f;
+    int32_t valueElements = -1;
+    const std::vector<GateRule> rules = gateRules(f, "(in3[3,u_6,2,u_5])", false, &valueElements, 8);
+    ASSERT_EQ(valueElements, 1);
+    ASSERT_EQ(rules.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(rules[0].key.size(), static_cast<std::size_t>(11));
+    ASSERT_TRUE(rules[0].key[0] == "(in2[1,3,u_2])");
+    for (int32_t k = 0; k < 8; ++k)
+        ASSERT_TRUE(rules[0].key[static_cast<std::size_t>(1 + k)] == "(in2[1," + std::to_string(10 + k) + ",u_2])");
+    ASSERT_TRUE(rules[0].key[9] == "(in3[3,u_6,2,u_5])");
+    ASSERT_TRUE(rules[0].key[10] == "(in2[1,2,marker])");
+    ASSERT_TRUE(rules[0].markedArg == "marker");
+}
+
+// A gate rule from a flat record of more than eight atoms is visited like a
+// short one (D-1107): the head is an existence
+// whose flat record holds ten atoms, the configured atom over the head's
+// arguments and nine membership atoms over a bound placeholder each, so the
+// gate rule holds the other premise and the ten atoms, eleven premises, then
+// the witness premise.
+TEST(catch_gate, a_gate_rule_from_a_flat_record_of_ten_atoms_is_visited) {
+    CatchGateFixture f;
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+    gl::LogicalEntity existence;
+    existence.category = "existence";
+    existence.signature = "(tenAtoms[u_1,u_2,u_3,u_4])";
+    existence.arity = 4;
+    existence.elements = { "(in3[u_1,u_2,u_3,u_4])", "(in2[u_1,1,u_4])" };
+    existence.integrationImplications = {
+        { "(implication9903[u_1,u_2,u_3,u_4])", gl::IntegrationRuleKind::Flat, -1 } };
+    compiled["tenAtoms"] = existence;
+    gl::LogicalEntity flat;
+    flat.category = "implication";
+    flat.signature = "(implication9903[u_1,u_2,u_3,u_4])";
+    flat.arity = 4;
+    flat.elements = { "(in3[u_1,u_2,u_3,u_4])" };
+    for (int32_t k = 0; k < 9; ++k) flat.elements.push_back("(in2[u_1,w" + std::to_string(k) + ",u_4])");
+    flat.elements.push_back("(tenAtoms[u_1,u_2,u_3,u_4])");
+    compiled["implication9903"] = flat;
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+    int32_t valueElements = -1;
+    const std::vector<GateRule> rules = gateRules(f, "(tenAtoms[3,u_6,2,u_5])", false, &valueElements);
+    ASSERT_EQ(valueElements, 1);
+    ASSERT_EQ(rules.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(rules[0].key.size(), static_cast<std::size_t>(12));
+    ASSERT_TRUE(rules[0].key[0] == "(in2[1,3,u_2])");
+    ASSERT_TRUE(rules[0].key[1] == "(in3[3,u_6,2,u_5])");
+    for (int32_t k = 0; k < 9; ++k)
+        ASSERT_TRUE(rules[0].key[static_cast<std::size_t>(2 + k)]
+            == "(in2[3,pi_gate_" + std::to_string(k + 1) + ",u_5])");
+    ASSERT_TRUE(rules[0].key[11] == "(in2[1,2,marker])");
+    ASSERT_TRUE(rules[0].markedArg == "marker");
+}
+
 // The gate decision: without a permission the right candidate waits; a
 // permission for (9, t1) lets exactly the candidate appending t1 at 9 pass;
 // a role swap, an unshot value or an extra argument stays refused; outside
@@ -419,4 +487,291 @@ TEST(catch_gate, gate_rule_firing_is_intercepted_as_a_permission) {
         if (sealed.filling()) sealed.seal();
         sealed.freePages();
     }
+}
+
+// `catchRoleMatches` rejects on a failing closed element before enumerating
+// open-element rows, matching open-before-closed semantics.
+TEST(catch_gate, role_gate_closed_elements_short_circuit_before_open) {
+    CatchGateFixture f;
+    f.know("(an[force_lev_5_7,2,rec,v1])", f.ifScope);
+    f.know("(an[force_lev_5_7,2,rec,v2])", f.ifScope);
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wi(&arena);
+    int32_t mark = wi.elemMark();
+    wi.addElement(sp("(an[marker,u_2,u_9,pi_v])"));
+    wi.addElement(sp("(sq[u_1,u_9,marker])"));
+    wi.commitEntity(sp("existence"), sp("(pv[u_1,u_9,u_2,pi_v])"), sp(""), 4, mark);
+    wi.setMarkedGoal(sp(kGoal));
+    wi.setGoal(sp(kGoal));
+    gl::AdmissionMemory& am = f.analyzer.admissionMemory;
+    ASSERT_FALSE(am.catchRoleMatches(f.memory, wi, 0, sp("force_lev_5_7"), f.ifScope, 0));
+    f.know("(sq[1,rec,force_lev_5_7])", f.ifScope);
+    ASSERT_TRUE(am.catchRoleMatches(f.memory, wi, 0, sp("force_lev_5_7"), f.ifScope, 0));
+}
+
+// `integrationDemandOpen` precomputed route-3 matches reproduce full-lookup
+// decisions across forced catch-gate refusals, granted permission shots, and
+// weak-step shared-input refusals.
+TEST(catch_gate, integration_demand_open_precomputed_matches_full_lookup) {
+    CatchGateFixture f;
+    f.know("(in2[1,rec,force_lev_5_7])", f.ifScope);
+    f.know("(an[force_lev_5_7,2,rec,v1])", f.ifScope);
+    f.know("(fv[v1,1])", f.ifScope);
+    gl::AdmissionMemory& am = f.analyzer.admissionMemory;
+    const gl::StrSpan keySpan = sp("(in2[u_1,u_9,marker])");
+    const gl::StrSpan barePark = sp("(in2[1,9,marker])");
+    const gl::StrSpan ifSpan(f.ifName);
+    const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+        keySpan.toStdString(), f.ifName);
+    const auto buildEligible = [&](gl::WorkInstruction& wi) {
+        int32_t mark = wi.elemMark();
+        wi.addElement(keySpan);
+        wi.addElement(sp("(an[marker,u_2,u_9,pi_v])"));
+        wi.addElement(sp("(fv[pi_v,u_1])"));
+        wi.commitEntity(sp("existence"), sp("(pv[u_1,u_9,u_2,pi_v])"), sp(""), 4, mark);
+        mark = wi.elemMark();
+        wi.addElement(sp("(im[marker,u_2,u_5,u_6])"));
+        wi.addElement(sp("(fd[marker,pi_v])"));
+        wi.commitEntity(sp("and"), sp("(an[marker,u_2,u_9,pi_v])"), sp(""), 4, mark);
+        mark = wi.elemMark();
+        wi.addElement(sp("(in2[1,2,marker])"));
+        wi.addElement(sp("(in2[1,3,u_2])"));
+        wi.addElement(sp("(in3[3,u_6,2,u_5])"));
+        wi.commitEntity(sp("implication"), sp("(im[marker,u_2,u_5,u_6])"), sp(""), 4, mark);
+        wi.setMarkedGoal(sp(kGoal));
+        wi.setGoal(sp(kGoal));
+    };
+    const int32_t roleRuleId = [&]() {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi(&arena);
+        buildEligible(wi);
+        std::string identity;
+        am.forEachCatchGateRule(f.memory, wi, 0, strings(),
+            [&](int32_t, const gl::StrSpan*, int32_t, gl::StrSpan, gl::StrSpan id) { identity = id.toStdString(); });
+        return f.memory.ruleInterner.encode(gl::StrSpan(identity));
+    }();
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi(&arena);
+        buildEligible(wi);
+        gl::ArenaIntegrationMap entries(&arena, &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        entries.findOrEmplaceWork(wi, f.memory.valueInterner);
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        f.memory.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+
+    const std::string srcs[4] = {
+        "(ap[9,t1,force_lev_5_7,1])",
+        "(ap[9,t2,force_lev_5_7,1])",
+        "(ap[9,t1,force_lev_5_8,1])",
+        "(ap[9,t2,s7,1])"
+    };
+    for (int i = 0; i < 4; ++i) {
+        const bool fullLookup = am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[i]));
+        const bool precomputed = am.integrationDemandOpen(
+            f.memory, barePark, ifSpan, gl::StrSpan(srcs[i]), &pk, 1);
+        ASSERT_EQ(precomputed, fullLookup);
+    }
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[0]), &pk, 1));
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[1]), &pk, 1));
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[2]), &pk, 1));
+    ASSERT_TRUE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[3]), &pk, 1));
+
+    // Grant one shot permission `(in2[9,t1,marker])` and verify catch-gate decisions.
+    f.memory.lbMemory.catchPermissions.insertSorted(gl::packInt32Pair(roleRuleId, f.ifScope),
+        f.memory.templateInterner.encode(sp("(in2[9,t1,marker])")));
+    for (int i = 0; i < 4; ++i) {
+        const bool fullLookup = am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[i]));
+        const bool precomputed = am.integrationDemandOpen(
+            f.memory, barePark, ifSpan, gl::StrSpan(srcs[i]), &pk, 1);
+        ASSERT_EQ(precomputed, fullLookup);
+    }
+    ASSERT_TRUE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[0]), &pk, 1));
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[1]), &pk, 1));
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[2]), &pk, 1));
+    ASSERT_TRUE(am.integrationDemandOpen(f.memory, barePark, ifSpan, gl::StrSpan(srcs[3]), &pk, 1));
+
+    // Weak-step shared-input refusal: an instruction whose goal shares no input
+    // variable with `src` is refused by both full-lookup and precomputed calls.
+    const gl::StrSpan disjointKeySpan = sp("(in2[u_4,u_9,marker])");
+    const gl::StrSpan disjointBarePark = sp("(in2[4,9,marker])");
+    const int64_t disjointPk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+        disjointKeySpan.toStdString(), f.ifName);
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi(&arena);
+        buildEligible(wi);
+        wi.setGoal(sp("(goal74[8,9])"));
+        gl::ArenaIntegrationMap entries(&arena, &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, disjointPk);
+        entries.findOrEmplaceWork(wi, f.memory.valueInterner);
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, disjointPk);
+        f.memory.lbMemory.canonicalUses.integrationDemands.changed(disjointPk);
+    }
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, disjointBarePark, ifSpan, gl::StrSpan(srcs[3])));
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, disjointBarePark, ifSpan, gl::StrSpan(srcs[3]), &disjointPk, 1));
+}
+
+// `integrationDemandOpen` and `isAdmittedIntegration` keep `catchKey` alive
+// across `templateInterner` sub-page growth triggered by canonical statement
+// lookups inside `catchRoleMatches`, skip `markId != 0` refused instructions,
+// and continue past an instruction-0 catch refusal to open instruction 1.
+TEST(catch_gate, integration_demand_open_multi_entry_refusal_mark_and_canonical_subpage_growth) {
+    CatchGateFixture f;
+    f.know("(in2[1,rec_alias,force_lev_5_7])", f.ifScope);
+    f.know("(an[force_lev_5_7,2,rec,v1])", f.ifScope);
+    f.know("(fv[v1,1])", f.ifScope);
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> rows(&arena, &dirty);
+        const gl::TransientOrigin origin{true, gl::OriginTag::broadcast, nullptr, 0};
+        const int level = 1;
+        f.analyzer.statementMemory.addStatement(sp("(=[rec,rec_alias])"), f.memory, true, &level, 1, origin,
+            gl::StrSpan(f.ifName), rows);
+    }
+
+    // Populate `templateInterner` so subsequent canonical statement indexing
+    // crosses sub-page growth boundaries during `catchRoleMatches`.
+    for (int p = 0; p < 12; ++p) {
+        const std::string pad = "(pad" + std::to_string(p) + "[u_1,u_2,marker,abcdefghijklmnop])";
+        f.memory.templateInterner.encode(gl::StrSpan(pad));
+    }
+
+    gl::AdmissionMemory& am = f.analyzer.admissionMemory;
+    const gl::StrSpan keySpan = sp("(in2[u_1,u_9,marker])");
+    const gl::StrSpan barePark = sp("(in2[1,9,marker])");
+    const gl::StrSpan ifSpan(f.ifName);
+    const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+        keySpan.toStdString(), f.ifName);
+
+    const auto buildFirst = [&](gl::WorkInstruction& wi) {
+        int32_t mark = wi.elemMark();
+        wi.addElement(keySpan);
+        wi.addElement(sp("(an[marker,u_2,u_9,pi_v])"));
+        wi.addElement(sp("(fv[pi_v,u_1])"));
+        wi.commitEntity(sp("existence"), sp("(pv[u_1,u_9,u_2,pi_v])"), sp(""), 4, mark);
+        mark = wi.elemMark();
+        wi.addElement(sp("(im[marker,u_2,u_5,u_6])"));
+        wi.commitEntity(sp("and"), sp("(an[marker,u_2,u_9,pi_v])"), sp(""), 4, mark);
+        mark = wi.elemMark();
+        wi.addElement(sp("(in2[1,2,marker])"));
+        wi.addElement(sp("(in2[1,3,u_2])"));
+        wi.addElement(sp("(in3[3,u_6,2,u_5])"));
+        wi.commitEntity(sp("implication"), sp("(im[marker,u_2,u_5,u_6])"), sp(""), 4, mark);
+        wi.setMarkedGoal(sp(kGoal));
+        wi.setGoal(sp(kGoal));
+    };
+
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi0(&arena);
+        buildFirst(wi0);
+        gl::ArenaIntegrationMap entries(&arena, &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        entries.findOrEmplaceWork(wi0, f.memory.valueInterner);
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        f.memory.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+
+    const gl::StrSpan forcedSrc = sp("(ap[9,t1,force_lev_5_7,1])");
+    // Instruction 0 fails Gate 2 (no catch permission), while canonical lookup
+    // in `catchRoleMatches` extends `templateStrings`.
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, forcedSrc, &pk, 1));
+    ASSERT_FALSE(am.isAdmittedIntegration(f.memory, barePark, sp("marker"), barePark, ifSpan,
+        false, 0, nullptr, 0, &forcedSrc));
+
+    // Append a second instruction (rl == 2) whose key is not bound inside an
+    // existence (`catchExistenceEntity == -1`): entry 0 is refused by catch
+    // gate, entry 1 stays open.
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi1(&arena);
+        wi1.setMarkedGoal(sp("(goal74[1,9])"));
+        wi1.setGoal(sp("(goal74[1,9])"));
+        const int32_t m1 = wi1.elemMark();
+        wi1.commitEntity(sp("predicate"), keySpan, sp(""), 2, m1);
+        gl::ArenaIntegrationMap entries(&arena, &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        entries.findOrEmplaceWork(wi1, f.memory.valueInterner);
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        f.memory.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+    ASSERT_TRUE(am.integrationDemandOpen(f.memory, barePark, ifSpan, forcedSrc));
+    ASSERT_TRUE(am.integrationDemandOpen(f.memory, barePark, ifSpan, forcedSrc, &pk, 1));
+    ASSERT_TRUE(am.isAdmittedIntegration(f.memory, barePark, sp("marker"), barePark, ifSpan,
+        false, 0, nullptr, 0, &forcedSrc));
+
+    // Mark entry 1 as refused for `forcedSrc` (`markId != 0`): entry 0 is
+    // still catch-refused and entry 1 is skipped via `hasMark`, leaving the
+    // demand closed for `forcedSrc` while remaining open for a fresh source.
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::ArenaIntegrationMap entries(&arena, &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        ASSERT_EQ(entries.entries.size(), 2);
+        const int32_t refusedId = f.memory.valueInterner.encode(
+            gl::StrSpan(am.refusalMarkScratch(f.memory, forcedSrc, f.ifScope, strings())));
+        for (int32_t ei = 0; ei < entries.entries.size(); ++ei) {
+            if (entries.entries[ei].goalId == f.memory.valueInterner.lookup(sp("(goal74[1,9])")))
+                entries.insertValue(ei, refusedId);
+        }
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        f.memory.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+    ASSERT_FALSE(am.integrationDemandOpen(f.memory, barePark, ifSpan, forcedSrc, &pk, 1));
+    ASSERT_TRUE(am.integrationDemandOpen(f.memory, barePark, ifSpan, sp("(ap[9,t2,s7,1])"), &pk, 1));
+}
+
+// `MarkedGroupVisitCache` reproduces uncached `markedGroupAdmits` answers when
+// groups are waiting and once ready.
+TEST(catch_gate, marked_group_visit_cache_matches_uncached_admits) {
+    CatchGateFixture f;
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+    gl::LogicalEntity existence;
+    existence.category = "existence";
+    existence.signature = "(witnessPairC[u_1,u_2,u_3])";
+    existence.arity = 3;
+    existence.elements = { "(preorder[u_1,u_2,1,u_3])", "(preorder[u_1,u_2,u_3,1])" };
+    existence.integrationImplications = {
+        { "(implication9903[u_1,u_2,u_3])", gl::IntegrationRuleKind::OneLevel, -1 } };
+    compiled["witnessPairC"] = existence;
+    gl::LogicalEntity oneLevel;
+    oneLevel.category = "implication";
+    oneLevel.signature = "(implication9903[u_1,u_2,u_3])";
+    oneLevel.arity = 3;
+    oneLevel.elements = { "(preorder[u_1,u_2,1,u_3])", "(preorder[u_1,u_2,u_3,1])", "(witnessPairC[u_1,u_2,u_3])" };
+    compiled["implication9903"] = oneLevel;
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+    const int64_t groupEntry = gl::packInt32Pair(
+        f.memory.lbStateInterner.encode("(t[marker])|(preorder[1,4,marker,a]);(preorder[1,4,a,marker])|(q[a])"),
+        static_cast<int32_t>(gl::NameMap::MAIN_ID));
+    f.memory.lbMemory.markedPremiseGroups.mint(groupEntry);
+
+    gl::MarkedGroupVisitCache waitingCache;
+    ASSERT_FALSE(f.analyzer.admissionMemory.markedGroupAdmits(
+        f.memory, sp("(witnessPairC[1,4,a])"), sp("(preorder[1,4,a,marker])"), sp("main"), &waitingCache));
+    ASSERT_EQ(waitingCache.readyCount, 0);
+    ASSERT_FALSE(f.analyzer.admissionMemory.markedGroupAdmits(
+        f.memory, sp("(witnessPairC[1,4,b])"), sp("(preorder[1,4,b,marker])"), sp("main"), &waitingCache));
+
+    f.know("(q[a])", gl::NameMap::MAIN_ID);
+    gl::MarkedGroupVisitCache readyCache;
+    ASSERT_TRUE(f.analyzer.admissionMemory.markedGroupAdmits(
+        f.memory, sp("(witnessPairC[1,4,a])"), sp("(preorder[1,4,a,marker])"), sp("main"), &readyCache));
+    ASSERT_EQ(readyCache.readyCount, 1);
+    ASSERT_TRUE(f.analyzer.admissionMemory.markedGroupAdmits(
+        f.memory, sp("(witnessPairC[1,4,a])"), sp("(preorder[1,4,a,marker])"), sp("main"), &readyCache));
+    ASSERT_FALSE(f.analyzer.admissionMemory.markedGroupAdmits(
+        f.memory, sp("(witnessPairC[1,4,b])"), sp("(preorder[1,4,b,marker])"), sp("main"), &readyCache));
 }

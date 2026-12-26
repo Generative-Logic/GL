@@ -1,0 +1,26 @@
+(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	main	validity name	(mac[+,*,p,d,u,x])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])
+(mac[+,*,p,d,u,x])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	equality1	(mac[+,*,p₁,d₁,u₁,x])	main	(=[p₁,p])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	(=[d₁,d])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	(=[u₁,u])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])
+(=[p₁,p])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[k̃,g̃](sequence[N,+,i0,k̃,g̃])(>[ñ,x̃](placeVal[N,s,+,*,i0,ñ,g̃,f̃,x̃])(>[ỹ](placeVal[N,s,+,*,i0,ñ,g̃,f̃,ỹ])(=[x̃,ỹ]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(placeVal[N,s,+,*,i0,r,g,f,p₁])	main	(placeVal[N,s,+,*,i0,r,g,f,p])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	(sequence[N,+,i0,k,g])	main	(sequence[N,+,i0,m,f])	main
+(placeVal[N,s,+,*,i0,r,g,f,p])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	premise element	(>[p](placeVal[N,s,+,*,i0,r,g,f,p])(>[d](in2[j,d,f])(>[u](in2[j,u,g])(mac[+,*,p,d,u,x]))))_integration_goal	main
+(=[d₁,d])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[j,d₁,f])	main	(in2[j,d,f])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	(sequence[N,+,i0,m,f])	main
+(in2[j,d,f])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	premise element	(>[p](placeVal[N,s,+,*,i0,r,g,f,p])(>[d](in2[j,d,f])(>[u](in2[j,u,g])(mac[+,*,p,d,u,x]))))_integration_goal	main
+(=[u₁,u])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[j,u₁,g])	main	(in2[j,u,g])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	(sequence[N,+,i0,k,g])	main
+(in2[j,u,g])	main_boundary_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_subproof_(valStepLaw[N,s,+,*,i0,r,j,g,f,x])	premise element	(>[p](placeVal[N,s,+,*,i0,r,g,f,p])(>[d](in2[j,d,f])(>[u](in2[j,u,g])(mac[+,*,p,d,u,x]))))_integration_goal	main
+(>[p](placeVal[N,s,+,*,i0,r,g,f,p])(>[d](in2[j,d,f])(>[u](in2[j,u,g])(mac[+,*,p,d,u,x]))))_integration_goal	main	expansion for integration	(valStepLaw[N,s,+,*,i0,r,j,g,f,x])_integration_goal	main
+(mac[+,*,p₁,d₁,u₁,x])	main	equality1	(mac[+,*,p₁,d₁,u₁,e])	main	(=[e,x])	main
+(mac[+,*,p₁,d₁,u₁,e])	main	disintegration	!(>[e](mac[+,*,p₁,d₁,u₁,e])!(=[e,x]))	main
+(=[e,x])	main	disintegration	!(>[e](mac[+,*,p₁,d₁,u₁,e])!(=[e,x]))	main
+!(>[e](mac[+,*,p₁,d₁,u₁,e])!(=[e,x]))	main	expansion	(existence71[+,*,p₁,d₁,u₁,x])	main
+(existence71[+,*,p₁,d₁,u₁,x])	main	disintegration	!(>[u₁](in2[j,u₁,g])!(existence71[+,*,p₁,d₁,u₁,x]))	main
+(in2[j,u₁,g])	main	disintegration	!(>[u₁](in2[j,u₁,g])!(existence71[+,*,p₁,d₁,u₁,x]))	main
+!(>[u₁](in2[j,u₁,g])!(existence71[+,*,p₁,d₁,u₁,x]))	main	expansion	(existence72[j,g,+,*,p₁,d₁,x])	main
+(existence72[j,g,+,*,p₁,d₁,x])	main	disintegration	!(>[d₁](in2[j,d₁,f])!(existence72[j,g,+,*,p₁,d₁,x]))	main
+(in2[j,d₁,f])	main	disintegration	!(>[d₁](in2[j,d₁,f])!(existence72[j,g,+,*,p₁,d₁,x]))	main
+!(>[d₁](in2[j,d₁,f])!(existence72[j,g,+,*,p₁,d₁,x]))	main	expansion	(existence73[j,f,g,+,*,p₁,x])	main
+(existence73[j,f,g,+,*,p₁,x])	main	disintegration	!(>[p₁](placeVal[N,s,+,*,i0,r,g,f,p₁])!(existence73[j,f,g,+,*,p₁,x]))	main
+(placeVal[N,s,+,*,i0,r,g,f,p₁])	main	disintegration	!(>[p₁](placeVal[N,s,+,*,i0,r,g,f,p₁])!(existence73[j,f,g,+,*,p₁,x]))	main
+!(>[p₁](placeVal[N,s,+,*,i0,r,g,f,p₁])!(existence73[j,f,g,+,*,p₁,x]))	main	expansion	(valStep[N,s,+,*,i0,r,j,g,f,x])	main
+(valStep[N,s,+,*,i0,r,j,g,f,x])	main	task formulation
+(sequence[N,+,i0,k,g])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

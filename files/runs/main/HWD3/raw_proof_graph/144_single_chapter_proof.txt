@@ -1,0 +1,19 @@
+(=[11,2])	main	equality2	(=[11,6])	main	(=[6,2])	main
+(=[11,6])	main	disintegration	(&(&(=[force_lev_1_0,6])(=[2,6]))(=[11,6]))	main
+(&(&(=[force_lev_1_0,6])(=[2,6]))(=[11,6]))	main	expansion	(and30[force_lev_1_0,6,2,11])	main
+(and30[force_lev_1_0,6,2,11])	main	implication	(>[]!(and30[u_force_lev_1_0,u_2,u_2,u_11])(>[]!(and31[u_force_lev_1_0,u_2,u_2,u_6,u_11])(>[]!(and31[u_2,u_2,u_force_lev_1_0,u_6,u_11])(and30[u_force_lev_1_0,u_6,u_2,u_11]))))	main	!(and30[force_lev_1_0,2,2,11])	main	!(and31[2,2,force_lev_1_0,6,11])	main	!(and31[force_lev_1_0,2,2,6,11])	main
+(>[]!(and30[u_force_lev_1_0,u_2,u_2,u_11])(>[]!(and31[u_force_lev_1_0,u_2,u_2,u_6,u_11])(>[]!(and31[u_2,u_2,u_force_lev_1_0,u_6,u_11])(and30[u_force_lev_1_0,u_6,u_2,u_11]))))	main	expansion	(implication7137[force_lev_1_0,2,2,11,6])	main
+(implication7137[force_lev_1_0,2,2,11,6])	main	disintegration	!(&(&(&!(and30[force_lev_1_0,2,2,11])!(and31[force_lev_1_0,2,2,6,11]))!(and31[2,2,force_lev_1_0,6,11]))!(and30[force_lev_1_0,6,2,11]))	main
+!(&(&(&!(and30[force_lev_1_0,2,2,11])!(and31[force_lev_1_0,2,2,6,11]))!(and31[2,2,force_lev_1_0,6,11]))!(and30[force_lev_1_0,6,2,11]))	main	expansion	(andGate[2,6,force_lev_1_0,2,11])	main
+(andGate[2,6,force_lev_1_0,2,11])	main	disintegration	!(>[force_lev_1_0](in2[9,force_lev_1_0,10])!(andGate[2,6,force_lev_1_0,2,11]))	main
+!(>[force_lev_1_0](in2[9,force_lev_1_0,10])!(andGate[2,6,force_lev_1_0,2,11]))	main	expansion	(loAndCell[2,6,9,10,11])	main
+(loAndCell[2,6,9,10,11])	main	task formulation
+!(and30[force_lev_1_0,2,2,11])	main	implication	(>[]!(=[11,2])!(and30[force_lev_1_0,2,2,11]))	main	!(=[11,2])	main
+(>[]!(=[11,2])!(and30[force_lev_1_0,2,2,11]))	main	expansion	(andGate[2,6,force_lev_1_0,2,11])	main
+!(=[11,2])	main	task formulation
+!(and31[2,2,force_lev_1_0,6,11])	main	implication	(>[]!(=[11,2])!(and31[2,2,force_lev_1_0,6,11]))	main	!(=[11,2])	main
+(>[]!(=[11,2])!(and31[2,2,force_lev_1_0,6,11]))	main	expansion	(andGate[2,6,force_lev_1_0,2,11])	main
+!(and31[force_lev_1_0,2,2,6,11])	main	implication	(>[]!(=[11,2])!(and31[force_lev_1_0,2,2,6,11]))	main	!(=[11,2])	main
+(>[]!(=[11,2])!(and31[force_lev_1_0,2,2,6,11]))	main	expansion	(andGate[2,6,force_lev_1_0,2,11])	main
+(=[6,2])	main	symmetry of equality	(=[2,6])	main
+(=[2,6])	main	disintegration	(&(&(=[force_lev_1_0,6])(=[2,6]))(=[11,6]))	main

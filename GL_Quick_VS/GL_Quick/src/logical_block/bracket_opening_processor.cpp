@@ -6,25 +6,13 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "bracket_opening_processor.hpp"
 #include "canonicalizer.hpp"
+#include "canonical_template_matcher.hpp"
 #include "../infra/diagnostics_log.hpp"
-#include "../memory_infra/witness_names.hpp"
 
 #include <cassert>
-#include <cstring>
 #include <mutex>
 
 namespace gl {
-
-/// @brief Bind inputs for the bracket opening.
-/// @details Construction stores explicit references; block storage and all
-/// invocation lifetimes remain with their owners.
-/// @param definitions Borrowed compiled definitions (operator configs, the anchor); must outlive this component.
-/// @param anchorInfo Borrowed anchor description of the batch; must outlive this component.
-/// @param canonicalizer Borrowed Canonicalizer (the catcher facts' canonical forms); must outlive this component.
-/// @return None; construction binds the supplied references.
-BracketOpeningProcessor::BracketOpeningProcessor(const CompiledDefinitionRegistry& definitions,
-    const ce::AnchorInfo& anchorInfo, Canonicalizer& canonicalizer)
-    : definitions(definitions), anchorInfo(anchorInfo), canonicalizer(canonicalizer) {}
 
 /// @brief Whether an installed rule is a bracket lemma; registers it the
 ///        first time.
@@ -47,18 +35,16 @@ int32_t BracketOpeningProcessor::recordBracketLemma(StrSpan rule) const {
     const int32_t known = registry.find(rule);
     if (known >= 0) return known;
     BracketLemma parsed;
-    if (!analyzeBracketLemma(rule, definitions, StrSpan(anchorInfo.name), parsed)) return -1;
+    if (!analyzeBracketLemma(rule, definitions, anchorInfo.nameSpan(), parsed)) return -1;
     if (registry.add(parsed)) {
         // One buffered line; blocks install rules in parallel.
-        constexpr char kPrefix[] = "[bracket lemma] rule=";
-        constexpr int32_t kPrefixLength = static_cast<int32_t>(sizeof(kPrefix) - 1);
-        char line[kPrefixLength + kBracketTextCap + 1];
-        std::memcpy(line, kPrefix, static_cast<std::size_t>(kPrefixLength));
-        std::memcpy(line + kPrefixLength, rule.ptr, static_cast<std::size_t>(rule.len));
-        const int32_t length = kPrefixLength + rule.len;
-        line[length] = '\n';
+        char line[21 + kBracketTextCap + 1];
+        FixedTextWriter writer{ line, static_cast<int32_t>(sizeof(line)) };
+        writer.append(StrSpan("[bracket lemma] rule=", 21));
+        writer.append(rule);
+        writer.appendChar('\n');
         std::lock_guard<std::mutex> lock(diagnosticsLogMutex());
-        diagnosticsLog().write(line, length + 1);
+        diagnosticsLog().write(line, writer.length);
         diagnosticsLog().flush();
     }
     const int32_t position = registry.find(rule);
@@ -110,9 +96,7 @@ bool BracketOpeningProcessor::forceBracketHead(Memory& mb, const FiringRecord& r
     assert(depN == 1 + kBracketPremiseCount
         && "forceBracketHead: a bracket lemma firing cites its rule and its four facts");
 
-    const unsigned slot = WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchArena& strings = workerStringScratch();
     ScratchScope frame(strings);
     // The facts as matched and in their canonical forms at `main`: a copy the
     // hash engine matched through its class reads as its original.
@@ -146,123 +130,6 @@ bool BracketOpeningProcessor::forceBracketHead(Memory& mb, const FiringRecord& r
     mb.lbMemory.bracketForcedHeads.mint(packInt32Pair(static_cast<int32_t>(mb.nameMap.encode(head)),
         static_cast<int32_t>(NameMap::MAIN_ID)));
     return true;
-}
-
-/// @brief Whether a deposit is a forced bracket head at the statement door
-///        (D-881).
-///
-/// @details A forced head reaches the door from the internal mail at status 0
-/// (the forced flag of D-527) at the block's `main`, its raw text the one the
-/// firing drain recorded in `LbMemory::bracketForcedHeads`.
-///
-/// @param mb        The block.
-/// @param rawHeadId The deposit's NameMap id as it entered the door, before
-///                  any canonical rewrite.
-/// @param scope     The deposit's scope (a minted NameMap id).
-/// @param status    The deposit's status.
-/// @return True when the deposit is a forced bracket head (both answers are
-///         results).
-/// @invariant Reads only; mints and allocates nothing.
-/// @see noteBracketWitnesses, forceBracketHead.
-bool BracketOpeningProcessor::forcedBracketHead(const Memory& mb, NameId rawHeadId, NameId scope, int status) {
-    if (status != 0 || scope != NameMap::MAIN_ID || mb.lbMemory.bracketForcedHeads.empty()) return false;
-    return mb.lbMemory.bracketForcedHeads.contains(packInt32Pair(static_cast<int32_t>(rawHeadId),
-        static_cast<int32_t>(NameMap::MAIN_ID)));
-}
-
-/// @brief Record the witnesses a forced bracket head minted in one of its
-///        disintegration products (D-881).
-///
-/// @details Every argument of @p product that is a forced witness name
-/// (`classifyWitnessName`) and no argument of the disintegrated head is a
-/// witness the forced disintegration minted; its NameMap id is recorded in
-/// `LbMemory::bracketWitnesses`.
-///
-/// @param mb      The block (single-threaded: the statement door).
-/// @param head    The disintegrated head, as the door disintegrated it.
-/// @param product One product of its disintegration, registered (its
-///                arguments are interned; asserted for a recorded witness).
-/// @return Nothing.
-/// @invariant Mints no NameMap name; idempotent.
-/// @see holdsBracketWitness, forcedBracketHead.
-void BracketOpeningProcessor::noteBracketWitnesses(Memory& mb, StrSpan head, StrSpan product) {
-    StrSpan headArguments[ExecutionParameters::MAX_ARITY];
-    const int32_t headArgumentN = getArgsSpans(head, headArguments, ExecutionParameters::MAX_ARITY);
-    StrSpan arguments[ExecutionParameters::MAX_ARITY];
-    const int32_t argumentN = getArgsSpans(product, arguments, ExecutionParameters::MAX_ARITY);
-    for (int32_t j = 0; j < argumentN; ++j) {
-        if (classifyWitnessName(arguments[j], false).kind != WitnessNameKind::Forced) continue;
-        bool ofHead = false;
-        for (int32_t h = 0; h < headArgumentN && !ofHead; ++h) ofHead = equalSpans(headArguments[h], arguments[j]);
-        if (ofHead) continue;
-        const NameId id = mb.nameMap.lookup(arguments[j]);
-        assert(id != 0 && "noteBracketWitnesses: a registered product's witness is interned");
-        mb.lbMemory.bracketWitnesses.mint(id);
-    }
-}
-
-/// @brief Whether facts hold a witness a forced bracket head minted
-///        (D-881).
-///
-/// @details Every argument of every fact is looked up in the block's
-/// `NameMap` (non-minting) and probed in `LbMemory::bracketWitnesses`. A name
-/// the block never interned is no such witness.
-///
-/// @param mb    The block.
-/// @param facts The facts, bare (any lifetime; not copied).
-/// @param factN Their number.
-/// @return True when an argument of a fact is a recorded witness (both
-///         answers are results).
-/// @invariant Mints nothing; allocates nothing; false at once while the block
-///            records no witness.
-/// @see noteBracketWitnesses, forceBracketHead.
-bool BracketOpeningProcessor::holdsBracketWitness(Memory& mb, const StrSpan* facts, int32_t factN) {
-    const ColdHashSet<PodKeyStore<int32_t>>& witnesses = mb.lbMemory.bracketWitnesses;
-    if (witnesses.empty()) return false;
-    for (int32_t f = 0; f < factN; ++f) {
-        StrSpan arguments[ExecutionParameters::MAX_ARITY];
-        const int32_t argumentN = getArgsSpans(facts[f], arguments, ExecutionParameters::MAX_ARITY);
-        for (int32_t j = 0; j < argumentN; ++j) {
-            const NameId id = mb.nameMap.lookup(arguments[j]);
-            if (id != 0 && witnesses.contains(id)) return true;
-        }
-    }
-    return false;
-}
-
-/// @brief Whether a block belongs to a conjecture's direct proof, its whole
-///        chain included: the blocks where a bracket lemma is installed
-///        (D-778).
-///
-/// @details
-/// The bracket opening is a direct-proof technique: a block gets its
-/// premises, opens a bracket and proves its goal. The premise-chain walk of
-/// `ProofGridBuilder::recordTheoremSeeding` marks every premise block (the
-/// shared anchor block included) and the goal block it creates
-/// (`Memory::directProofBlock`); no other creation site does. The answer is
-/// an allowlist over that kind: @p mb must carry the mark, and so must every
-/// block above it up to the root, the block with no parent and an empty key
-/// that the walk starts below. The root itself, induction step and zero
-/// blocks, contradiction blocks, every block below one of them, theorem-store
-/// blocks and compressor nodes answer false.
-///
-/// @param mb The block.
-/// @return True when @p mb and every block above it below the root were
-///         created for a conjecture's direct proof (both answers are
-///         results).
-/// @invariant Reads creation-time flags and parent pointers only; mints and
-///            allocates nothing; every marked block has a parent (asserted).
-/// @see Memory::directProofBlock, forceBracketHead,
-///      CompactRuleProcessor::installExpandedImplication.
-bool BracketOpeningProcessor::directProofChain(const Memory& mb) {
-    const Memory* block = &mb;
-    if (!block->directProofBlock) return false;
-    while (block->directProofBlock) {
-        assert(block->parentMemory != nullptr && "directProofChain: a direct-proof block lies below the root");
-        block = block->parentMemory;
-    }
-    // The first unmarked block on the way up must be the root.
-    return block->parentMemory == nullptr && block->exprKeyView().len == 0;
 }
 
 }

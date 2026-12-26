@@ -14,10 +14,20 @@
 #include "../logical_block/disintegration_shots.hpp"
 #include <algorithm>
 #include <numeric>
+#include <optional>
 #include <fstream>
 #include <string_view>
 
 namespace gl {
+namespace {
+struct NewEntityLogScope {
+    std::vector<std::string>*& slot;
+    std::vector<std::string>* prev;
+    explicit NewEntityLogScope(std::vector<std::string>*& s, std::vector<std::string>* next)
+        : slot(s), prev(s) { slot = next; }
+    ~NewEntityLogScope() { slot = prev; }
+};
+} // namespace
 /// @brief Bind the cooperating compilation components.
 /// @details Construction stores references only; all bound objects outlive this component.
 /// @param definitions Borrowed definitions component.
@@ -29,26 +39,59 @@ SupportingRuleCompiler::SupportingRuleCompiler(CompiledDefinitionRegistry& defin
         /// @details Uses only single-premise disintegration products. Conjunction
         /// families retain their source order and every covering subset; generated
         /// auxiliaries never become new defining elements or generation families.
+        /// A contraposition record pushed onto a grouped carrier that was prepared
+        /// before the call moves the registry's discover walk generation
+        /// (`CompiledDefinitionRegistry::advanceDiscoverWalkGeneration`,
+        /// D-1110): a burst's discover walk may
+        /// have read the carrier's empty list.
         /// @return Void.
         /// @invariant Compilation and canonical reference completion precede workers.
 void SupportingRuleCompiler::compileContrapositionFamilies() {
+    if (!definitions.contrapositionAndSupportDirty) return;
+    CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
     struct Source {
         std::string compact;
         std::string premise;
         std::string head;
         std::set<std::string> bound;
     };
-    // The entries present now, by entity address — forEachEntryWithAdded
-    // tells the entries this pass adds from them — and the owners to prepare.
+    const bool fullScan = definitions.fullContrapositionRescan;
     std::vector<const LogicalEntity*> present;
-    present.reserve(definitions.compiledExpressions.size());
     std::set<std::string> groupedCarriers;
     std::vector<std::string> owners;
-    for (const auto& [name, entity] : definitions.compiledExpressions) {
-        present.push_back(&entity);
-        if (!entity.contrapositionPrepared && !entity.contrapositionAuxiliary
-            && (entity.category == "and" || entity.category == "implication"))
-            owners.push_back(name);
+    std::set<std::string> ownersSet;
+    std::vector<std::string> addedNames;
+    std::set<std::string> addedSet;
+    if (fullScan) {
+        present.reserve(definitions.compiledExpressions.size());
+        for (const auto& [name, entity] : definitions.compiledExpressions) {
+            present.push_back(&entity);
+            if (!entity.contrapositionPrepared && !entity.contrapositionAuxiliary
+                && (entity.category == "and" || entity.category == "implication"))
+                owners.push_back(name);
+        }
+        definitions.fullContrapositionRescan = false;
+        definitions.pendingContrapositionEntities.clear();
+    } else {
+        std::vector<std::string> pending;
+        pending.swap(definitions.pendingContrapositionEntities);
+        std::sort(pending.begin(), pending.end());
+        pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+        for (const std::string& name : pending) {
+            const auto it = definitions.compiledExpressions.find(name);
+            assert(it != definitions.compiledExpressions.end()
+                && "compileContrapositionFamilies: pending entity missing from registry");
+            const LogicalEntity& entity = it->second;
+            if (!entity.contrapositionPrepared && !entity.contrapositionAuxiliary
+                && (entity.category == "and" || entity.category == "implication")) {
+                owners.push_back(name);
+                ownersSet.insert(name);
+            }
+        }
+    }
+    std::optional<NewEntityLogScope> logScope;
+    if (!fullScan && !owners.empty()) {
+        logScope.emplace(definitions.newEntityLog, &addedNames);
     }
     const auto variables = [](const std::string& expression) {
         std::set<std::string> result;
@@ -77,6 +120,7 @@ void SupportingRuleCompiler::compileContrapositionFamilies() {
                 if (gl::SupportingRuleCompiler::isContrapositionTypingExclusion(entity)) return;
                 if (gl::SupportingRuleCompiler::isContrapositionUncoveredDefinition(entity, definitions.expressionsFromConfig.count(core) != 0))
                     return;
+                if (gl::SupportingRuleCompiler::isContrapositionSelfReversal(entity)) return;
                 Source source{instance,
                     ce::replaceKeysInString(entity.elements[0], substitution),
                     ce::replaceKeysInString(entity.elements[1], substitution), {}};
@@ -178,12 +222,26 @@ void SupportingRuleCompiler::compileContrapositionFamilies() {
         auto& target = definitions.compiledExpressions.at(name);
         target.contrapositives = std::move(prepared);
         target.contrapositionPrepared = true;
+        definitions.markEntityDirty(name);
     }
     // A grouped source is a real compact carrier. Its own prepared reversal
     // reproduces the rule pair after mail, canonical rewriting or reload.
+    if (!fullScan && !owners.empty()) {
+        addedSet.insert(addedNames.begin(), addedNames.end());
+    }
     for (const auto& name : groupedCarriers) {
         const LogicalEntity group = definitions.compiledExpressions.at(name);
         if (!group.contrapositives.empty()) continue;
+        // A carrier that was prepared before this call (present, and no owner
+        // of it) may have been read with its empty list by a burst's discover
+        // walk; the record changes what that walk finds
+        // (D-1110). An owner of this call or
+        // an entry this call added was not prepared at any burst.
+        const LogicalEntity* carrier = &definitions.compiledExpressions.at(name);
+        const bool preparedBefore = fullScan
+            ? (std::find(present.begin(), present.end(), carrier) != present.end()
+                && std::find(owners.begin(), owners.end(), name) == owners.end())
+            : (addedSet.count(name) == 0 && ownersSet.count(name) == 0);
         assert(group.category == "implication" && group.elements.size() == 2);
         std::map<std::string, std::string> renaming;
         for (const auto& argument : ce::getArgs(group.elements[0]))
@@ -196,6 +254,8 @@ void SupportingRuleCompiler::compileContrapositionFamilies() {
         definitions.compiledExpressions.at(name).contrapositives.push_back(
             ContrapositionTemplate{{group.signature}, group.signature, reverse});
         definitions.compiledExpressions.at(name).contrapositionPrepared = true;
+        definitions.markEntityDirty(name);
+        if (preparedBefore) definitions.advanceDiscoverWalkGeneration();
     }
     // An incomplete standalone source must be covered by a family; a split
     // source may have been prepared in an earlier completion seam, so the
@@ -215,14 +275,41 @@ void SupportingRuleCompiler::compileContrapositionFamilies() {
                 && "contraposition: unary source has no binder-covering disintegration family");
         }
     }
-    forEachEntryWithAdded(definitions.compiledExpressions, present,
-        [](const std::string&, LogicalEntity& entity, bool added) {
-            if (!added) return;
-            entity.contrapositionAuxiliary = true;
-            entity.contrapositionPrepared = true;
-        });
+    logScope.reset();
+    if (!owners.empty()) {
+        if (fullScan) {
+            forEachEntryWithAdded(definitions.compiledExpressions, present,
+                [this](const std::string& name, LogicalEntity& entity, bool added) {
+                    if (!added) return;
+                    entity.contrapositionAuxiliary = true;
+                    entity.contrapositionPrepared = true;
+                    definitions.markEntityDirty(name);
+                });
+        } else {
+            for (const std::string& addedName : addedNames) {
+                LogicalEntity& entity = definitions.compiledExpressions.at(addedName);
+                entity.contrapositionAuxiliary = true;
+                entity.contrapositionPrepared = true;
+                definitions.markEntityDirty(addedName);
+            }
+        }
+    }
     compileConjunctionRefutations();
     compileSupportingImplications();
+    if (!definitions.fullContrapositionRescan) {
+        for (const std::string& queued : definitions.pendingContrapositionEntities) {
+            assert(definitions.compiledExpressions.at(queued).contrapositionPrepared
+                && "compileContrapositionFamilies: newly queued entity was not marked prepared");
+        }
+        definitions.pendingContrapositionEntities.clear();
+    }
+    definitions.contrapositionAndSupportDirty =
+        definitions.fullContrapositionRescan
+        || definitions.fullConjunctionRescan
+        || definitions.fullSupportingRescan
+        || !definitions.pendingContrapositionEntities.empty()
+        || !definitions.pendingConjunctionEntities.empty()
+        || !definitions.pendingSupportingEntities.empty();
 }
 
 /// @brief Compile fixed-parameter refutations of conjunction members.
@@ -233,14 +320,42 @@ void SupportingRuleCompiler::compileContrapositionFamilies() {
         /// @invariant Called only at single-threaded compilation seams.
         /// @see compileContrapositionFamilies.
 void SupportingRuleCompiler::compileConjunctionRefutations() {
+    const bool fullScan = definitions.fullConjunctionRescan;
+    if (!fullScan && definitions.pendingConjunctionEntities.empty()) {
+        definitions.syncStaticImage();
+        return;
+    }
     std::vector<std::string> owners;
     std::vector<const LogicalEntity*> present;
-    present.reserve(definitions.compiledExpressions.size());
-    for (const auto& [name, entity] : definitions.compiledExpressions) {
-        present.push_back(&entity);
-        if (entity.category == "and" && !entity.conjunctionRefutationsPrepared)
-            owners.push_back(name);
+    std::vector<std::string> addedNames;
+    if (fullScan) {
+        present.reserve(definitions.compiledExpressions.size());
+        for (const auto& [name, entity] : definitions.compiledExpressions) {
+            present.push_back(&entity);
+            if (entity.category == "and" && !entity.conjunctionRefutationsPrepared)
+                owners.push_back(name);
+        }
+        definitions.fullConjunctionRescan = false;
+        definitions.pendingConjunctionEntities.clear();
+    } else {
+        std::vector<std::string> pending;
+        pending.swap(definitions.pendingConjunctionEntities);
+        std::sort(pending.begin(), pending.end());
+        pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+        for (const std::string& name : pending) {
+            const auto it = definitions.compiledExpressions.find(name);
+            assert(it != definitions.compiledExpressions.end()
+                && "compileConjunctionRefutations: pending entity missing from registry");
+            if (it->second.category == "and" && !it->second.conjunctionRefutationsPrepared)
+                owners.push_back(name);
+        }
+        if (owners.empty()) {
+            definitions.syncStaticImage();
+            return;
+        }
     }
+    std::optional<NewEntityLogScope> logScope;
+    if (!fullScan) logScope.emplace(definitions.newEntityLog, &addedNames);
     for (const auto& name : owners) {
         const LogicalEntity owner = definitions.compiledExpressions.at(name);
         std::vector<std::pair<std::string, std::string>> prepared;
@@ -271,25 +386,58 @@ void SupportingRuleCompiler::compileConjunctionRefutations() {
         auto& destination = definitions.compiledExpressions.at(name);
         destination.conjunctionRefutations = std::move(prepared);
         destination.conjunctionRefutationsPrepared = true;
+        definitions.markEntityDirty(name);
     }
+    logScope.reset();
     auto& compiled = definitions.compiledExpressions;
-    forEachEntryWithAdded(compiled, present,
-        [&compiled](const std::string&, LogicalEntity& entity, bool added) {
-            if (added) {
-                entity.contrapositionAuxiliary = true;
-                entity.contrapositionPrepared = true;
-            }
-            // The helper is found by a view of its name (the map's transparent
-            // comparator), no name copy.
-            for (const auto& record : entity.conjunctionRefutations) {
+    if (fullScan) {
+        forEachEntryWithAdded(compiled, present,
+            [this, &compiled](const std::string& name, LogicalEntity& entity, bool added) {
+                if (added) {
+                    entity.contrapositionAuxiliary = true;
+                    entity.contrapositionPrepared = true;
+                    definitions.markEntityDirty(name);
+                }
+                // The helper is found by a view of its name (the map's transparent
+                // comparator), no name copy.
+                for (const auto& record : entity.conjunctionRefutations) {
+                    const StrSpan helperName = extractExpressionUniversalSpan(StrSpan(record.second));
+                    const auto helper = compiled.find(std::string_view(
+                        helperName.ptr, static_cast<std::size_t>(helperName.len)));
+                    assert(helper != compiled.end()
+                        && "compileConjunctionRefutations: a refutation names no compiled helper");
+                    if (!helper->second.supportingImplicationAuxiliary) {
+                        helper->second.supportingImplicationAuxiliary = true;
+                        definitions.markEntityDirty(helper->first);
+                    }
+                }
+            });
+    } else {
+        for (const std::string& addedName : addedNames) {
+            LogicalEntity& entity = compiled.at(addedName);
+            entity.contrapositionAuxiliary = true;
+            entity.contrapositionPrepared = true;
+            definitions.markEntityDirty(addedName);
+        }
+        for (const std::string& name : owners) {
+            for (const auto& record : compiled.at(name).conjunctionRefutations) {
                 const StrSpan helperName = extractExpressionUniversalSpan(StrSpan(record.second));
                 const auto helper = compiled.find(std::string_view(
                     helperName.ptr, static_cast<std::size_t>(helperName.len)));
                 assert(helper != compiled.end()
                     && "compileConjunctionRefutations: a refutation names no compiled helper");
-                helper->second.supportingImplicationAuxiliary = true;
+                if (!helper->second.supportingImplicationAuxiliary) {
+                    helper->second.supportingImplicationAuxiliary = true;
+                    definitions.markEntityDirty(helper->first);
+                }
             }
-        });
+        }
+    }
+    if (!definitions.fullConjunctionRescan) {
+        assert(definitions.pendingConjunctionEntities.empty()
+            && "compileConjunctionRefutations: refutation helpers must not mint new conjunctions");
+    }
+    definitions.syncStaticImage();
 }
 
 /// @brief Compile guarded helpers for negated immediate conjunction premises.
@@ -299,14 +447,42 @@ void SupportingRuleCompiler::compileConjunctionRefutations() {
         /// @return Void.
         /// @invariant Called only at single-threaded compilation seams.
 void SupportingRuleCompiler::compileSupportingImplications() {
+    const bool fullScan = definitions.fullSupportingRescan;
+    if (!fullScan && definitions.pendingSupportingEntities.empty()) {
+        definitions.syncStaticImage();
+        return;
+    }
     std::vector<std::string> owners;
     std::vector<const LogicalEntity*> present;
-    present.reserve(definitions.compiledExpressions.size());
-    for (const auto& [name, entity] : definitions.compiledExpressions) {
-        present.push_back(&entity);
-        if (entity.category == "implication" && !entity.supportingImplicationsPrepared
-            && !entity.supportingImplicationAuxiliary) owners.push_back(name);
+    std::vector<std::string> addedNames;
+    if (fullScan) {
+        present.reserve(definitions.compiledExpressions.size());
+        for (const auto& [name, entity] : definitions.compiledExpressions) {
+            present.push_back(&entity);
+            if (entity.category == "implication" && !entity.supportingImplicationsPrepared
+                && !entity.supportingImplicationAuxiliary) owners.push_back(name);
+        }
+        definitions.fullSupportingRescan = false;
+        definitions.pendingSupportingEntities.clear();
+    } else {
+        std::vector<std::string> pending;
+        pending.swap(definitions.pendingSupportingEntities);
+        std::sort(pending.begin(), pending.end());
+        pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+        for (const std::string& name : pending) {
+            const auto it = definitions.compiledExpressions.find(name);
+            assert(it != definitions.compiledExpressions.end()
+                && "compileSupportingImplications: pending entity missing from registry");
+            if (it->second.category == "implication" && !it->second.supportingImplicationsPrepared
+                && !it->second.supportingImplicationAuxiliary) owners.push_back(name);
+        }
+        if (owners.empty()) {
+            definitions.syncStaticImage();
+            return;
+        }
     }
+    std::optional<NewEntityLogScope> logScope;
+    if (!fullScan) logScope.emplace(definitions.newEntityLog, &addedNames);
     for (const auto& name : owners) {
         // Compiler reuse can make a previously registered compact a helper.
         if (definitions.compiledExpressions.at(name).supportingImplicationAuxiliary) continue;
@@ -356,17 +532,20 @@ void SupportingRuleCompiler::compileSupportingImplications() {
                         const std::string direct = gl::DefinitionExpansion::prefixArgumentsWithU(structuralCompiler.compileImplicationToCompact(
                             gl::ImplicationBuilder::reconstructImplicationFullBind(chain, finalHead)));
                         composed.push_back(direct);
-                        auto& directRule = definitions.compiledExpressions.at(
-                            extractExpressionUniversalSpan(StrSpan(direct)).toStdString());
+                        const std::string directName = extractExpressionUniversalSpan(StrSpan(direct)).toStdString();
+                        auto& directRule = definitions.compiledExpressions.at(directName);
                         directRule.supportingImplicationAuxiliary = true;
                         directRule.contrapositionAuxiliary = true;
                         directRule.contrapositionPrepared = true;
+                        definitions.markEntityDirty(directName);
                     }
                 }
-                auto& helper = definitions.compiledExpressions.at(extractExpressionUniversalSpan(StrSpan(compact)).toStdString());
+                const std::string helperName = extractExpressionUniversalSpan(StrSpan(compact)).toStdString();
+                auto& helper = definitions.compiledExpressions.at(helperName);
                 helper.supportingImplicationAuxiliary = true;
                 helper.contrapositionAuxiliary = true;
                 helper.contrapositionPrepared = true;
+                definitions.markEntityDirty(helperName);
             }
         }
         auto& destination = definitions.compiledExpressions.at(name);
@@ -374,15 +553,39 @@ void SupportingRuleCompiler::compileSupportingImplications() {
         destination.supportingImplications = std::move(prepared);
         destination.composedSupportingImplications = std::move(composed);
         destination.supportingImplicationsPrepared = true;
+        definitions.markEntityDirty(name);
     }
-    forEachEntryWithAdded(definitions.compiledExpressions, present,
-        [](const std::string&, LogicalEntity& entity, bool added) {
-            if (!added) return;
-            entity.supportingImplicationAuxiliary = true;
-            entity.supportingImplicationsPrepared = true;
-            entity.contrapositionAuxiliary = true;
-            entity.contrapositionPrepared = true;
-        });
+    logScope.reset();
+    if (!owners.empty()) {
+        if (fullScan) {
+            forEachEntryWithAdded(definitions.compiledExpressions, present,
+                [this](const std::string& name, LogicalEntity& entity, bool added) {
+                    if (!added) return;
+                    entity.supportingImplicationAuxiliary = true;
+                    entity.supportingImplicationsPrepared = true;
+                    entity.contrapositionAuxiliary = true;
+                    entity.contrapositionPrepared = true;
+                    definitions.markEntityDirty(name);
+                });
+        } else {
+            for (const std::string& addedName : addedNames) {
+                LogicalEntity& entity = definitions.compiledExpressions.at(addedName);
+                entity.supportingImplicationAuxiliary = true;
+                entity.supportingImplicationsPrepared = true;
+                entity.contrapositionAuxiliary = true;
+                entity.contrapositionPrepared = true;
+                definitions.markEntityDirty(addedName);
+            }
+        }
+        if (!definitions.fullSupportingRescan) {
+            for (const std::string& queued : definitions.pendingSupportingEntities) {
+                assert(definitions.compiledExpressions.at(queued).supportingImplicationsPrepared
+                    && "compileSupportingImplications: newly queued implication was not marked prepared");
+            }
+            definitions.pendingSupportingEntities.clear();
+        }
+    }
+    definitions.syncStaticImage();
 }
 
 /// @brief Recognize a public implication definition whose head omits a premise binder.
@@ -411,6 +614,22 @@ bool SupportingRuleCompiler::isContrapositionUncoveredDefinition(const LogicalEn
     return false;
 }
 
+/// @brief Recognize a single-premise implication whose contrapositive is itself.
+/// @details A rule `A => !A` or `!A => A` (such as `empty` or `emptyRelation`)
+/// has `negate(head) == premise`, so reversing it reproduces the identical
+/// implication. Preparing a reversal adds no new rule, and for a configured
+/// public definition whose whole body is that implication (`D-349`) compiling
+/// the reversal deduplicates back to the public definition name instead of an
+/// `implication<N>` compact. Contraposition preparation skips such rules; the
+/// forward rule stays installed.
+/// @param entity Compiled candidate implication.
+/// @return True for precisely a single-premise implication whose negated head
+///         equals its premise.
+bool SupportingRuleCompiler::isContrapositionSelfReversal(const LogicalEntity& entity) {
+    return entity.category == "implication" && entity.elements.size() == 2
+        && gl::DefinitionExpansion::negate(entity.elements[1]) == entity.elements[0];
+}
+
 /// @brief Prepare the disintegration package of every existence entity
 ///        (I-333).
 ///
@@ -428,20 +647,57 @@ bool SupportingRuleCompiler::isContrapositionUncoveredDefinition(const LogicalEn
 /// @see computeDisintegrationPackage,
 ///      DisintegrationProcessor::disintegrateExprCoreView — the consumer.
 void SupportingRuleCompiler::compileDisintegrationPackages() {
-    std::vector<std::string> names;
-    for (const auto& [name, entity] : definitions.compiledExpressions)
-        if (entity.category == "existence" && !entity.shotsPrepared) names.push_back(name);
-    for (const std::string& name : names) {
-        std::vector<std::string> binders;
-        std::vector<std::string> placeholders;
-        std::vector<DisintegrationShot> shots;
-        computeDisintegrationPackage(definitions.compiledExpressions.at(name), binders, placeholders, shots);
-        LogicalEntity& entity = definitions.compiledExpressions.at(name);
-        entity.shotBinders = std::move(binders);
-        entity.shotPlaceholders = std::move(placeholders);
-        entity.shots = std::move(shots);
-        entity.shotsPrepared = true;
+    if (definitions.disintegrationPackagesDirty) {
+        std::vector<std::string> names;
+        if (definitions.fullDisintegrationRescan) {
+            for (const auto& [name, entity] : definitions.compiledExpressions)
+                if (entity.category == "existence" && !entity.shotsPrepared) names.push_back(name);
+            definitions.fullDisintegrationRescan = false;
+            definitions.pendingExistenceEntities.clear();
+        } else {
+            std::vector<std::string> pending;
+            pending.swap(definitions.pendingExistenceEntities);
+            std::sort(pending.begin(), pending.end());
+            pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+            for (const std::string& name : pending) {
+                const auto it = definitions.compiledExpressions.find(name);
+                assert(it != definitions.compiledExpressions.end()
+                    && "compileDisintegrationPackages: pending entity missing from registry");
+                if (it->second.category == "existence" && !it->second.shotsPrepared)
+                    names.push_back(name);
+            }
+        }
+        if (!names.empty()) {
+            definitions.syncStaticImageNow();
+            struct PreparedPackage {
+                std::string name;
+                std::vector<std::string> binders;
+                std::vector<std::string> placeholders;
+                std::vector<DisintegrationShot> shots;
+            };
+            std::vector<PreparedPackage> prepared;
+            prepared.reserve(names.size());
+            for (const std::string& name : names) {
+                PreparedPackage pkg;
+                pkg.name = name;
+                computeDisintegrationPackage(definitions.compiledExpressions.at(name),
+                    pkg.binders, pkg.placeholders, pkg.shots);
+                prepared.push_back(std::move(pkg));
+            }
+            for (PreparedPackage& pkg : prepared) {
+                LogicalEntity& entity = definitions.compiledExpressions.at(pkg.name);
+                entity.shotBinders = std::move(pkg.binders);
+                entity.shotPlaceholders = std::move(pkg.placeholders);
+                entity.shots = std::move(pkg.shots);
+                entity.shotsPrepared = true;
+                definitions.markEntityDirty(pkg.name);
+            }
+        }
+        assert(definitions.pendingExistenceEntities.empty()
+            && "compileDisintegrationPackages: package computation must not mint new existences");
+        definitions.disintegrationPackagesDirty = false;
     }
+    definitions.syncStaticImage();
 }
 
 /// @brief The disintegration package of one existence entity: its internal

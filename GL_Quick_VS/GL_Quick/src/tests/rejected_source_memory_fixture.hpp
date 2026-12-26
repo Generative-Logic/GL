@@ -12,5 +12,6 @@ struct RejectedSourceMemoryFixture {
 template <typename... Args> static decltype(auto) eraseExistenceState(RejectedSourceMemory& target, Args&&... args) { return target.eraseExistenceState(std::forward<Args>(args)...); }
 template <typename... Args> static decltype(auto) indexPendingExistence(RejectedSourceMemory& target, Args&&... args) { return target.indexPendingExistence(std::forward<Args>(args)...); }
 template <typename... Args> static decltype(auto) refreshCanonicalSourceKey(RejectedSourceMemory& target, Args&&... args) { return target.refreshCanonicalSourceKey(std::forward<Args>(args)...); }
+template <typename... Args> static decltype(auto) ensureReceiptLookupCurrent(RejectedSourceMemory& target, Args&&... args) { return target.ensureReceiptLookupCurrent(std::forward<Args>(args)...); }
 };
 }

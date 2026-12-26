@@ -1,11 +1,12 @@
 """Nested placement retains all scope boundaries and checks every dependency."""
 from collections import Counter
 from html.parser import HTMLParser
+import random
 import re
 import unittest
 from unittest.mock import patch
-from proof_hierarchy import (is_reader_theorem, resolved_dependencies, nested_order, cite_case_facts_locally,
-                             localize_case_derivations,
+from proof_hierarchy import (is_reader_theorem, resolved_citations, resolved_dependencies, nested_order,
+                             cite_case_facts_locally, localize_case_derivations,
                              hierarchical_scope_items, order_main_hierarchies)
 import generate_full_proof_graph as html
 import visu_helpers
@@ -305,6 +306,182 @@ class CaseDerivationTests(unittest.TestCase):
         rows = [r for r in self.cut() if r[:2] != ['(in[v2,N])', self.C2]]
         with self.assertRaisesRegex(AssertionError, "case row its chapter lacks"):
             localize_case_derivations(rows)
+
+    def test_expr_info_and_finalization_hierarchy_cache(self):
+        import proof_hierarchy as ph
+        import proof_processing as pp
+        info_ordinary = ph._expr_info("(>[x](P[x])(Q[x]))")
+        info_goal = ph._expr_info("(P[a])_integration_goal")
+        info_refl = ph._expr_info("(=[v1,v1])")
+        self.assertEqual(info_ordinary[0], "(>[x](P[x])(Q[x]))")
+        self.assertNotEqual(info_goal[2], info_ordinary[2])
+        self.assertTrue(info_refl[3])
+        with self.assertRaises(AssertionError):
+            ph._expr_info("(P[x])trailing")
+        rows = fixture()
+        t1 = "(>[N,x](AnchorPeano[N])(>[](A[x])(G[x])))"
+        t2 = "(>[N,y](AnchorPeano[N])(>[](B[y])(H[y])))"
+        with patch.object(ph, "resolved_dependencies", wraps=ph.resolved_dependencies) as dep_fn:
+            with pp.finalization_chapter_cache():
+                res1 = ph.order_main_hierarchies([[t1]], {"a": rows}, [["a"]], set())
+                res2 = ph.order_main_hierarchies([[t1], [t2]], {"a": rows, "b": [["(H[y])", "main", "task formulation"]]}, [["a"], ["b"]], set())
+                self.assertEqual(res1["a"], res2["a"])
+                self.assertEqual(dep_fn.call_count, 2)
+
+    def test_resolved_citations_matches_naive_scan_and_error_contracts(self):
+        from proof_export.citation_policy import is_reflexive_equality_text, resolve_citation_source
+        from proof_export.graph import INTEGRATION_GOAL_SCOPE, parse_scoped_expression
+        from proof_export.mpl import alpha_key, to_mpl
+
+        def naive_resolved_citations(rows, known_theorems):
+            known = frozenset(alpha_key(parse_scoped_expression(t).expression) for t in known_theorems)
+            row_keys = []
+            row_aliases = []
+            row_cites = []
+            for row in rows:
+                sc = parse_scoped_expression(row[0])
+                row_keys.append((to_mpl(sc.expression), row[1], sc.proof_scope))
+                row_aliases.append((alpha_key(sc.expression), row[1], sc.proof_scope))
+                cites = []
+                for j in range(3, len(row), 2):
+                    csc = parse_scoped_expression(row[j])
+                    ckey = (to_mpl(csc.expression), row[j + 1], csc.proof_scope)
+                    calias = (alpha_key(csc.expression), row[j + 1], csc.proof_scope)
+                    cites.append((
+                        ckey, calias, calias[0] in known,
+                        csc.proof_scope == INTEGRATION_GOAL_SCOPE,
+                        is_reflexive_equality_text(row[j]),
+                    ))
+                row_cites.append(tuple(cites))
+            produced = set(row_keys)
+            available, theorem_available, resolved = {}, {}, {}
+            pending = set(range(len(rows)))
+            while pending:
+                chosen = None
+                chosen_sources = None
+                for i in sorted(pending, reverse=True):
+                    tag = rows[i][2]
+                    sources = []
+                    ready = True
+                    for exact, alias_tok, imported, is_goal, is_refl in row_cites[i]:
+                        kind, source = resolve_citation_source(
+                            tag, exact, alias_tok, available, theorem_available, produced,
+                            imported, is_goal, optional_companion=(tag == "or theorem"), reflexive=is_refl,
+                        )
+                        if kind == "pending":
+                            ready = False
+                            break
+                        sources.append((kind, source))
+                    if ready:
+                        chosen = i
+                        chosen_sources = sources
+                        break
+                assert chosen is not None, (
+                    f"unresolved citation or cyclic proof rows: {sorted(pending, reverse=True)}"
+                )
+                pending.remove(chosen)
+                resolved[chosen] = chosen_sources
+                available[row_keys[chosen]] = chosen
+                if rows[chosen][2] == "theorem":
+                    tok = row_aliases[chosen]
+                    assert tok not in theorem_available, "duplicate alpha-equivalent theorem import"
+                    theorem_available[tok] = chosen
+            return resolved
+
+        thm_a = "(>[x](P[x])(Q[x]))"
+        thm_a_alias = "(>[y](P[y])(Q[y]))"
+        thm_b = "(>[x](R[x])(S[x]))"
+        thm_b_alias = "(>[z](R[z])(S[z]))"
+        # Exercise exact-and-alias dual waiter waking, duplicate exact producers,
+        # zoom in blocking alias fallback, compilation preferring theorem,
+        # optional or-theorem companion, integration goal template, and reflexivity.
+        hand_rows = [
+            ["(G[a])", "main", "implication", thm_a_alias, "main", "(=[a,a])", "main",
+             "(P[a])_integration_goal", CHILD],
+            ["(Z[a])", "main", "zoom in", thm_a, "main"],
+            ["(C[a])", "main", "compilation", thm_b_alias, "main", thm_a_alias, "main"],
+            ["(or0[a])", "main", "or theorem", thm_b, "main", "(U[a])", "main"],
+            [thm_a, "main", "implication", "(T[a])", "main"],
+            [thm_a, "main", "theorem"],
+            ["(=[a,a])", "main", "task formulation"],
+            ["(T[a])", "main", "task formulation"],
+        ]
+        self.assertEqual(
+            resolved_citations(hand_rows, {thm_b}),
+            naive_resolved_citations(hand_rows, {thm_b}),
+        )
+
+        # Duplicate alpha-equivalent theorem imports must assert identically.
+        dup_rows = [[thm_a, "main", "theorem"], [thm_a_alias, "main", "theorem"]]
+        with self.assertRaisesRegex(AssertionError, "duplicate alpha-equivalent theorem import"):
+            resolved_citations(dup_rows, set())
+
+        # Unresolved and cyclic rows must report the exact reverse-ordered pending indices.
+        cyc_rows = [
+            ["(G[a])", "main", "implication", "(A[a])", "main"],
+            ["(A[a])", "main", "implication", "(B[a])", "main"],
+            ["(B[a])", "main", "implication", "(A[a])", "main"],
+            ["(Leaf[a])", "main", "task formulation"],
+        ]
+        with self.assertRaisesRegex(AssertionError, r"\[2, 1, 0\]"):
+            resolved_citations(cyc_rows, set())
+
+        # Randomized parity across 60 acyclic multi-scope chapters with mixed tags and aliases.
+        rng = random.Random(20261223)
+        namespaces = ["main", CHILD, NESTED]
+        vars_pool = ["x", "y", "z"]
+        for _ in range(60):
+            n = rng.randint(4, 18)
+            known = set()
+            if rng.random() < 0.7:
+                known.add(thm_b)
+            rows = []
+            # Build in forward topological order first, then shuffle indices.
+            built = []
+            seen_thm_aliases = set()
+            for idx in range(n):
+                ns = rng.choice(namespaces)
+                v = rng.choice(vars_pool)
+                if idx < 3 or rng.random() < 0.25:
+                    if rng.random() < 0.35:
+                        head = f"(>[{v}](P{idx % 3}[{v}])(Q{idx % 3}[{v}]))"
+                        alias = ("thm", idx % 3, ns)
+                        if alias not in seen_thm_aliases:
+                            seen_thm_aliases.add(alias)
+                            built.append([head, ns, "theorem"])
+                            continue
+                    head = "(=[a,a])" if rng.random() < 0.2 else f"(F{idx}[a])"
+                    built.append([head, ns, "task formulation"])
+                    continue
+                tag = rng.choice(["implication", "implication", "compilation", "zoom in", "or theorem"])
+                head = f"(F{idx}[a])"
+                row = [head, ns, tag]
+                n_cites = rng.randint(1, 3)
+                for _c in range(n_cites):
+                    choice = rng.random()
+                    if choice < 0.12:
+                        row += ["(=[a,a])", rng.choice(namespaces)]
+                    elif choice < 0.22:
+                        row += [f"(P{idx}[a])_integration_goal", CHILD]
+                    elif choice < 0.32 and tag == "or theorem":
+                        row += [f"(Opt{idx}[a])", ns]
+                    elif choice < 0.45 and known:
+                        row += [thm_b_alias if tag != "zoom in" else thm_b, ns]
+                    else:
+                        src = rng.choice(built)
+                        src_expr, src_ns, src_tag = src[0], src[1], src[2]
+                        if src_tag == "theorem" and tag != "zoom in" and rng.random() < 0.6:
+                            nv = rng.choice(vars_pool)
+                            old_v = src_expr[3]
+                            src_expr = src_expr.replace(f"[{old_v}]", f"[{nv}]")
+                        row += [src_expr, src_ns]
+                built.append(row)
+            rng.shuffle(built)
+            rows = built
+            self.assertEqual(
+                resolved_citations(rows, known),
+                naive_resolved_citations(rows, known),
+            )
 
 if __name__=='__main__':unittest.main()
 

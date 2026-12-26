@@ -1188,7 +1188,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": [],
@@ -1243,7 +1243,6 @@
     "short_mpl": "(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "k",
       "P"
     ],
     "output_args": [
@@ -1253,53 +1252,6 @@
       "P",
       "n"
     ],
-    "max_size_expression_building": 5,
-    "max_size_expression_finished": 5
-  },
-  "hasPrimeFactorization": {
-    "arity": 8,
-    "definition_sets": {
-      "1": [
-        "P(1)",
-        false
-      ],
-      "2": [
-        "P(x(1)(1))",
-        false
-      ],
-      "3": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "4": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "5": [
-        "(1)",
-        false
-      ],
-      "6": [
-        "(1)",
-        false
-      ],
-      "7": [
-        "(1)",
-        false
-      ],
-      "8": [
-        "(1)",
-        true
-      ]
-    },
-    "full_mpl": "hasPrimeFactorization.mpl",
-    "short_mpl": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,n])",
-    "max_count_per_conjecture": 0,
-    "input_args": [
-      "n"
-    ],
-    "output_args": [],
-    "uniquely_definable": [],
     "max_size_expression_building": 5,
     "max_size_expression_finished": 5
   },
@@ -1776,12 +1728,9 @@
   "prover_parameters": {
     "maxIterationNumberProof": 200,
     "max_origin_per_expr": 30,
-    "max_partition_size": 1,
     "mirror_refutation": true,
-    "sizeAllPermutationsAna": 8,
     "strong_induction": true,
     "try_contradiction_negated_head": true,
-    "allow_multiplication": false,
     "compressor_max_origins_per_expr": 30,
     "debug": false,
     "inductionMaxAdmissionDepth": 1,

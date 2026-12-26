@@ -6,6 +6,7 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
+#include "../proof/worker_context.hpp"
 namespace gl {
 /// @brief Encoded OR-scope category.
 enum class OrScopeKind { NotOrScope, Integration, Disintegration };
@@ -42,8 +43,7 @@ static constexpr char kContradictionScopePrefix[] = "contradiction_";
     /// @invariant Mints nothing; no `out[i]` aliases the NameMap.
     /// @see `NameMap::strictAncestorSpans` — the walk;
     ///      AdmissionMemory::isAdmittedIncludingAncestors,
-    ///      RejectedSourceReplay::releaseAncestorRejected2,
-    ///      RejectedSourceReplay::releaseAncestorRejectedIntegration2 — the
+    ///      RejectedSourceReplay::releaseAncestorRejectedImpl — the
     ///      consumers.
 static inline int32_t copyStrictAncestorSpans(const Memory& mb,
                                            StrSpan validityName,
@@ -106,45 +106,12 @@ static inline StrSpan stripSubproofPrefixView(StrSpan payload) {
 static inline OrScopeKind classifyOrScope(const NameMap& nm, NameId validityId,
                                            std::string& orExprOut,
                                            std::string& branchBodyOut) {
-            if (validityId <= 0
-                || static_cast<std::size_t>(validityId)
-                       >= static_cast<std::size_t>(nm.stackSize()))
-                return OrScopeKind::NotOrScope;
-            if (nm.stackEmpty(validityId)) return OrScopeKind::NotOrScope;
-            // nm is const -> nothing mints in this body, so the payload span is
-            // valid for its full extent; only the two OUT-params materialize a
-            // std::string at the caller boundary (I-3). A goal-carrying
-            // payload (`<goal>_subproof_orint_...`) classifies by its bare
-            // half — the goal prefix is ownership metadata, not OR shape.
-            const StrSpan payload = stripSubproofPrefixView(
-                nm.decodeSubView(nm.stackBack(validityId)));
-
-            const StrSpan INT_PREFIX("orint_", 6);
-            const StrSpan DIS_PREFIX("ordis_", 6);
-
-            OrScopeKind kind;
-            int32_t prefixLen;
-            if (payload.len >= INT_PREFIX.len
-                && equalSpans(StrSpan(payload.ptr, INT_PREFIX.len), INT_PREFIX)) {
-                kind = OrScopeKind::Integration;
-                prefixLen = INT_PREFIX.len;
-            } else if (payload.len >= DIS_PREFIX.len
-                && equalSpans(StrSpan(payload.ptr, DIS_PREFIX.len), DIS_PREFIX)) {
-                kind = OrScopeKind::Disintegration;
-                prefixLen = DIS_PREFIX.len;
-            } else {
-                return OrScopeKind::NotOrScope;
-            }
-
-            int32_t sep = -1;
-            for (int32_t i = prefixLen; i + 1 < payload.len; ++i) {
-                if (payload.ptr[i] == '_' && payload.ptr[i + 1] == '(') { sep = i; break; }
-            }
-            if (sep < 0) return OrScopeKind::NotOrScope;  // malformed
-
-            orExprOut = StrSpan(payload.ptr + prefixLen, sep - prefixLen).toStdString();
-            branchBodyOut = StrSpan(payload.ptr + sep + 1,
-                                    payload.len - (sep + 1)).toStdString();  // "(body)" with wrapping parens
+            StrSpan orExprView;
+            StrSpan branchBodyView;
+            const OrScopeKind kind = classifyOrScopeView(nm, validityId, orExprView, branchBodyView);
+            if (kind == OrScopeKind::NotOrScope) return kind;
+            orExprOut = orExprView.toStdString();
+            branchBodyOut = branchBodyView.toStdString();
             return kind;
         }
 
@@ -231,6 +198,79 @@ static inline OrScopeKind classifyOrScopeView(const NameMap& nm, NameId validity
             branchBodyOut = StrSpan(payload.ptr + sep + 1,
                                     payload.len - (sep + 1));  // "(body)" with wrapping parens
             return kind;
+        }
+
+/// @brief Whether a scope lies in an integration case of a given OR.
+        ///
+        /// @details
+        /// Walks the scope forest from @p validityId to its root and classifies
+        /// every scope on the way with @ref classifyOrScopeView. The answer is
+        /// true when one of them, @p validityId included, is an `_orint_` case
+        /// whose OR signature is byte-equal to @p orSignature; which disjunct
+        /// the case proves does not matter. A goal-carrying payload
+        /// (`<goal>_subproof_orint_...`) counts by its bare half, as the
+        /// classifier reads it.
+        ///
+        /// The integration preparation asks this before it opens the cases of
+        /// an OR: inside one of its own cases an OR is not prepared again
+        /// ([D-918](../../docs/agentic_swdd/40_decisions.md#d-918)).
+        /// Nothing is minted and no span outlives the call.
+        ///
+        /// @param nm          The name map owning the validity scope forest.
+        /// @param validityId  The scope to start from; `0` and a root give false.
+        /// @param orSignature The OR's clean signature (no `u_` prefixes).
+        /// @return True when @p validityId is, or lies below, an integration
+        ///         case of that OR.
+        /// @invariant Reads only. Signatures are compared as written, not up to
+        ///            the scope's equality classes.
+        /// @see classifyOrScopeView, IntegrationProcessor::prepareIntegrationCore2.
+static inline bool insideIntegrationCaseOf(const NameMap& nm, NameId validityId, StrSpan orSignature) {
+            for (NameId id = validityId; id > 0; id = nm.parentOf(id)) {
+                StrSpan orExpression, branchBody;
+                if (classifyOrScopeView(nm, id, orExpression, branchBody) == OrScopeKind::Integration
+                    && equalSpans(orExpression, orSignature))
+                    return true;
+            }
+            return false;
+        }
+
+/// @brief Whether a scope already lies inside a subproof or positive-product
+        ///        contradiction scope of a given implication signature.
+        ///
+        /// @details
+        /// Walks the scope forest from @p validityId to its root and inspects each
+        /// scope's own top-of-stack payload (`decodeSubView(nm.stackBack(id))`).
+        /// Returns true when any ancestor (including @p validityId itself) is a
+        /// bare or `<goal>_subproof_`-prefixed subproof whose signature equals
+        /// @p cleanSignature, or a positive-product contradiction scope
+        /// (`contradiction_<cleanSignature>`, as opened by
+        /// `preparePositiveCompoundContradiction`) for the same signature.
+        /// Negated contradiction scopes (`contradiction_!(...)`), which seed the
+        /// positive compact to derive a counterexample, do not match.
+        ///
+        /// @param nm             The name map owning the validity scope forest.
+        /// @param validityId     The scope to start from; `0` and a root give false.
+        /// @param cleanSignature The implication's un-prefixed signature (`(...)`).
+        /// @return True iff @p validityId or an ancestor already proves or assumes
+        ///         the negation of @p cleanSignature as a positive-product reductio.
+        /// @invariant Pure read; allocates and mints nothing; signatures compared as written.
+        /// @see insideIntegrationCaseOf, isPositiveContradictionScopePayload,
+        ///      ImplicationSubproofs::openImplicationSubproof.
+static inline bool insideProofOfImplication(const NameMap& nm, NameId validityId, StrSpan cleanSignature) {
+            constexpr int32_t contraPrefixLen =
+                static_cast<int32_t>(sizeof(kContradictionScopePrefix) - 1);
+            for (NameId id = validityId; id > 0; id = nm.parentOf(id)) {
+                if (nm.stackEmpty(id)) continue;
+                const StrSpan raw = nm.decodeSubView(nm.stackBack(id));
+                if (equalSpans(stripSubproofPrefixView(raw), cleanSignature))
+                    return true;
+                if (isPositiveContradictionScopePayload(raw)
+                    && equalSpans(StrSpan(raw.ptr + contraPrefixLen, raw.len - contraPrefixLen),
+                                  cleanSignature)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
 /// @brief Split a goal-carrying integration-scope payload
@@ -430,9 +470,69 @@ static inline bool atOrBelowUsefulnessScope(const NameMap& nm, NameId validityId
         /// @return `true` iff @ref atOrBelowIntegrationTrial or
         ///         @ref atOrBelowUsefulnessScope holds.
         /// @invariant Mints nothing.
-        /// @see atOrBelowIntegrationTrial, atOrBelowUsefulnessScope.
+        /// @see atOrBelowIntegrationTrial, atOrBelowUsefulnessScope,
+        ///      mintsNoWitness (the witness gate, which adds the step-head
+        ///      scope).
 static inline bool atOrBelowRestrictedScope(const NameMap& nm, NameId validityId) {
             return atOrBelowIntegrationTrial(nm, validityId) || atOrBelowUsefulnessScope(nm, validityId);
+        }
+
+/// @brief Whether a validity scope mints no witness: a restricted scope or a
+        ///        scope below one, a numbered implication reductio scope or a
+        ///        scope below one, or the block's step-head scope or a scope
+        ///        below it.
+        ///
+        /// @details
+        /// The one scope gate of witness minting, read by both sides of a
+        /// parked existence: the existence split
+        /// (`DisintegrationProcessor::disintegrateExpr2`, which gives every
+        /// slot disable code 5 there, so nothing is minted, parked or given a
+        /// receipt and no integration trial opens) and the replay check of
+        /// parked sources (`RejectedSourceReplay::queueParkedExistence`, which
+        /// queues nothing into such a scope). Both must answer alike, or a
+        /// parked source is woken into a scope whose split refuses it again
+        /// and the block never sleeps (G-89, I-384).
+        ///
+        /// A restricted scope (@ref atOrBelowRestrictedScope: an integration
+        /// trial or the usefulness scope, D-481, D-521) mints nothing. A
+        /// numbered implication reductio scope (`contradiction_!(implication<digits>[...])`,
+        /// the D-532 companion reductio of a bare implication subproof) also
+        /// mints nothing at or below itself (D-1161).
+        /// A step block's step-head scope `main_boundary_contradiction_<head>`
+        /// assumes the negated head; under that assumption no new object is
+        /// introduced, at the scope or below it (nested reductio scopes,
+        /// `_if_` scopes of hypothesis firings)
+        /// (D-1014). The step-head part compares ids
+        /// only: the step-head scope is the one the block recorded in
+        /// `Memory::stepHeadContradictionScope`, and no scope name is scanned
+        /// for it. A step-head scope is no restricted scope: integration
+        /// preparation, OR cases, nested reductio scopes and the hypothesis
+        /// firing stay as they are there.
+        ///
+        /// @param nm             The name map owning the validity forest.
+        /// @param scope          A minted validity id.
+        /// @param stepHeadScope  The block's step-head scope
+        ///                       (`Memory::stepHeadContradictionScope`), 0 in
+        ///                       a block without one.
+        /// @return `true` iff @ref atOrBelowRestrictedScope holds for
+        ///         @p scope, @ref atOrBelowNumberedImplicationContradictionScope
+        ///         holds for @p scope, or @p stepHeadScope is nonzero and @p scope
+        ///         is @p stepHeadScope or a strict descendant of it.
+        /// @invariant Mints nothing; with @p stepHeadScope 0 it equals
+        ///            @ref atOrBelowRestrictedScope or
+        ///            @ref atOrBelowNumberedImplicationContradictionScope.
+        ///            Asserts @p scope > 0.
+        /// @see atOrBelowRestrictedScope,
+        ///      atOrBelowNumberedImplicationContradictionScope,
+        ///      NameMap::isStrictAncestor,
+        ///      DisintegrationProcessor::disintegrateExpr2,
+        ///      RejectedSourceReplay::queueParkedExistence.
+static inline bool mintsNoWitness(const NameMap& nm, NameId scope, NameId stepHeadScope) {
+            assert(scope > 0 && "mintsNoWitness: expected a minted validity id");
+            if (atOrBelowRestrictedScope(nm, scope)) return true;
+            if (atOrBelowNumberedImplicationContradictionScope(nm, scope)) return true;
+            return stepHeadScope != 0
+                && (scope == stepHeadScope || nm.isStrictAncestor(stepHeadScope, scope));
         }
 
 /// @brief Whether a validity scope is a kind that may hold a registered goal.
@@ -601,25 +701,82 @@ static inline bool atOrBelowIfScope(const NameMap& nm, NameId validityId) {
 /// @brief Whether a scope payload names a contradiction scope.
         ///
         /// @details
-        /// A contradiction scope's payload is `contradiction_!(X[args])`
-        /// (`ImplicationSubproofs::prepareNegatedCompoundContradiction`): the
-        /// prefix `contradiction_` followed by a negated form. The test is the
-        /// one `GoalProcessor::contradictionScopeProductView` applies before it
-        /// slices the product.
+        /// A contradiction scope's payload is `contradiction_P`: the prefix
+        /// `contradiction_` followed by the scope's product P, a negated form
+        /// `!(X[args])` (the reductio of a negated compound,
+        /// `ImplicationSubproofs::prepareNegatedCompoundContradiction`) or a
+        /// positive form `(X[args])`, produced by two producers: the positive
+        /// compound reductio
+        /// (`ImplicationSubproofs::preparePositiveCompoundContradiction`) and
+        /// the step-head reductio
+        /// (`ImplicationSubproofs::prepareStepHeadContradiction`,
+        /// D-1014). The scope assumes the negation of
+        /// P. The test is the one `GoalProcessor::contradictionScopeProductView`
+        /// applies before it slices the product.
         ///
         /// @param payload A scope's own payload (its top-of-stack sub-string).
         /// @return `true` iff @p payload is `contradiction_` followed by `!(`
-        ///         and more.
+        ///         or `(` and more.
         /// @invariant Pure; allocates and mints nothing.
-        /// @see isContradictionScope,
+        /// @see isContradictionScope, isPositiveContradictionScopePayload,
         ///      GoalProcessor::contradictionScopeProductView.
 static inline bool isContradictionScopePayload(StrSpan payload) {
             const int32_t prefixLen =
                 static_cast<int32_t>(sizeof(kContradictionScopePrefix) - 1);
-            return payload.len > prefixLen + 1
+            if (payload.len <= prefixLen + 2
+                || std::memcmp(payload.ptr, kContradictionScopePrefix,
+                               static_cast<size_t>(prefixLen)) != 0) {
+                return false;
+            }
+            const char first = payload.ptr[prefixLen];
+            if (first == '(') return true;
+            return first == '!' && payload.len > prefixLen + 3 && payload.ptr[prefixLen + 1] == '(';
+        }
+
+/// @brief Whether a scope payload names a positive-product contradiction scope.
+        ///
+        /// @details
+        /// Returns true when @p payload carries the `contradiction_` prefix
+        /// immediately followed by `(` (`contradiction_(X[args])`), whose seed
+        /// is `!(X[args])` and whose discharge emits the positive compound `(X[args])`.
+        ///
+        /// @param payload A scope's own payload (its top-of-stack sub-string).
+        /// @return `true` iff @p payload is `contradiction_` followed by `(`
+        ///         and at least two characters.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see isContradictionScopePayload, isPositiveContradictionScope.
+static inline bool isPositiveContradictionScopePayload(StrSpan payload) {
+            const int32_t prefixLen =
+                static_cast<int32_t>(sizeof(kContradictionScopePrefix) - 1);
+            return payload.len > prefixLen + 2
                 && std::memcmp(payload.ptr, kContradictionScopePrefix,
                                static_cast<size_t>(prefixLen)) == 0
-                && payload.ptr[prefixLen] == '!' && payload.ptr[prefixLen + 1] == '(';
+                && payload.ptr[prefixLen] == '(';
+        }
+
+/// @brief Whether a scope payload names a negated-compound contradiction scope.
+        ///
+        /// @details
+        /// Returns true when @p payload carries the `contradiction_` prefix
+        /// immediately followed by `!(` (`contradiction_!(X[args])`), whose seed
+        /// is positive `(X[args])` and whose discharge emits `!(X[args])`. Only
+        /// negated-compound contradiction scopes lift the `_if_` fence under
+        /// @ref contradictionViewSees.
+        ///
+        /// @param payload A scope's own payload (its top-of-stack sub-string).
+        /// @return `true` iff @p payload is `contradiction_` followed by `!(`
+        ///         and at least two additional characters.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see isContradictionScopePayload, isNegatedContradictionScope,
+        ///      isPositiveContradictionScopePayload, contradictionViewSees.
+static inline bool isNegatedContradictionScopePayload(StrSpan payload) {
+            const int32_t prefixLen =
+                static_cast<int32_t>(sizeof(kContradictionScopePrefix) - 1);
+            return payload.len > prefixLen + 3
+                && std::memcmp(payload.ptr, kContradictionScopePrefix,
+                               static_cast<size_t>(prefixLen)) == 0
+                && payload.ptr[prefixLen] == '!'
+                && payload.ptr[prefixLen + 1] == '(';
         }
 
 /// @brief Whether a validity scope is itself a contradiction scope.
@@ -641,34 +798,371 @@ static inline bool isContradictionScope(const NameMap& nm, NameId validityId) {
             return isContradictionScopePayload(nm.decodeSubView(nm.stackBack(validityId)));
         }
 
+/// @brief Whether a validity scope is itself a positive-product contradiction scope.
+        ///
+        /// @details
+        /// Reads the scope's own payload (`decodeSubView` of its top-of-stack
+        /// sub-id) and applies @ref isPositiveContradictionScopePayload. A root such
+        /// as `main` has no payload and is not a positive-product contradiction
+        /// scope.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id.
+        /// @return `true` iff the scope's own payload names a positive-product
+        ///         contradiction scope (`contradiction_(...)`).
+        /// @invariant Mints nothing.
+        /// @see isPositiveContradictionScopePayload, isContradictionScope.
+static inline bool isPositiveContradictionScope(const NameMap& nm, NameId validityId) {
+            assert(validityId > 0 && "isPositiveContradictionScope: expected a minted validity id");
+            if (nm.stackEmpty(validityId)) return false;
+            return isPositiveContradictionScopePayload(nm.decodeSubView(nm.stackBack(validityId)));
+        }
+
+/// @brief Whether a validity scope is itself a negated-compound contradiction scope.
+        ///
+        /// @details
+        /// Reads the scope's own payload (`decodeSubView` of its top-of-stack
+        /// sub-id) and applies @ref isNegatedContradictionScopePayload. A root such
+        /// as `main` has no payload and is not a negated contradiction scope.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id (positive, asserted).
+        /// @return `true` iff the scope's own payload names a negated-compound
+        ///         contradiction scope (`contradiction_!(...)`).
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see isNegatedContradictionScopePayload, isContradictionScope,
+        ///      isPositiveContradictionScope, contradictionViewSees.
+static inline bool isNegatedContradictionScope(const NameMap& nm, NameId validityId) {
+            assert(validityId > 0 && "isNegatedContradictionScope: expected a minted validity id");
+            if (nm.stackEmpty(validityId)) return false;
+            return isNegatedContradictionScopePayload(nm.decodeSubView(nm.stackBack(validityId)));
+        }
+
+static constexpr char kNumberedImplicationContradictionPrefix[] = "contradiction_!(implication";
+
+/// @brief Whether a scope payload names a numbered implication reductio scope
+        ///        (`contradiction_!(implication<digits>...)`).
+        ///
+        /// @details
+        /// The companion reductio scope minted for a bare numbered implication
+        /// subproof (D-532) carries payload `contradiction_!(implication<digits>[...])`.
+        /// Such a scope is contained (D-1161): it
+        /// does not lift an ancestor `_if_` fence itself, does not participate in
+        /// contradiction demand drains, mints no witnesses, opens no induction
+        /// scopes or outer hypothesis chains, and skips deferred outer goal
+        /// preparations fired strictly inside it.
+        ///
+        /// @param payload A scope's own payload (its top-of-stack sub-string).
+        /// @return `true` iff @p payload begins with `contradiction_!(implication`,
+        ///         followed by one or more ASCII digits `'0'..'9'` and `'['`.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see isNumberedImplicationContradictionScope,
+        ///      isFenceLiftingNegatedContradictionScope,
+        ///      isNegatedContradictionScopePayload.
+static inline bool isNumberedImplicationContradictionScopePayload(StrSpan payload) {
+            const int32_t prefixLen =
+                static_cast<int32_t>(sizeof(kNumberedImplicationContradictionPrefix) - 1);
+            if (payload.len <= prefixLen + 1
+                || std::memcmp(payload.ptr, kNumberedImplicationContradictionPrefix,
+                               static_cast<size_t>(prefixLen)) != 0) {
+                return false;
+            }
+            int32_t i = prefixLen;
+            while (i < payload.len && payload.ptr[i] >= '0' && payload.ptr[i] <= '9') ++i;
+            return i > prefixLen && i < payload.len && payload.ptr[i] == '[';
+        }
+
+/// @brief Whether a validity scope is itself a numbered implication reductio scope.
+        ///
+        /// @details
+        /// Reads the scope's own payload (`decodeSubView` of its top-of-stack
+        /// sub-id) and applies @ref isNumberedImplicationContradictionScopePayload.
+        /// A root such as `main` has no payload and returns `false`.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id (positive, asserted).
+        /// @return `true` iff the scope's own payload names a numbered implication
+        ///         reductio scope (`contradiction_!(implication<digits>...)`).
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see isNumberedImplicationContradictionScopePayload,
+        ///      atOrBelowNumberedImplicationContradictionScope,
+        ///      hasNumberedImplicationContradictionBelow.
+static inline bool isNumberedImplicationContradictionScope(const NameMap& nm, NameId validityId) {
+            assert(validityId > 0
+                && "isNumberedImplicationContradictionScope: expected a minted validity id");
+            if (nm.stackEmpty(validityId)) return false;
+            return isNumberedImplicationContradictionScopePayload(
+                nm.decodeSubView(nm.stackBack(validityId)));
+        }
+
+/// @brief Whether a validity scope is a numbered implication reductio scope or
+        ///        lies below one.
+        ///
+        /// @details
+        /// Walks parent pointers from @p validityId to the root and returns `true`
+        /// iff @p validityId or any ancestor satisfies
+        /// @ref isNumberedImplicationContradictionScope. Used to contain D-532
+        /// companion subproof reductios and their nested subtrees
+        /// (D-1161).
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id (positive, asserted).
+        /// @return `true` iff @p validityId or one of its ancestors is a numbered
+        ///         implication reductio scope.
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see isNumberedImplicationContradictionScope, mintsNoWitness,
+        ///      inductionScopeForbiddenAt, ContradictionDemand::participates.
+static inline bool atOrBelowNumberedImplicationContradictionScope(
+            const NameMap& nm, NameId validityId) {
+            assert(validityId > 0
+                && "atOrBelowNumberedImplicationContradictionScope: expected a minted validity id");
+            for (NameId scope = validityId; scope != 0; scope = nm.parentOf(scope))
+                if (isNumberedImplicationContradictionScope(nm, scope)) return true;
+            return false;
+        }
+
+/// @brief Whether a numbered implication reductio scope lies on the path from
+        ///        @p scope up to (but excluding) @p ancestorScope.
+        ///
+        /// @details
+        /// Walks parent pointers from @p scope upward, stopping before
+        /// @p ancestorScope (which must equal or strictly precede @p scope,
+        /// asserted). Returns `true` as soon as any visited scope satisfies
+        /// @ref isNumberedImplicationContradictionScope
+        /// (D-1161). When @p scope equals
+        /// @p ancestorScope, or no visited scope matches, returns `false`.
+        ///
+        /// @param nm            The name map owning the validity scope forest.
+        /// @param scope         The deeper (firing) scope id (positive, asserted).
+        /// @param ancestorScope The shallower (owner) scope id (positive, equal to
+        ///                      or strict ancestor of @p scope, asserted).
+        /// @return `true` iff at least one numbered implication reductio scope lies
+        ///         at or above @p scope and strictly below @p ancestorScope.
+        /// @invariant Pure read; allocates and mints nothing; asserts valid ancestral order.
+        /// @see isNumberedImplicationContradictionScope, hasPositiveContradictionBelow,
+        ///      AdmissionMemory::drainDeferredIntegrationPreps.
+static inline bool hasNumberedImplicationContradictionBelow(
+            const NameMap& nm, NameId scope, NameId ancestorScope) {
+            assert(scope > 0
+                && "hasNumberedImplicationContradictionBelow: expected a registered scope");
+            assert(ancestorScope > 0
+                && "hasNumberedImplicationContradictionBelow: expected a registered ancestor scope");
+            assert((scope == ancestorScope || nm.isStrictAncestor(ancestorScope, scope))
+                && "hasNumberedImplicationContradictionBelow: ancestorScope must equal or strictly precede scope");
+            for (NameId id = scope; id != 0 && id != ancestorScope; id = nm.parentOf(id)) {
+                if (isNumberedImplicationContradictionScope(nm, id)) return true;
+            }
+            return false;
+        }
+
+/// @brief Whether a validity scope is a negated-compound contradiction scope
+        ///        that lifts ancestor `_if_` fences.
+        ///
+        /// @details
+        /// Returns `true` for genuine negated-compound contradiction scopes
+        /// (`contradiction_!(...)`) excluding numbered implication companion
+        /// reductios (`contradiction_!(implication<digits>...)`). A companion
+        /// reductio nested inside a genuine negated-compound reductio still sees
+        /// ancestor `_if_` scopes through that outer scope while keeping its own
+        /// `_if_` children fenced (D-1161).
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id (positive, asserted).
+        /// @return `true` iff @p validityId satisfies
+        ///         @ref isNegatedContradictionScopePayload and not
+        ///         @ref isNumberedImplicationContradictionScopePayload.
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see isNegatedContradictionScopePayload,
+        ///      isNumberedImplicationContradictionScopePayload,
+        ///      contradictionViewSees, joinFactScopes.
+static inline bool isFenceLiftingNegatedContradictionScope(
+            const NameMap& nm, NameId validityId) {
+            assert(validityId > 0
+                && "isFenceLiftingNegatedContradictionScope: expected a minted validity id");
+            if (nm.stackEmpty(validityId)) return false;
+            const StrSpan payload = nm.decodeSubView(nm.stackBack(validityId));
+            return isNegatedContradictionScopePayload(payload)
+                && !isNumberedImplicationContradictionScopePayload(payload);
+        }
+
+/// @brief Whether a validity scope is a guarded positive-product contradiction
+///        scope: a positive-product contradiction scope other than the block's
+///        step-head scope.
+        ///
+        /// @details
+        /// Two producers mint positive-product contradiction scopes
+        /// (`contradiction_(...)`): the goal near-miss reductio
+        /// (`ImplicationSubproofs::preparePositiveCompoundContradiction`, D-983)
+        /// and the step-head reductio of an induction step block
+        /// (`ImplicationSubproofs::prepareStepHeadContradiction`,
+        /// D-1014). The guards of D-983, D-990 and D-991
+        /// (no sibling `_if_` visibility, no hypothesis firing, chaining or
+        /// induction scope at or below the scope, no outer goal preparation
+        /// inside it) hold for the first producer only: the step-head scope is
+        /// built for the opposite, the hypothesis fires at it and the scope
+        /// closes through the `_if_` scope its head lands in
+        /// (D-1023). The two are told apart by
+        /// identity: the block records its step-head scope
+        /// (`Memory::stepHeadContradictionScope`); no scope name is read for
+        /// it. A goal near-miss scope below the step-head scope is guarded.
+        ///
+        /// @param nm            The name map owning the validity forest.
+        /// @param validityId    A minted validity id (positive, asserted).
+        /// @param stepHeadScope The block's step-head scope
+        ///                      (`Memory::stepHeadContradictionScope`), 0 in a
+        ///                      block without one: then the answer is
+        ///                      @ref isPositiveContradictionScope.
+        /// @return `true` iff @p validityId is a positive-product contradiction
+        ///         scope and not @p stepHeadScope.
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see isPositiveContradictionScope, atOrBelowPositiveContradictionScope,
+        ///      hasPositiveContradictionBelow, inductionScopeForbiddenAt.
+static inline bool isGuardedPositiveContradictionScope(const NameMap& nm, NameId validityId,
+            NameId stepHeadScope) {
+            return isPositiveContradictionScope(nm, validityId) && validityId != stepHeadScope;
+        }
+
+/// @brief Whether a guarded positive-product contradiction scope lies on the
+        ///        path from @p scope up to (but excluding) @p ancestorScope.
+        ///
+        /// @details
+        /// Walks parent pointers from @p scope upward, stopping before @p ancestorScope
+        /// (which must equal or strictly precede @p scope, asserted). Returns true as
+        /// soon as any visited scope satisfies `isGuardedPositiveContradictionScope`:
+        /// a positive-product contradiction scope other than the block's step-head
+        /// scope (D-1023). When @p scope equals
+        /// @p ancestorScope, or when only negated contradiction scopes, the
+        /// step-head scope or non-contradiction scopes lie strictly below
+        /// @p ancestorScope, returns false.
+        ///
+        /// @param nm            The name map owning the validity scope forest.
+        /// @param scope         The deeper (firing) scope id (positive, asserted).
+        /// @param ancestorScope The shallower (owner) scope id (positive, equal to or
+        ///                      strict ancestor of @p scope, asserted).
+        /// @param stepHeadScope The block's step-head scope
+        ///                      (`Memory::stepHeadContradictionScope`), 0 in a
+        ///                      block without one.
+        /// @return True iff at least one guarded `contradiction_(...)` scope lies
+        ///         at or above @p scope and strictly below @p ancestorScope.
+        /// @invariant Pure read; allocates and mints nothing; asserts valid ancestral order.
+        /// @see isGuardedPositiveContradictionScope, AdmissionMemory::drainDeferredIntegrationPreps.
+static inline bool hasPositiveContradictionBelow(const NameMap& nm, NameId scope, NameId ancestorScope,
+            NameId stepHeadScope) {
+            assert(scope > 0 && "hasPositiveContradictionBelow: expected a registered scope");
+            assert(ancestorScope > 0 && "hasPositiveContradictionBelow: expected a registered ancestor scope");
+            assert((scope == ancestorScope || nm.isStrictAncestor(ancestorScope, scope))
+                && "hasPositiveContradictionBelow: ancestorScope must equal or strictly precede scope");
+            for (NameId id = scope; id != 0 && id != ancestorScope; id = nm.parentOf(id)) {
+                if (isGuardedPositiveContradictionScope(nm, id, stepHeadScope)) return true;
+            }
+            return false;
+        }
+
+/// @brief Whether a scope is a guarded positive-product contradiction scope or
+        ///        lies below one.
+        ///
+        /// @details
+        /// Walks parent pointers from @p validityId to the root and returns true iff
+        /// @p validityId or any ancestor scope satisfies
+        /// @ref isGuardedPositiveContradictionScope: a positive-product
+        /// contradiction scope other than the block's step-head scope. Used by
+        /// hypothesis firing to keep outer induction-hypothesis firings out of the
+        /// goal near-miss reductio subtrees (`HashRuleEvaluator::applyFiringRecords`);
+        /// the step-head scope is where the hypothesis fires by design
+        /// (D-1023).
+        ///
+        /// @param nm            The name map owning the validity forest.
+        /// @param validityId    A minted validity id (positive, asserted).
+        /// @param stepHeadScope The block's step-head scope
+        ///                      (`Memory::stepHeadContradictionScope`), 0 in a
+        ///                      block without one.
+        /// @return `true` iff @p validityId or one of its ancestors is a guarded
+        ///         positive-product contradiction scope (`contradiction_(...)`).
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see isGuardedPositiveContradictionScope, hasPositiveContradictionBelow, atOrBelowIfScope.
+static inline bool atOrBelowPositiveContradictionScope(const NameMap& nm, NameId validityId,
+            NameId stepHeadScope) {
+            assert(validityId > 0 && "atOrBelowPositiveContradictionScope: expected a minted validity id");
+            for (NameId scope = validityId; scope != 0; scope = nm.parentOf(scope))
+                if (isGuardedPositiveContradictionScope(nm, scope, stepHeadScope)) return true;
+            return false;
+        }
+
+/// @brief Whether induction scopes and induction-hypothesis chains are forbidden at @p validityId.
+        ///
+        /// @details
+        /// Induction scopes may not open, and outer induction-hypothesis chains
+        /// or strong induction demands may not trigger, at or below an `_if_`
+        /// scope (D-723), at or below a guarded positive-product contradiction
+        /// scope (`contradiction_(...)`, D-991; the block's step-head scope is
+        /// not guarded, D-1023), or at or below a numbered implication reductio
+        /// scope (`contradiction_!(implication<digits>...)`,
+        /// D-1161).
+        ///
+        /// @param nm            The name map owning the validity forest.
+        /// @param validityId    A minted validity id (positive, asserted).
+        /// @param stepHeadScope The block's step-head scope
+        ///                      (`Memory::stepHeadContradictionScope`), 0 in a
+        ///                      block without one.
+        /// @return `true` iff `atOrBelowIfScope(nm, validityId)`,
+        ///         `atOrBelowPositiveContradictionScope(nm, validityId, stepHeadScope)`,
+        ///         or `atOrBelowNumberedImplicationContradictionScope(nm, validityId)`.
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see atOrBelowIfScope, atOrBelowPositiveContradictionScope,
+        ///      atOrBelowNumberedImplicationContradictionScope.
+static inline bool inductionScopeForbiddenAt(const NameMap& nm, NameId validityId, NameId stepHeadScope) {
+            return atOrBelowIfScope(nm, validityId)
+                || atOrBelowPositiveContradictionScope(nm, validityId, stepHeadScope)
+                || atOrBelowNumberedImplicationContradictionScope(nm, validityId);
+        }
+
 /// @brief Whether a scope sees an `_if_` scope through the contradiction
         ///        view (D-732).
         ///
         /// @details
         /// An `_if_` scope carries no assumption, so what it holds is valid at
-        /// its parent; it is a fence of the search only. A contradiction scope
-        /// lifts that fence for its own inference: the facts of every `_if_`
-        /// scope whose parent is the contradiction scope or one of its
-        /// ancestors are visible to the contradiction scope and to every scope
-        /// below it. @p viewer sees @p ifScope when @p ifScope is an `_if_`
-        /// scope, its parent lies on @p viewer's chain, and a contradiction
-        /// scope lies on that chain between @p viewer and that parent, both
-        /// included. Scopes below an `_if_` scope are never seen this way.
+        /// its parent; it is a fence of the search only. A fence-lifting
+        /// negated-compound contradiction scope
+        /// (@ref isFenceLiftingNegatedContradictionScope: `contradiction_!(...)`
+        /// excluding numbered implication companion reductios
+        /// `contradiction_!(implication<digits>...)`,
+        /// D-1161) and the block's step-head
+        /// scope (@p stepHeadScope, the step-head reductio's
+        /// `contradiction_(<head>)`, D-1023) lift that fence for their own
+        /// inference: the facts of every `_if_` scope whose parent is such a
+        /// lifting scope or one of its ancestors are visible to that scope and
+        /// to every scope below it. Numbered implication companion reductios and
+        /// the other positive-product contradiction scopes
+        /// (`contradiction_(...)` of the goal near-miss reductio, D-983) do not
+        /// lift the `_if_` fence for sibling `_if_` scopes (they see any
+        /// ancestor `_if_` scope above them via ordinary `nm.comparable` joins
+        /// in @ref joinFactScopes, or through an enclosing lifting scope).
+        /// @p viewer sees @p ifScope when @p ifScope is an `_if_` scope, its
+        /// parent lies on @p viewer's chain, and a lifting scope lies on that
+        /// chain between @p viewer and that parent, both included. Scopes below
+        /// an `_if_` scope are never seen this way.
         ///
-        /// @param nm      The name map owning the validity forest.
-        /// @param viewer  A minted validity id: the scope that would use the
-        ///                fact.
-        /// @param ifScope A minted validity id: the scope holding the fact.
+        /// @param nm            The name map owning the validity forest.
+        /// @param viewer        A minted validity id: the scope that would use
+        ///                      the fact.
+        /// @param ifScope       A minted validity id: the scope holding the fact.
+        /// @param stepHeadScope The block's step-head scope
+        ///                      (`Memory::stepHeadContradictionScope`), 0 in a
+        ///                      block without one.
         /// @return `true` iff @p viewer sees @p ifScope's facts through a
-        ///         contradiction scope.
+        ///         fence-lifting negated contradiction scope or the step-head scope.
         /// @invariant Mints nothing; walks @p viewer's chain once.
-        /// @see joinFactScopes, isIfScope, isContradictionScope.
-static inline bool contradictionViewSees(const NameMap& nm, NameId viewer, NameId ifScope) {
+        /// @see joinFactScopes, isIfScope, isFenceLiftingNegatedContradictionScope.
+static inline bool contradictionViewSees(const NameMap& nm, NameId viewer, NameId ifScope,
+            NameId stepHeadScope) {
             if (!isIfScope(nm, ifScope)) return false;
             const NameId root = nm.parentOf(ifScope);
             bool contradiction = false;
             for (NameId scope = viewer; scope != 0; scope = nm.parentOf(scope)) {
-                if (!contradiction && isContradictionScope(nm, scope)) contradiction = true;
+                if (!contradiction
+                    && ((stepHeadScope != 0 && scope == stepHeadScope)
+                        || isFenceLiftingNegatedContradictionScope(nm, scope)))
+                    contradiction = true;
                 if (scope == root) return contradiction;
             }
             return false;
@@ -681,35 +1175,42 @@ static inline bool contradictionViewSees(const NameMap& nm, NameId viewer, NameI
         /// Two facts combine when one scope lies on the other's root-to-leaf
         /// path; they then hold at the deeper scope (`NameMap::comparable`,
         /// `NameMap::deeperOf`). Otherwise they combine when one scope sees the
-        /// other, an `_if_` scope, through a contradiction scope
-        /// (@ref contradictionViewSees); they then hold at the seeing scope.
-        /// When each sees the other, the two are sibling `_if_` scopes of one
-        /// contradiction scope, and they hold at that contradiction scope
+        /// other, an `_if_` scope, through a fence-lifting negated contradiction
+        /// scope (@ref isFenceLiftingNegatedContradictionScope) or the block's
+        /// step-head scope (@ref contradictionViewSees); they then hold at the
+        /// seeing scope. When each sees the other, the two are sibling `_if_`
+        /// scopes of one such lifting scope, and they hold at that scope
         /// (asserted). The rule firing of the hash engine folds every
         /// premise's scope and the rule's scope with this join, in the
-        /// premises' order (D-732).
+        /// premises' order (D-732, D-1023,
+        /// D-1161).
         ///
-        /// @param nm  The name map owning the validity forest.
-        /// @param a   A minted validity id.
-        /// @param b   A minted validity id.
-        /// @param out [out] The joined scope when the result is `true`;
-        ///            untouched otherwise.
+        /// @param nm            The name map owning the validity forest.
+        /// @param a             A minted validity id.
+        /// @param b             A minted validity id.
+        /// @param out           [out] The joined scope when the result is `true`;
+        ///                      untouched otherwise.
+        /// @param stepHeadScope The block's step-head scope
+        ///                      (`Memory::stepHeadContradictionScope`), 0 in a
+        ///                      block without one.
         /// @return `true` iff the facts at @p a and @p b combine.
-        /// @invariant Mints nothing. Without a contradiction scope that sees an
-        ///            `_if_` scope it equals the plain comparable / deeperOf
-        ///            pair.
-        /// @see contradictionViewSees, NameMap::comparable, NameMap::deeperOf.
-static inline bool joinFactScopes(const NameMap& nm, NameId a, NameId b, NameId& out) {
+        /// @invariant Mints nothing. Without a lifting scope that sees an `_if_`
+        ///            scope it equals the plain comparable / deeperOf pair.
+        /// @see contradictionViewSees, isFenceLiftingNegatedContradictionScope,
+        ///      NameMap::comparable, NameMap::deeperOf.
+static inline bool joinFactScopes(const NameMap& nm, NameId a, NameId b, NameId& out, NameId stepHeadScope) {
             if (nm.comparable(a, b)) {
                 out = nm.deeperOf(a, b);
                 return true;
             }
-            const bool aSeesB = contradictionViewSees(nm, a, b);
-            const bool bSeesA = contradictionViewSees(nm, b, a);
+            const bool aSeesB = contradictionViewSees(nm, a, b, stepHeadScope);
+            const bool bSeesA = contradictionViewSees(nm, b, a, stepHeadScope);
             if (aSeesB && bSeesA) {
                 out = nm.parentOf(a);
-                assert(out == nm.parentOf(b) && isContradictionScope(nm, out)
-                    && "joinFactScopes: mutually seeing scopes are if scopes of one contradiction scope");
+                assert(out == nm.parentOf(b)
+                    && ((stepHeadScope != 0 && out == stepHeadScope)
+                        || isFenceLiftingNegatedContradictionScope(nm, out))
+                    && "joinFactScopes: mutually seeing scopes are if scopes of one fence-lifting negated contradiction scope or of the step-head scope");
                 return true;
             }
             if (aSeesB) {
@@ -959,9 +1460,13 @@ static inline NameId inductionEatingPosition(const NameMap& nm, NameId validityI
         /// statement derived in one holds at the fence's root
         /// (@ref fenceRootOf). It leaves only when it is an open goal at the
         /// root or above it (a tree grown inside an OR branch hands a goal of
-        /// the branch's parent chain to the branch). The statement door then
-        /// registers it at the root in the same absorb, so the goal closes in
-        /// the burst it is derived (D-519, D-723).
+        /// the branch's parent chain to the branch), OR when @p mb is a primed
+        /// contradiction block whose root is `main` and the statement's
+        /// negation is already known at `main` (allowing a contradiction
+        /// reached inside an assumptionless fence to exit and discharge the
+        /// block). The statement door then registers it at the root in the same
+        /// absorb, so the goal or contradiction closes in the burst it is
+        /// derived (D-519, D-723).
         ///
         /// @param mb          The owning logic block (goal registry, name map).
         /// @param originalId  The statement's original id.
@@ -969,8 +1474,10 @@ static inline NameId inductionEatingPosition(const NameMap& nm, NameId validityI
         /// @param rootOut     [out] The fence's root (`fenceRootOf`) when the
         ///                    result is `true`; untouched otherwise.
         /// @return True iff @p validityId is an induction scope or an `_if_`
-        ///         scope and the statement is an open goal at its root or
-        ///         above.
+        ///         scope and either the statement is an open goal at its root
+        ///         or above, or @p mb is a primed contradiction block with
+        ///         `root == MAIN_ID` and the statement's negation known at
+        ///         `main`.
         /// @invariant Mints nothing.
         /// @see fenceRootOf, StatementMemory::addStatement.
 static inline bool inductionGoalExit(const Memory& mb, NameId originalId,
@@ -981,6 +1488,27 @@ static inline bool inductionGoalExit(const Memory& mb, NameId originalId,
                 if (mb.intToBeProved.lookup(packStatementKey(originalId, scope)) == 0) continue;
                 rootOut = root;
                 return true;
+            }
+            if (mb.primedForContradiction && root == NameMap::MAIN_ID) {
+                const StrSpan text = mb.nameMap.decodeView(originalId);
+                NameId negId = 0;
+                if (text.len > 0 && text.ptr[0] == '!') {
+                    negId = mb.nameMap.lookup(StrSpan(text.ptr + 1, text.len - 1));
+                } else {
+                    const unsigned slot = gl::WorkerContext::coreId() >= 0
+                        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+                    ScratchArena& arena = scratchArenas().forSlot(slot);
+                    ScratchScope frame(arena);
+                    char* buf = arena.allocBytes(1 + text.len);
+                    buf[0] = '!';
+                    std::memcpy(buf + 1, text.ptr, static_cast<size_t>(text.len));
+                    negId = mb.nameMap.lookup(StrSpan(buf, 1 + text.len));
+                }
+                if (negId != 0
+                    && mb.intKnownStatements.find(StatementKey{ negId, NameMap::MAIN_ID }) != nullptr) {
+                    rootOut = root;
+                    return true;
+                }
             }
             return false;
         }
@@ -1451,39 +1979,6 @@ static inline bool intScopeGoalMatches(StrSpan goal, StrSpan statement) {
             return true;
         }
 
-/// Payload prefix of a hypothetical-disintegration sentinel scope:
-/// `disintegrateExprHypothetically` names the scope of one dry run
-/// `<scope>_boundary_` + this prefix + `<n>_<goal>`
-/// (D-496).
-static constexpr char kHypotheticalSentinelPrefix[] =
-            "product_of_hypo_disintegration_of_integration_goal_";
-
-/// @brief Whether a validity name is a hypothetical-disintegration
-        ///        sentinel scope or lies below one.
-        ///
-        /// @details
-        /// A sentinel payload always follows a boundary token, so the test
-        /// looks for `_boundary_` + @ref kHypotheticalSentinelPrefix anywhere
-        /// in the full validity name; a descendant of a sentinel carries the
-        /// same text. Hypothesis scopes (`_var…_hypo_<goal>`), trial scopes and
-        /// every other scope kind do not contain it. Used by the chapter
-        /// export's tripwire (`ProofReconstructor::buildStack`), which must
-        /// never see a dry-run product.
-        ///
-        /// @param validityName A full validity name.
-        /// @return `true` iff @p validityName names a sentinel scope or a
-        ///         scope below one.
-        /// @invariant Pure; allocates and mints nothing.
-        /// @see kHypotheticalSentinelPrefix.
-static inline bool namesHypotheticalSentinel(StrSpan validityName) {
-            static constexpr std::string_view marker =
-                "_boundary_product_of_hypo_disintegration_of_integration_goal_";
-            static_assert(marker.substr(10) == std::string_view(kHypotheticalSentinelPrefix),
-                "namesHypotheticalSentinel: marker is the boundary token plus the sentinel prefix");
-            return std::string_view(validityName.ptr, static_cast<std::size_t>(validityName.len))
-                .find(marker) != std::string_view::npos;
-        }
-
 /// @brief The anchor arguments of a logic block: the arguments of the first
         ///        anchor key on its chain to the root.
         ///
@@ -1511,17 +2006,17 @@ static inline bool namesHypotheticalSentinel(StrSpan validityName) {
 static inline int32_t anchorArgumentSpans(const Memory& memoryBlock, StrSpan anchorName,
                                                   StrSpan* out, int32_t cap) {
             if (anchorName.empty()) return 0;
-            for (const Memory* p = &memoryBlock; p != nullptr; p = p->parentMemory) {
-                const StrSpan k = p->exprKeyView();
-                if (k.len < anchorName.len + 2 || k.ptr[0] != '('
-                    || std::memcmp(k.ptr + 1, anchorName.ptr,
-                                   static_cast<std::size_t>(anchorName.len)) != 0
-                    || k.ptr[1 + anchorName.len] != '[')
-                    continue;
-                return getArgsSpans(k, out, cap);
+            for (const Memory* base = &memoryBlock; base != nullptr; base = base->anchorContext) {
+                for (const Memory* p = base; p != nullptr; p = p->parentMemory) {
+                    const StrSpan k = p->exprKeyView();
+                    if (k.len < anchorName.len + 2 || k.ptr[0] != '('
+                        || std::memcmp(k.ptr + 1, anchorName.ptr,
+                                       static_cast<std::size_t>(anchorName.len)) != 0
+                        || k.ptr[1 + anchorName.len] != '[')
+                        continue;
+                    return getArgsSpans(k, out, cap);
+                }
             }
-            if (memoryBlock.anchorContext != nullptr)
-                return anchorArgumentSpans(*memoryBlock.anchorContext, anchorName, out, cap);
             return 0;
         }
 };

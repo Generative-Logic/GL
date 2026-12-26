@@ -1,0 +1,12 @@
+(faX[1,2,6,9,10,12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(>[12](andGate[2,6,9,10,12])(>[13](or4[13,2,6])(>[](andOut[1,2,6,11,13])(faX[1,2,6,9,10,13]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(andGate[2,6,9,10,force_lev_2_0])	main	(andOut[1,2,6,11,12])	main	(or4[12,2,6])	main	(xorGate[2,6,9,10,11])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(>[12](andGate[2,6,9,10,12])(>[13](or4[13,2,6])(>[](andOut[1,2,6,11,13])(faX[1,2,6,9,10,13]))))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(andGate[2,6,9,10,force_lev_2_0])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(andGate[2,6,9,10,force_lev_2_0]))	main
+!(>[force_lev_2_0](in[force_lev_2_0,1])!(andGate[2,6,9,10,force_lev_2_0]))	main	expansion	(andOut[1,2,6,9,10])	main
+(andOut[1,2,6,9,10])	main	task formulation
+(andOut[1,2,6,11,12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](or4[9,2,6])(>[10](or4[10,2,6])(andOut[1,2,6,9,10]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(or4[11,2,6])	main	(or4[12,2,6])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](or4[9,2,6])(>[10](or4[10,2,6])(andOut[1,2,6,9,10]))))	main	theorem
+(or4[11,2,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(or4[11,2,6])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(xorGate[2,6,9,10,11])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(or4[11,2,6])))	main	theorem
+(xorGate[2,6,9,10,11])	main	task formulation
+(or4[12,2,6])	main	task formulation

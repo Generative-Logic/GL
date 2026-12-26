@@ -46,11 +46,8 @@ namespace gl {
     /// is that pool's. A scope wipe and the removal of the copy's last owner
     /// clear `pools` only.
     ///
-    /// An owner-only record (`JoinRuleStore::appendOwnerOnly`) carries only
-    /// the ownership of a copy that has no head record: `premiseCount`,
-    /// `variableCount`, `dataLength`, `validityId` and `pools` are 0, so it
-    /// has no premise, no rule data and no pool; `ownerPools` holds the
-    /// pools of its install.
+    /// Every record is a rule: at least one premise and its rule data
+    /// (`JoinRuleStore::append` asserts both).
     ///
     /// The field order leaves no padding, so the deload bytes are a pure
     /// function of content.
@@ -97,8 +94,6 @@ namespace gl {
     /// The records also carry which rules own each copy in each pool
     /// (`JoinRuleRecord::ruleOwner`, `ownerPools`): a copy leaves a pool's
     /// join only with its last owning rule (`releaseCopyOwner`, then `kill`).
-    /// A copy without a head record keeps its ownership in an owner-only
-    /// record (`appendOwnerOnly`), which is in no pool.
     struct JoinRuleStore {
         static constexpr int32_t kPoolAll = 1;
         static constexpr int32_t kPoolLocal = 2;
@@ -113,6 +108,24 @@ namespace gl {
         TypedColdMap<int64_t, int32_t>::ValuesView lastOfOwnerValues{ &lastOfOwner.inner() };
         int32_t deltaGeneration = 0;
         int32_t workingGeneration = 0;
+        /// @brief Transient watermark recording `rules.size()` when `deltaGeneration`
+        ///        last advanced; never deloaded. Every live `kPoolNewLocal` record lies at
+        ///        index `>= deltaGenerationStart`.
+        int32_t deltaGenerationStart = 0;
+        /// @brief Transient watermark recording `rules.size()` when `workingGeneration`
+        ///        last advanced; never deloaded. Every live `kPoolMailed` record lies at
+        ///        index `>= workingGenerationStart`.
+        int32_t workingGenerationStart = 0;
+        /// @brief Transient generation bumped on any mutation; never deloaded.
+        uint64_t mutationVersion = 0;
+        /// @brief Transient epoch bumped whenever any existing rule's `(alive, local)`
+        ///        state can change; never deloaded. Starts at 1 so fresh
+        ///        `Memory::sharedOwnRulesHash == 0` never falsely matches.
+        uint64_t existingStateChangeEpoch = 1;
+        /// @brief Transient epoch bumped whenever `clear()` or `release()` empties the store.
+        uint64_t clearEpoch = 0;
+        bool hasNewLocalOnlyRules = false;
+        bool hasMailedOnlyRules = false;
 
         /// @brief Bind the columns and the owner map to the block's arena.
         ///
@@ -179,77 +192,19 @@ namespace gl {
             rules.push_back(record);
             const int32_t index = rules.size() - 1;
             lastOfOwner.upsert(owner, index);
-            return index;
-        }
-
-        /// @brief Append an owner-only record: one rule's ownership of a copy
-        ///        that has no head record.
-        ///
-        /// @details
-        /// A copy with more premises than an install key holds gets no head
-        /// record (`HashRuleInstaller::addToHashMemory`); its install appends
-        /// this record instead, with the copy owner and the rule owner the
-        /// head record would have had. The record has nothing to bind:
-        /// `premiseCount`, `variableCount` and `dataLength` are 0,
-        /// `firstAtom` and `dataOffset` are the current ends of the atom and
-        /// the byte column (no atom and no byte is appended), and
-        /// `validityId` is 0. `pools` is 0, so the record is in no pool:
-        /// never alive, never bound or fired, and `forEachPremiseCore` and
-        /// `TheoremStore::recordNewCores` read no core from it. `ownerPools`
-        /// is @p pools and `generation` is stamped as `append` stamps it, so
-        /// the rule owns the copy in every pool of the install, the
-        /// new-local and the mailed pool in their current generation
-        /// (`ownedIn`). The record joins the owner chain (`lastOfOwner`,
-        /// `previousOfOwner`), so `copyRuleOwners`, `releaseCopyOwner` and
-        /// every reader of the copy ownership see it. `kill` and
-        /// `killScopes` find no pool bit to clear on it; `resetPool` clears
-        /// its ownership bit of the pool of all rules or of the local pool,
-        /// as on every record.
-        ///
-        /// @param owner     The packed copy owner (the copy text's
-        ///                  rule-interner id and the install scope).
-        /// @param ruleOwner The packed owner of the rule whose install
-        ///                  produced the copy (positive, asserted).
-        /// @param pools     The pool bits of the install: at least one,
-        ///                  known bits only, not both the new-local and the
-        ///                  mailed pool (asserted).
-        /// @return The new record's index.
-        /// @invariant Appends one record and no atom or rule byte.
-        /// @see append, ownedIn, copyRuleOwners, releaseCopyOwner.
-        int32_t appendOwnerOnly(int64_t owner, int64_t ruleOwner, int32_t pools) {
-            assert(ruleOwner > 0
-                && "JoinRuleStore::appendOwnerOnly: an owner-only record names the rule that owns the copy");
-            assert(pools != 0
-                && "JoinRuleStore::appendOwnerOnly: an owner-only record owns its copy in some pool");
-            assert((pools & ~(kPoolAll | kPoolLocal | kPoolNewLocal | kPoolMailed)) == 0
-                && "JoinRuleStore::appendOwnerOnly: unknown pool bits");
-            assert(!((pools & kPoolNewLocal) != 0 && (pools & kPoolMailed) != 0)
-                && "JoinRuleStore::appendOwnerOnly: a copy is new local or mailed, not both");
-            JoinRuleRecord record{};
-            record.owner = owner;
-            record.ruleOwner = ruleOwner;
-            record.firstAtom = atoms.size();
-            record.dataOffset = data.size();
-            record.dataLength = 0;
-            record.validityId = 0;
-            record.generation = (pools & kPoolNewLocal) != 0 ? deltaGeneration
-                              : ((pools & kPoolMailed) != 0 ? workingGeneration : 0);
-            record.previousOfOwner = lastOfOwner.findOr(owner, -1);
-            record.premiseCount = 0;
-            record.variableCount = 0;
-            record.pools = 0;
-            record.ownerPools = static_cast<int16_t>(pools);
-            rules.push_back(record);
-            const int32_t index = rules.size() - 1;
-            lastOfOwner.upsert(owner, index);
+            if ((pools & kPoolNewLocal) != 0 && (pools & kPoolLocal) == 0)
+                hasNewLocalOnlyRules = true;
+            if ((pools & kPoolMailed) != 0 && (pools & (kPoolAll | kPoolLocal)) == 0)
+                hasMailedOnlyRules = true;
+            ++mutationVersion;
             return index;
         }
 
         /// @brief Take an owner's rules out of some pools.
         ///
         /// @details
-        /// An owner-only record (`appendOwnerOnly`) is in no pool and loses
-        /// no bit.
+        /// Clears pool bits only; the ownership bits stay
+        /// (`releaseCopyOwner` clears them).
         ///
         /// @param owner The packed install owner.
         /// @param pools The pool bits to clear.
@@ -264,9 +219,17 @@ namespace gl {
                     JoinRuleRecord changed = r;
                     changed.pools = static_cast<int16_t>(changed.pools & ~pools);
                     rules.setAt(i, changed);
+                    if ((changed.pools & kPoolNewLocal) != 0 && (changed.pools & kPoolLocal) == 0)
+                        hasNewLocalOnlyRules = true;
+                    if ((changed.pools & kPoolMailed) != 0 && (changed.pools & (kPoolAll | kPoolLocal)) == 0)
+                        hasMailedOnlyRules = true;
                     ++killed;
                 }
                 i = previous;
+            }
+            if (killed > 0) {
+                ++mutationVersion;
+                ++existingStateChangeEpoch;
             }
             return killed;
         }
@@ -275,8 +238,8 @@ namespace gl {
         ///        pools.
         ///
         /// @details
-        /// A record in no pool, an owner-only record included, is passed
-        /// over: there is no bit to clear and its scope is not read.
+        /// A record in no pool is passed over: there is no bit to clear and
+        /// its scope is not read.
         ///
         /// @tparam Closed Callable `bool(NameId validityId)`.
         /// @param closed True for a closed scope.
@@ -292,6 +255,10 @@ namespace gl {
                 rules.setAt(i, changed);
                 ++killed;
             }
+            if (killed > 0) {
+                ++mutationVersion;
+                ++existingStateChangeEpoch;
+            }
             return killed;
         }
 
@@ -302,8 +269,7 @@ namespace gl {
         /// both the membership and the rule ownership of their records. The
         /// other two clear their bit from the pool bits and the ownership bits
         /// of every record; when no record is left in any pool, the columns
-        /// are emptied. An owner-only record is never in a pool, so it keeps
-        /// no column alive.
+        /// are emptied.
         ///
         /// Emptying the columns drops the ownership the records still hold.
         /// It may drop none in the pool of all rules, the local or the new
@@ -315,22 +281,52 @@ namespace gl {
         ///
         /// @param pool One pool bit.
         void resetPool(int32_t pool) {
-            if (pool == kPoolNewLocal) { ++deltaGeneration; return; }
-            if (pool == kPoolMailed) { ++workingGeneration; return; }
+            if (pool == kPoolNewLocal) {
+                ++deltaGeneration;
+                deltaGenerationStart = rules.size();
+                ++mutationVersion;
+                if (hasNewLocalOnlyRules) {
+                    ++existingStateChangeEpoch;
+                    hasNewLocalOnlyRules = false;
+                }
+                return;
+            }
+            if (pool == kPoolMailed) {
+                ++workingGeneration;
+                workingGenerationStart = rules.size();
+                ++mutationVersion;
+                if (hasMailedOnlyRules) {
+                    ++existingStateChangeEpoch;
+                    hasMailedOnlyRules = false;
+                }
+                return;
+            }
             assert((pool == kPoolAll || pool == kPoolLocal)
                 && "JoinRuleStore::resetPool: one pool bit");
             bool anyLeft = false;
+            hasNewLocalOnlyRules = false;
+            hasMailedOnlyRules = false;
             for (int32_t i = 0; i < rules.size(); ++i) {
                 const JoinRuleRecord& r = rules[i];
+                JoinRuleRecord current = r;
                 if ((r.pools & pool) != 0 || (r.ownerPools & pool) != 0) {
-                    JoinRuleRecord changed = r;
-                    changed.pools = static_cast<int16_t>(changed.pools & ~pool);
-                    changed.ownerPools = static_cast<int16_t>(changed.ownerPools & ~pool);
-                    rules.setAt(i, changed);
+                    current.pools = static_cast<int16_t>(current.pools & ~pool);
+                    current.ownerPools = static_cast<int16_t>(current.ownerPools & ~pool);
+                    rules.setAt(i, current);
                 }
-                if (alive(rules[i])) anyLeft = true;
+                if (alive(current)) {
+                    anyLeft = true;
+                    if (inPool(current, kPoolNewLocal) && !inPool(current, kPoolLocal))
+                        hasNewLocalOnlyRules = true;
+                    if (inPool(current, kPoolMailed) && !inPool(current, kPoolAll) && !inPool(current, kPoolLocal))
+                        hasMailedOnlyRules = true;
+                }
             }
-            if (anyLeft) return;
+            if (anyLeft) {
+                ++mutationVersion;
+                ++existingStateChangeEpoch;
+                return;
+            }
             for (int32_t i = 0; i < rules.size(); ++i)
                 assert(!ownedIn(rules[i], kPoolAll) && !ownedIn(rules[i], kPoolLocal)
                     && !ownedIn(rules[i], kPoolNewLocal)
@@ -473,12 +469,12 @@ namespace gl {
 
         /// @brief Copy a rule's premises into a caller array.
         ///
-        /// @param r   A record of this store with premises; an owner-only
-        ///            record has none (asserted).
+        /// @param r   A record of this store; every record has premises
+        ///            (asserted).
         /// @param out Receives the premises; capacity at least `r.premiseCount`.
         void copyPremises(const JoinRuleRecord& r, JoinAtom* out) const {
             assert(r.premiseCount > 0
-                && "JoinRuleStore::copyPremises: an owner-only record has no premise");
+                && "JoinRuleStore::copyPremises: every record has premises");
             atoms.copyRunTo(r.firstAtom, r.premiseCount, out);
         }
 
@@ -505,12 +501,12 @@ namespace gl {
 
         /// @brief Copy a rule's data blob into a caller buffer.
         ///
-        /// @param r   A record of this store with rule data; an owner-only
-        ///            record has none (asserted).
+        /// @param r   A record of this store; every record has rule data
+        ///            (asserted).
         /// @param out Receives the blob; capacity at least `r.dataLength`.
         void copyData(const JoinRuleRecord& r, char* out) const {
             assert(r.dataLength > 0
-                && "JoinRuleStore::copyData: an owner-only record has no rule data");
+                && "JoinRuleStore::copyData: every record has rule data");
             data.copyRunTo(r.dataOffset, r.dataLength, out);
         }
 
@@ -522,6 +518,13 @@ namespace gl {
             lastOfOwner.resetToFresh();
             deltaGeneration = 0;
             workingGeneration = 0;
+            deltaGenerationStart = 0;
+            workingGenerationStart = 0;
+            hasNewLocalOnlyRules = false;
+            hasMailedOnlyRules = false;
+            ++mutationVersion;
+            ++existingStateChangeEpoch;
+            ++clearEpoch;
         }
 
         /// @brief Drop every page of the store (the teardown path).
@@ -532,6 +535,13 @@ namespace gl {
             lastOfOwner.release();
             deltaGeneration = 0;
             workingGeneration = 0;
+            deltaGenerationStart = 0;
+            workingGenerationStart = 0;
+            hasNewLocalOnlyRules = false;
+            hasMailedOnlyRules = false;
+            ++mutationVersion;
+            ++existingStateChangeEpoch;
+            ++clearEpoch;
         }
 
         /// @brief The arena bytes the store pins.

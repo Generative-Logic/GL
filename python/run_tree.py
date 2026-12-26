@@ -8,11 +8,10 @@
 
 A run's folder `files/runs/<run>/` holds its run file `run.json`, its
 compiled configs `configs/`, one subfolder per batch `<batch>/`, the
-finalization views `proof_graphs/<tip>/` and the two proof books
-`full_proof_graph/` and `incubator/full_proof_graph/` (`RUN_ENTRIES`).  A
-batch's subfolder is its output root (`GL_OUTPUT_DIR`) while its steps run;
-afterwards it holds only what the batch itself wrote, and its build record
-`batch.json`.  Every stage (conjecturer, counterexample filter, prover,
+finalization views `proof_graphs/<tip>/` and one self-contained proof book per
+branch `books/<tip>/` (`RUN_ENTRIES`).  A batch's subfolder is its output root
+(`GL_OUTPUT_DIR`) while its steps run; afterwards it holds only what the batch
+itself wrote, and its build record `batch.json`.  Every stage (conjecturer, counterexample filter, prover,
 compressor, the Python steps) stays as it is: before a batch runs, its
 input is composed from the subfolders of its precursors and written into its
 own subfolder (`materialize`), so every file a stage reads holds exactly what
@@ -54,11 +53,13 @@ writes a batch subfolder; only `precursors` derives them from the tree.
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import time
 from pathlib import Path, PurePosixPath
 
+import batch_folders
 import compilation_state
 
 # The project root, against which a batch config's MPL folder and supplied conjectures are named.
@@ -67,13 +68,18 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RECORD = "batch.json"
 RECORD_SCHEMA = 1
 VIEWS = "proof_graphs"
+BOOKS_DIR = "books"
+LIBRARY_FILES = frozenset({"index.html", "gl-logo.png", "favicon.png"})
+BOOK_TITLE_KEY = "book_title"
 # The entries of a run's folder that are no batch subfolder; a batch name must differ from each, ignoring capitals.
-RUN_ENTRIES = ("configs", "full_proof_graph", "incubator", VIEWS, "run.json")
-# The two proof books of a run, relative to its folder.
-BOOKS = {"main": "full_proof_graph", "incubator": "incubator/full_proof_graph"}
-# The folders of the layout in which every batch wrote into one shared folder; a run removes them at its start.
+RUN_ENTRIES = (BOOKS_DIR, "configs", VIEWS, "run.json")
+# Relative locations of the two families inside one branch's proof book `files/runs/<run>/books/<tip>/`.
+BOOKS = {"main": ".", "incubator": "incubator"}
+# The folders of the layout in which every batch wrote into one shared folder and of the shared tree books;
+# a full run removes them at its start.
 OLD_LAYOUT = ("GL_binaries", "simple_facts", "theorems", "raw_proof_graph", "processed_proof_graph", "shortcut",
-              "incubator/theorems", "incubator/raw_proof_graph", "incubator/processed_proof_graph")
+              "full_proof_graph", "incubator", "incubator/theorems", "incubator/raw_proof_graph",
+              "incubator/processed_proof_graph")
 BINARIES = "GL_binaries"
 FACTS = "simple_facts"
 # The compiler's shared registry and compilation state, which every batch writes after its merge.
@@ -154,8 +160,7 @@ def first_view(run_dir: Path, batches: list) -> Path:
     Every path of the run's tree has its view `proof_graphs/<tip>/`, which
     joins the outputs of the path's batches as one output root (`replay`):
     the pools, lists and chapters a tool reads.  The first branch, the first
-    tip in tree order, is the one whose path a full run finishes first and
-    whose books the run's folder holds.
+    tip in tree order, is the one whose path a full run finishes first.
 
     @param run_dir The run's folder.
     @param batches The run file's batches.
@@ -169,18 +174,91 @@ def first_view(run_dir: Path, batches: list) -> Path:
     return view
 
 
-def book_dirs(run_dir: Path) -> dict:
-    """@brief The folders of a run's two proof books.
+def books_dir(run_dir: Path) -> Path:
+    """@brief The proof-books folder of a run: `files/runs/<run>/books/`.
 
     @details
-    The main book is `files/runs/<run>/full_proof_graph/`, the incubator
-    book `files/runs/<run>/incubator/full_proof_graph/`; the finalization
-    writes them from the view of the run's path, and the GUI serves them.
+    Holds every branch's proof book subfolder (`book_dir`) alongside the
+    run's Proof Library landing page (`library_file`).
 
     @param run_dir The run's folder.
-    @return Dict `main` and `incubator` to the books' folders.
+    @return The run's proof-books directory.
     """
-    return {book: Path(run_dir) / relative for book, relative in BOOKS.items()}
+    return Path(run_dir) / BOOKS_DIR
+
+
+def library_file(run_dir: Path) -> Path:
+    """@brief The Proof Library landing page of a run: `files/runs/<run>/books/index.html`.
+
+    @details
+    Lists every branch proof book of the run and links into each branch's main
+    and optional incubator books as well as the interactive run tree.
+
+    @param run_dir The run's folder.
+    @return Path to the library's `index.html`.
+    """
+    return books_dir(run_dir) / "index.html"
+
+
+def book_dir(run_dir: Path, tip: str, family: str = "main") -> Path:
+    """@brief The folder of one branch's main or incubator proof book.
+
+    @details
+    Each branch ending at `tip` has its own main proof book at
+    `files/runs/<run>/books/<tip>/` and, when its incubator batches keep
+    history, its own incubator proof book at
+    `files/runs/<run>/books/<tip>/incubator/`.
+
+    @param run_dir The run's folder.
+    @param tip The branch's tip batch name.
+    @param family Either `"main"` or `"incubator"`.
+    @return The branch's proof book folder for that family.
+    @invariant `tip` is non-empty and `family` is one of `BOOKS` (asserted).
+    """
+    assert isinstance(tip, str) and tip and "/" not in tip and "\\" not in tip and tip not in (".", ".."), \
+        f"branch tip must be a single folder name, found {tip!r}"
+    assert family in BOOKS, f"unknown proof book family {family!r}; expected {', '.join(BOOKS)}"
+    base = Path(run_dir) / BOOKS_DIR / tip
+    return base if BOOKS[family] == "." else base / BOOKS[family]
+
+
+def book_dirs(run_dir: Path, tip: str) -> dict:
+    """@brief The folders of one branch's two proof books (`main` and `incubator`).
+
+    @details
+    The branch's main book is `files/runs/<run>/books/<tip>/`, and its
+    incubator book is `files/runs/<run>/books/<tip>/incubator/`.
+
+    @param run_dir The run's folder.
+    @param tip The branch's tip batch name.
+    @return Dict mapping `main` and `incubator` to the branch's book folders.
+    @invariant `tip` is non-empty text (asserted by `book_dir`).
+    """
+    return {book: book_dir(run_dir, tip, book) for book in BOOKS}
+
+
+def book_title(batches: list, tip: str) -> str:
+    """@brief The display title of a branch's proof book: the tip's `book_title`, or `tip` when absent.
+
+    @details
+    Only a tip batch of the run tree may hold `book_title`. When present, it
+    must be a non-empty string whose trimmed value names the branch's proof
+    book on the run page, in the book header, and in sibling-book links.
+
+    @param batches The run file's batches.
+    @param tip A tip batch name of the run.
+    @return The trimmed book title, or `tip` when unset.
+    @invariant `tip` is a tip of the run and any configured title is non-empty text (asserted).
+    """
+    ends = tips(batches)
+    assert tip in ends, f"{tip} is no tip of the run: only a branch's tip holds a book title"
+    record = next(batch for batch in batches if batch["name"] == tip)
+    if BOOK_TITLE_KEY not in record:
+        return tip
+    title = record[BOOK_TITLE_KEY]
+    assert isinstance(title, str) and title.strip(), \
+        f"the book title of branch {tip} must be non-empty text, found {title!r}"
+    return title.strip()
 
 
 def _children(batches: list) -> dict:
@@ -843,6 +921,47 @@ def _replay_theorems(source: Path, target: Path, record: dict) -> None:
             (target / path.name).write_bytes(data)
 
 
+def _replay_raw_with_next(source: Path, target: Path, start: int | None = None) -> tuple[int, int]:
+    """@brief Apply one batch's chapters and theorem-list rows, returning row count and next chapter number.
+
+    @details
+    Accepts a pre-tracked `start` chapter index to avoid rescanning `target`
+    on every precursor batch during `replay` and `replay_incubator`.
+    When `start` is `None`, scans `target` once via `os.scandir`.
+    @param source The batch's own raw folder.
+    @param target The view's raw folder.
+    @param start Next chapter number in `target`, or `None` to scan `target`.
+    @return `(rows, next_start)` where `rows` is the batch's added row count.
+    @invariant Every chapter file is valid and destinations do not already exist (asserted).
+    """
+    if start is None:
+        max_existing = -1
+        for entry in os.scandir(target):
+            match = CHAPTER.fullmatch(entry.name)
+            if match:
+                number = int(match.group(1))
+                if number > max_existing:
+                    max_existing = number
+        start = max_existing + 1
+    next_start = start
+    rows = 0
+    for entry in sorted(os.scandir(source), key=lambda item: item.name):
+        if entry.name == RAW_LIST:
+            data = Path(entry.path).read_bytes()
+            rows = len(_lines(data))
+            _append(target / RAW_LIST, data)
+            continue
+        match = CHAPTER.fullmatch(entry.name)
+        assert match and entry.is_file(), f"{Path(entry.path)} is no chapter of a raw proof-graph folder"
+        chapter_number = start + int(match.group(1))
+        if chapter_number >= next_start:
+            next_start = chapter_number + 1
+        renamed = target / f"{chapter_number}_{match.group(2)}"
+        assert not renamed.exists(), f"{renamed} exists already"
+        shutil.copyfile(entry.path, renamed)
+    return rows, next_start
+
+
 def _replay_raw(source: Path, target: Path) -> int:
     """@brief Apply one batch's chapters and theorem-list rows to the view's raw folder.
 
@@ -858,21 +977,7 @@ def _replay_raw(source: Path, target: Path) -> int:
     @invariant The batch's folder holds its theorem list and numbered chapters only, and its list ends with a
                complete row (asserted).
     """
-    numbers = [int(match.group(1)) for match in (CHAPTER.fullmatch(p.name) for p in target.iterdir()) if match]
-    start = max(numbers) + 1 if numbers else 0
-    rows = 0
-    for path in sorted(source.iterdir()):
-        if path.name == RAW_LIST:
-            data = path.read_bytes()
-            rows = len(_lines(data))
-            _append(target / RAW_LIST, data)
-            continue
-        match = CHAPTER.fullmatch(path.name)
-        assert match and path.is_file(), f"{path} is no chapter of a raw proof-graph folder"
-        renamed = target / f"{start + int(match.group(1))}_{match.group(2)}"
-        assert not renamed.exists(), f"{renamed} exists already"
-        shutil.copyfile(path, renamed)
-    return rows
+    return _replay_raw_with_next(source, target)[0]
 
 
 def write_raw_batches(folder: Path, entries: list) -> Path:
@@ -970,12 +1075,14 @@ def replay(run_dir: Path, path: list, view: Path) -> Path:
         folder.mkdir(parents=True, exist_ok=True)
     folders = [view / folder for folder in dict.fromkeys(theorems + raw)]
     added = {folder: [] for folder in raw}
+    next_chapters = dict.fromkeys(raw, 0)
     for position, tag in enumerate(path):
         record, source = records[tag], batch_dir(run_dir, tag)
         _replay_theorems(source / record["theorems_folder"], view / record["theorems_folder"], record)
         rows = 0
         if (source / record["raw_folder"]).is_dir():
-            rows = _replay_raw(source / record["raw_folder"], view / record["raw_folder"])
+            rows, next_chapters[record["raw_folder"]] = _replay_raw_with_next(
+                source / record["raw_folder"], view / record["raw_folder"], next_chapters[record["raw_folder"]])
         added[record["raw_folder"]].append({"batch": tag, "id": record["id"], "position": position, "rows": rows})
         if (source / FACTS).is_dir():   # a batch that kept no facts file has no facts folder (`reduce_outputs`)
             for fact in sorted((source / FACTS).iterdir()):
@@ -992,6 +1099,65 @@ def replay(run_dir: Path, path: list, view: Path) -> Path:
             shutil.copyfile(own / name, binaries / name)
     for folder, entries in added.items():
         write_raw_batches(view / folder, entries)
+    return view
+
+
+def replay_incubator(run_dir: Path, precursors: list, view: Path) -> Path:
+    """@brief Materialize only the incubator theorems and raw proof-graph folders for a prefix.
+
+    @details Builds the exact `incubator/theorems` and `incubator/raw_proof_graph`
+    directories produced by `replay(run_dir, precursors, view)` without copying
+    main theorems, main chapters, simple facts, or `GL_binary_*.json` registries.
+    Any operator retirements across `precursors` still rewrite incubator `.txt`
+    files using each batch's recorded compilation state.
+    @param run_dir The run's folder.
+    @param precursors Ordered precursor batch tags.
+    @param view Target view folder to create fresh.
+    @return The created view folder path.
+    @invariant `view/incubator/theorems` and `view/incubator/raw_proof_graph` are
+               byte-identical to `replay(run_dir, precursors, view)`.
+    """
+    view = Path(view)
+    if view.exists():
+        shutil.rmtree(view)
+    records = read_records(run_dir, precursors)
+    inc_theorems = view / batch_folders.INCUBATOR_THEOREMS
+    inc_raw = view / batch_folders.INCUBATOR_RAW
+    inc_theorems.mkdir(parents=True, exist_ok=True)
+    for name in SETUP_FILES:
+        (inc_theorems / name).write_bytes(b"")
+    inc_raw.mkdir(parents=True, exist_ok=True)
+    added = []
+    next_chapter = 0
+    prior_replacements: dict = {}
+    for position, tag in enumerate(precursors):
+        record, source = records[tag], batch_dir(run_dir, tag)
+        if record["theorems_folder"] == batch_folders.INCUBATOR_THEOREMS:
+            _replay_theorems(source / record["theorems_folder"], inc_theorems, record)
+        if record["raw_folder"] == batch_folders.INCUBATOR_RAW:
+            rows = 0
+            if (source / record["raw_folder"]).is_dir():
+                rows, next_chapter = _replay_raw_with_next(
+                    source / record["raw_folder"], inc_raw, next_chapter)
+            added.append({"batch": tag, "id": record["id"], "position": position, "rows": rows})
+        own_binaries = source / BINARIES
+        assert (own_binaries / f"GL_compilation_state_{tag}.json").is_file(), f"native compiler omitted state: {tag}"
+        state = compilation_state.read_state(own_binaries, tag)
+        replacements = state["replacements"]
+        assert prior_replacements.keys() <= replacements.keys()
+        if any(prior_replacements.get(name) != rec for name, rec in replacements.items()):
+            markers_bytes = tuple(f"({name}[".encode("utf-8") for name in replacements)
+            for folder in (inc_theorems, inc_raw):
+                for path in sorted(folder.rglob("*.txt")):
+                    raw = path.read_bytes()
+                    if not any(marker in raw for marker in markers_bytes):
+                        continue
+                    original = raw.decode("utf-8")
+                    updated = compilation_state.rewrite_references(original, replacements)
+                    if updated != original:
+                        path.write_bytes(updated.encode("utf-8"))
+        prior_replacements = compilation_state.read_state(own_binaries, "shared")["replacements"]
+    write_raw_batches(inc_raw, added)
     return view
 
 
@@ -1060,6 +1226,16 @@ def remove_leftovers(run_dir: Path, batches: list, tips: list) -> list:
             if folder.name not in tips:
                 shutil.rmtree(folder)
                 removed.append(f"{VIEWS}/{folder.name}")
+    books = books_dir(run_dir)
+    if books.is_dir():
+        for entry in sorted(books.iterdir()):
+            if entry.is_dir():
+                if entry.name not in tips:
+                    shutil.rmtree(entry)
+                    removed.append(f"{BOOKS_DIR}/{entry.name}")
+            elif entry.name not in LIBRARY_FILES:
+                entry.unlink()
+                removed.append(f"{BOOKS_DIR}/{entry.name}")
     return removed
 
 

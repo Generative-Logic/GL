@@ -1,0 +1,23 @@
+(sumWord[N,+,i0,i1,n,A,B,C,T]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,B])
+		(&
+			(sequence[N,+,i0,n,T])
+			(>[i,a]
+				(in2[i,a,A])
+				(>[b]
+					(in2[i,b,B])
+					(>[c]
+						(in2[i,c,C])
+						(>[t]
+							(in2[i,t,T])
+							(sumBit[i0,i1,a,b,c,t])
+						)
+					)
+				)
+			)
+		)
+	)
+)

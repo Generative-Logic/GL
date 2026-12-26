@@ -311,7 +311,9 @@ responsibilities.</p>
 <p><code>CompilationNormalizer</code> constructs normalized compiler keys and
 argument mappings, and puts a body's premises in canonical order: sorted by
 operator name, and inside each same-name group in the order whose normalized form
-is smallest, an implication's conclusion last. Every definition therefore has
+is smallest, an implication's conclusion last (pruning tied candidates whose
+premise-private variables appear later in the conclusion so wide star bodies
+canonicalize without factorial backtracking). Every definition therefore has
 exactly one reuse key, and a body written in another premise order or with other
 variable names finds it. An equality keeps its direction: a proof states
 <i>a</i>&nbsp;=&nbsp;<i>b</i> and <i>b</i>&nbsp;=&nbsp;<i>a</i> as two
@@ -404,14 +406,15 @@ through this one compile.
 the intended relation, prefer the existence statement. Preserve the same typing,
 polarity and quantifier scope; an existence claim cannot replace a stronger
 universal requirement.</p>
-<p><b>Supplied Peano helper.</b> The conjectures file
-<code>peano.conjectures</code> of the MPL folder supplies successor cancellation:
-<code>s(b)=c; s(d)=e; a+c=e &rArr; a+b=d</code>, written with named variables in the
-MPL editor, which shows it in common notation (e + s(a) = s(c) &rArr; e + a = c); the run's
-compile numbers its variables for the pipeline. The batch appends this
-obligation to its ordinary generated conjectures. This bypasses discovery of
-the helper, not its proof: it is not a trusted external theorem. Later batches
-can use it only after the prover establishes and registers it.</p>
+<p><b>Supplied conjectures.</b> Conjectures files such as
+<code>fta.conjectures</code> and <code>fta2.conjectures</code> in the MPL folder supply
+named-variable proof obligations (Peano's earlier <code>peano.conjectures</code> helpers
+were retired once the prover and one-hop injective mirror discovered and proved them);
+the MPL editor shows each formula in common notation, and the run's compile numbers its
+variables for the pipeline. When generation is on, the batch appends these obligations to
+its ordinary generated conjectures; when generation is off, they are the batch's sole
+goals. This bypasses discovery of a helper, not its proof: it is not a trusted external
+theorem, and later batches can use it only after the prover establishes and registers it.</p>
 <p><b>Canonical spelling.</b> After compilation every conjecture is renamed to
 its canonical spelling: variables are numbered in the order they first occur,
 and each is bound at the premise that first uses it. GL's own conjectures
@@ -532,7 +535,7 @@ the analyzer-level table mapping a compact name (<code>or7</code>,
 <code>existence2</code>, …) to the structural template it stands for: head shape,
 arity, the bound-variable signature, the original MPL body, a <code>category</code>
 label (<code>or</code> / <code>existence</code> / <code>and</code> /
-<code>implication</code>). An <code>or</code> row additionally carries its <i>or implications</i>: the K mutual-exclusion rules and the subset-exclusion rules of that OR, compiled once as compact <code>implication&lt;N&gt;[u_…]</code> atoms over the OR's own tokens (the K rules when the OR is registered, the subset-exclusion family at the reduced-OR closure seam) and written to the GL binary under <code>implications</code> — a selected exclusion firing instantiates the required rule for proof history; the complete family is not installed as runtime rules. An <code>existence</code> row carries its two <i>existence implications</i> the same way — <code>left → !right</code> and <code>right → !left</code>, the rules its negation disintegrates into, compiled once as compacts over the existence's own tokens when the existence is registered. These lists form the row's <i>disintegration set</i>. An <code>and</code> or <code>existence</code> row also carries an <i>integration set</i>: every rule integration installs for an instance of the row — its one-level rule (the elements imply the entity), for an existence the same rule with the witness given, and, for the entity as integration goal, its flat variants, the introductions of their OR premises and the flat rules of those disjuncts — compiled as compacts when the row is registered and written under <code>integration_implications</code>. Both lists are written for every row of their categories and loaded exactly as written; no later pass fills a list in. Every later mechanism that needs to know “what is
+<code>implication</code>). An <code>or</code> row additionally carries its <i>or implications</i>: the K mutual-exclusion rules and the subset-exclusion rules of that OR, compiled once as compact <code>implication&lt;N&gt;[u_…]</code> atoms over the OR's own tokens (the K rules when the OR is registered, the subset-exclusion family at the reduced-OR closure seam) and written to the GL binary under <code>implications</code> — a selected exclusion firing instantiates the required rule for proof history; the complete family is not installed as runtime rules. An <code>existence</code> row carries its two <i>existence implications</i> the same way — <code>left → !right</code> and <code>right → !left</code>, the rules its negation disintegrates into, compiled once as compacts over the existence's own tokens when the existence is registered, or, for an existence whose numbered part a public name replaces later in the same compile (§8.4), right after that replacement. These lists form the row's <i>disintegration set</i>. An <code>and</code> or <code>existence</code> row also carries an <i>integration set</i>: every rule integration installs for an instance of the row — its one-level rule (the elements imply the entity), for an existence the same rule with the witness given, and, for the entity as integration goal, its flat variants, the introductions of their OR premises and the flat rules of those disjuncts — compiled as compacts when the row is registered and written under <code>integration_implications</code>. Both lists are written for every row of their categories and loaded exactly as written; no later pass fills a list in, and a loaded existence that lacks a list it should carry stops the compile. Every later mechanism that needs to know “what is
 <code>or7</code>, really?” reads it from this registry — never from the string.
 </p>
 <p>
@@ -739,6 +742,14 @@ removed. All applications are rewritten with the correct argument order:
 The rewrite covers dependent definitions, theorem inputs, scope payloads and
 proof references. The numbered name remains only in the migration record;
 the prover does not retain it as a usable alias.</p>
+<p>An existence whose numbered part is renamed this way may now consist of two
+named parts that both hold its witness. The compiler notes every existence the
+rewrite renames, and right after the rewrite gives each noted one the two
+existence implications a definition written with the public name gets at once;
+no other existence is touched. Then every existence must carry the list its
+parts call for, or the compile stops. After the batch, the shared registry
+takes the completed list from the batch's own registry, so the next batch
+loads it as written.</p>
 <figure>
 <svg viewBox="0 0 760 126" role="img" aria-label="Named predicate replaces a numbered definition and all its references">
   <rect x="10" y="18" width="220" height="84" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
@@ -1029,9 +1040,12 @@ block identity and grant order are never observable
 (<a href="memory.html#deload">§6.5</a>).</li>
 <li><b>Nothing escapes to the heap.</b> Under MPU&nbsp;0.1 <i>all</i> prover
 state is static — the cold string tables, the encoded maps, the validity forest,
-the cross-LB mail log, even the logic-block object shells each draw from a pool.
-There is no “long-lived containers use ordinary heap” tier; the only heap left
-is start-up scaffolding outside the proof loop.</li>
+the cross-LB mail log, the logic-block object shells, and the Phase&nbsp;1/2/3
+read-side definition snapshots (<code>StaticDefinitionImage</code> synchronized at
+single-threaded seams, plus <code>AnchorInfo::nameSpan()</code>) each draw from a
+pool or fixed inline buffer. Host compiler writers run only outside the parallel
+compute phases, and automated static audits verify zero heap containers, dynamic
+allocations, host definition reads, or recursion on compute-core paths.</li>
 </ul>
 
 <!-- ===================== 8.8 ===================== -->

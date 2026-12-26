@@ -1,0 +1,17 @@
+(hasMinimum[1,4,9])	main	implication	(>[pi_lev_3_2](in[pi_lev_3_2,u_1])(>[](in[pi_lev_3_2,u_9])(>[](implication41[u_9,u_1,u_4,pi_lev_3_2])(hasMinimum[u_1,u_4,u_9]))))	main	(implication41[9,1,4,10])	main	(in[10,1])	main	(in[10,9])	main
+(>[pi_lev_3_2](in[pi_lev_3_2,u_1])(>[](in[pi_lev_3_2,u_9])(>[](implication41[u_9,u_1,u_4,pi_lev_3_2])(hasMinimum[u_1,u_4,u_9]))))	main	expansion	(implication7979[1,9,4])	main
+(implication7979[1,9,4])	main	reformulation for integration flattened	(hasMinimum[1,4,9])_integration_goal	main
+(implication41[9,1,4,10])	main	equality1	(implication41[9,1,4,2])	main	(=[2,10])	main
+(implication41[9,1,4,2])	main	validity name	(preorder[1,4,2,repl_lev_3_0])	main_boundary_(implication41[9,1,4,2])
+(preorder[1,4,2,repl_lev_3_0])	main_boundary_(implication41[9,1,4,2])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[1,4,2,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in[repl_lev_3_0,1])	main_boundary_(implication41[9,1,4,2])
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[1,4,2,9])))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in[repl_lev_3_0,1])	main_boundary_(implication41[9,1,4,2])	implication	(>[1](in[1,u_9])(in[1,u_1]))	main	(in[repl_lev_3_0,9])	main_boundary_(implication41[9,1,4,2])
+(>[1](in[1,u_9])(in[1,u_1]))	main	expansion	(subset[9,1])	main
+(subset[9,1])	main	task formulation
+(in[repl_lev_3_0,9])	main_boundary_(implication41[9,1,4,2])	premise element	(>[repl_lev_3_0](in[repl_lev_3_0,9])(preorder[1,4,2,repl_lev_3_0]))_integration_goal	main
+(>[repl_lev_3_0](in[repl_lev_3_0,9])(preorder[1,4,2,repl_lev_3_0]))_integration_goal	main	expansion for integration	(implication41[9,1,4,2])_integration_goal	main
+(=[2,10])	main	symmetry of equality	(=[10,2])	main
+(=[10,2])	main	recursion
+(in[10,1])	main	implication	(>[1](in[1,u_9])(in[1,u_1]))	main	(in[10,9])	main
+(in[10,9])	main	task formulation

@@ -1,0 +1,10 @@
+(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	main	validity name	(in3[a,b,d,*])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])
+(in3[a,b,d,*])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	implication	(>[c̃](in3[r,k,c̃,+])(>[](preorder[N,+,c̃,n])(>[z̃](placeVal[N,s,+,*,i0,c̃,U,Q,z̃])(>[x̃](placeVal[N,s,+,*,i0,r,U,P,x̃])(>[ỹ](in2[k,ỹ,U])(in3[ỹ,x̃,z̃,*]))))))	main	(in2[k,a,U])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	(in3[r,k,c,+])	main	(placeVal[N,s,+,*,i0,r,U,P,b])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	(placeVal[N,s,+,*,i0,c,U,Q,d])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	(preorder[N,+,c,n])	main
+(in2[k,a,U])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	premise element	(>[d](placeVal[N,s,+,*,i0,c,U,Q,d])(>[b](placeVal[N,s,+,*,i0,r,U,P,b])(>[a](in2[k,a,U])(in3[a,b,d,*]))))_integration_goal	main
+(placeVal[N,s,+,*,i0,r,U,P,b])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	premise element	(>[d](placeVal[N,s,+,*,i0,c,U,Q,d])(>[b](placeVal[N,s,+,*,i0,r,U,P,b])(>[a](in2[k,a,U])(in3[a,b,d,*]))))_integration_goal	main
+(placeVal[N,s,+,*,i0,c,U,Q,d])	main_boundary_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_subproof_(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])	premise element	(>[d](placeVal[N,s,+,*,i0,c,U,Q,d])(>[b](placeVal[N,s,+,*,i0,r,U,P,b])(>[a](in2[k,a,U])(in3[a,b,d,*]))))_integration_goal	main
+(>[d](placeVal[N,s,+,*,i0,c,U,Q,d])(>[b](placeVal[N,s,+,*,i0,r,U,P,b])(>[a](in2[k,a,U])(in3[a,b,d,*]))))_integration_goal	main	expansion for integration	(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])_integration_goal	main
+(>[c̃](in3[r,k,c̃,+])(>[](preorder[N,+,c̃,n])(>[z̃](placeVal[N,s,+,*,i0,c̃,U,Q,z̃])(>[x̃](placeVal[N,s,+,*,i0,r,U,P,x̃])(>[ỹ](in2[k,ỹ,U])(in3[ỹ,x̃,z̃,*]))))))	main	expansion	(shlInv[N,s,+,*,i0,n,r,k,U,P,Q])	main
+(preorder[N,+,c,n])	main	task formulation
+(in3[r,k,c,+])	main	task formulation
+(shlInv[N,s,+,*,i0,n,r,k,U,P,Q])	main	task formulation

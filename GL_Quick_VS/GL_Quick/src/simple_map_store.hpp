@@ -143,6 +143,9 @@ namespace gl {
         /// Parent key -> its chain head (newest edge + child count).
         TypedColdMap<std::int64_t, EdgeHead> heads;
 
+        /// Monotonic count of `clear()` calls for pointer-keyed cache invalidation.
+        std::uint64_t clearEpoch_ = 0;
+
         /// @brief The runtime identity key of an LB — the `uintptr_t` of its
         ///        `const Memory*`, as an `int64_t` (the cold-map family's POD key).
         ///
@@ -306,6 +309,21 @@ namespace gl {
         void clear() {
             edges.clear();
             heads.resetToFresh();
+            ++clearEpoch_;
+        }
+
+        /// @brief Monotonic count of grid teardowns (`clear()` calls).
+        ///
+        /// @details Incremented whenever `clear()` drops every edge and frees
+        /// the grid's child `Memory*` slots, allowing external pointer-keyed
+        /// export caches (such as `ProofReconstructor::subproofPremiseCache_`)
+        /// to invalidate before a recycled `LbStore` address can alias an
+        /// earlier block.
+        ///
+        /// @return The current teardown epoch (0 before the first `clear()`).
+        /// @see clear, ProofReconstructor::subproofPremiseElementsCached.
+        std::uint64_t clearEpoch() const {
+            return clearEpoch_;
         }
 
         /// @brief Whether the store holds no edges.

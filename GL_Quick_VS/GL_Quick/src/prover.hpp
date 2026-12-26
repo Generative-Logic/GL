@@ -7,6 +7,8 @@
 
 #pragma once
 #include <functional>
+#include "memory_infra/static_mappings_table.hpp"
+#include "memory_infra/static_stage_vector.hpp"
 #include "proof/prover_mail_usage.hpp"
 #include "proof/proof_run_reporter.hpp"
 #include "proof/prover_initialization.hpp"
@@ -45,6 +47,7 @@
 #include "logical_block/proof_history.hpp"
 #include "logical_block/unary_integration_processor.hpp"
 #include "logical_block/goal_processor.hpp"
+#include "logical_block/goal_backtrack.hpp"
 #include "logical_block/scope_lifecycle.hpp"
 #include "logical_block/logic_block_operations.hpp"
 #include "logical_block/block_mail_processor.hpp"
@@ -67,8 +70,6 @@
 #include "compiler/compilation_persistence.hpp"
 #include "compiler/compiled_definition_registry.hpp"
 #include "inference/hash_key_builder.hpp"
-#include "inference/implication_multiplier.hpp"
-#include "inference/binding_partitions.hpp"
 #include "inference/hash_rule_index.hpp"
 #include "inference/hash_rule_classifier.hpp"
 #include "inference/hash_request_generator.hpp"
@@ -84,7 +85,6 @@
 #include "logical_block/canonical_form_cache.hpp"
 #include "logical_block/compact_canon_pair.hpp"
 #include "logical_block/numeric_less.hpp"
-#include "logical_block/hypo_scope_parse.hpp"
 #include "logical_block/implication_subproof_outcome.hpp"
 #include "logical_block/collected_record.hpp"
 #include "logical_block/collected_arena.hpp"
@@ -93,9 +93,6 @@
 #include "logical_block/rejection_record.hpp"
 #include "logical_block/rejection_store.hpp"
 #include "logical_block/scanned_token_runs.hpp"
-#include "logical_block/equivalence_span_pair.hpp"
-#include "logical_block/equivalence_rewrite.hpp"
-
 #include "logical_block/admission_policy.hpp"
 #include "logical_block/scope_type_resolver.hpp"
 #include "logical_block/canonicalizer.hpp"
@@ -119,6 +116,7 @@
 #include "memory_infra/steward.hpp"
 #include "memory_infra/lb_store.hpp"
 #include "mail_log.hpp"
+#include "memory_infra/staged_mail_out.hpp"
 #include "simple_map_store.hpp"
 #include "memory_infra/or_implication_match_index.hpp"
 #include "memory_infra/temporary_witness_store.hpp"
@@ -149,6 +147,9 @@ namespace gl {
     /// cross-block publication runs at the original joined barriers.
     /// @see ProverInitialization, LogicBlockOperations, Phase2Executor, ProofBarrier.
     namespace tests { struct ProverFixture; }
+    // A conjecture the conjecture filter drops, with its reason (defined in
+    // `compressor.hpp`, which includes this header).
+    struct RedundantConjecture;
     class Prover {
         friend struct tests::ProverFixture;
     private:
@@ -164,6 +165,45 @@ namespace gl {
         bool banDisintegrationOutsideCompression{ false };
         bool warmUpOutsideCompression{ false };
         bool compressionForcedHistory{ false };
+        // Whether setCompressionMode(true) installed the parked permanentBodies
+        // pressure valve on ramBudget() for the current compressor scope.
+        bool parkedGridValveInstalled{ false };
+
+        /// @brief Evict one eligible parked block from `permanentBodies` under
+        ///        grant pressure while `compressor_mode` is active.
+        ///
+        /// @details
+        /// Delegates to `steward::evictOneParkedBlock` over `permanentBodies`,
+        /// timing the eviction and updating `deloadStats()` inline-evict and
+        /// emergency-evict counters when a block is evicted. Called both from
+        /// the steward-free parked-grid pressure valve installed by
+        /// `setCompressionMode(true)` and from the chained valve installed by
+        /// `Prover::prove` in `compressor_mode`.
+        ///
+        /// @param directory Deload directory for the raw eviction dump.
+        /// @return `true` if a parked block was evicted, `false` if none
+        ///         qualified.
+        /// @invariant Requires `parameters.compressor_mode` and
+        ///            `parameters.allow_ssd_deload` (asserted).
+        /// @see steward::evictOneParkedBlock, installParkedGridPressureValve.
+        bool relieveParkedGridPressure(const std::string& directory);
+
+        /// @brief Install the steward-free parked-grid pressure valve on
+        ///        `ramBudget()`.
+        ///
+        /// @details
+        /// Registers a valve callback that calls `relieveParkedGridPressure`
+        /// with `lbdeload::kDeloadDirectory` and floor
+        /// `steward::kEmergencyFloorBlocks * staticMemory().blockBytes()`, so
+        /// auxiliary compression setup, extraction, and scoring can evict idle
+        /// parked `permanentBodies` blocks when the main steward is stopped.
+        ///
+        /// @return No value.
+        /// @invariant Requires `parameters.compressor_mode`,
+        ///            `parameters.allow_ssd_deload`, and `steward == nullptr`
+        ///            (asserted).
+        /// @see relieveParkedGridPressure, setCompressionMode, prove.
+        void installParkedGridPressureValve();
         size_t compressionThresholdValue = 0;
         double intermittentCompressionSeconds = 0.0;
         uint32_t intermittentCompressionCount = 0;
@@ -203,7 +243,7 @@ namespace gl {
 
         // Root logical block for theorem proving.
         Memory body;
-        std::vector< std::tuple<int, uint64_t, int>> updateGlobalTuples;
+        StaticStageVector<UpdateGlobalTuple> updateGlobalTuples;
         std::vector< std::tuple<std::string, std::string, std::string, std::string >> globalTheoremList;
         // Companion membership set for globalTheoremList — the sink dedup.
         // Mutated ONLY through appendGlobalTheorem (and the export rebuild's
@@ -234,18 +274,18 @@ namespace gl {
         // remain essential. Used by run_modes.cpp to partition externals and to
         // rewrite theorems.txt correctly across multi-batch runs.
         std::vector<std::string> lastCompressionSurvivors;
-        std::vector<Memory*> inductionMemoryBlocks;
+        StaticStageVector<Memory*> inductionMemoryBlocks;
         // Contradiction LBs staged for deactivation by the discharge sites
         // (worker phase, I-28: cross-LB isActive writes are deferred) and
         // drained post-join by drainPendingTwinDeactivations. Deactivation
         // is idempotent and commutative — no ordering obligations.
-        std::vector<Memory*> pendingTwinDeactivations;
+        StaticStageVector<Memory*> pendingTwinDeactivations;
         // Premise LBs whose `main` turned contradictory (vacuous premises),
         // staged by dischargeContradiction's normal-LB branch (worker
         // phase, I-28) and drained post-join by drainSubtreeDeactivations:
         // every descendant of a staged root is deactivated — nothing sound
         // and non-vacuous can be proved below an inconsistent premise set.
-        std::vector<Memory*> pendingSubtreeDeactivations;
+        StaticStageVector<Memory*> pendingSubtreeDeactivations;
 
 
         /// @brief Per-`proveKernel`-iteration staging page set for deferred
@@ -281,12 +321,9 @@ namespace gl {
         // queue + drain loop never fired again. Struct, field, mutex, drain loop,
         // and filter.cpp reset are all gone.
 
-        // Keyed by the packed (i, j) pair — (int64_t(i) << 32) | uint32_t(j),
-        // the house packed-key pattern (packStatementKey precedent). Both
-        // halves are positive counts, so the packing is injective and
-        // order-preserving; construction-built config state, never iterated
-        // in-tree (point find only), so no observable order exists.
-        std::map<int64_t, std::vector<std::vector<int> > > allMappingsAna;
+        // Precomputed mixed-radix mapping table for 1 <= i < maxSizeDefSetMapping,
+        // 1 <= j < maxSizeTargetSetMapping; pool-backed and read-only after init.
+        StaticMappingsTable allMappingsAna;
         Dependencies globalDependencies;
 		std::vector<ContradictionItem> contradictionTable;
 
@@ -333,6 +370,11 @@ namespace gl {
 		// (D-854, D-852).
 		CeFactJoin ceFactJoin;
 
+		/// @brief Configured required domain-premise rules (`required_premises`
+		///        in the batch config), loaded once at prover initialization and
+		///        checked by `runUnneededPremiseTest` (D-1072).
+		std::vector<RequiredPremiseRule> requiredPremises;
+
 
 
 
@@ -343,7 +385,6 @@ namespace gl {
         CanonicalTemplateMatcher canonicalTemplates{canonicalizer};
         RejectedSourceMemory rejectedSources{parameters, canonicalizer, canonicalTemplates};
         HashRuleClassifier hashRuleClassifier{definitions};
-        ImplicationMultiplier implicationMultiplier{definitions, parameters};
         AdmissionPolicy admissionPolicy{definitions, parameters};
         AdmissionMarkerBuilder admissionMarkers{definitions, admissionPolicy, parameters};
         ce::AnchorInfo anchorInfo;
@@ -368,6 +409,7 @@ namespace gl {
         LbArena mailArena{ &mailMemory() };
         DirtyState mailDirty = DirtyState::Clean;
         MailLog mailLog{ &mailArena, &mailDirty };
+        StagedMailOutStore stagedMailOut{ &mailMemory() };
 
         // Mail-history telemetry. The grid-build scan sets the deterministic
         // dormant count once all LBs exist. Rolling mode is fixed for the
@@ -394,12 +436,24 @@ namespace gl {
         // The number of the batch's current proof burst, 1-based and counted
         // across the warm-up and the main iterations; the counterexample
         // filter's bursts on its clones do not count. The induction
-        // usefulness test closes an uncaught test after
-        // `InductionUsefulness::kTestBursts` of them
-        // (D-521).
+        // usefulness test closes an uncaught head kind after
+        // `InductionUsefulness::kTestBursts` of them (D-521) and an uncaught
+        // contradiction kind after `InductionUsefulness::kContradictionTestBursts`
+        // (D-1013). Both windows start when the step becomes active.
         int proofBurstNumber = 0;
         int lastSweptCount = 0;
         int lastSkippedCount = 0;
+        // Definition-depth stratified block activation state. Populated by
+        // `ProofGridBuilder::prepareBatch`, advanced by `maybeAdvanceStratum`,
+        // reset at batch start and before Phase 2.
+        static constexpr int kStratumQuietBursts = 5;
+        static constexpr int kFinalStratumReserveBursts = 50;
+        std::vector<uint16_t> stratumLevels;
+        std::size_t activeStratumIndex = 0;
+        int burstsSinceStratumProgress = 0;
+        std::size_t stratumLastTheoremCount = 0;
+        bool memoryCompressionActive = false;
+        bool batchBytesPendingDrain = false;
 
         // LB object store (D-150): the Memory node shells live
         // in fixed-size slots carved from the never-deloaded LB-body pool instead
@@ -445,14 +499,15 @@ namespace gl {
         // Memory::deloadFiles, never the registry.
 
         // Statification: LBs that left the active set, awaiting their
-        // once-per-lifecycle discharge dump — appended at the kernel's
-        // end-of-iteration sweep in deterministic `active` order, flagged
-        // dischargedForever on entry, drained FIRST under pool pressure
-        // (cheapest relief: frozen content, blocks never needed again).
-        // A run that never crosses the pressure mark drains nothing and
-        // writes zero deload files (D-156). Reset at
+        // once-per-lifecycle discharge dump — appended at
+        // ProofBarrier::finish's post-quiesce deactivation sweep in
+        // deterministic `allActive` order, flagged dischargedForever on entry,
+        // drained FIRST under pool pressure (cheapest relief: frozen content,
+        // blocks never needed again). A run that never crosses the pressure
+        // mark drains nothing and writes zero deload files (D-156). Reset at
         // batch start with the manifest; entries dangle harmlessly across
-        // destroyGrid because nothing reads the list outside proveKernel.
+        // destroyGrid because nothing reads the list outside
+        // proveKernel/ProofBarrier::finish.
         std::vector<Memory*> pendingDischarge;
 
         // The background memory custodian (D-159).
@@ -667,6 +722,10 @@ namespace gl {
         /// @see `constructOrEliminationInRun` / `generateRawProofGraph`.
         std::map<std::string, std::string> orElimCitedOrByMerged;
 
+        /// @brief Deterministic non-doomed Phase 2 firing work of each block in
+        ///        the previous burst, used for LPT dispatch ordering only.
+        std::unordered_map<const Memory*, int64_t> lastBurstWorkByBlock;
+
 
 
 
@@ -723,6 +782,23 @@ public:
             std::string anchorID,
             std::optional<std::filesystem::path> glBinaryFile = std::nullopt,
             const PrecompiledDefinitions* precompiledDefinitions = nullptr);
+
+        /// @brief Destroy the prover and ensure no dangling parked-grid valve
+        ///        remains registered on `gl::ramBudget()`.
+        ///
+        /// @details
+        /// Clears the process-global pressure valve if `parkedGridValveInstalled`
+        /// is still true (for example during stack unwinding before
+        /// `setCompressionMode(false)` runs), preventing use-after-free on this
+        /// `Prover`'s `permanentBodies` vector. On normal non-unwinding
+        /// destruction, asserts `std::uncaught_exceptions() > 0` so unbalanced
+        /// `setCompressionMode(true)` calls fail immediately (Rule 19).
+        ///
+        /// @return No value.
+        /// @invariant After destruction, `gl::ramBudget()` holds no callback
+        ///            capturing `this`.
+        /// @see setCompressionMode, installParkedGridPressureValve.
+        ~Prover();
 private:
 
 
@@ -801,12 +877,14 @@ private:
         /// discharge, and cleanup into per-worker rows. These are summed worker
         /// times and remain explicitly separate from the complete barrier wall.
         ///
-        /// @param body   The LB being stepped.
-        /// @param coreId The worker core id (routes `standardProcessing`).
+        /// @param body        The LB being stepped.
+        /// @param coreId      The worker core id (routes `standardProcessing`).
+        /// @param manageClaim True to acquire and release `stewardClaim`; false when
+        ///                    the caller holds `WorkerOwned` across fused phases.
         /// @return (void)
         /// @see `performElemPhase2`, `performElemPhase3` — the other phases.
         /// @see `standardProcessing` — the absorb pipeline this phase invokes.
-        void performElemPhase1(Memory& body, unsigned coreId);
+        void performElemPhase1(Memory& body, unsigned coreId, bool manageClaim = true);
 
 
 
@@ -861,69 +939,143 @@ private:
         /// and the excluded branches' wipe check are skipped. The maintenance
         /// steps and the EXIT dump run in every case.
         ///
-        /// @param body   The LB being stepped.
-        /// @param coreId Worker core id (routes `standardProcessing`).
+        /// @param body        The LB being stepped.
+        /// @param coreId      Worker core id (routes `standardProcessing`).
+        /// @param manageClaim True to acquire and release `stewardClaim`; false when
+        ///                    the caller holds `WorkerOwned` across fused phases.
         /// @return (void)
         /// @see `performElemPhase1`, `performElemPhase2` — the other phases.
         /// @see `Memory::contradictionRegistered`.
-        void performElemPhase3(Memory& body, unsigned coreId);
+        void performElemPhase3(Memory& body, unsigned coreId, bool manageClaim = true);
+
+        /// @brief Adopt the discover templates the workers finished in this
+        ///        burst's sweep into the batch store and log the adoption
+        ///        (D-1110).
+        ///
+        /// @details
+        /// The seam of `executeFusedBurst`, right after the sweep's pool returned and the
+        /// steward's phase window closed: the main thread is alone, the slot
+        /// memos hold what the workers built, and no block's statement drain
+        /// runs. Calls `DiscoveryTemplateStore::adopt` (which asserts the seam)
+        /// and writes one `[DISCOVERY-TEMPLATES]` line to the run diagnostics:
+        /// the templates adopted, the batch store's template count and arena
+        /// blocks, the blocks the slot memos held before they were emptied,
+        /// the registry generation of the batch store and its drops so far.
+        ///
+        /// @return Nothing.
+        /// @see DiscoveryTemplateStore::adopt, executeFusedBurst.
+        void adoptDiscoveryTemplates();
+
+        /// @brief Tie the batch store of discover templates to the registry's
+        ///        current generation before a burst's sweep
+        ///        (D-1110).
+        ///
+        /// @details
+        /// The seam of both burst executors before their sweep, after the
+        /// burst's compile seams (`proveKernel`'s reduced-OR closure, the
+        /// barrier's drains): the main thread is alone and the slot memos are
+        /// empty. Calls `DiscoveryTemplateStore::alignGeneration` with
+        /// `CompiledDefinitionRegistry::discoverWalkGeneration`, which empties
+        /// the batch store when a seam moved the generation since its
+        /// templates were built.
+        ///
+        /// @return Nothing.
+        /// @see DiscoveryTemplateStore::alignGeneration, adoptDiscoveryTemplates,
+        ///      executeFusedBurst.
+        void alignDiscoveryTemplates();
+
+        /// @brief Run Phases 1, 2 (fire + finalize) and 3 of one unsplit logic block
+        ///        under a single `stewardClaim` on the calling worker.
+        ///
+        /// @details
+        /// Claims and loads @p body once at entry (if `steward` is present), invokes
+        /// `performElemPhase1` (`manageClaim = false`), `Phase2Executor::runUnsplitPhase2`
+        /// (`manageClaim = false`), and `performElemPhase3` (`manageClaim = false`) back
+        /// to back, returning slot scratch arenas after each phase and releasing
+        /// `stewardClaim` to `Idle` once at exit.
+        ///
+        /// @param body               The unsplit logic block to step through a full burst.
+        /// @param slot               Calling worker slot index.
+        /// @param phase1Nanoseconds  Receives Phase 1 duration on this worker.
+        /// @param fireNanoseconds    Receives Phase 2 fire duration on this worker.
+        /// @param finalizeNanoseconds Receives Phase 2 finalize duration on this worker.
+        /// @param phase3Nanoseconds  Receives Phase 3 duration on this worker.
+        /// @param workOut            Receives Phase 2 firing work figure (`0` if inactive).
+        /// @param doomedOut          Receives whether a burst early-exit doom trigger fired.
+        /// @return Nothing.
+        /// @invariant Block claim ends `Idle` (when `steward` is live) and slot scratch
+        ///            blocks are returned before return.
+        /// @see performElemPhase1, Phase2Executor::runUnsplitPhase2, performElemPhase3,
+        ///      executeFusedBurst.
+        void runSingleBlockBurst(Memory& body, unsigned slot,
+                                 int64_t& phase1Nanoseconds,
+                                 int64_t& fireNanoseconds,
+                                 int64_t& finalizeNanoseconds,
+                                 int64_t& phase3Nanoseconds,
+                                 int64_t& workOut, bool& doomedOut);
 
 
 
         // Parallel kernel
         void proveKernel(const std::vector<Memory*>& bodies);
 
-        /// @brief Run one burst of a join batch in two sweeps: phase 1 of every
-        ///        block, then phase 2 and phase 3 of each block back to back.
+        /// @brief Run one burst of any batch in a single fused sweep.
         ///
         /// @details
-        /// The barriered burst sweeps the active blocks four times (phase 1, the
-        /// phase-2 executor, the phase-2 finalize, phase 3), so under a low RAM limit
-        /// a block evicted behind one sweep is loaded again for each later one, and
-        /// the firing records of all blocks exist at once. A block of a join batch
-        /// fires as one unsplit part that reads only its own block, so its phase 2
-        /// needs no sweep of its own: the second sweep here fires the block, applies
-        /// its records and runs its phase 3 on one worker
-        /// (`Phase2Executor::runJoinBlock`, then `performElemPhase3`). A block is
-        /// loaded twice per burst and only the records of the blocks in work exist.
+        /// Executes Phase 1 + Phase 2 (fire + finalize) + Phase 3 under a single
+        /// `stewardClaim` per active logic block inside one worker pool and one
+        /// `MemorySteward` phase window. In deterministic LPT order (split blocks first,
+        /// descending previous work and statement count), owners start Phase 1 and Phase 2
+        /// (`prepareJoinBlock` -> `firePreparedJoinPart`). Once a block advances past chunk 0,
+        /// the owner prebuilds row orders and opens an `InFlightSlot` so idle workers help
+        /// steal chunks before waiting for remaining helpers; the block owner runs
+        /// `performElemPhase2`, frees part page sets, runs `performElemPhase3`, and releases
+        /// the block to `Idle`. Unsplit non-helping execution runs via `runSingleBlockBurst`.
+        /// After the pool joins, updates `numberOfParts` via `Phase2Executor::updateStragglerSplits`.
         ///
-        /// Phase 1 of every block ends before any block's phase 2, and the demand-built rule
-        /// registry is read in phase 2 up to its count after phase 1. Every other
-        /// state a phase reads is the block's own or is written only at the barrier
-        /// (I-28), so the result equals the barriered burst's.
-        ///
-        /// The two sweeps have one wall time each. The second is split into phase 2
-        /// and phase 3 by the worker time each took, so the batch's phase figures
-        /// stay comparable with the barriered burst's.
-        ///
-        /// @param active        The burst's active blocks, in burst order; not empty.
-        /// @param workers       Number of worker threads; worker `s` uses slot `s`.
-        /// @param phase1Seconds Receives the wall time of the first sweep.
-        /// @param phase2Seconds Receives phase 2's share of the second sweep's wall
-        ///                      time.
-        /// @param phase3Seconds Receives phase 3's share of the second sweep's wall
-        ///                      time.
-        /// @param tailStarted   Receives the moment the second sweep began.
-        /// @param ph1           Per-block phase-1 time (runtime measurement builds).
-        /// @param ph2           Per-block firing time (runtime measurement builds).
-        /// @param fin           Per-block finalize time (runtime measurement builds).
-        /// @param ph3           Per-block phase-3 time (runtime measurement builds).
+        /// @param active           The burst's active blocks in deterministic grid order.
+        /// @param workers          Number of worker threads; worker `s` uses slot `s`.
+        /// @param phase1Seconds    Receives Phase 1's attributed share of the sweep wall time.
+        /// @param phase2Seconds    Receives Phase 2's attributed share of the sweep wall time.
+        /// @param phase3Seconds    Receives Phase 3's attributed share of the sweep wall time.
+        /// @param phase2StartedOut Receives `started + phase1Seconds`.
+        /// @param trapPh1Ns        Per-block phase-1 worker times (RT measurement builds).
+        /// @param trapPh2Ns        Per-block phase-2 fire worker times (RT measurement builds).
+        /// @param trapFinNs        Per-block finalize worker times (RT measurement builds).
+        /// @param trapPh3Ns        Per-block phase-3 worker times (RT measurement builds).
+        /// @param trapWork         Per-block split-invariant work totals (RT measurement builds).
+        /// @param skipped          Optional quiescent-skipped blocks for steward eviction.
         /// @return Nothing.
-        /// @invariant The batch runs the join engine on the processor and is no
-        ///            compressor; every worker has joined on return; the phase-2
-        ///            totals (`phase2CumulativeSeconds`, `phase2MeasuredIterations`)
-        ///            advanced by one burst.
-        /// @see proveKernel, Phase2Executor::runJoinBlock.
-        void executeJoinBurst(const std::vector<Memory*>& active, unsigned workers,
+        /// @invariant Every worker joins, every block claim is `Idle`, and slot scratch arenas
+        ///            are returned before exit.
+        /// @see proveKernel, runSingleBlockBurst, Phase2Executor::updateStragglerSplits.
+        void executeFusedBurst(const std::vector<Memory*>& active, unsigned workers,
             double& phase1Seconds, double& phase2Seconds, double& phase3Seconds,
-            std::chrono::steady_clock::time_point& tailStarted
+            std::chrono::steady_clock::time_point& phase2StartedOut
 #if RT_MEASUREMENT
-            , std::vector<int64_t>& ph1, std::vector<int64_t>& ph2,
-            std::vector<int64_t>& fin, std::vector<int64_t>& ph3
+            , std::vector<int64_t>& trapPh1Ns, std::vector<int64_t>& trapPh2Ns,
+            std::vector<int64_t>& trapFinNs, std::vector<int64_t>& trapPh3Ns,
+            std::vector<int64_t>& trapWork
 #endif
+            , const std::vector<Memory*>* skipped = nullptr
         );
 
 public:
+
+        /// @brief Capture the transient input-version stamp for the Phase-3 quiescent sweeps.
+        ///
+        /// @details
+        /// Reads the write/mutation epochs of every block container, the canonical
+        /// equivalence-class version, the theorem-store cursor/refill/segment state,
+        /// an order-independent digest of `body.phase3IgnoredOrRoots`, and the active
+        /// mode flags consumed by the eleven quiescent sweeps in `performElemPhase3`.
+        /// Performs zero allocations and never mutates @p body.
+        ///
+        /// @param body Resident logical block at the Phase-3 quiescence seam.
+        /// @return Populated `Memory::QuiescentPhase3Stamp` with `valid == true`.
+        /// @invariant Pure read; zero heap; order-independent over `phase3IgnoredOrRoots`.
+        /// @see performElemPhase3, Memory::QuiescentPhase3Stamp.
+        Memory::QuiescentPhase3Stamp captureQuiescentPhase3Stamp(const Memory& body) const;
 
         /// @brief Completed proof iterations and a requested between-iteration compression.
         struct ProofProgress {
@@ -941,11 +1093,52 @@ public:
         ///        true stops the call after that iteration, for a compression seam, an
         ///        equivalence merge or both (`analyzeExpressions`).
         /// @param startingIteration Diagnostic index of the first iteration in this call.
+        /// @param totalStageIterations Total iterations in the enclosing proof stage, or `-1`
+        ///        when this call is self-contained (`startingIteration + numberIterations`).
         /// @return Completed iteration count and whether compression requested the return.
         /// @invariant No partial iteration or live steward escapes the call.
         ProofProgress prove(int numberIterations, const std::vector<Memory*>& bodies,
-            const std::function<bool()>& compressionReady = {}, int startingIteration = 0);
+            const std::function<bool()>& compressionReady = {}, int startingIteration = 0,
+            int totalStageIterations = -1);
 private:
+        /// @brief Advance definition-depth stratified block activation when the
+        ///        active frontier closes, goes quiescent, stalls without new
+        ///        theorems, or reaches the remaining-burst reserve.
+        ///
+        /// @details
+        /// Runs after `proveKernel` on normal (non-compressor, non-incubator,
+        /// non-warm-up) bursts while at least one higher stratum remains in
+        /// `stratumLevels`. Updates `burstsSinceStratumProgress` by comparing
+        /// `globalTheoremList.size()` against `stratumLastTheoremCount`, and
+        /// checks whether any active block still has an open main goal
+        /// (`ScopeLifecycle::mainGoalCount(*b) > 0 || b->primedForContradiction`).
+        /// Advances when the frontier has no open goal (`"closed"`), when
+        /// `lastSweptCount == 0` (`"quiescent"`), when
+        /// `burstsSinceStratumProgress >= kStratumQuietBursts` (`"quiet"`), or
+        /// when @p remainingBurstsAfterThis is nonnegative and at most
+        /// `kFinalStratumReserveBursts + (remainingStrata - 1) * kStratumQuietBursts`
+        /// (`"budget"`).
+        /// Skips over any stratum whose parked blocks were all already retired
+        /// while parked. Every woken block asserts `!dischargedForever &&
+        /// !isActive && stratumActivationBurst <= proofBurstNumber`, clears
+        /// `pendingStratumActivation`, sets `isActive = true` and `hasWork = true`,
+        /// and converts `stratumActivationBurst` from the recorded park burst into
+        /// `proofBurstNumber - stratumActivationBurst` (total bursts spent parked)
+        /// so `InductionUsefulness` measures its active burst age accurately. Logs
+        /// `[STRATUM]` to `diagnosticsLog()` and `std::cout`.
+        ///
+        /// @param bodies                   Batch logical-block list.
+        /// @param completedBurst           Diagnostic index of the burst that just finished.
+        /// @param remainingBurstsAfterThis Bursts remaining in the current stage after
+        ///                                 @p completedBurst, or `-1` when unbounded.
+        /// @return `true` iff at least one stratum boundary was crossed.
+        /// @invariant Runs single-threaded between bursts; never wakes a block
+        ///            that does not carry `pendingStratumActivation` (zero blocks
+        ///            and retired blocks stay inactive). Asserts
+        ///            `remainingBurstsAfterThis >= -1`.
+        /// @see ProofGridBuilder::prepareBatch, InductionUsefulness::settle.
+        bool maybeAdvanceStratum(const std::vector<Memory*>& bodies, int completedBurst,
+            int remainingBurstsAfterThis = -1);
 
 
 
@@ -967,9 +1160,11 @@ private:
 
 
         // Set by every deactivateUnnecessary walk that reaches its end;
-        // settled by ONE deactivateRecursively sweep right after the
-        // iteration's theorem drains in proveKernel (D-451). The in-run or
-        // seam runs after that sweep and settles its own companion walks.
+        // settled by ONE deactivateRecursively sweep in ProofBarrier::finish
+        // after MemorySteward::quiesce() and before discharging allActive
+        // (D-451). OrTheoremBuilder::constructOrTheoremsInRun runs inside
+        // ProofBarrier::finish's Phase-4 drain (and standalone in unit tests)
+        // and settles its own companion retirements when it retires one.
         bool deactivationSweepOwed = false;
 
 public:
@@ -1265,6 +1460,44 @@ private:
         std::vector<std::string> refutedProtectedRows(const std::vector<std::string>& theorems,
             const std::vector<std::string>& survivors) const;
 
+        /// @brief Retire open conjectures subsumed or symmetry-equivalent under
+        ///        the current broadcast proved theorem pool, definitional
+        ///        implications, and proved unary implications.
+        ///
+        /// @details Builds a read-only rule-extraction pool from @p rules plus
+        /// `provedBridgeOnlyRows()` solely for `extractSymmetricPredicateRules`,
+        /// `extractUnaryImplicationRules` (using `ceFactFiles_` when loaded), and
+        /// `extractDomainTypingRules` (with `extractDefinitionalImplicationRules`
+        /// read from `definitions`). Populates `candidates`, `symSpared`, and
+        /// `provedSubsumers` strictly from broadcast @p rules — never from
+        /// `provedBridgeOnlyRows()`, so a bridge-only row can never directly
+        /// retire a broadcastable open conjecture (I-198, I-391) — places
+        /// `suppliedRegistered_` rows into `symSpared`, constructs a
+        /// `SubsumptionDemandContext` preserving D-716 input-slot admission
+        /// demands on implication-based subsumption and cross-bucket weakening,
+        /// runs `dropSubsumedConjectures`, guards every retirement through
+        /// `keepNegatedSiblingsOpen` against @p openAll, retires accepted rows
+        /// with `TheoremPublisher::retireUselessConjecture`, and logs each
+        /// retirement to `diagnosticsLog()` with @p logPrefix.
+        /// @param rules Current broadcast proved/external theorem pool plus anchor bridges.
+        /// @param openAll Every open conjecture at the seam, protected included.
+        /// @param open Unprotected open conjectures eligible for retirement.
+        /// @param logPrefix Seam label appended to `[CONJ-FILTER] batch=<tag>`.
+        /// @return Number of open conjectures retired.
+        /// @invariant Returns `0` immediately when @p open is empty; every
+        ///            retired row lies in @p open (asserted via
+        ///            `keepNegatedSiblingsOpen`); no row in
+        ///            `provedBridgeOnlyRows()` enters `candidates`, `symSpared`,
+        ///            or `provedSubsumers`.
+        /// @see runIntermittentConjectureFilter, dropSubsumedConjectures,
+        ///      extractDomainTypingRules, SubsumptionDemandContext,
+        ///      keepNegatedSiblingsOpen.
+        std::size_t retireSubsumedOpenConjectures(
+            const std::vector<std::string>& rules,
+            const std::vector<std::string>& openAll,
+            const std::vector<std::string>& open,
+            const std::string& logPrefix);
+
         // The batch's protected conjectures (`setProtectedConjectures`), and
         // their registered spellings (`recordSurvivorSpellings`).
         std::unordered_set<std::string> protectedConjectures_;
@@ -1276,6 +1509,9 @@ private:
         // The protected conjectures added only as bridges
         // (`setBridgeOnlyConjectures`), spelled as the batch's conjectures.
         std::unordered_set<std::string> bridgeOnlyConjectures_;
+        // Cached counterexample fact files loaded by `runCeFilterOnly` for
+        // converse-refutation strictness checks in Pass 2 subsumption sweeps.
+        std::vector<std::vector<std::string>> ceFactFiles_;
         // The equivalence merge (`setEquivalenceMerge`) and its totals over
         // the batch: merges run, wall seconds (part of the prover's time),
         // retired conjectures, and the rule checks after the bursts with
@@ -1309,16 +1545,21 @@ public:
         /// @details After the counterexample passes and the never-fired rule,
         /// a batch whose `redundancy_filter_hash_bursts` is positive runs the
         /// conjecture filter (`filterRedundantConjectures`,
-        /// D-757): the earlier batches' proved and
+        /// D-757). Its test that every premise is needed comes first
+        /// (`runUnneededPremiseTest`, D-987): a
+        /// conjecture that the fact join confirms without one of its
+        /// premises goes. Then the earlier batches' proved and
         /// external theorems, precompiled as the compression pool holds them,
         /// and the batch's anchor bridges among @p theorems are the rules of
         /// check blocks that drop redundant, forced
         /// (D-765) and self-cancelling conjectures.
         /// Its fewer-premise test then drops every survivor that another
-        /// survivor with fewer premises and the same conclusion subsumes
-        /// (`dropSubsumedConjectures`, D-766); it
-        /// never drops a row of @p suppliedConjectures, and an anchor bridge
-        /// takes no part in it (no premise after its anchor).
+        /// survivor with fewer premises and the same conclusion, or of which
+        /// it is a constant instance, subsumes (`dropSubsumedConjectures`,
+        /// D-766, D-988). Neither the first nor the
+        /// last test drops a row of @p suppliedConjectures or a protected
+        /// row, and an anchor bridge takes no part in them (no premise after
+        /// its anchor).
         /// Each dropped conjecture goes to the run diagnostics log with its
         /// reason (`[CONJ-FILTER]`). `filtered_conjectures.txt` holds the
         /// survivors of all of them.
@@ -1575,6 +1816,39 @@ private:
                                 const std::size_t* indices, std::size_t count,
                                 int64_t* passFirings, char* passHeldOut, CePassCensus& passCensus);
 
+        /// @brief The conjecture filter's test that every premise is needed,
+        ///        on the batch's fact join, leaving the batch's filter state
+        ///        as it was.
+        ///
+        /// @details
+        /// `runCeFilterOnly` calls it first in the conjecture filter, before
+        /// the check blocks (D-987). The test
+        /// (`dropUnneededPremiseConjectures`) judges reduced conjectures,
+        /// which are not the batch's: they must leave no trace in the
+        /// batch's filter state. This member saves copies of that state
+        /// (`ceFiringsByConjecture`, `ceHeldOutConjectures`,
+        /// `contradictionTable`, `cePassCount`), runs the test on
+        /// `ceFactJoin` and asserts that the state is unchanged and the join
+        /// inactive.
+        ///
+        /// @param factFiles The lines of every fact file of the batch, in
+        ///        pass order (`CounterexampleFilter::readSimpleFacts`).
+        /// @param conjectures The survivors to judge, in list order.
+        /// @param spared The supplied and protected conjectures, never
+        ///        judged.
+        /// @param dropped Receives the dropped conjectures with their
+        ///        reasons, in list order; empty on entry.
+        /// @return The kept conjectures, in list order.
+        /// @invariant The fact join is not active on entry; the filter state
+        ///            and the join's inactivity are unchanged on return
+        ///            (asserted).
+        /// @see dropUnneededPremiseConjectures, judgeByFactJoin,
+        ///      runCeFilterOnly.
+        std::vector<std::string> runUnneededPremiseTest(
+            const std::vector<std::vector<std::string>>& factFiles,
+            const std::vector<std::string>& conjectures, const std::unordered_set<std::string>& spared,
+            std::vector<RedundantConjecture>& dropped);
+
 
 
 
@@ -1634,7 +1908,7 @@ private:
 
 
         // Upper bound on the raw (pre-dedup) extra-level count a single
-        // enumerateEqClassRewrites mapping can accumulate — the sum over the
+        // equivalence-class rewrite mapping can accumulate — the sum over the
         // <= MAX_ARITY substituted positions of each pair's admission-level set
         // size. Admission-level sets are per-iteration and tiny, so this is a
         // generous ceiling; a firing assert flags a previously-unknown state
@@ -1705,29 +1979,36 @@ private:
 
 
 
-        AdmissionMemory admissionMemory{admissionPolicy, anchorInfo, canonicalTemplates, deferredAncestorAdmissionsMutex, deferredAncestorPages, definitions, parameters, scopeTypes, steward, integrationProcessor, rejectedSourceReplay, equivalenceQueries};
+        AdmissionMemory admissionMemory{admissionPolicy, anchorInfo, canonicalTemplates, deferredAncestorAdmissionsMutex, deferredAncestorPages, definitions, parameters, scopeTypes, steward, integrationProcessor, rejectedSourceReplay, equivalenceQueries, goalBacktrack};
         IntegrationProcessor integrationProcessor{admissionPolicy, canonicalTemplates, canonicalizer, definitions, integrationBuilder, parameters, scopeTypes, admissionMemory, disintegrationProcessor, hashRuleInstaller, implicationSubproofs, rejectedSourceReplay, statementMemory, unaryIntegrationProcessor, compactRuleProcessor, equivalenceQueries};
-        ImplicationSubproofs implicationSubproofs{canonicalTemplates, canonicalizer, definitions, integrationBuilder, parameters, equivalenceQueries, statementMemory, rejectedSourceReplay};
+        ImplicationSubproofs implicationSubproofs{canonicalTemplates, canonicalizer, definitions, integrationBuilder, parameters, equivalenceQueries, statementMemory, rejectedSourceReplay, admissionMemory};
         ContradictionDemand contradictionDemand{definitions, parameters, integrationProcessor, implicationSubproofs};
         BracketOpeningProcessor bracketOpeningProcessor{definitions, anchorInfo, canonicalizer};
-        RejectedSourceReplay rejectedSourceReplay{admissionPolicy, anchorInfo, canonicalTemplates, canonicalizer, definitions, parameters, rejectedSources, admissionMemory, caseLedger, proofHistory, watchProcessor, hashRuleClassifier};
-        HashRuleInstaller hashRuleInstaller{admissionMarkers, hashRuleClassifier, implicationMultiplier, parameters, unaryMemory, admissionMemory};
+        RejectedSourceReplay rejectedSourceReplay{admissionPolicy, anchorInfo, canonicalTemplates, canonicalizer, definitions, parameters, rejectedSources, admissionMemory, caseLedger, proofHistory, watchProcessor, hashRuleClassifier, caseProcessor};
+        HashRuleInstaller hashRuleInstaller{admissionMarkers, hashRuleClassifier, parameters, unaryMemory, admissionMemory};
+        GoalBacktrack goalBacktrack{definitions, parameters, canonicalizer, canonicalTemplates, integrationProcessor, hashRuleInstaller, rejectedSourceReplay};
         CompactRuleProcessor compactRuleProcessor{canonicalizer, parameters, disintegrationProcessor, hashRuleInstaller, statementMemory, integrationBuilder, rejectedSourceReplay, bracketOpeningProcessor};
         StatementMemory statementMemory{admissionPolicy, canonicalizer, definitions, parameters, admissionMemory, caseLedger, caseProcessor, compactRuleProcessor, disintegrationProcessor, equalityPropagation, equivalenceProcessor, equivalenceQueries, integrationProcessor, orImplicationProcessor, proofHistory, unaryIntegrationProcessor, watchProcessor, bracketOpeningProcessor};
         EquivalenceProcessor equivalenceProcessor{canonicalTemplates, canonicalizer, parameters, rejectedSources, caseLedger, caseProcessor, compactRuleProcessor, equalityPropagation, equivalenceAdmissionRewriter, rejectedSourceReplay, watchProcessor};
         EqualityPropagation equalityPropagation{admissionPolicy, allMappingsAna, canonicalizer, parameters, caseProcessor, proofHistory, statementMemory, watchProcessor, definitions, anchorInfo};
         EquivalenceAdmissionRewriter equivalenceAdmissionRewriter{canonicalTemplates, canonicalizer, parameters, rejectedSources, caseLedger, proofHistory, rejectedSourceReplay, watchProcessor};
-        WatchProcessor watchProcessor{canonicalTemplates, canonicalizer, parameters, caseLedger, caseProcessor, proofHistory};
+        WatchProcessor watchProcessor{canonicalTemplates, canonicalizer, parameters, caseLedger, caseProcessor, proofHistory, definitions, equivalenceProcessor, integrationProcessor};
         CaseLedger caseLedger{canonicalTemplates, canonicalizer, definitions};
         CaseProcessor caseProcessor{admissionPolicy, anchorInfo, canonicalTemplates, canonicalizer, definitions, parameters, caseLedger, equivalenceQueries, proofHistory};
+        // The discover templates of the batch: the batch store every block
+        // reads and one memo per worker slot, filled by the workers and
+        // adopted at the seam after each burst's sweep
+        // (D-1110). Opened in the
+        // constructor, after the worker scratch registries are set up.
+        DiscoveryTemplateStore discoveryTemplateStore;
         DisintegrationProcessor disintegrationProcessor{admissionPolicy, canonicalTemplates, canonicalizer, definitions, existenceRuleCompiler, hashRuleClassifier, integrationBuilder, parameters, rejectedSources, admissionMemory, caseLedger, caseProcessor, rejectedSourceReplay, statementMemory, scopeTypes};
         OrImplicationProcessor orImplicationProcessor{blockIdentity, canonicalizer, definitions, hashRuleClassifier, parameters, caseLedger, caseProcessor, disintegrationProcessor, proofHistory, watchProcessor};
         ProofHistory proofHistory{parameters};
         UnaryIntegrationProcessor unaryIntegrationProcessor{canonicalTemplates, canonicalizer, parameters, unaryMemory, hashRuleInstaller, rejectedSourceReplay, integrationProcessor, definitions};
         GoalProcessor goalProcessor{canonicalizer, definitions, inductionMemoryBlocks, inductionMemoryBlocksMutex, parameters, updateGlobalMutex, updateGlobalSingleChapterMutex, updateGlobalSingleChapterPages, updateGlobalTuples, blockKeyReader, caseProcessor, implicationSubproofs, proofHistory, scopeLifecycle, statementMemory};
         ScopeLifecycle scopeLifecycle{body, deactivationSweepOwed, definitions, globalDependencies, pendingSubtreeDeactivations, pendingSubtreeDeactivationsMutex, pendingTwinDeactivations, pendingTwinDeactivationsMutex, simpleMapStore, anchorScopeQueries};
-        InductionUsefulness inductionUsefulness{canonicalizer, definitions, proofBurstNumber};
-        LogicBlockOperations logicBlockOperations{blockIdentity, parameters, rejectedSources, blockMailProcessor, caseProcessor, equalityPropagation, equivalenceProcessor, goalProcessor, implicationSubproofs, inductionUsefulness, orImplicationProcessor, statementMemory, unaryIntegrationProcessor, watchProcessor, contradictionDemand, rejectedSourceReplay, ifScopeIdentity
+        InductionUsefulness inductionUsefulness{canonicalizer, definitions, equivalenceQueries, hashRuleInstaller, implicationSubproofs, admissionMemory, proofBurstNumber};
+        LogicBlockOperations logicBlockOperations{blockIdentity, parameters, rejectedSources, blockMailProcessor, caseProcessor, equalityPropagation, equivalenceProcessor, goalProcessor, implicationSubproofs, inductionUsefulness, orImplicationProcessor, statementMemory, unaryIntegrationProcessor, watchProcessor, contradictionDemand, rejectedSourceReplay, ifScopeIdentity, integrationProcessor, discoveryTemplateStore
 #if PHASE13_DEEP_TIMING
 , phase13TimingRows
 #endif
@@ -1743,7 +2024,7 @@ private:
         BlockKeyReader blockKeyReader{};
 
         TheoremPublisher theoremPublisher{anchorScopeQueries, body, definitionExpansion, definitions, dependenciesMutex, fullTheoremList, globalDependencies, globalTheoremList, globalTheoremProducers, globalTheoremStrings, orInRunScannedRows, parameters, pendingCompactionMutex, pendingCompactionQueue, proofHistory, retractedVacuousTheorems, scopeLifecycle, simpleMapStore, steward, structuralCompiler, theoremListMutex, updateGlobalSingleChapterPages, orInRunCompanions};
-        ProofGridBuilder proofGridBuilder{admissionMemory, anchorInfo, anchorScopeQueries, blockIdentity, body, definitions, hashRuleInstaller, inductionUsefulness, integrationProcessor, lbStore, mailLog, parameters, permanentBodies, scopeTypes, simpleMapStore, statementMemory, theoremPublisher, theoremStore};
+        ProofGridBuilder proofGridBuilder{admissionMemory, anchorInfo, anchorScopeQueries, blockIdentity, body, definitions, hashRuleInstaller, implicationSubproofs, inductionUsefulness, integrationProcessor, lbStore, mailLog, parameters, permanentBodies, scopeTypes, simpleMapStore, statementMemory, theoremPublisher, theoremStore};
         OrTheoremBuilder orTheoremBuilder{definitions, fullTheoremList, globalTheoremList, orBuiltByPair, orInRunScannedRows, orPairsFromHeadSwitch, orRuleCompiler, parameters, proofHistory, theoremListMutex, theoremPublisher, orInRunCompanions, scopeLifecycle, deactivationSweepOwed};
         OrEliminationBuilder orEliminationBuilder{definitions, fullTheoremList, globalTheoremList, orElimBuiltByPair, orElimCitedOrByMerged, orElimGuardIndex, orElimInRunScannedRows, orElimPendingPairs, orElimProbeRecord, orRuleCompiler, parameters, proofHistory, theoremListMutex, theoremPublisher};
         CounterexampleFilter counterexampleFilter{anchorInfo, filteredConjecturesDirectory};
@@ -1757,9 +2038,9 @@ private:
         // facts: the anchor facts a block needs, delivered into its inbox
         // (D-868).
         SharedFactIntake sharedFactIntake{parameters, canonicalizer, mailLog};
-        ProofBarrier proofBarrier{parameters, body, updateGlobalTuples, inductionMemoryBlocks, definitions, mailLog, rollingMailHistoryEnabled, peakDeloadableMailOutBytes, simpleMapStore, dischargeScratch, pendingCompactionQueue, pendingDischarge, steward, structuralCompiler, orRuleCompiler, deactivationSweepOwed, admissionMemory, proofHistory, scopeLifecycle, blockMailProcessor, anchorScopeQueries, theoremPublisher, orTheoremBuilder, orEliminationBuilder, theoremStore};
+        ProofBarrier proofBarrier{parameters, body, updateGlobalTuples, inductionMemoryBlocks, definitions, mailLog, stagedMailOut, rollingMailHistoryEnabled, peakDeloadableMailOutBytes, simpleMapStore, dischargeScratch, pendingCompactionQueue, pendingDischarge, steward, structuralCompiler, orRuleCompiler, deactivationSweepOwed, admissionMemory, proofHistory, scopeLifecycle, blockMailProcessor, anchorScopeQueries, theoremPublisher, orTheoremBuilder, orEliminationBuilder, theoremStore, memoryCompressionActive, batchBytesPendingDrain};
 
-        ProverInitialization proverInitialization{parameters, body, allMappingsAna, globalDependencies, definitions, anchorInfo, anchorID_, permanentBodies, logicalCores, structuralCompiler, supportingRuleCompiler, compilationPersistence, compilationReuse};
+        ProverInitialization proverInitialization{parameters, body, allMappingsAna, globalDependencies, definitions, anchorInfo, anchorID_, permanentBodies, logicalCores, structuralCompiler, supportingRuleCompiler, compilationPersistence, compilationReuse, &requiredPremises};
 
         ProofRunReporter proofRunReporter{permanentBodies, globalTheoremList};
 
@@ -1822,7 +2103,8 @@ const ProverParameters& configuration() const { return parameters; }
 /// theorem's batch-anchor premise (`theoremDemands`).
 /// @return Read-only anchor description for this prover lifetime.
 const ce::AnchorInfo& anchor() const { return anchorInfo; }
-/// @brief Set the compressor execution flags together.
+/// @brief Set the compressor execution flags and parked-grid pressure valve
+///        together.
 /// @details Saves the batch disintegration policy on entry and restores it on
 /// exit, so compression can finish before further batch proof bursts. Compression
 /// uses its ordinary quiescence policy even when entered during batch warm-up,
@@ -1831,29 +2113,16 @@ const ce::AnchorInfo& anchor() const { return anchorInfo; }
 /// (maintainer, 2026-11-04: "Compressor is excluded from this disabling"), so
 /// entering turns `trackHistory` and the process history switch on whatever
 /// the batch configured, and leaving restores the batch's value.
+/// When `parameters.allow_ssd_deload` is true, entering installs the
+/// steward-free parked-grid pressure valve on `ramBudget()` so auxiliary setup,
+/// extraction, and scoring can evict idle parked `permanentBodies` blocks, and
+/// leaving clears it.
 /// @param enabled Whether compression is entering its hash-burst phase.
 /// @return No value.
-/// @invariant Entering and leaving alternate (asserted).
-void setCompressionMode(bool enabled) {
-    if (enabled) {
-        assert(!compressionForcedHistory && "setCompressionMode: compression entered twice");
-        banDisintegrationOutsideCompression = parameters.ban_disintegration;
-        warmUpOutsideCompression = warmUpPhase;
-        warmUpPhase = false;
-        parameters.ban_disintegration = true;
-        trackHistoryOutsideCompression = parameters.trackHistory;
-        compressionForcedHistory = true;
-        parameters.trackHistory = true;
-    } else {
-        assert(compressionForcedHistory && "setCompressionMode: compression left without entering");
-        compressionForcedHistory = false;
-        parameters.ban_disintegration = banDisintegrationOutsideCompression;
-        warmUpPhase = warmUpOutsideCompression;
-        parameters.trackHistory = trackHistoryOutsideCompression;
-    }
-    parameters.compressor_mode = enabled;
-    gl::history_mode::setEnabled(parameters.trackHistory);
-}
+/// @invariant Entering and leaving alternate outside `prove()` with
+///            `steward == nullptr` (asserted).
+/// @see installParkedGridPressureValve, relieveParkedGridPressure.
+void setCompressionMode(bool enabled);
 /// @brief Name this prover run in its completion lines.
 /// @details The label stands before the colon of the completion report's
 /// `Runtime prover` and `Number proven theorems` lines, so a batch's
@@ -1896,8 +2165,9 @@ std::unique_ptr<TheoremStore> createCompressionTheoremStore();
 
 /// @brief Release an independent compression logical block.
 /// @details After graph extraction and steward shutdown, removes this node from
-/// pending discharge work before returning its address to the block store.
-/// Other nodes and batch blocks retain their deferred work.
+/// pending discharge work and releases any current-epoch extent slab held from
+/// raw eviction (`Memory::releaseExtentSlab`) before returning its address to
+/// the block store. Other nodes and batch blocks retain their deferred work.
 /// @param block Live compression block allocated by this prover.
 /// @return No value.
 void destroyCompressionBlock(Memory* block) {
@@ -1907,6 +2177,7 @@ void destroyCompressionBlock(Memory* block) {
         pendingDischarge.end(), block), pendingDischarge.end());
     assert(std::find(pendingDischarge.begin(), pendingDischarge.end(), block)
         == pendingDischarge.end());
+    block->releaseExtentSlab();
     lbStore.destroy(block);
 }
 /// @brief Read mail-memory observations after proof execution.

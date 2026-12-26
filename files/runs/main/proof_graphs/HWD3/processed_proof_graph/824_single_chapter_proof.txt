@@ -1,0 +1,7 @@
+(adderFrame[N,s,+,i0,i1,i2,n,y,P,Q,c,R])	main	implication	(>[](bitWords[N,+,i0,i2,n,P,Q])(>[](in2[n,y,s])(>[](carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R])(adderFrame[N,s,+,i0,i1,i2,n,y,P,Q,c,R]))))	main	(bitWords[N,+,i0,i2,n,P,Q])	main	(carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R])	main	(in2[n,y,s])	main
+(>[](bitWords[N,+,i0,i2,n,P,Q])(>[](in2[n,y,s])(>[](carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R])(adderFrame[N,s,+,i0,i1,i2,n,y,P,Q,c,R]))))	main	expansion	(implication19466[N,+,i0,i2,n,P,Q,y,s,i1,c,R])	main
+(implication19466[N,+,i0,i2,n,P,Q,y,s,i1,c,R])	main	reformulation for integration and	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,y,s]))(carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R]))_integration_goal	main
+(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,y,s]))(carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R]))_integration_goal	main	expansion for integration	(adderFrame[N,s,+,i0,i1,i2,n,y,P,Q,c,R])_integration_goal	main
+(carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R])	main	task formulation
+(in2[n,y,s])	main	task formulation
+(bitWords[N,+,i0,i2,n,P,Q])	main	task formulation

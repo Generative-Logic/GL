@@ -69,80 +69,127 @@ template <class Sink>
 inline int32_t forEachOrIntroductionRule(const CompiledDefinitionRegistry& definitions,
     StrSpan orPremise, ScratchArena& arena, Sink&& sink) {
     if (orPremise.len < 1 || orPremise.ptr[0] != '(') return 0;
-    const LogicalEntity* orLe = definitions.compiledEntity(extractExpressionUniversalSpan(orPremise));
-    if (orLe == nullptr || orLe->category != "or") return 0;
+    const StaticLogicalEntity* orLe = definitions.staticImage().compiledEntity(extractExpressionUniversalSpan(orPremise));
+    if (orLe == nullptr || orLe->category != EntityCategory::Or) return 0;
 
     // Flatten the OR premise's contiguous nested-OR leaves with the premise's
     // argument instantiation. Each level substitutes its signature arguments
-    // by the instance arguments (fresh bytes on the string tier), recursing
-    // into OR-category elements only.
+    // by the instance arguments (fresh bytes on the string tier), iterating
+    // OR-category elements with explicit stacks.
     ScratchString leafHold[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
     StrSpan leaves[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
     int32_t leafN = 0;
-    const auto flattenCompiledOr = [&](const LogicalEntity& node, StrSpan instance,
-                                       const auto& self) -> void {
-        StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
-        const int32_t sigN = getArgsSpans(StrSpan(node.signature), sigArgs, ExecutionParameters::MAX_ARITY);
-        StrSpan instArgs[ExecutionParameters::MAX_ARITY];
-        const int32_t instN = getArgsSpans(instance, instArgs, ExecutionParameters::MAX_ARITY);
-        assert(sigN == instN && "or-intro: instance arity differs from compiled or");
-        StrReplacement pairs[ExecutionParameters::MAX_ARITY];
-        for (int32_t a = 0; a < sigN; ++a) {
-            pairs[a].key = sigArgs[a];
-            pairs[a].value = instArgs[a];
-        }
-        for (const std::string& rawElem : node.elements) {
-            const ScratchString subst = replaceKeysScratch(arena, StrSpan(rawElem), pairs, sigN);
-            const StrSpan substSpan(subst);
-            const LogicalEntity* childLe = (substSpan.len >= 1 && substSpan.ptr[0] == '(')
-                ? definitions.compiledEntity(extractExpressionUniversalSpan(substSpan))
-                : nullptr;
-            if (childLe != nullptr && childLe->category == "or") {
-                self(*childLe, substSpan, self);
-            } else {
+    {
+        struct OrFrame {
+            const StaticLogicalEntity* node;
+            StrReplacement pairs[ExecutionParameters::MAX_ARITY];
+            int32_t sigN;
+            int32_t elemIdx;
+            int32_t elemN;
+        };
+        OrFrame orFrames[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+        int32_t sp = -1;
+        auto pushOr = [&](const StaticLogicalEntity& node, StrSpan instance) {
+            assert(sp + 1 < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                && "or-intro: nested OR exceeds cap");
+            ++sp;
+            OrFrame& f = orFrames[sp];
+            f.node = &node;
+            StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
+            f.sigN = getArgsSpans(node.signature, sigArgs, ExecutionParameters::MAX_ARITY);
+            StrSpan instArgs[ExecutionParameters::MAX_ARITY];
+            const int32_t instN = getArgsSpans(instance, instArgs, ExecutionParameters::MAX_ARITY);
+            assert(f.sigN == instN && "or-intro: instance arity differs from compiled or");
+            for (int32_t a = 0; a < f.sigN; ++a) {
+                f.pairs[a].key = sigArgs[a];
+                f.pairs[a].value = instArgs[a];
+            }
+            f.elemIdx = 0;
+            f.elemN = node.elements.size();
+        };
+        pushOr(*orLe, orPremise);
+        while (sp >= 0) {
+            OrFrame& f = orFrames[sp];
+            bool descended = false;
+            while (f.elemIdx < f.elemN) {
+                const ScratchString subst = replaceKeysScratch(
+                    arena, f.node->elements[f.elemIdx++], f.pairs, f.sigN);
+                const StrSpan substSpan(subst);
+                const StaticLogicalEntity* childLe = (substSpan.len >= 1 && substSpan.ptr[0] == '(')
+                    ? definitions.staticImage().compiledEntity(extractExpressionUniversalSpan(substSpan))
+                    : nullptr;
+                if (childLe != nullptr && childLe->category == EntityCategory::Or) {
+                    pushOr(*childLe, substSpan);
+                    descended = true;
+                    break;
+                }
                 assert(leafN < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
                     && "or-intro: leaf count exceeds cap");
                 leafHold[leafN] = subst;
                 leaves[leafN] = StrSpan(leafHold[leafN]);
                 ++leafN;
             }
+            if (!descended) --sp;
         }
-    };
-    flattenCompiledOr(*orLe, orPremise, flattenCompiledOr);
+    }
     assert(leafN >= 2 && "or-intro: compiled or has fewer than two leaves");
 
     for (int32_t li = 0; li < leafN; ++li) {
         StrSpan premises[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
         int32_t premiseN = 0;
         StrSpan conjunctionAncestors[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
-        const auto flattenConjunction = [&](StrSpan expression, int depth, auto&& self) -> void {
+        struct ConjFrame {
+            const StaticLogicalEntity* definition;
+            StrReplacement substitution[ExecutionParameters::MAX_ARITY];
+            int32_t count;
+            int32_t elemIdx;
+            int32_t elemN;
+        };
+        ConjFrame conjFrames[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+        int32_t cSp = -1;
+        auto pushOrEmitLeaf = [&](StrSpan expression) -> bool {
+            const int32_t depth = cSp + 1;
             assert(depth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
             const StrSpan core = extractExpressionUniversalSpan(expression);
-            const LogicalEntity* definition = expression.ptr[0] == '!'
-                ? nullptr : definitions.compiledEntity(core);
-            if (definition != nullptr && definition->category == "and") {
+            const StaticLogicalEntity* definition = expression.ptr[0] == '!'
+                ? nullptr : definitions.staticImage().compiledEntity(core);
+            if (definition != nullptr && definition->category == EntityCategory::And) {
                 for (int i = 0; i < depth; ++i)
                     assert(!equalSpans(conjunctionAncestors[i], core)
                         && "or-intro: cyclic conjunction definition");
                 conjunctionAncestors[depth] = core;
+                ++cSp;
+                ConjFrame& cf = conjFrames[cSp];
+                cf.definition = definition;
                 StrSpan formal[ExecutionParameters::MAX_ARITY], actual[ExecutionParameters::MAX_ARITY];
-                const int count = getArgsSpans(StrSpan(definition->signature), formal,
+                cf.count = getArgsSpans(definition->signature, formal,
                     ExecutionParameters::MAX_ARITY);
-                assert(count == getArgsSpans(expression, actual, ExecutionParameters::MAX_ARITY));
-                StrReplacement substitution[ExecutionParameters::MAX_ARITY];
-                for (int i = 0; i < count; ++i) substitution[i] = {formal[i], actual[i]};
+                assert(cf.count == getArgsSpans(expression, actual, ExecutionParameters::MAX_ARITY));
+                for (int i = 0; i < cf.count; ++i) cf.substitution[i] = {formal[i], actual[i]};
                 assert(!definition->elements.empty());
-                for (const auto& element : definition->elements) {
-                    const ScratchString child = replaceKeysScratch(arena,
-                        StrSpan(element), substitution, count);
-                    self(StrSpan(child), depth + 1, self);
-                }
-            } else {
-                assert(premiseN < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
-                premises[premiseN++] = expression;
+                cf.elemIdx = 0;
+                cf.elemN = definition->elements.size();
+                return true;
             }
+            assert(premiseN < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
+            premises[premiseN++] = expression;
+            return false;
         };
-        flattenConjunction(leaves[li], 0, flattenConjunction);
+        if (pushOrEmitLeaf(leaves[li])) {
+            while (cSp >= 0) {
+                ConjFrame& cf = conjFrames[cSp];
+                bool descended = false;
+                while (cf.elemIdx < cf.elemN) {
+                    const ScratchString child = replaceKeysScratch(arena,
+                        cf.definition->elements[cf.elemIdx++], cf.substitution, cf.count);
+                    if (pushOrEmitLeaf(StrSpan(child))) {
+                        descended = true;
+                        break;
+                    }
+                }
+                if (!descended) --cSp;
+            }
+        }
         // Only a disjunct whose premise chain contains every changeable head
         // argument has a closed introduction (I-4); any other disjunct is not
         // introducible (D-559).

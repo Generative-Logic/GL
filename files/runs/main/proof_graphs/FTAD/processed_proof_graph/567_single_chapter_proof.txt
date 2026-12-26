@@ -1,0 +1,20 @@
+(preorder[N,+,a,c])	main	equality1	(preorder[N,+,a,b])	main	(=[b,c])	main
+(preorder[N,+,a,b])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(>[](preorder[N,*,c̃,b̃])(preorder[N,+,b̃,c̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[c,a,b,*])	main	(preorder[N,*,b,a])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](preorder[N,*,c,b])(preorder[N,+,b,c]))))	main	theorem
+(in3[c,a,b,*])	main	equality1	(in3[b,a,c,*])	main	(=[b,c])	main	(=[c,b])	main
+(in3[b,a,c,*])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in3[b̃,ã,c̃,*])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,*])	main
+(=[c,b])	main	symmetry of equality	(=[b,c])	main
+(=[b,c])	main	implication	(>[]!(preorder[N,+,a,c])(=[b,c]))	main	!(preorder[N,+,a,c])	main
+(>[]!(preorder[N,+,a,c])(=[b,c]))	main	expansion	(implication5451[N,+,a,c,b])	main
+(implication5451[N,+,a,c,b])	main	disintegration	!(&!(=[b,c])!(preorder[N,+,a,c]))	main
+!(&!(=[b,c])!(preorder[N,+,a,c]))	main	expansion	(or7[b,c,N,+,a])	main
+(or7[b,c,N,+,a])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(or7[b̃,c̃,N,+,ã])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,*])	main
+(>[]!(preorder[N,+,a,c])(=[i0,b]))	main	expansion	(implication5544[N,+,a,c,i0,b])	main
+(implication5544[N,+,a,c,i0,b])	main	disintegration	!(&!(=[i0,b])!(preorder[N,+,a,c]))	main
+!(&!(=[i0,b])!(preorder[N,+,a,c]))	main	expansion	(or10[i0,b,N,+,a,c])	main
+(or10[i0,b,N,+,a,c])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(or10[i0,b̃,N,+,ã,c̃])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,*])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+!(preorder[N,+,a,c])	main	task formulation
+(preorder[N,*,b,a])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

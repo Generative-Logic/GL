@@ -5,93 +5,702 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
-#include "../project_paths.hpp"
 #include "../logical_block/demand_built_rules.hpp"
 #include "../logical_block/scope_syntax.hpp"
-#include "../infra/hashburst_dump.hpp"
 #include "../memory.hpp"
-#include "../filter.hpp"
-#include "../compilation_state.hpp"
-#include "../compiler/expression_parser.hpp"
-#include "../compiler/compilation_normalizer.hpp"
-#include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
-#include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
-#include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
-#include "../inference/hash_request_generator.hpp"
-#include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_stop_line.hpp"
-#include "../logical_block/logic_block_identity.hpp"
-#include "../logical_block/statement_knowledge.hpp"
-#include "../logical_block/deferred_ancestor_admission.hpp"
-#include "../logical_block/update_global_single_chapter_record.hpp"
-#include "../logical_block/or_implication_refuter.hpp"
-#include "../logical_block/or_implication_selection.hpp"
-#include "../logical_block/watch_bridge.hpp"
-#include "../logical_block/canonical_form_cache.hpp"
-#include "../logical_block/compact_canon_pair.hpp"
-#include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
-#include "../logical_block/implication_subproof_outcome.hpp"
-#include "../logical_block/collected_record.hpp"
-#include "../logical_block/collected_arena.hpp"
-#include "../logical_block/new_variable_store.hpp"
-#include "../logical_block/witness_meta_store.hpp"
-#include "../logical_block/rejection_record.hpp"
-#include "../logical_block/rejection_store.hpp"
-#include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
-#include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
 #include "../logical_block/canonical_template_matcher.hpp"
 #include "../logical_block/rejected_source_memory.hpp"
-#include "../logical_block/integration_instruction_builder.hpp"
-#include "../logical_block/unary_rule_memory.hpp"
-#include "../logical_block/admission_marker_builder.hpp"
-#include "../compiler/existence_rule_compiler.hpp"
-#include "../compiler/implication_builder.hpp"
-#include "../compiler/or_rule_compiler.hpp"
-#include "../compiler/structural_compiler.hpp"
-#include "../compiler/supporting_rule_compiler.hpp"
-#include "../compiler/compilation_reuse.hpp"
+#include "../logical_block/replay_visit_cache.hpp"
 #include "../compiler/definition_expansion.hpp"
-#include "../proof/worker_context.hpp"
 #include "../infra/rt_tracker.hpp"
-#include "../infra/hashburst_dump.hpp"
-#include "../memory_infra/steward.hpp"
-#include "../memory_infra/lb_store.hpp"
-#include "../mail_log.hpp"
-#include "../simple_map_store.hpp"
-#include "../memory_infra/or_implication_match_index.hpp"
-#include "../memory_infra/temporary_witness_store.hpp"
-#include "phase13_timing_slot.hpp"
-#include "watch_ledger.hpp"
+#include "../logical_block/case_ledger.hpp"
+#include "../logical_block/proof_history.hpp"
+#include "../logical_block/watch_processor.hpp"
 #include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iostream>
-#include <mutex>
-#include <numeric>
-#include <optional>
-#include <set>
-#include <sstream>
-#include <unordered_set>
-#include <utility>
-#include <vector>
+#include <string_view>
+#include <type_traits>
 namespace gl {
 class AdmissionMemory;
-class CaseLedger;
-class ProofHistory;
-class WatchProcessor;
+class CaseProcessor;
 namespace tests { struct RejectedSourceReplayFixture; }
+
+/// @brief Append @p node to the tail of an intrusive singly-linked chain inside @p nodes.
+/// @details Links the previous tail node's `next` field when @p tail is non-negative, otherwise initializes @p head,
+///          then advances @p tail to the newly appended index.
+/// @tparam Node Element type exposing an `int32_t next` member.
+/// @param nodes Paged vector owning chain nodes.
+/// @param head  Head node index (`-1` when the chain is empty); updated on first append.
+/// @param tail  Tail node index (`-1` when the chain is empty); updated to the appended index.
+/// @param node  New tail node value (caller sets `node.next = -1`).
+/// @return Nothing.
+/// @invariant Zero heap allocation; preserves FIFO insertion order.
+template <class Node>
+GL_FORCEINLINE void appendPagedChainNode(
+        PagedVector<Node>& nodes, int32_t& head, int32_t& tail, const Node& node) {
+    assert(node.next == -1 && "appendPagedChainNode: new tail node must have next == -1");
+    assert((head < 0) == (tail < 0) && "appendPagedChainNode: empty head and tail must agree");
+    const int32_t nodeIndex = nodes.size();
+    nodes.push_back(node);
+    if (tail >= 0) {
+        Node previousNode = nodes[tail];
+        previousNode.next = nodeIndex;
+        nodes.setAt(tail, previousNode);
+    } else {
+        head = nodeIndex;
+    }
+    tail = nodeIndex;
+}
+
+/// @brief Lazy, scratch-backed statement index for the joins of the gated OR
+///        case builds (`RejectedSourceReplay::buildGatedOrCaseInstancesForHeld`),
+///        partitioning `intKnownStatements` by `(negated, core, arity)` so joins
+///        walk only matching statements in ascending registration order.
+///
+/// @details
+/// D-729. One bucket per premise signature of the held gated rules, each a
+/// chain of the known statements of that signature (every scope), in
+/// ascending statement id. On request a bucket also gets its argument
+/// postings: for every argument position and every argument value a chain of
+/// the bucket's nodes that hold the value at the position, in bucket order,
+/// with its length. A join whose next premise has an argument the binding
+/// already fixes reads one posting chain instead of the bucket: a statement
+/// with another value at that position cannot match, so the matching
+/// statements, and their order, are the same. Everything lives on the slot's
+/// general scratch arena, for one offer call; nothing reaches the block.
+struct GatedOrKnownIndex {
+    /// @brief One `(negated, core, arity)` premise signature across held gated rules.
+    struct PremiseBucketSpec {
+        bool negated = false;
+        StrSpan core;
+        int32_t arity = 0;
+    };
+    /// @brief Singly-linked bucket node storing a `StatementKey` in registration order.
+    struct KnownBucketNode {
+        StatementKey key{};
+        int32_t next = -1;
+    };
+    /// @brief One posting chain: the nodes of one bucket that hold one value at
+    ///        one argument position, as indices into `postingNodes`, and their
+    ///        number.
+    struct PostingList {
+        int32_t head = -1;
+        int32_t tail = -1;
+        int32_t count = 0;
+    };
+    /// @brief One element of a posting chain: a node of `nodes` and the next
+    ///        element, -1 at the end.
+    struct PostingNode {
+        int32_t node = -1;
+        int32_t next = -1;
+    };
+
+    DirtyState dirty = DirtyState::Clean;
+    PagedVector<PremiseBucketSpec> specs;
+    PagedVector<int32_t> heads;
+    PagedVector<int32_t> tails;
+    PagedVector<KnownBucketNode> nodes;
+    /// @brief Per bucket, 1 once its argument postings are built.
+    PagedVector<uint8_t> postingsBuilt;
+    /// @brief The argument texts of the posted nodes, interned.
+    ColdHashSet<BytesKeyStore> argumentValues;
+    /// @brief The posting keys `(bucket, position, value id)`; the id of a key
+    ///        minus one indexes `postings`.
+    ColdHashSet<PodKeyStore<int64_t>> postingKeys;
+    PagedVector<PostingList> postings;
+    PagedVector<PostingNode> postingNodes;
+    const int32_t* heldRules = nullptr;
+    int32_t heldCount = 0;
+    bool built = false;
+
+    /// @brief Construct an empty lazy index bound to @p genArena and @p rules.
+    GatedOrKnownIndex(ScratchArena& genArena, const int32_t* rules, int32_t count)
+        : specs(&genArena, &dirty), heads(&genArena, &dirty), tails(&genArena, &dirty),
+          nodes(&genArena, &dirty), postingsBuilt(&genArena, &dirty), argumentValues(&genArena, &dirty),
+          postingKeys(&genArena, &dirty), postings(&genArena, &dirty), postingNodes(&genArena, &dirty),
+          heldRules(rules), heldCount(count) {}
+
+    /// @brief Find the bucket index for `(negated, core, arity)`, or -1.
+    int32_t findBucket(bool negated, StrSpan core, int32_t arity) const {
+        for (int32_t b = 0; b < specs.size(); ++b) {
+            if (specs[b].negated == negated && specs[b].arity == arity
+                && equalSpans(specs[b].core, core))
+                return b;
+        }
+        return -1;
+    }
+
+    /// @brief Strip an optional leading `'!'` from @p atomText and slice its flat arguments into @p outArgs.
+    /// @details Writes the polarity flag, unsigned body span, and parsed argument array in one step.
+    /// @param atomText   Non-empty flat atom spelling (`(pred[...])` or `!(pred[...])`, asserted).
+    /// @param outNegated Receives `true` iff @p atomText begins with `'!'`.
+    /// @param outBody    Receives @p atomText with any leading `'!'` stripped.
+    /// @param outArgs    Non-null output buffer of length `ExecutionParameters::MAX_ARITY` (asserted).
+    /// @return Number of parsed arguments stored in @p outArgs.
+    /// @invariant Pure read; allocates and mints nothing.
+    static GL_FORCEINLINE int32_t extractSignedAtomArgs(
+            StrSpan atomText, bool& outNegated, StrSpan& outBody, StrSpan* outArgs) {
+        assert(outArgs != nullptr && "GatedOrKnownIndex::extractSignedAtomArgs: argument buffer required");
+        assert(atomText.len > 0 && "GatedOrKnownIndex::extractSignedAtomArgs: atom text must be non-empty");
+        outNegated = atomText.ptr[0] == '!';
+        outBody = outNegated ? StrSpan(atomText.ptr + 1, atomText.len - 1) : atomText;
+        return getArgsSpans(outBody, outArgs, ExecutionParameters::MAX_ARITY);
+    }
+
+    /// @brief Populate the index in one linear pass over `mb.intKnownStatements`
+    ///        the first time an unbound join needs it.
+    void ensureBuilt(const Memory& mb) {
+        if (built) return;
+        built = true;
+        RT_SCOPE_HERE("WAITING_GATED_OR_INDEX");
+        if (heldCount <= 0) return;
+        const GatedOrCopyRegistry& registry = GatedOrCopyRegistry::instance();
+        for (int32_t h = 0; h < heldCount; ++h) {
+            const DemandBuiltRule& rule = registry.ruleAt(heldRules[h]);
+            for (int32_t p = 0; p < rule.premiseCount; ++p) {
+                bool negated = false;
+                StrSpan premBody;
+                StrSpan core;
+                if (!parseFlatAtomHeader(rule.sliceSpan(rule.premises[p]), negated, premBody, core)) continue;
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t arity = getArgsSpans(premBody, args, ExecutionParameters::MAX_ARITY);
+                if (findBucket(negated, core, arity) < 0) {
+                    specs.push_back(PremiseBucketSpec{ negated, core, arity });
+                    heads.push_back(-1);
+                    tails.push_back(-1);
+                    postingsBuilt.push_back(0);
+                }
+            }
+        }
+        if (specs.empty()) return;
+        const int32_t knownN = mb.intKnownStatements.count();
+        for (int32_t id = 1; id <= knownN; ++id) {
+            const StatementKey key = mb.intKnownStatements.decodeKey(id);
+            bool stmtNeg = false;
+            StrSpan stmtBody;
+            StrSpan stmtCore;
+            if (!parseFlatAtomHeader(mb.nameMap.decodeView(key.orig), stmtNeg, stmtBody, stmtCore)) continue;
+            bool anyCoreMatch = false;
+            for (int32_t b = 0; b < specs.size(); ++b) {
+                if (specs[b].negated == stmtNeg && equalSpans(specs[b].core, stmtCore)) {
+                    anyCoreMatch = true;
+                    break;
+                }
+            }
+            if (!anyCoreMatch) continue;
+            StrSpan stmtArgs[ExecutionParameters::MAX_ARITY];
+            const int32_t arity = getArgsSpans(stmtBody, stmtArgs, ExecutionParameters::MAX_ARITY);
+            const int32_t bucket = findBucket(stmtNeg, stmtCore, arity);
+            if (bucket < 0) continue;
+            int32_t bucketHead = heads[bucket];
+            int32_t bucketTail = tails[bucket];
+            const bool wasEmpty = bucketTail < 0;
+            appendPagedChainNode(nodes, bucketHead, bucketTail, KnownBucketNode{ key, -1 });
+            if (wasEmpty) heads.setAt(bucket, bucketHead);
+            tails.setAt(bucket, bucketTail);
+        }
+    }
+
+    /// @brief The posting key of a bucket, an argument position and an
+    ///        argument value id.
+    ///
+    /// @details
+    /// Packs `bucket * MAX_ARITY + position` into the high and @p valueId into
+    /// the low 32 bits: distinct triples give distinct keys.
+    ///
+    /// @param bucket   A bucket index (non-negative).
+    /// @param position An argument position below `MAX_ARITY`.
+    /// @param valueId  An id of `argumentValues` (positive).
+    /// @return The packed key.
+    static int64_t postingKey(int32_t bucket, int32_t position, int32_t valueId) {
+        assert(bucket >= 0 && position >= 0 && position < ExecutionParameters::MAX_ARITY && valueId > 0
+            && "GatedOrKnownIndex::postingKey: a bucket, a position and a value");
+        const int64_t slot = static_cast<int64_t>(bucket) * ExecutionParameters::MAX_ARITY + position;
+        return (slot << 32) | static_cast<int64_t>(static_cast<uint32_t>(valueId));
+    }
+
+    /// @brief Build the argument postings of one bucket, once.
+    ///
+    /// @details
+    /// One pass over the bucket's chain: every node's statement is read again
+    /// as the join reads it (the polarity prefix removed, the arguments sliced
+    /// by `getArgsSpans`), each argument is interned in `argumentValues`, and
+    /// the node is appended to the posting chain of its (bucket, position,
+    /// value), so each posting chain holds its nodes in bucket order. A second
+    /// call for the same bucket returns at once. The index must be built
+    /// (`ensureBuilt`, asserted).
+    ///
+    /// @param mb     The block whose statements the index holds (read only).
+    /// @param bucket The bucket (below `specs.size()`, asserted).
+    /// @return Nothing; fills `postings` and `postingNodes`.
+    /// @invariant Mints only in this index's own scratch interners; every node
+    ///            of the bucket has the bucket's arity (asserted).
+    /// @see postingFor, RejectedSourceReplay::buildGatedOrCaseInstancesForHeld.
+    void ensurePostings(const Memory& mb, int32_t bucket) {
+        assert(built && bucket >= 0 && bucket < specs.size()
+            && "GatedOrKnownIndex::ensurePostings: a bucket of a built index");
+        if (postingsBuilt[bucket] != 0) return;
+        postingsBuilt.setAt(bucket, 1);
+        RT_SCOPE_HERE("WAITING_GATED_OR_POSTINGS");
+        const PremiseBucketSpec spec = specs[bucket];
+        for (int32_t ni = heads[bucket]; ni != -1; ni = nodes[ni].next) {
+            bool statementNegated = false;
+            StrSpan statementBody;
+            StrSpan arguments[ExecutionParameters::MAX_ARITY];
+            const int32_t argumentN = extractSignedAtomArgs(
+                mb.nameMap.decodeView(nodes[ni].key.orig), statementNegated, statementBody, arguments);
+            assert(statementNegated == spec.negated && "GatedOrKnownIndex::ensurePostings: bucket polarity invariant");
+            assert(argumentN == spec.arity && "GatedOrKnownIndex::ensurePostings: bucket arity invariant");
+            for (int32_t j = 0; j < argumentN; ++j) {
+                const int32_t list = postingKeys.mint(postingKey(bucket, j, argumentValues.mint(arguments[j]))) - 1;
+                if (list == postings.size()) postings.push_back(PostingList{});
+                assert(list < postings.size() && "GatedOrKnownIndex::ensurePostings: posting ids are dense");
+                PostingList chain = postings[list];
+                appendPagedChainNode(postingNodes, chain.head, chain.tail, PostingNode{ ni, -1 });
+                chain.count += 1;
+                postings.setAt(list, chain);
+            }
+        }
+    }
+
+    /// @brief The posting chain of the nodes of a bucket that hold a value at
+    ///        an argument position.
+    ///
+    /// @details
+    /// Reads only. -1 means that no node of the bucket holds @p value at
+    /// @p position: the value was never posted at all, or never at that
+    /// position of that bucket. The bucket's postings must be built
+    /// (`ensurePostings`, asserted).
+    ///
+    /// @param bucket   The bucket.
+    /// @param position The argument position.
+    /// @param value    The argument text.
+    /// @return The index of the chain in `postings`, or -1.
+    /// @invariant Mints and allocates nothing.
+    /// @see ensurePostings.
+    int32_t postingFor(int32_t bucket, int32_t position, StrSpan value) const {
+        assert(bucket >= 0 && bucket < specs.size() && postingsBuilt[bucket] != 0
+            && "GatedOrKnownIndex::postingFor: the bucket's postings are built");
+        const int32_t valueId = argumentValues.lookup(value);
+        if (valueId == 0) return -1;
+        return postingKeys.lookup(postingKey(bucket, position, valueId)) - 1;
+    }
+};
+
+/// @brief Scratch-arena-hosted batch overlay over `Memory::deferredOrWaiting`
+///        for `RejectedSourceReplay::drainDeferredOrEvents`.
+///
+/// @details
+/// Accumulates newly parked wait keys (`addWait`) and pruned wait runs
+/// (`replaceWaits`) in worker-local scratch storage during one drain call so
+/// repeated interior CSR shifts (`insertSorted`) and per-row full-map hash
+/// rebuilds (`eraseSet`) are replaced by a single end-of-call flush
+/// (`flushTo`). Untouched premises stay resident in `Memory::deferredOrWaiting`
+/// without copying; touched premises expose live wait queries (`hasWaits`,
+/// `visitWaits`, `waitEpochFor`) identically to eager mutation.
+struct DeferredOrWaitOverlay {
+    /// @brief Singly-linked scratch list node storing one wait key.
+    struct WaitNode {
+        int64_t key = 0;
+        int32_t next = -1;
+    };
+
+    /// @brief Per-premise wait overlay state indexed by `touchedPremises` id.
+    struct PremiseSlot {
+        int32_t existingRow = 0;
+        int32_t replacedHead = -1;
+        int32_t addedHead = -1;
+        int32_t waitEpoch = 0;
+        int32_t replaceCount = 0;
+        bool replaced = false;
+    };
+
+    /// @brief Packed 16-byte deduplication key `(key, premiseId, generation)`.
+    struct WaitPairKey {
+        int64_t key = 0;
+        int32_t premiseId = 0;
+        int32_t generation = 0;
+    };
+    static_assert(sizeof(WaitPairKey) == 16 && std::is_trivially_copyable<WaitPairKey>::value,
+        "DeferredOrWaitOverlay::WaitPairKey must be 16 contiguous bytes");
+
+    DirtyState dirty = DirtyState::Clean;
+    ScratchArena& arena;
+    ColdHashSet<PodKeyStore<int32_t>> touchedPremises;
+    PagedVector<PremiseSlot> slots;
+    PagedVector<WaitNode> nodes;
+    ColdHashSet<BytesKeyStore> seenPairs;
+    int32_t globalWaitEpoch = 0;
+    int32_t touchedExistingCount = 0;
+    bool anyReplaced = false;
+
+    /// @brief Construct an empty overlay bound to @p genArena.
+    ///
+    /// @details Allocates no pages until the first premise is touched or a wait
+    ///          pair is recorded.
+    ///
+    /// @param genArena Worker-local general scratch arena outliving this overlay.
+    /// @return Nothing.
+    /// @invariant Zero heap allocations; all scratch state lives on @p genArena.
+    explicit DeferredOrWaitOverlay(ScratchArena& genArena)
+        : arena(genArena),
+          touchedPremises(&genArena, &dirty),
+          slots(&genArena, &dirty),
+          nodes(&genArena, &dirty),
+          seenPairs(&genArena, &dirty) {}
+
+    /// @brief Binary-search an existing sorted `deferredOrWaiting` row for @p target.
+    ///
+    /// @details Exploits `TypedColdSetMap`'s strictly ascending per-run invariant
+    ///          to avoid scanning all existing waits on a premise.
+    ///
+    /// @param map    Persistent waiting map (`Memory::deferredOrWaiting`).
+    /// @param row    Positive key identifier inside @p map.
+    /// @param target Packed `(exprId, scopeId)` wait key to test.
+    /// @return True iff @p target appears in row @p row's sorted run.
+    /// @invariant Pure read; allocates and mints nothing.
+    static bool runContainsSorted(const TypedColdSetMap<int32_t, int64_t>& map,
+        int32_t row, int64_t target) {
+        assert(row > 0 && "DeferredOrWaitOverlay::runContainsSorted: row must be positive");
+        int32_t lo = 0;
+        int32_t hi = map.runLen(row);
+        while (lo < hi) {
+            const int32_t mid = lo + ((hi - lo) >> 1);
+            const int64_t v = map.valueAt(row, mid);
+            if (v < target) lo = mid + 1;
+            else if (target < v) hi = mid;
+            else return true;
+        }
+        return false;
+    }
+
+    /// @brief Monotonic wait epoch recorded when @p premiseId last gained a new wait.
+    ///
+    /// @details Returns `0` when @p premiseId has received no newly added wait
+    ///          during this overlay's lifetime; otherwise returns the latest
+    ///          `globalWaitEpoch` minted by `addWait` for @p premiseId.
+    ///
+    /// @param premiseId Interned missing-premise statement identifier.
+    /// @return Zero if unchanged by `addWait`, else positive monotonic epoch.
+    /// @invariant Pure read; allocates and mints nothing.
+    int32_t waitEpochFor(int32_t premiseId) const {
+        if (touchedPremises.empty()) return 0;
+        const int32_t tId = touchedPremises.lookup(premiseId);
+        return tId != 0 ? slots[tId - 1].waitEpoch : 0;
+    }
+
+    /// @brief Whether @p premiseId currently has at least one active wait key.
+    ///
+    /// @details Reads the overlay slot when @p premiseId was touched, otherwise
+    ///          probes `mb.deferredOrWaiting` directly.
+    ///
+    /// @param mb        Owning logical block holding pre-drain waits.
+    /// @param premiseId Interned missing-premise statement identifier.
+    /// @return True iff at least one wait key is live for @p premiseId.
+    /// @invariant Pure read; allocates and mints nothing.
+    bool hasWaits(const Memory& mb, int32_t premiseId) const {
+        if (!touchedPremises.empty()) {
+            const int32_t tId = touchedPremises.lookup(premiseId);
+            if (tId != 0) {
+                const PremiseSlot slot = slots[tId - 1];
+                return (slot.replaced ? slot.replacedHead != -1 : slot.existingRow != 0)
+                    || slot.addedHead != -1;
+            }
+        }
+        return !mb.deferredOrWaiting.empty() && mb.deferredOrWaiting.lookup(premiseId) != 0;
+    }
+
+    /// @brief View @p pair as a contiguous 16-byte span for `seenPairs` hashing.
+    /// @details Relies on the contiguous `static_assert` layout of `WaitPairKey`.
+    /// @param pair Packed deduplication key outliving the returned span.
+    /// @return `StrSpan` covering all 16 bytes of @p pair.
+    /// @invariant Pure read; allocates and mints nothing.
+    static GL_FORCEINLINE StrSpan waitPairBytes(const WaitPairKey& pair) {
+        return StrSpan(reinterpret_cast<const char*>(&pair), static_cast<int32_t>(sizeof(pair)));
+    }
+
+    /// @brief Register a previously untouched @p premiseId slot in `touchedPremises` and `slots`.
+    /// @details Asserts slot-index density and increments `touchedExistingCount` when @p existingRow is non-zero.
+    /// @param premiseId   Untouched missing-premise statement identifier.
+    /// @param existingRow Existing row id in `Memory::deferredOrWaiting`, or `0` if new.
+    /// @return Zero-based index of the newly allocated `PremiseSlot`.
+    /// @invariant Zero heap allocation; preserves 1-based id to 0-based slot mapping.
+    GL_FORCEINLINE int32_t mintPremiseSlot(int32_t premiseId, int32_t existingRow) {
+        const int32_t mintedId = touchedPremises.mint(premiseId);
+        assert(mintedId == slots.size() + 1
+            && "DeferredOrWaitOverlay::mintPremiseSlot: touchedPremises id matches slot index");
+        slots.push_back(PremiseSlot{ existingRow, -1, -1, 0, 0, false });
+        if (existingRow != 0) ++touchedExistingCount;
+        return mintedId - 1;
+    }
+
+    /// @brief Visit every live wait key stored inside an already resolved overlay @p slot.
+    /// @details Emits either the unreplaced `mb.deferredOrWaiting` run or `slot.replacedHead`, followed by `slot.addedHead`.
+    /// @tparam Fn      Callable accepting `int64_t waitKey`.
+    /// @param mb       Owning logical block holding pre-drain waits.
+    /// @param slot     Resolved overlay slot state.
+    /// @param visitor  Callback invoked per live wait key.
+    /// @return Nothing.
+    /// @invariant Pure read; allocates and mints nothing.
+    template <class Fn>
+    GL_FORCEINLINE void visitSlotWaits(const Memory& mb, const PremiseSlot& slot, Fn&& visitor) const {
+        if (!slot.replaced) {
+            if (slot.existingRow != 0) {
+                const int32_t runLength = mb.deferredOrWaiting.runLen(slot.existingRow);
+                for (int32_t index = 0; index < runLength; ++index)
+                    visitor(mb.deferredOrWaiting.valueAt(slot.existingRow, index));
+            }
+        } else {
+            for (int32_t nodeIndex = slot.replacedHead; nodeIndex != -1; nodeIndex = nodes[nodeIndex].next)
+                visitor(nodes[nodeIndex].key);
+        }
+        for (int32_t nodeIndex = slot.addedHead; nodeIndex != -1; nodeIndex = nodes[nodeIndex].next)
+            visitor(nodes[nodeIndex].key);
+    }
+
+    /// @brief Collect, sort, and deduplicate all live wait keys for @p slot onto `arena`.
+    /// @details Caller holds a `ScratchScope` over `arena` covering @p outBuffer lifetime.
+    /// @param mb         Owning logical block holding pre-drain waits.
+    /// @param slot       Resolved overlay slot state.
+    /// @param rawScratch Reusable page-tier scratch vector cleared before filling.
+    /// @param outBuffer  Receives the sorted deduplicated array on `arena`, or null when count is zero.
+    /// @return Count of unique wait keys written to @p outBuffer.
+    /// @invariant Zero heap allocation; preserves deterministic ascending key order.
+    GL_FORCEINLINE int32_t sortUniqueSlotWaits(
+            const Memory& mb, const PremiseSlot& slot,
+            PagedVector<int64_t>& rawScratch, int64_t*& outBuffer) const {
+        collectRawWaits(mb, slot, rawScratch);
+        const int32_t rawCount = rawScratch.size();
+        if (rawCount == 0) {
+            outBuffer = nullptr;
+            return 0;
+        }
+        int64_t* sortedBuffer = allocScratchArray<int64_t>(arena, rawCount);
+        for (int32_t index = 0; index < rawCount; ++index) sortedBuffer[index] = rawScratch[index];
+        std::sort(sortedBuffer, sortedBuffer + rawCount);
+        outBuffer = sortedBuffer;
+        const int32_t uniqueCount = static_cast<int32_t>(
+            std::unique(sortedBuffer, sortedBuffer + rawCount) - sortedBuffer);
+        assert(uniqueCount > 0
+            && "DeferredOrWaitOverlay::sortUniqueSlotWaits: non-empty raw produces positive unique run");
+        return uniqueCount;
+    }
+
+    /// @brief Visit every active wait key registered under @p premiseId.
+    ///
+    /// @details Emits either the surviving `mb.deferredOrWaiting` row (when
+    ///          unreplaced) or the overlay's `replacedHead` list, followed by any
+    ///          newly added `addedHead` nodes.
+    ///
+    /// @tparam Fn       Callable accepting `int64_t waitKey`.
+    /// @param mb        Owning logical block holding pre-drain waits.
+    /// @param premiseId Interned missing-premise statement identifier.
+    /// @param fn        Visitor callback invoked per live wait key.
+    /// @return Nothing.
+    /// @invariant Reads overlay and `mb.deferredOrWaiting` only; caller must not
+    ///            mutate @p premiseId inside @p fn.
+    template <class Fn>
+    void visitWaits(const Memory& mb, int32_t premiseId, Fn&& fn) const {
+        const int32_t tId = touchedPremises.empty() ? 0 : touchedPremises.lookup(premiseId);
+        if (tId == 0) {
+            if (mb.deferredOrWaiting.empty()) return;
+            const int32_t row = mb.deferredOrWaiting.lookup(premiseId);
+            if (row == 0) return;
+            const int32_t wN = mb.deferredOrWaiting.runLen(row);
+            for (int32_t j = 0; j < wN; ++j) fn(mb.deferredOrWaiting.valueAt(row, j));
+            return;
+        }
+        visitSlotWaits(mb, slots[tId - 1], fn);
+    }
+
+    /// @brief Stage a wait key @p key under missing premise @p premiseId.
+    ///
+    /// @details Deduplicates against any unreplaced sorted run in
+    ///          `mb.deferredOrWaiting` via binary search and against the
+    ///          premise's current overlay generation via `seenPairs`. Updates
+    ///          `waitEpoch` iff @p key was not already present.
+    ///
+    /// @param mb        Owning logical block holding pre-drain waits.
+    /// @param premiseId Interned missing-premise statement identifier.
+    /// @param key       Packed `(exprId, scopeId)` waiting event key.
+    /// @return True iff @p key was newly added; false if already present.
+    /// @invariant Mints only into scratch state on `arena`; preserves set uniqueness.
+    bool addWait(const Memory& mb, int32_t premiseId, int64_t key) {
+        int32_t slotIdx = -1;
+        PremiseSlot slot{};
+        const int32_t tId = touchedPremises.empty() ? 0 : touchedPremises.lookup(premiseId);
+        if (tId == 0) {
+            const int32_t existingRow = mb.deferredOrWaiting.empty()
+                ? 0 : mb.deferredOrWaiting.lookup(premiseId);
+            if (existingRow != 0 && runContainsSorted(mb.deferredOrWaiting, existingRow, key))
+                return false;
+            slotIdx = mintPremiseSlot(premiseId, existingRow);
+            slot = slots[slotIdx];
+        } else {
+            slotIdx = tId - 1;
+            slot = slots[slotIdx];
+            if (!slot.replaced && slot.existingRow != 0
+                && runContainsSorted(mb.deferredOrWaiting, slot.existingRow, key))
+                return false;
+        }
+        const WaitPairKey pair{ key, premiseId, slot.replaceCount };
+        const StrSpan pairSpan = waitPairBytes(pair);
+        if (seenPairs.lookup(pairSpan) != 0) return false;
+        seenPairs.mint(pairSpan);
+        const int32_t nodeIdx = nodes.size();
+        nodes.push_back(WaitNode{ key, slot.addedHead });
+        slot.addedHead = nodeIdx;
+        slot.waitEpoch = ++globalWaitEpoch;
+        slots.setAt(slotIdx, slot);
+        return true;
+    }
+
+    /// @brief Replace the live wait set of @p premiseId with @p kept.
+    ///
+    /// @details Drops any prior unreplaced run or added list for @p premiseId,
+    ///          bumps `replaceCount`, stores @p kept into `replacedHead`, and
+    ///          seeds `seenPairs` with every kept element under the new epoch.
+    ///
+    /// @param mb        Owning logical block holding pre-drain waits.
+    /// @param premiseId Interned missing-premise statement identifier.
+    /// @param kept      Surviving wait keys (may be empty).
+    /// @return Nothing.
+    /// @invariant Mints only into scratch state on `arena`.
+    void replaceWaits(const Memory& mb, int32_t premiseId, const PagedVector<int64_t>& kept) {
+        const int32_t tId = touchedPremises.lookup(premiseId);
+        const int32_t slotIdx = tId == 0
+            ? mintPremiseSlot(premiseId, mb.deferredOrWaiting.empty()
+                ? 0 : mb.deferredOrWaiting.lookup(premiseId))
+            : tId - 1;
+        PremiseSlot slot = slots[slotIdx];
+        slot.replaced = true;
+        slot.replaceCount += 1;
+        slot.replacedHead = -1;
+        slot.addedHead = -1;
+        for (int32_t j = 0; j < kept.size(); ++j) {
+            const int64_t wKey = kept[j];
+            const int32_t nodeIdx = nodes.size();
+            nodes.push_back(WaitNode{ wKey, slot.replacedHead });
+            slot.replacedHead = nodeIdx;
+            const WaitPairKey pair{ wKey, premiseId, slot.replaceCount };
+            seenPairs.mint(waitPairBytes(pair));
+        }
+        slots.setAt(slotIdx, slot);
+        anyReplaced = true;
+    }
+
+    /// @brief Gather the raw active waits for @p slot into @p rawOut.
+    ///
+    /// @details Resets @p rawOut keeping its pages and appends all live waits
+    ///          from either `mb.deferredOrWaiting` or `replacedHead`, plus
+    ///          `addedHead`.
+    ///
+    /// @param mb     Owning logical block holding pre-drain waits.
+    /// @param slot   Slot state to read.
+    /// @param rawOut Destination page-tier scratch vector.
+    /// @return Nothing.
+    /// @invariant Pure read into @p rawOut; allocates no heap memory.
+    void collectRawWaits(const Memory& mb, const PremiseSlot& slot,
+        PagedVector<int64_t>& rawOut) const {
+        rawOut.resetKeepingPages();
+        visitSlotWaits(mb, slot, [&](int64_t waitKey) { rawOut.push_back(waitKey); });
+    }
+
+    /// @brief Persist all accumulated wait additions and prunings into
+    ///        `mb.deferredOrWaiting`.
+    ///
+    /// @details Fast-paths when at most two existing premises were modified and
+    ///          no existing premise became empty by issuing targeted `assignSet`
+    ///          calls (all new keys append in `O(1)` without CSR shifts). When
+    ///          more than two existing keys changed or any existing key became
+    ///          empty, performs one linear rebuild into `mb.deferredOrWaiting`
+    ///          via `resetToFresh()` + sorted `assignSet`, guaranteeing zero
+    ///          empty runs and no `O(N^2)` CSR tail shifts or repeated index
+    ///          rebuilds.
+    ///
+    /// @param mb Owning logical block whose `deferredOrWaiting` is updated.
+    /// @return Nothing.
+    /// @invariant Every surviving key holds a non-empty strictly ascending wait
+    ///            set identical to incremental `eraseSet` + `insertSorted`.
+    void flushTo(Memory& mb) {
+        if (touchedPremises.empty()) return;
+        const int32_t touchedN = touchedPremises.count();
+        bool anyEmptied = false;
+        if (anyReplaced) {
+            for (int32_t t = 0; t < touchedN; ++t) {
+                const PremiseSlot& slot = slots[t];
+                if (slot.existingRow != 0 && slot.replaced
+                    && slot.replacedHead == -1 && slot.addedHead == -1) {
+                    anyEmptied = true;
+                    break;
+                }
+            }
+        }
+        PagedVector<int64_t> raw(&arena, &dirty);
+        if (touchedExistingCount <= 2 && !anyEmptied) {
+            for (int32_t tId = 1; tId <= touchedN; ++tId) {
+                const int32_t premiseId = touchedPremises.keyAt(tId);
+                ScratchScope sortScope(arena);
+                int64_t* sortedBuffer = nullptr;
+                const int32_t uniqueCount = sortUniqueSlotWaits(mb, slots[tId - 1], raw, sortedBuffer);
+                if (uniqueCount == 0) continue;
+                mb.deferredOrWaiting.assignSet(premiseId, sortedBuffer, uniqueCount);
+            }
+            return;
+        }
+        PagedVector<int32_t> newKeys(&arena, &dirty);
+        PagedVector<int32_t> newRunLens(&arena, &dirty);
+        PagedVector<int64_t> newVals(&arena, &dirty);
+        int32_t maxRunLen = 0;
+        const auto emitSlot = [&](int32_t premiseId, const PremiseSlot& slot) {
+            ScratchScope sortScope(arena);
+            int64_t* sortedBuffer = nullptr;
+            const int32_t uniqueCount = sortUniqueSlotWaits(mb, slot, raw, sortedBuffer);
+            if (uniqueCount == 0) return;
+            newKeys.push_back(premiseId);
+            newRunLens.push_back(uniqueCount);
+            for (int32_t index = 0; index < uniqueCount; ++index) newVals.push_back(sortedBuffer[index]);
+            if (uniqueCount > maxRunLen) maxRunLen = uniqueCount;
+        };
+        const int32_t existingN = mb.deferredOrWaiting.count();
+        for (int32_t id = 1; id <= existingN; ++id) {
+            const int32_t premiseId = mb.deferredOrWaiting.decodeKey(id);
+            const int32_t tId = touchedPremises.lookup(premiseId);
+            if (tId == 0) {
+                const int32_t rl = mb.deferredOrWaiting.runLen(id);
+                assert(rl > 0 && "DeferredOrWaitOverlay::flushTo: surviving wait runs are non-empty");
+                newKeys.push_back(premiseId);
+                newRunLens.push_back(rl);
+                for (int32_t j = 0; j < rl; ++j)
+                    newVals.push_back(mb.deferredOrWaiting.valueAt(id, j));
+                if (rl > maxRunLen) maxRunLen = rl;
+            } else {
+                emitSlot(premiseId, slots[tId - 1]);
+            }
+        }
+        for (int32_t tId = 1; tId <= touchedN; ++tId) {
+            const PremiseSlot slot = slots[tId - 1];
+            if (slot.existingRow != 0) continue;
+            emitSlot(touchedPremises.keyAt(tId), slot);
+        }
+        mb.deferredOrWaiting.resetToFresh();
+        if (newKeys.empty()) return;
+        ScratchScope flushScope(arena);
+        int64_t* runBuf = allocScratchArray<int64_t>(arena, maxRunLen);
+        int32_t valOff = 0;
+        for (int32_t k = 0; k < newKeys.size(); ++k) {
+            const int32_t len = newRunLens[k];
+            for (int32_t j = 0; j < len; ++j) runBuf[j] = newVals[valOff + j];
+            valOff += len;
+            mb.deferredOrWaiting.assignSet(newKeys[k], runBuf, len);
+        }
+    }
+};
+
 /// @brief Rejected Source Replay operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
 class RejectedSourceReplay {
@@ -111,10 +720,22 @@ public:
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @param watchProcessor Borrowed WatchProcessor interface or state; must outlive this component.
 /// @param hashRuleClassifier Borrowed HashRuleClassifier (the install-time shape detectors an equality introduction's eager firing would read); must outlive this component.
+/// @param caseProcessor Borrowed CaseProcessor (the implied-compact precheck and OR-release staging for refused builds); must outlive this component.
 /// @return None; construction binds the supplied references.
-RejectedSourceReplay(AdmissionPolicy& admissionPolicy, const ce::AnchorInfo& anchorInfo, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, ProofHistory& proofHistory, WatchProcessor& watchProcessor, HashRuleClassifier& hashRuleClassifier);
+RejectedSourceReplay(AdmissionPolicy& admissionPolicy, const ce::AnchorInfo& anchorInfo, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, ProofHistory& proofHistory, WatchProcessor& watchProcessor, HashRuleClassifier& hashRuleClassifier, CaseProcessor& caseProcessor)
+    : admissionPolicy(admissionPolicy), anchorInfo(anchorInfo), canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), definitions(definitions), parameters(parameters), rejectedSources(rejectedSources), admissionMemory(admissionMemory), caseLedger(caseLedger), proofHistory(proofHistory), watchProcessor(watchProcessor), hashRuleClassifier(hashRuleClassifier), caseProcessor(caseProcessor) {}
 
-public:
+/// @brief Return the borrowed rejected-source storage interface bound at construction.
+///
+/// @details Allows cooperating pipeline components that hold a reference to
+/// `RejectedSourceReplay` to perform source-map registrations and canonical
+/// existence identity lookups through the shared `RejectedSourceMemory` component.
+///
+/// @return Mutable reference to the bound `RejectedSourceMemory` collaborator.
+/// @invariant Zero allocation; never mutates block or replay state.
+/// @see RejectedSourceMemory, IntegrationProcessor::promoteIntScopeRejectedParks.
+RejectedSourceMemory& sourceMemory() { return rejectedSources; }
+
 /// @brief Wake newly parked or rewritten sources against existing demand.
         /// @details A derived index maps prefix-stripped demand text to packed keys.
         /// Only matching keys enter the original decoded expression/scope sort;
@@ -126,10 +747,16 @@ public:
         /// @param algebraParks Concrete algebra keys to revisit.
         /// @param integrationParks Concrete integration keys to revisit.
         /// @param defer Whether an active canonical maintenance pass queues the parks.
+        /// @param sharedTexts Optional caller scratch text set for deduplicating wakes.
+        /// @param visitedAlgebra Optional caller scratch set of already-revisited algebra `(textId, scopeId)` pairs.
+        /// @param visitedIntegration Optional caller scratch set of already-revisited integration `(textId, scopeId)` pairs.
         /// @return Void.
 inline void wakeParkedExistencesAtExistingDemands(Memory& memoryBlock,
             const ColdHashSet<BytesKeyStore>& algebraParks,
-            const ColdHashSet<BytesKeyStore>& integrationParks, bool defer = true);
+            const ColdHashSet<BytesKeyStore>& integrationParks, bool defer = true,
+            ColdHashSet<BytesKeyStore>* sharedTexts = nullptr,
+            ColdHashSet<PodKeyStore<int64_t>>* visitedAlgebra = nullptr,
+            ColdHashSet<PodKeyStore<int64_t>>* visitedIntegration = nullptr);
 
 private:
 /// @brief Coalesce a wake while canonical source and demand identities change.
@@ -138,29 +765,81 @@ private:
         /// @param mb Owning block.
         /// @param text Bare marked or ground wake template.
         /// @param validity Existing target scope.
-        /// @param kind Algebra, integration, OR or OR2 bit (1, 2, 4 or 8).
+        /// @param kind Algebra, integration, integration known-fact replay, or OR2 bit (1, 2, 4, or 8).
         /// @return True when queued, false when immediate wake processing applies.
-inline bool queueCanonicalWake(Memory& mb, StrSpan text, StrSpan validity, int32_t kind);
+bool queueCanonicalWake(Memory& mb, StrSpan text, StrSpan validity, int32_t kind) {
+            assert(kind==1 || kind==2 || kind==4 || kind==8);
+            auto& pending=mb.lbMemory.canonicalUses;
+            if (!pending.deferWakes) return false;
+            const NameId scope=mb.nameMap.lookup(validity);
+            assert(scope!=0);
+            const int64_t key=packStatementKey(mb.templateInterner.encode(text),scope);
+            const int32_t* previous=pending.wakeKinds.find(key);
+            pending.wakeKinds.upsert(key,kind | (previous==nullptr ? 0 : *previous));
+            return true;
+        }
 
 public:
+/// @brief Queue a rekeyed integration template so known statements replay into it after canonical maintenance.
+        /// @details Records wake bit `4` under `(templateInterner.encode(bareKey), scopeId)` in `canonicalUses.wakeKinds`.
+        ///          Runs only while `canonicalUses.deferWakes` is active (asserted); `drainCanonicalWakes` replays
+        ///          matching already-known statements at @p validityName once all canonical rewrites settle.
+        /// @param bareKey      Rewritten bare marker-form integration key (no `u_` prefixes).
+        /// @param mb           Owning logical block with active canonical maintenance pass.
+        /// @param validityName Registered target scope spelling.
+        /// @return Nothing.
+        /// @invariant Asserts `mb.lbMemory.canonicalUses.deferWakes` and that `queueCanonicalWake` accepts the entry.
+        /// @see queueCanonicalWake, drainCanonicalWakes, replayKnownStatementsForIntegrationKeys.
+void queueIntegrationKnownReplay(StrSpan bareKey, Memory& mb, StrSpan validityName) {
+            assert(mb.lbMemory.canonicalUses.deferWakes
+                && "queueIntegrationKnownReplay: runs inside a canonical maintenance pass");
+            const bool queued = queueCanonicalWake(mb, bareKey, validityName, 4);
+            assert(queued && "queueIntegrationKnownReplay: wake queue must accept entry");
+            (void)queued;
+        }
+
 /// @brief Release coalesced wakes after the complete canonical maintenance pass.
         /// @details Source-last matches are collected against settled demand keys.
         /// Wakes run in decoded template and scope order with original kind priority;
         /// the queue is detached first so ordinary arrivals can wake immediately.
+        /// After parked-source wakes complete, rekeyed integration keys queued via
+        /// `queueIntegrationKnownReplay` (bit 4) replay matching already-known flat
+        /// statements at the key's scope into `admissionMapIntegration`.
         /// @param mb Owning block with an active maintenance pass.
         /// @return Nothing.
         /// @invariant Obsolete rule removal and all source/demand re-keying precede this call.
-inline void drainCanonicalWakes(Memory& mb);
+        /// @see queueIntegrationKnownReplay, replayKnownStatementsForIntegrationKeys.
+void drainCanonicalWakes(Memory& mb);
 
 private:
+/// @brief Replay already-known flat statements matching rekeyed integration keys into `admissionMapIntegration`.
+        /// @details Builds a `KnownCoreIndex` once over `mb.intKnownStatements`, filters to statements sharing each
+        ///          key's scope, polarity, core predicate, and arity with canonically matching fixed slots and
+        ///          consistent `marker` slots (`pi_` matches any argument), deduplicates matched statements, sorts
+        ///          them in ascending known-statement id order, and delivers each live statement through
+        ///          `AdmissionMemory::updateAdmissionMapIntegrationNoDrain` (or `updateAdmissionMapIntegration` when
+        ///          no work queue is active).
+        /// @param mb       Owning logical block after canonical wakes detached `deferWakes`.
+        /// @param keyRun   Array of packed `(templateId, scopeId)` bare integration keys whose key text changed.
+        /// @param keyCount Number of entries in @p keyRun.
+        /// @return Nothing.
+        /// @invariant Does not modify `rejectedMapIntegration`; snapshots `StatementKey` ids before any replay write.
+        /// @see queueIntegrationKnownReplay, drainCanonicalWakes, KnownCoreIndex.
+void replayKnownStatementsForIntegrationKeys(Memory& mb, const int64_t* keyRun, int32_t keyCount);
+
+struct ReplayVisit;
+
 /// @brief Reject parked-source searches with no possible admission route.
         ///
         /// @details This is a conservative negative filter. Algebra reads local
         /// and ancestor demands at the target scope and preserves standalone
         /// single-input operator admission. Integration reads the prefixed
         /// instruction keys visible at the scope — owned there or at a strict
-        /// ancestor (`AdmissionMemory::integrationDemandVisible`,
-        /// D-572) — and the exact-scope ordinary
+        /// ancestor (`AdmissionMemory::integrationDemandVisible`, or in an
+        /// induction step block with a visit cache `populateRoute3Matches`;
+        /// D-572), a key whose every instruction is served
+        /// (`AdmissionMemory::instructionGoalServed`) counting as no demand in
+        /// every block — and the exact-scope ordinary
         /// admission set, then the double-marker keys at the scope and its
         /// ancestors (route 5), then route 7, the value of a single-valued
         /// function at the weak step's index
@@ -172,6 +851,7 @@ private:
         /// @param key Caller-owned concrete marked key, stable across cache updates.
         /// @param validity Caller-owned interned target scope spelling.
         /// @param integration Select the integration rather than algebra route.
+        /// @param visit Optional per-visit replay cache reused across exact and ancestor probes.
         /// @return False only when the existing replay predicate cannot admit a source.
         /// @invariant Ancestor demand is visible through the ordinary algebra
         ///            route and the double-marker route; the integration
@@ -181,22 +861,24 @@ private:
         ///            admission set stays exact-scope.
         /// @see queueParkedExistence, revisitRejected2, revisitRejectedIntegration2.
 inline bool hasPotentialParkedDemand(Memory& mb, StrSpan key,
-                StrSpan validity, bool integration);
+                StrSpan validity, bool integration, ReplayVisit* visit = nullptr);
 
-private:
 /// @brief The read-only probe results of one parked-source visit.
         ///
         /// @details
         /// A visit is one seam's walk over the parked records that one marked
         /// key reaches at one target scope through one rejected map
-        /// (`revisitRejected2`, `releaseAncestorRejected2`,
-        /// `revisitRejectedIntegration2`, `releaseAncestorRejectedIntegration2`,
+        /// `revisitRejected2`, `releaseAncestorRejectedImpl<false>`,
+        /// `revisitRejectedIntegration2`, `releaseAncestorRejectedImpl<true>`,
         /// one park key of `recheckMarkedPremiseGroups`). Its records share the
-        /// algebra admission answer when their generation, secondary count and
-        /// recursion-value gate agree, and the parked-record depth minimum when
-        /// their canonical source, park scope and construction mask agree. A
-        /// reused answer equals the recomputed one because the inputs of both
-        /// probes stay fixed during the visit. The target scope is interned
+        /// recursion-values (`gates.recursionValues == true`) algebra admission
+        /// answer when their generation and secondary count agree, and the
+        /// parked-record depth minimum when their canonical source, park scope
+        /// and construction mask agree. Non-recursion-values algebra probes
+        /// (`!gates.recursionValues`) consult each parked source's own expression
+        /// via D-782 (`chainHoldsOriginal`) and are therefore never cached across
+        /// distinct parked sources. A reused answer equals the recomputed one because
+        /// the inputs of both probes stay fixed during the visit. The target scope is interned
         /// before the visit (`hasPotentialParkedDemand` asserts it;
         /// `recheckMarkedPremiseGroups` decodes it from the NameMap). The first
         /// algebra probe initializes the classes of the target and its
@@ -215,6 +897,10 @@ private:
         /// @invariant Bound to one key, one target scope and one map
         ///            (asserted by `queueParkedExistence`); it ends with its seam.
 struct ReplayVisit {
+            /// Cache capacity for direct per-generation algebra admission answers.
+            static constexpr int32_t kCachedGenCap = 16;
+            /// Inline capacity for pre-filtered route-3 visible demand keys per visit.
+            static constexpr int32_t kInlineRoute3Matches = 64;
             /// The marked key every record of the visit is asked for.
             StrSpan key;
             /// The target scope of the visit.
@@ -226,23 +912,61 @@ struct ReplayVisit {
             struct Depth { int64_t sourceScope = 0; int32_t value = 0; };
             /// The last minimum per construction mask (index mask - 1).
             Depth minimum[3]{};
-            /// The generation of the last algebra probe per recursion-value
-            /// gate (-1 for none).
-            int32_t generation[2] = {-1, -1};
-            /// The secondary count of the last algebra probe per gate.
-            int32_t secondary[2] = {-1, -1};
-            /// The answer of the last algebra probe per gate.
-            bool admitted[2]{};
+            /// The generation of the last `gates.recursionValues` algebra probe
+            /// (-1 for none, fallback for generation >= `kCachedGenCap`).
+            int32_t generation = -1;
+            /// The secondary count of the last `gates.recursionValues` algebra probe.
+            int32_t secondary = -1;
+            /// The answer of the last `gates.recursionValues` algebra probe.
+            bool admitted = false;
+            /// Whether visit-invariant fields below have been initialized.
+            bool initialized = false;
+            /// Non-minting NameId of `target` (0 if un-interned).
+            NameId targetId = 0;
+            /// Whether `target` mints no witness (`ScopeSyntax::mintsNoWitness`).
+            bool targetRestricted = false;
+            /// Number of `marker` occurrences in `key`.
+            int32_t markerOccurrences = 0;
+            /// Key pattern occurrences plus `markerOccurrences`.
+            int32_t keySecondaryCount = 0;
+            /// Max iteration number extracted from `key`.
+            int32_t keyMaxIteration = 0;
+            /// Cached `gates.recursionValues` algebra admission per generation (-1 unset, 0 false, 1 true).
+            int8_t algebraAdmitted[kCachedGenCap]{};
+            /// Cached source-independent route-3 answer when `recursionAuxyImplId == 0`.
+            int8_t route3PlainAdmitted = -1;
+            /// Number of cached route-3 matches (-1 uncomputed, -2 overflowed, >=0 cached).
+            int32_t route3MatchCount = -1;
+            /// Cached route-4 (`admissionSetIntegration`) answer (-1 unset, 0/1).
+            int8_t route4Admitted = -1;
+            /// Cached route-5 (`isAdmittedIntegrationDouble`) answer per `strongDemands`.
+            int8_t route5Admitted[2] = {-1, -1};
+            /// Cached route-7 (`stepFunctionValueAdmits`) answer (-1 unset, 0/1).
+            int8_t route7Admitted = -1;
+            /// Cached route-3 keys passing `matchingVisibleIntegrationDemands` & `strongStepKeyAdmits`, none served.
+            int64_t route3Matches[kInlineRoute3Matches]{};
+            /// Scratch arena backing overflow route-3 matches.
+            ScratchArena* route3Arena = nullptr;
+            /// Overflow array of route-3 visible demand keys on `route3Arena`.
+            int64_t* route3ExtraMatches = nullptr;
+            /// Per-visit route-6 (`markedGroupAdmits`) ready group cache.
+            MarkedGroupVisitCache markedGroupCache{};
         };
 
 /// @brief Queue one demanded existence for ordinary internal-mail absorption.
-        /// @details Admission is probed without effects. Completed source/scope
+        /// @details Admission is probed without effects. A target scope that
+        /// mints no witness (`ScopeSyntax::mintsNoWitness`: at or below a
+        /// restricted scope or the block's step-head scope) queues nothing, as
+        /// the split there admits nothing. Completed source/scope
         /// constructions and already queued constructions are deduplicated. The
         /// ancestor record stays available to other demanding scopes. The
         /// algebra admission answer and the parked-record depth minimum are
         /// reused from @p visit for the same inputs; the depth scan skips a
         /// record that cannot lower the running minimum and stops at 0, the
-        /// lower bound of every saved depth.
+        /// lower bound of every saved depth. The scan reads the canonical
+        /// identities of the parked source and of the records it compares
+        /// through `RejectedSourceMemory::parkedSourceIdentity` (the identity
+        /// cache of D-814 when one is bound).
         /// @param mb Owning memory block.
         /// @param key Concrete marked demand key.
         /// @param source Parked source record.
@@ -288,11 +1012,64 @@ public:
         /// @return Void.
         /// @invariant Mints the source and target into the NameMap only when new.
         /// @see queueParkedExistence, replayTrialSource.
-inline void queueSourceReplay(Memory& mb, StrSpan existence, StrSpan parkValidity,
+void queueSourceReplay(Memory& mb, StrSpan existence, StrSpan parkValidity,
             StrSpan targetValidity, int32_t available, int32_t flags, int32_t iteration,
-            const int* levels, int32_t levelCount, int32_t replayDepth);
+            const int* levels, int32_t levelCount, int32_t replayDepth) {
+            assert(available != 0 && (available & ~3) == 0
+                && "queueSourceReplay: replays a nonempty set of construction kinds");
+            const NameId expressionId = mb.nameMap.encode(existence);
+            const NameId scopeId = mb.nameMap.encode(targetValidity);
+            const int64_t receiptKey = packOriginKey(expressionId, scopeId);
+            const int32_t* saved = mb.existenceReplays.find(receiptKey);
+            const int32_t state = saved ? *saved : 0;
+            ColdMail& replayMail = activeReplayMail(mb);
+            int32_t queued = state | (available << 2);
+            if ((flags & 8) == 0) queued &= ~16;
+            else if ((state & 12) == 0) queued |= 16;
+            rejectedSources.writeExistenceState(mb, receiptKey, queued);
+            insertInternalStatement(replayMail, mb.nameMap,
+                existence, targetValidity, levels, levelCount);
+            replayMail.setDisintegrationSignal(
+                packOriginKey(expressionId, scopeId), false,
+                (flags & 4) != 0, iteration, false, false, replayDepth);
+            mb.mutatedThisBurst = true;
+            if (parameters.trackHistory) {
+                const int cap = maxOriginsCap();
+                if (!equalSpans(parkValidity, targetValidity)) {
+                    const OriginDep dependency{existence, parkValidity};
+                    addInternalMailOrigin(replayMail, mb.originInterner, existence,
+                        targetValidity, OriginTag::zoomIn, &dependency, 1, cap);
+                    // The replayed source rides the internal mail, never the
+                    // delta `fillMailOut` walks, while what is derived from it
+                    // reaches the descendants; they must resolve its citation
+                    // here (I-64 exception).
+                    mb.addMailOutOrigin(existence, targetValidity, OriginTag::zoomIn, &dependency, 1, cap);
+                } else {
+                    // Ordinary absorption requires the source's paired history.
+                    // Internal mail and local origins share the origin interner.
+                    int64_t originKey = 0;
+                    const bool hasKey = lookupOriginKey(mb.originInterner,
+                        existence, parkValidity, originKey);
+                    assert(hasKey);
+                    const int32_t originId = mb.exprOriginMap.lookup(originKey);
+                    assert(originId != 0 && mb.exprOriginMap.runLen(originId) > 0);
+                    ScratchArena& arena = workerGenScratch();
+                    ScratchScope historyFrame(arena);
+                    for (int32_t r = 0; r < mb.exprOriginMap.runLen(originId); ++r) {
+                        int32_t length = 0;
+                        const char* bytes = mb.exprOriginMap.peekRecordBytes(originId, r, length, arena);
+                        const IdOriginBlobView view = viewIdOriginBlob(bytes, length);
+                        int64_t dependencies[ExecutionParameters::kMaxOriginDeps];
+                        assert(view.depN <= ExecutionParameters::kMaxOriginDeps);
+                        for (int32_t i = 0; i < view.depN; ++i)
+                            dependencies[i] = idOriginDepAt(view, i);
+                        addMailOriginRecord(replayMail.origins_, originKey,
+                            view.tag, dependencies, view.depN, cap);
+                    }
+                }
+            }
+        }
 
-public:
 /// @brief Replay a promoted integration trial's source at its parent scope
         ///        (D-481).
         ///
@@ -312,98 +1089,48 @@ public:
         /// @param trial The passed trial record.
         /// @return True iff a replay was queued.
         /// @invariant Asserts that the source is known with levels at or above
-        ///            the parent.
+        ///            the parent, and that the parent is a scope that mints
+        ///            witnesses (`ScopeSyntax::mintsNoWitness` false: no trial
+        ///            opens at or below a restricted or step-head scope).
         /// @see ImplicationSubproofs::drainIntegrationTrials, queueSourceReplay.
-inline bool replayTrialSource(Memory& mb, const IntegrationTrialRec& trial);
+bool replayTrialSource(Memory& mb, const IntegrationTrialRec& trial) {
+            assert(trial.status == IntegrationTrialRec::kPassed
+                && "replayTrialSource: only a passed trial replays its source");
+            const NameId parent = mb.nameMap.parentOf(trial.trialScope);
+            assert(parent != 0 && "replayTrialSource: a trial scope has a parent");
+            // A trial opens only where witnesses are minted, never at or below
+            // the step-head scope (D-1014).
+            assert(!gl::ScopeSyntax::mintsNoWitness(mb.nameMap, parent, mb.stepHeadContradictionScope)
+                && "replayTrialSource: no trial source replays into a scope that mints no witness");
+            ScratchArena& strings = workerStringScratch();
+            ScratchScope frame(strings);
+            const ScratchString source = copyDecodedNameToScratch(mb.nameMap, trial.source, strings);
+            const ScratchString parentValidity = copyDecodedNameToScratch(mb.nameMap, parent, strings);
+            const NameId canonical = rejectedSources.canonicalExistenceId(mb, StrSpan(source), parent);
+            const int32_t aggregate = rejectedSources.existenceStateAt(mb, canonical, parent);
+            const int32_t available = 2 & ~(aggregate | (aggregate >> 2));
+            if (available == 0) return false;
+            // The source is known at the parent, or at an ancestor when it
+            // reached the parent as a replay of an ancestor's park.
+            NameId known = parent;
+            int32_t run = 0;
+            while (known != 0) {
+                run = lookupStatementLevels(mb.intStatementLevelsMap, mb.nameMap, StrSpan(source),
+                    mb.nameMap.decodeView(known));
+                if (run != 0) break;
+                known = mb.nameMap.parentOf(known);
+            }
+            assert(run != 0 && "replayTrialSource: the source is known with levels at or above the parent");
+            const int32_t levelCount = mb.intStatementLevelsMap.runLen(run);
+            assert(levelCount <= 256);
+            int levels[256];
+            for (int32_t i = 0; i < levelCount; ++i) levels[i] = mb.intStatementLevelsMap.valueAt(run, i);
+            const ScratchString knownValidity = copyDecodedNameToScratch(mb.nameMap, known, strings);
+            queueSourceReplay(mb, StrSpan(source), StrSpan(knownValidity), StrSpan(parentValidity),
+                available, trial.flags, trial.generation, levels, levelCount, trial.integrationDepth);
+            return true;
+        }
 
-private:
-// Push a set of constituents (primary + siblings) onto this LB's
-        // sameIterationInternalMail for revival at the next hashburst. Used by both the
-        // equi-class-driven rewrite path and the new-admission-key revisit
-        // path. The compound is NOT re-emitted — it is already in LB memory
-        // via normal applyEquivalenceClass deposit (or was already present at
-        // the rejection time). Each emitted statement carries its original
-        // validity (may be non-main).
-        //
-        // Origin uses the `equality1` tag (eq-class substitution), so the
-        // origin.second[0] slot must be the PRE-rewrite form of each emitted
-        // statement — not the compound — to match the verifier's equality1
-        // checker. For the direct-revisit path (no rewrite), pre == post.
-inline void emitIntegrationRevivalToInternalMailIn(
-            const std::string& primaryConstituentPre,
-            const std::string& primaryConstituentPost,
-            const std::vector<std::string>& siblingsPre,
-            const std::vector<std::string>& siblingsPost,
-            const std::set<int>& levels,
-            const std::string& validityName,
-            const std::set<std::string>& equalitiesForOrigin,
-            Memory& mb);
-
-private:
-/// @brief Span/run door of @ref emitIntegrationRevivalToInternalMailIn —
-        ///        revive a rejected cohort onto `sameIterationInternalMail` from
-        ///        spans plus an ascending level run, no transient
-        ///        `std::string` / `std::set` materialized.
-        ///
-        /// @details
-        /// Exact twin of the string overload: the same `emitOne(pre, post)`
-        /// core — the levels-RUN `insertInternalStatement` door followed
-        /// (under `trackHistory`) by the span-antecedent
-        /// `addInternalMailOrigin` with a bounded stack `OriginDep[64]` filled
-        /// `pre` first then the equalities in array order, the same
-        /// `maxOrigins` expression — applied to the primary and then the
-        /// paired siblings `i in [0, min(siblingsPreN, siblingsPostN))`
-        /// (mirroring the string form's `std::min` pairing).
-        ///
-        /// Per emitted statement this door performs the SAME interner touches
-        /// in the SAME order as the string form: `nm.encode(post)`,
-        /// `nm.encode(validityName)` (statement door), then under
-        /// `trackHistory` `mintOriginKey(oi, post, validityName)` followed by
-        /// the positional dep mints inside `encodeOriginSpans`. The string
-        /// form already routes through these span doors internally; only its
-        /// parameters were heap, so the deposits are byte-identical.
-        ///
-        /// @pre `[levels, levels + levelCount)` is sorted ascending strictly
-        ///      unique — `ColdMail::insertStatement`'s run-door key-byte
-        ///      contract; `levelCount == 0` equals the empty set.
-        /// @pre `[equalitiesForOrigin, equalitiesForOrigin + equalityN)` is
-        ///      sorted ascending unique under `compareSpans` — the string form
-        ///      iterates its `std::set<std::string>` ascending.
-        /// @param primaryPre          Pre-rewrite form of the primary
-        ///                            constituent (origin antecedent slot 0).
-        /// @param primaryPost         Post form of the primary constituent
-        ///                            (the deposited statement).
-        /// @param siblingsPre         Pre-rewrite sibling spans, positional.
-        /// @param siblingsPreN        Count of `siblingsPre`.
-        /// @param siblingsPost        Post sibling spans, positional.
-        /// @param siblingsPostN       Count of `siblingsPost`.
-        /// @param levels              Pointer to `levelCount` ascending-unique
-        ///                            levels; may be null only when
-        ///                            `levelCount` is 0.
-        /// @param levelCount          The level count (`>= 0`).
-        /// @param validityName        The emitted statements' validity scope.
-        /// @param equalitiesForOrigin Extra `equality1` origin antecedents;
-        ///                            may be null only when `equalityN` is 0.
-        /// @param equalityN           Count of `equalitiesForOrigin`.
-        /// @param mb                  The owning LB.
-        /// @invariant Span lifetime: the door mints `nameMap` +
-        ///            `originInterner`, so caller spans must alias OTHER
-        ///            buffers — `valueInterner` `decodeView`s and gen-arena
-        ///            blob copies qualify (I-3 different-interner rule).
-        /// @see emitIntegrationRevivalToInternalMailIn(const std::string&, const std::string&, const std::vector<std::string>&, const std::vector<std::string>&, const std::set<int>&, const std::string&, const std::set<std::string>&, Memory&)
-        ///      — the byte-oracle string overload; insertInternalStatement —
-        ///      the levels-run statement door; addInternalMailOrigin — the
-        ///      span-antecedent origin door.
-inline void emitIntegrationRevivalToInternalMailIn(
-            StrSpan primaryPre, StrSpan primaryPost,
-            const StrSpan* siblingsPre, int32_t siblingsPreN,
-            const StrSpan* siblingsPost, int32_t siblingsPostN,
-            const int* levels, int32_t levelCount,
-            StrSpan validityName,
-            const StrSpan* equalitiesForOrigin, int32_t equalityN,
-            Memory& mb);
-
-public:
 /// @brief Wake the `rejectedMap` cohorts an admission key gain can
         ///        satisfy — the exact-scope cohort (erased, revived at the
         ///        key's scope) and every cohort parked at a strict ANCESTOR
@@ -417,7 +1144,7 @@ public:
         ///    `(markedExpr, validityName)` is snapshotted, erased, and every
         ///    record mailed on `sameIterationInternalMail` at `validityName`
         ///    through the `equality1` self-source revival door — unchanged.
-        /// 2. **Ancestor scopes.** @ref releaseAncestorRejected2 — a park at
+        /// 2. **Ancestor scopes.** @ref releaseAncestorRejectedImpl (`Integration == false`) — a park at
         ///    a strict ancestor of `validityName` holds a product that is
         ///    valid at `validityName` too; the demand lives only here, so the
         ///    product is released INTO `validityName` and the ancestor's park
@@ -431,7 +1158,7 @@ public:
         /// @return (void)
         /// @invariant Probes never mint (I-89); the ancestor path is
         ///            mail-only and cannot re-enter.
-        /// @see releaseAncestorRejected2, revisitRejectedIntegration2 — the
+        /// @see releaseAncestorRejectedImpl, revisitRejectedIntegration2 — the
         ///      integration twin; drainAdmissionKeysAlgebra,
         ///      updateAdmissionMapRecursion, applyEquivalenceClassToAdmissionMap
         ///      and the D-243 park-side probe — the seams.
@@ -439,96 +1166,116 @@ void revisitRejected2(StrSpan markedExpr,
             Memory& memoryBlock,
             StrSpan validityName);
 
-private:
-/// @brief Record an unchanged expression inherited into a descendant scope.
+public:
+/// @brief Whether a source is parked under the key that
+///        `revisitRejected2(markedExpr, mb, validityName)` reads, so that the
+///        wake would hand it the demand
+///        (D-1041).
 ///
-/// @details The zoom in row has exactly one dependency: the same expression
-/// at its source scope. Parent history is neither read nor copied. The normal
-/// history writer retains its duplicate and capacity policy; this operation
-/// returns no decision to the reasoning algorithm.
+/// @details
+/// The read side of `revisitRejected2` (`revisitRejectedImpl<false>`)
+/// without its effects. It refuses, as the wake's prefilter
+/// `hasPotentialParkedDemand` does, a key whose iteration number exceeds
+/// `maxIterationNumberVariable`; the prefilter's other part, a demand for the
+/// key at the scope or an ancestor, is the entry its caller writes before the
+/// wake, so it is not asked. Like the wake it reads nothing more when
+/// `rejectedMap` is empty. It then looks the key up in `rejectedMap` exactly
+/// as the wake does: through
+/// `CanonicalTemplateMatcher::matchingCanonicalTemplates` over
+/// `algebraParkMatches`, at the scope itself (owned there, compared there, as
+/// `replayParkedScopes`), then at every strict ancestor
+/// (`ScopeSyntax::copyStrictAncestorSpans`, owned at the ancestor, compared at
+/// the scope, as `releaseAncestorRejectedImpl`). It answers true at the first
+/// matched key whose run holds a record. A scope below @p validityName is not
+/// read. The per-record checks of the replay (`queueParkedExistence`:
+/// budgets, the admission probe, the deduplication of constructions) are not
+/// part of the answer, and a wake that canonical maintenance defers
+/// (`queueCanonicalWake`) reads the same key later.
 ///
-/// @param mb Owning logic block and internal-mail history sink.
-/// @param expression Released expression, unchanged by the transfer.
-/// @param sourceValidity Exact source scope of the ancestor park.
-/// @param targetValidity Exact descendant scope receiving the expression.
-/// @return (void)
-/// @invariant Only history is written; source derivations and release state are untouched.
-/// @see releaseParkedProductIntoScope, addInternalMailOrigin.
-void recordZoomInOrigin(Memory& mb, StrSpan expression,
-            StrSpan sourceValidity, StrSpan targetValidity);
+/// @param markedExpr   The bare marked key (span over a stable buffer).
+/// @param mb           The owning block.
+/// @param validityName The key's scope, registered in the block's name map.
+/// @return True iff a record is parked under the key at the scope or a strict
+///         ancestor of it.
+/// @invariant Replays, erases and queues nothing and writes no proof state:
+///            `rejectedMap`, the admission maps, the mails, the name map and
+///            the value interner are unchanged. Like the wake's own match it
+///            may extend the derived match index `algebraParkMatches` (and
+///            intern the canonical forms it records) when a class at the scope
+///            makes the query depend on it. Allocates nothing on the heap.
+/// @see revisitRejected2, revisitRejectedImpl, replayParkedScopes,
+///      releaseAncestorRejectedImpl, hasPotentialParkedDemand,
+///      IntegrationProcessor::markedCompoundPremiseConstruction — the caller.
+bool sourceParkedUnderKey(StrSpan markedExpr, Memory& mb, StrSpan validityName);
 
-private:
-/// @brief Mail one parked product (with its sibling cohort) into a
-        ///        descendant scope, carrying its park-scope provenance.
-        ///
-        /// @details
-        /// The per-record door of the ancestor-park release, shared by the
-        /// algebra and integration twins. Known-skip first: a product already
-        /// known at `targetValidity` or at one of its ancestors
-        /// (`ancestorKnown`, self included) is not released — the park stays
-        /// for a later scope, and re-mailing would only feed the Site F
-        /// refusal. Otherwise the product and every sibling are deposited on
-        /// `sameIterationInternalMail` at `targetValidity` with the caller's
-        /// level run. Optional history maintenance records one zoom in row
-        /// per expression at the target scope, citing that same expression at
-        /// parkValidity. Parent history is neither read nor copied, and never
-        /// decides whether the product or siblings are released.
-        ///
-        /// @param mb             The owning LB.
-        /// @param product        The parked concrete constituent.
-        /// @param siblings       Its sibling cohort (positional).
-        /// @param siblingCount   Sibling count.
-        /// @param levels         Ascending-unique level run for every deposit;
-        ///                       may be null only when `levelCount` is 0.
-        /// @param levelCount     Level count.
-        /// @param parkValidity   The scope the cohort is parked at (the
-        ///                       provenance source).
-        /// @param targetValidity The demand's scope (the deposit scope); must
-        ///                       be interned.
-        /// @param gArena         Caller scratch arena; unchanged by history recording.
-        /// @return True iff the cohort was mailed; false on the known-skip.
-        /// @invariant Parent parks are retained; release has no history prerequisite.
-        /// @see releaseAncestorRejected2, releaseAncestorRejectedIntegration2
-        ///      — the callers; recordZoomInOrigin;
-        ///      ancestorKnown.
-bool releaseParkedProductIntoScope(Memory& mb,
-            StrSpan product,
-            const StrSpan* siblings, int32_t siblingCount,
-            const int* levels, int32_t levelCount,
-            StrSpan parkValidity,
-            StrSpan targetValidity,
-            ScratchArena& gArena);
+/// @brief Iterate grounded conjunction refuters of a prepared `and` entity leaf.
+/// @details Binds @p andEntity parameters to @p leafSpan arguments once and calls @p onRefuter
+///          with each renamed refuter span, stopping early when @p onRefuter returns `true`.
+/// @tparam VisitFn   Callable `bool(StrSpan refuterSpan)`.
+/// @param andEntity  Prepared `EntityCategory::And` definition owning `conjunctionRefutations`.
+/// @param leafSpan   Positive flat `and` atom text to bind against @p andEntity.
+/// @param onRefuter  Callback invoked per grounded refuter; returning `true` stops iteration.
+/// @return `true` iff @p onRefuter returned `true` for some refuter.
+/// @invariant Zero heap allocation; mints nothing.
+/// @see disjunctLeafRefutedOnChain, registerOrRefutationWaits.
+template <class VisitFn>
+static GL_FORCEINLINE bool forEachConjunctionRefuter(
+        const StaticLogicalEntity& andEntity, StrSpan leafSpan, VisitFn&& onRefuter) {
+    StrSpan andParams[ExecutionParameters::MAX_ARITY];
+    StrSpan leafArgs[ExecutionParameters::MAX_ARITY];
+    int32_t andCount = 0;
+    if (!bindDemandBuiltEntityArgs(andEntity, leafSpan, andParams, leafArgs, andCount)) return false;
+    for (const auto& row : andEntity.conjunctionRefutations) {
+        char refuterBuffer[kDemandBuiltTextCap];
+        int32_t refuterLength = 0;
+        if (demandBuiltRename(row.first, andParams, leafArgs, andCount, true,
+                refuterBuffer, kDemandBuiltTextCap, refuterLength)) {
+            if (onRefuter(StrSpan(refuterBuffer, refuterLength))) return true;
+        }
+    }
+    return false;
+}
 
-private:
-/// @brief Release into `validityName` every `rejectedMap` cohort
-        ///        parked under `markedExpr` at a strict ancestor scope of
-        ///        `validityName`; the ancestor parks stay.
-        ///
-        /// @details
-        /// Walks the owned ancestor copies from @ref copyStrictAncestorSpans
-        /// (root-first, deterministic), probes `rejectedMap` at each
-        /// `(markedExpr, ancestor)` key without minting, snapshots a hit's
-        /// run onto gen-scratch and hands every record to
-        /// @ref releaseParkedProductIntoScope after the exact-scope revival's
-        /// per-record witness-depth gate (`maxIterationNumberVariable` on the
-        /// marker-slot witness). Nothing is erased: the park at the ancestor
-        /// remains the supply for any other descendant scope — or the
-        /// ancestor itself — that later demands the same template. The
-        /// caller (@ref revisitRejected2) has already applied the key-level
-        /// budget gates.
-        ///
-        /// @param markedExpr   The admission template that gained a key
-        ///                     (bare marker form).
-        /// @param memoryBlock  The owning LB.
-        /// @param validityName The key's scope — the release target.
-        /// @return (void)
-        /// @invariant Never writes `rejectedMap` (I-37's writer set is
-        ///            unchanged); probes never mint (I-89).
-        /// @see revisitRejected2 — the caller; releaseParkedProductIntoScope —
-        ///      the per-record door; copyStrictAncestorSpans.
-void releaseAncestorRejected2(StrSpan markedExpr,
-            Memory& memoryBlock,
-            StrSpan validityName);
+/// @brief Instantiate a `CaseDemand` trigger disjunct and format its direct complement.
+/// @details Populates @p leafBuffer with the instantiated atom, parses its polarity and predicate core,
+///          asserts flat-atom syntax, and writes its direct complement into @p complementBuffer when positive.
+/// @param rule                Matched demand-built OR-headed rule.
+/// @param triggerIndex        Index of the `CaseDemand` trigger inside @p rule.
+/// @param values              Matched bound-variable values (non-null, asserted).
+/// @param leafBuffer          Output buffer of size `kDemandBuiltTextCap` (non-null, asserted).
+/// @param complementBuffer    Output buffer of size `kDemandBuiltTextCap + 1` (non-null, asserted).
+/// @param outLeafSpan         Receives the instantiated leaf span aliasing @p leafBuffer.
+/// @param outLeafNegated      Receives `true` iff the leaf is negated.
+/// @param outLeafCore         Receives the predicate core span aliasing @p leafBuffer.
+/// @param outDirectComplement Receives the direct complement span.
+/// @return Nothing.
+/// @invariant Zero heap allocation; asserts flat-atom trigger shape.
+/// @see orRefutationLeavesAtMostOneDisjunct, registerOrRefutationWaits.
+static void parseCaseDemandLeaf(
+        const DemandBuiltRule& rule, int32_t triggerIndex, const StrSpan* values,
+        char* leafBuffer, char* complementBuffer,
+        StrSpan& outLeafSpan, bool& outLeafNegated, StrSpan& outLeafCore, StrSpan& outDirectComplement);
+
+/// @brief Test whether an instantiated `CaseDemand` disjunct is refuted on @p targetScope's chain.
+/// @details Checks @p directComplement (and its swapped equality twin) first; for positive atoms whose
+///          compiled entity is a prepared `and` compact, stores it in @p outAndEntity and scans its
+///          grounded conjunction refuters.
+/// @param memoryBlock      Owning logical block.
+/// @param targetScope      Event scope `NameId`.
+/// @param ancestorCount    Precomputed `memoryBlock.nameMap.ancLen(targetScope)`.
+/// @param leafSpan         Instantiated disjunct atom text.
+/// @param leafNegated      Whether @p leafSpan begins with `'!'`.
+/// @param leafCore         Predicate core span of @p leafSpan.
+/// @param directComplement Direct complement spelling of @p leafSpan.
+/// @param registry         Read-only compiled definition registry.
+/// @param outAndEntity     Set to the prepared `and` entity when checked, otherwise `nullptr`.
+/// @return `true` iff the disjunct is refuted at or above @p targetScope.
+/// @invariant Zero heap allocation; read-only on @p memoryBlock.
+/// @see forEachConjunctionRefuter, orRefutationLeavesAtMostOneDisjunct, registerOrRefutationWaits.
+static bool disjunctLeafRefutedOnChain(
+        const Memory& memoryBlock, NameId targetScope, int32_t ancestorCount,
+        StrSpan leafSpan, bool leafNegated, StrSpan leafCore, StrSpan directComplement,
+        const CompiledDefinitionRegistry& registry, const StaticLogicalEntity*& outAndEntity);
 
 private:
 /// @brief Full per-LB registry reset for a PARKED or statement about
@@ -559,7 +1306,7 @@ private:
         /// @param original     The parked or statement's clean text.
         /// @param validityName The cohort parent scope.
         /// @return (void)
-        /// @invariant Called only by @ref revisitRejectedOrdis, immediately
+        /// @invariant Called only by @ref revisitRejectedOrdis2, immediately
         ///            before the mail re-deposit of the same statement.
         /// @see resetResentExpressionRegistries — the non-local sibling.
 void resetParkedOrStatementRegistries(Memory& mb,
@@ -567,53 +1314,12 @@ void resetParkedOrStatementRegistries(Memory& mb,
             StrSpan validityName);
 
 public:
-/// @brief Revive parked or-cohorts whose product template just
-        ///        gained an admission key — the `rejectedMapOrdis` mirror of
-        ///        @ref revisitRejected2.
-        ///
-        /// @details
-        /// Hooked at every seam where the algebra `admissionMap` gains keys
-        /// (the drain step after `revisitRejected2`, the Writer-B inline
-        /// insert, the recursion propagation insert, and the equi-class
-        /// admission re-key), firing for TAGGED and untagged gains alike —
-        /// the cohort probe reads both. Mechanics mirror `revisitRejected2`:
-        /// non-minting template probe (a never-interned template was never
-        /// parked — a defined miss), a DEDICATED re-entrancy guard
-        /// (`ordisRevisitInProgress`), copy-before-erase snapshot of the
-        /// parked run onto gen-scratch, whole-cohort `eraseBlobIf`, then a
-        /// per-record MAIL re-deposit of the parked or statement on
-        /// `sameIterationInternalMail` — the absorb re-runs the FULL or
-        /// consumption (fresh probe over all standing demands, standing
-        /// starter tie rule, K rules deduped, fresh-cohort guard against
-        /// double-open; a revival may legitimately re-park, the map entry
-        /// already erased). Because the parked statement is a KNOWN local
-        /// statement, each re-deposit is preceded by
-        /// @ref resetParkedOrStatementRegistries — the maintainer-approved
-        /// un-know that lets the deposit pass the Site F ancestor dedup.
-        ///
-        /// @param markedExpr   The admission template that gained a key
-        ///                     (bare marker form).
-        /// @param memoryBlock  The owning LB.
-        /// @param validityName The key's validity scope (exact-validity
-        ///                     matching; widening deferred by design).
-        /// @return (void)
-        /// @invariant Never inserts into `rejectedMapOrdis`; re-park happens
-        ///            only through the re-consumption's own park path.
-        /// @see revisitRejected2 — the discipline template;
-        ///      drainAdmissionKeysAlgebra, updateAdmissionMap,
-        ///      updateAdmissionMapRecursion,
-        ///      applyEquivalenceClassToAdmissionMap — the four seams.
-void revisitRejectedOrdis(StrSpan markedExpr,
-            Memory& memoryBlock,
-            StrSpan validityName, int64_t selectedKey = 0);
-
-public:
 /// @brief Wake the or heads filed in `rejectedMapOrdis2` under one
         ///        ground-text key — the ordis2 pair's rendezvous, fired by
         ///        the demand drain (D-267).
         ///
         /// @details
-        /// Twin of @ref revisitRejectedOrdis pointed at the SECOND park
+        /// Wakes cohorts parked in `rejectedMapOrdis2`, pointed at the
         /// index, whose keys are eligible disjuncts' clean GROUND texts —
         /// the demand map's own key language, so the wake is a plain key
         /// rendezvous with no product-template translation. It is called by
@@ -635,9 +1341,16 @@ public:
         /// `queueParkedExistence` routing); the absorb re-runs the FULL or
         /// consumption, whose route-(c) probe reads the freshly-drained
         /// demand and opens while preserving it for other sources. Entries
-        /// under other keys and in `rejectedMapOrdis` stay; the cohort
+        /// under other keys stay; the cohort
         /// bootstrap guard makes stale wakes idempotent. A route-(c) probe
         /// removes a satisfied demand, and scope wipe cleans at discharge.
+        /// A parked free disjunction (`DemandBuiltRuleRegistry::isFreeDisjunction`)
+        /// opens only for an induction hypothesis demand
+        /// (`CaseProcessor::inductionHypothesisDemandedAt`, D-727) or an
+        /// open-goal rule demand (`CaseProcessor::goalRuleDemandedAt`,
+        /// D-1224); without either, it
+        /// stays filed under the key, verbatim, and a key holding only such
+        /// disjunctions is left untouched.
         ///
         /// @param groundText   The demand's ground compound premise text
         ///                     (polarity verbatim, I-175).
@@ -648,25 +1361,28 @@ public:
         /// @invariant Never inserts into `rejectedMapOrdis2`; re-park
         ///            happens only through the re-consumption's own park
         ///            path.
-        /// @see revisitRejectedOrdis — the discipline template;
+        /// @see revisitRejected2 — the revival discipline;
         ///      drainAdmissionKeysOrdis2, AdmissionMemory::fileHypothesisOrDemand,
         ///      drainCanonicalWakes — the calling seams.
 void revisitRejectedOrdis2(StrSpan groundText,
             Memory& memoryBlock,
             StrSpan validityName, int64_t selectedKey = 0);
 
-public:
-// Integration-side analog of revisitRejected2. Fired whenever a NEW
-        // admissionMapIntegration key (or admissionSetIntegration entry) is
-        // inserted that could now admit a previously-rejected constituent.
-        // Emits constituents to sameIterationInternalMail — does NOT call
-        // addExprToMemoryBlock (user-specified, to avoid cyclic re-entry).
-        // Does NOT erase the admission key. A cohort parked at a strict
-        // ANCESTOR of validityName is released into validityName and KEPT
-        // (releaseAncestorRejectedIntegration2), mirroring revisitRejected2.
+/// @brief Revisit integration-parked existences matching @p markedKey at @p validityName.
+/// @details Emits newly admitted constituents to `sameIterationInternalMail` without
+/// calling `addExprToMemoryBlock` or erasing the admission key, and releases compatible
+/// parked cohorts from strict ancestor scopes (`releaseAncestorRejectedImpl<true>`).
+/// @param markedKey Marked integration key text.
+/// @param memoryBlock Owning memory block.
+/// @param validityName Target validity scope spelling.
+/// @param demandKnown True when caller already confirmed a demand exists at @p validityName.
+/// @return Nothing.
+/// @invariant Probes never mint (I-89); consumes no admission entry (I-22).
+/// @see revisitRejectedIntegration2, releaseAncestorRejectedImpl, revisitRejected2.
 void revisitRejectedIntegration2(StrSpan markedKey,
             Memory& memoryBlock,
-            StrSpan validityName);
+            StrSpan validityName,
+            bool demandKnown = false);
 
 /// @brief Decide at a rule's installation whether it is demand-built, and
 ///        register it when it is.
@@ -722,6 +1438,31 @@ bool deferDemandBuiltRule(Memory& memoryBlock, StrSpan rule, StrSpan carrier);
 void recordEqualityIntroductionLevels(Memory& memoryBlock, StrSpan rule, StrSpan scope,
             const int* levels, int32_t levelCount);
 
+/// @brief Record the levels and held registry index for a newly held local
+///        negated contrapositive rule.
+///
+/// @details
+/// D-1164. Mirrors
+/// `recordEqualityIntroductionLevels` into `Memory::negatedContrapositiveLevels`
+/// and `Memory::heldNegatedContrapositiveRules` so a block's demand-side builds
+/// carry the exact eager install levels (excluding `-1`, I-51) while keeping
+/// `Memory::equalityIntroductionLevels` exclusive to `EqualityIntroduction`
+/// rules and per-block trigger checks O(held). A rule of another kind records
+/// nothing.
+///
+/// @param memoryBlock The installing block.
+/// @param rule        The rule text just recorded as held (registered, asserted).
+/// @param scope       The scope it is held at (its pair is minted, asserted).
+/// @param levels      The install's ascending level run.
+/// @param levelCount  Its length.
+/// @return Nothing; updates `negatedContrapositiveLevels` and `heldNegatedContrapositiveRules`.
+/// @invariant Mints nothing in `nameMap`; a real level run never mixes in `-1`
+///            and ascends (asserted).
+/// @see recordEqualityIntroductionLevels, CompactRuleProcessor::installExpandedImplication,
+///      buildDemandedInstance.
+void recordNegatedContrapositiveLevels(Memory& memoryBlock, StrSpan rule, StrSpan scope,
+            const int* levels, int32_t levelCount);
+
 /// @brief Stage the equality-introduction instances an OR premise of the
 ///        variable-copy check requests.
 ///
@@ -756,6 +1497,63 @@ void recordEqualityIntroductionLevels(Memory& memoryBlock, StrSpan rule, StrSpan
 void requestEqualityIntroductions(Memory& memoryBlock, StrSpan premise, const StrSpan* copied,
             const StrSpan* copies, int32_t copyN, const StrSpan* uncopied, int32_t uncopiedN,
             StrSpan validityName);
+
+/// @brief Request the reflexive instance of an equality introduction a
+///        join batch's block newly holds.
+///
+/// @details
+/// D-920. A join batch writes no
+/// variable copies (D-863), so the variable-copy event of D-815 never comes;
+/// reflexivity (D-864) takes its place. The reflexive instance gives every
+/// bound variable of the rule the fixed name a premise `(=[l,r])` equates it
+/// with: the premise's other side, which is not a bound variable of the rule
+/// (spelled `u_<name>` in the rule, bare in the instance). For
+/// `(>[1](=[1,u_9])(>[2](=[2,u_10])(or1[1,2,u_11,u_9,u_10])))` that is
+/// `(or1[9,10,11,9,10])`, whose premises `(=[9,9])` and `(=[10,10])` hold by
+/// reflexivity at the root of every chain. The instance is minted, recorded
+/// in `Memory::equalityIntroductionRequests` at @p scope and staged for
+/// `drainDeferredOrEvents`, which matches it against the rule's `Goal`
+/// template and builds it through `buildDemandedInstance`, as it builds a
+/// variable-copy request. No request is made in a hash batch (its
+/// introductions are served by the copies), for a rule of another
+/// demand-built kind, when a bound variable has no premise that equates it
+/// with a fixed name or has two that equate it with different fixed names,
+/// and when the same instance is already requested at @p scope.
+///
+/// @param memoryBlock The block that newly holds the rule.
+/// @param rule        The rule text just recorded as held (registered,
+///                    asserted).
+/// @param scope       The scope the rule is held at (minted, asserted).
+/// @return Nothing; writes the request set and the pending events.
+/// @invariant Heap-free (stack buffers); mints the instance text only,
+///            after the scope's id is in hand and every span it reads
+///            (the registry's record) is stable (I-3).
+/// @see CompactRuleProcessor::installExpandedImplication,
+///      requestEqualityIntroductions, drainDeferredOrEvents, buildRuleInstance.
+void requestReflexiveInstance(Memory& memoryBlock, StrSpan rule, StrSpan scope);
+
+/// @brief Stage an equality-introduction instance with explicit bound values at
+///        @p scopeId for deferred drain (D-996).
+///
+/// @details
+/// Instantiates @p rule's head on stack storage from @p values, deduplicates
+/// against `Memory::equalityIntroductionRequests` at @p scopeId, and on first
+/// request mints the `(instance, scopeId)` key and appends it to
+/// `Memory::pendingDeferredOrEvents` so `drainDeferredOrEvents` builds the OR
+/// instance once its equality premises hold.
+///
+/// @param memoryBlock The owning logical block.
+/// @param rule        Registered `DemandBuiltRule` of kind
+///                    `DemandBuiltKind::EqualityIntroduction` (asserted).
+/// @param values      Bound argument spans aligned with `rule.bound`
+///                    (non-null, spans stable across `nameMap` mints per I-3).
+/// @param scopeId     Minted target scope id (non-zero, asserted).
+/// @return `true` iff this `(instance, scopeId)` request was newly staged.
+/// @invariant Heap-free (stack storage only); idempotent per `(instance, scopeId)`.
+/// @see requestEqualityIntroductions, requestReflexiveInstance,
+///      drainDeferredOrEvents, IntegrationProcessor::demandGoalEqualityIntroductions.
+bool stageEqualityIntroductionAtScope(Memory& memoryBlock, const DemandBuiltRule& rule,
+    const StrSpan* values, NameId scopeId);
 
 /// @brief Whether a rule that is not demand-built is an anchored theorem
 ///        rule with a positive OR head.
@@ -812,9 +1610,8 @@ bool gatesOrHeadedRule(StrSpan rule) const;
 /// @invariant Heap-free; registers each copy once per process.
 /// @see buildGatedOrCopies, GatedOrCopyRegistry.
 int32_t gatedOrCopies(const Memory& memoryBlock, StrSpan rule, StrSpan carrier,
-                      char (*copies)[kDemandBuiltTextCap], int32_t* lengths, int32_t cap) const;
+                      char (*copies)[kDemandBuiltRuleTextCap], int32_t* lengths, int32_t cap) const;
 
-public:
 /// @brief The strong-step copies of a demand-built rule that a strong step
 ///        block installs in hash memory.
 ///
@@ -823,11 +1620,12 @@ public:
 /// head makes the result of the anchor's addition or multiplication
 /// (`demandBuiltCopyVariables`) yields one copy with that variable fixed to
 /// the block's induction variable, `u_<n>` (`demandBuiltStrongCopy`); `n`
-/// is the second argument of the block's key `(in2[recK,n,s])`. Each copy
-/// is registered with its original (`DemandBuiltRuleRegistry::addCopy`), so
-/// its firings cite the original; the first registration of a copy text
-/// writes one `[strong copy]` line to the run diagnostics log. An OR-headed
-/// rule has no copies (D-628).
+/// is the second argument of the block's key `(in2[recK,n,s])` (or of its
+/// parent strong step block when @p memoryBlock is a strong-step
+/// complement-reductio child). Each copy is registered with its original
+/// (`DemandBuiltRuleRegistry::addCopy`), so its firings cite the original;
+/// the first registration of a copy text writes one `[strong copy]` line to
+/// the run diagnostics log. An OR-headed rule has no copies (D-628).
 ///
 /// @param memoryBlock The installing strong step block (asserted).
 /// @param rule        A registered demand-built rule's text (asserted).
@@ -838,7 +1636,7 @@ public:
 /// @invariant Mints nothing in the block; allocates nothing.
 /// @see demandBuiltCopyVariables, demandBuiltStrongCopy,
 ///      CompactRuleProcessor::installExpandedImplication.
-int32_t strongStepCopies(Memory& memoryBlock, StrSpan rule, char (*copies)[kDemandBuiltTextCap],
+int32_t strongStepCopies(Memory& memoryBlock, StrSpan rule, char (*copies)[kDemandBuiltRuleTextCap],
     int32_t* lengths, int32_t cap);
 
 /// @brief Build the instances of the demand-built rules a demand key names.
@@ -867,14 +1665,66 @@ void buildDemandedInstances(Memory& memoryBlock, StrSpan markedKey, StrSpan vali
 /// admission drain, each stored algebra and integration demand key that
 /// matches a registered witness template and has a visible demand is offered
 /// to `buildDemandedInstances`, and each stored case demand
-/// (`admissionMapOrdis2`) shaped like a registered OR head's disjunct to
-/// `buildDemandedOrCaseInstances`; a known instance builds nothing.
+/// (`admissionMapOrdis2`) shaped like a registered OR head's or gated OR
+/// rule's disjunct is offered when `CaseProcessor::inductionHypothesisDemandedAt`
+/// or `CaseProcessor::goalRuleDemandedAt` holds (`D-751`, `D-1056`,
+/// `D-1224`); non-goal ordinary demands
+/// build nothing (`D-727`, `I-381`), and a known instance builds nothing.
 ///
 /// @param memoryBlock The owning block.
 /// @return Nothing; writes the internal mail.
-/// @invariant Heap-free; keys are visited in map order.
+/// @invariant Heap-free; keys are visited in map order; an algebra key whose
+///            visible demand is only goal back tracking values
+///            (`demandOnlyGoalBacktrack`) is not offered.
 /// @see AdmissionMemory::drainAdmissionKeysAlgebra.
 void buildWaitingInstances(Memory& memoryBlock);
+
+/// @brief Whether the algebra demand a key has at a scope consists of goal
+///        back tracking values only.
+///
+/// @details
+/// Reads the `admissionMap` runs of @p markedKey at @p validityName and at
+/// every strict ancestor scope, the scopes whose demand is visible there. The
+/// answer is true when at least one of these runs exists and every value of
+/// every one of them carries `kAdmissionGoalBacktrackFlag`: such a key asks
+/// to admit the one parked source goal back tracking filed it for and
+/// replayed at filing: no demand-built rule is offered it
+/// (`revisitRejectedImpl`, `buildWaitingInstances`), and `revisitRejectedImpl`
+/// replays no other park and releases no ancestor park for it. One ordinary value at
+/// the scope or an ancestor makes the key a demand as before; a key without
+/// any run there is answered false, so the other admission routes keep their
+/// behaviour.
+///
+/// @param memoryBlock  The owning block.
+/// @param markedKey    The algebra demand key in bare marker form.
+/// @param validityName The demand's scope.
+/// @return True iff a run of @p markedKey exists at @p validityName or a
+///         strict ancestor and all values of all those runs carry the flag.
+/// @invariant Mints nothing; heap-free (the ancestor spans and peeked records
+///            ride this slot's scratch arenas, released on return).
+/// @see admissionKeyOnlyGoalBacktrack, GoalBacktrack::fileAdmission.
+static bool demandOnlyGoalBacktrack(Memory& memoryBlock, StrSpan markedKey, StrSpan validityName);
+
+/// @brief Replay the first source parked under exactly a key at a scope,
+///        and nothing else.
+///
+/// @details
+/// The admission goal back tracking files (`GoalBacktrack::fileAdmission`)
+/// opens one parked existence: the first record of the `rejectedMap` run
+/// stored under exactly (@p markedKey, @p validityName). That record is handed
+/// to `queueParkedExistence` at its own scope, exactly as `replayParkedScopes`
+/// hands each record of a run; the other records of the run stay parked, no
+/// ancestor park is released and no demand-built rule is offered the key.
+///
+/// @param memoryBlock  The owning block (single-threaded seam, outside
+///                     canonical maintenance: wakes are not deferred, asserted).
+/// @param markedKey    The key the source is parked under (bare marker form).
+/// @param validityName The park's scope, which is also the demanding scope.
+/// @return Whether the replay queued new work (`queueParkedExistence`).
+/// @invariant A run of at least one record is parked under the key at the
+///            scope (asserted); never writes `rejectedMap` (I-37).
+/// @see queueParkedExistence, replayParkedScopes, GoalBacktrack::fileAdmission.
+bool replayFirstParkedSource(Memory& memoryBlock, StrSpan markedKey, StrSpan validityName);
 
 /// @brief Serve the marked premise groups whose other premises are known
 ///        (D-740).
@@ -910,15 +1760,22 @@ void recheckMarkedPremiseGroups(Memory& memoryBlock);
 /// @details
 /// Drains `Memory::pendingDeferredOrEvents` once per `standardProcessing`
 /// call, before the OR exclusion drain. A staged row that is neither known,
-/// nor a goal, nor a variable-copy request (`Memory::equalityIntroductionRequests`)
-/// any more is skipped. A row a waiting event names as its missing
-/// premise re-stages those events (`Memory::deferredOrWaiting`) into this
-/// drain. A known row that matches a registered OR head's refutation
-/// template or an equality introduction's negation template, a goal that
-/// matches a goal template, or a request that matches an equality
-/// introduction's goal template
-/// (`matchDemandBuiltTemplate`, D-815),
-/// builds that instance through
+/// nor an active goal (directly at its scope or in an active non-closed,
+/// non-hypothetical, non-restricted descendant scope of an open `intToBeProved`
+/// goal), nor a variable-copy request (`Memory::equalityIntroductionRequests`)
+/// any more is skipped. When a known row arrives at a scope `S` and is named as
+/// a missing premise in `Memory::deferredOrWaiting` by an active wait at `W`,
+/// waits whose scope `W` sits at or below `S` (`W == S` or `S` strict ancestor
+/// of `W`) are consumed and woken directly (Case 1), while an ancestor wait
+/// `W` strictly above `S` stays registered for sibling branches and additionally
+/// wakes `(waitExpr, S)` at the active descendant scope `S` (Case 2); waits in unrelated, closed,
+/// ignored, frozen, hypothetical, or restricted
+/// (`ScopeSyntax::atOrBelowRestrictedScope`) scopes are untouched, and dead
+/// waits are pruned. A known row
+/// that matches a registered OR head's refutation template or an equality
+/// introduction's negation template, a goal that matches a goal template, or a
+/// request that matches an equality introduction's goal template
+/// (`matchDemandBuiltTemplate`, D-815), builds that instance through
 /// `buildDemandedInstance` into @p output, in rule-text then template order;
 /// an instance whose premise is not known on the row's chain waits under that
 /// premise's text. Every other outcome (built, known, no rule held, diagonal,
@@ -929,44 +1786,50 @@ void recheckMarkedPremiseGroups(Memory& memoryBlock);
 /// @param output      The running call's internal-mail output channel.
 /// @return Nothing; writes @p output and the waiting index.
 /// @invariant Heap-free (the slot's scratch arenas); the pending list is
-///            empty on return.
+///            empty on return. Deterministic wake ordering (`I-84`).
 /// @see StatementArrivals::stageDeferredOrEvent, OrImplicationProcessor::drainOrImplications.
 void drainDeferredOrEvents(Memory& memoryBlock, ColdMail& output);
 
-/// @brief Stage every known row that is an event of a newly held OR-headed
-///        demand-built rule or equality introduction (D-597).
+/// @brief Stage every known row, goal, request, or active OR leaf that is an
+///        event of a newly held OR-headed demand-built rule, equality
+///        introduction, or local negated contrapositive (D-597, D-815,
+///        D-1164).
 ///
 /// @details
 /// A fact that refuted a disjunct, a known negation of an instance, a goal
-/// equal to an instance, or a variable-copy request of one, before the
-/// block held the rule built nothing when it arrived. When the block first
-/// holds the rule at a scope, every known row with the shape of one of the
-/// rule's refutation or negation templates and every goal with the shape of
-/// its goal template is staged for the next `drainDeferredOrEvents`; for an
-/// equality introduction so is every request of that shape
-/// (`Memory::equalityIntroductionRequests`,
-/// D-815). An
-/// operator-totality or defined-witness rule stages nothing (its demands are
-/// served by `buildWaitingInstances`).
+/// equal to an instance, a variable-copy request of one, or (for a negated
+/// contrapositive) a known positive complement or active OR disjunct leaf
+/// before the block held the rule built nothing when it arrived. When the block
+/// first holds the rule at @p ruleScope, matching rows are staged for the next
+/// `drainDeferredOrEvents`. An operator-totality or defined-witness rule stages
+/// nothing (its demands are served by `buildWaitingInstances`).
 ///
 /// @param memoryBlock The owning block.
 /// @param rule        The rule text just recorded as held.
-/// @return Nothing; appends to `Memory::pendingDeferredOrEvents`.
-/// @invariant The rule is registered (asserted); mints nothing.
+/// @param ruleScope   The scope the rule was just held at (defaults to `"main"`).
+/// @return Nothing; appends to `Memory::pendingDeferredOrEvents` (and, for a
+///         negated contrapositive, `Memory::negatedContrapositiveRequests`).
+/// @invariant The rule is registered (asserted).
 /// @see CompactRuleProcessor::installExpandedImplication.
-void stageExistingDeferredOrEvents(Memory& memoryBlock, StrSpan rule);
+void stageExistingDeferredOrEvents(Memory& memoryBlock, StrSpan rule,
+            StrSpan ruleScope = StrSpan("main", 4));
 
 /// @brief Build the instances of the OR heads a case demand names
 ///        (D-597).
 ///
 /// @details
 /// A case-split demand for a disjunct opens an OR only when that OR is
-/// deposited. Every registered OR head whose case-demand template matches
-/// @p groundText is built through `buildDemandedInstance`, in rule-text then
-/// template order, into the running absorb's output channel inside an
-/// absorb, else into the same-iteration channel. A refused build ends here:
-/// the stored demand is offered again once per burst by
-/// `buildWaitingInstances`.
+/// deposited. Every registered OR head is a typed OR theorem, so its instance
+/// is a free disjunction; this builder is gated by
+/// `CaseProcessor::inductionHypothesisDemandedAt` (D-727) or
+/// `CaseProcessor::goalRuleDemandedAt` (D-751, D-1056,
+/// D-1224), while ordinary non-goal
+/// demands build nothing (I-381). Every registered OR head whose
+/// case-demand template matches @p groundText is built through
+/// `buildDemandedInstance`, in rule-text then template order, into the running
+/// absorb's output channel inside an absorb, else into the same-iteration
+/// channel. A refused build ends here: the stored demand is offered again once
+/// per burst by `buildWaitingInstances`.
 ///
 /// @param memoryBlock  The owning block.
 /// @param groundText   The demanded disjunct, ground text.
@@ -983,8 +1846,9 @@ void buildDemandedOrCaseInstances(Memory& memoryBlock, StrSpan groundText, StrSp
 /// rule fires through its copies only where a fact refutes a disjunct, so a
 /// case split on its instance finds no instance. When the demand key of
 /// @p groundText at @p validityName holds an induction-hypothesis record
-/// (`CaseProcessor::inductionHypothesisDemandedAt`, the same restriction as
-/// the typed OR theorems' case builds), every parsed gated rule whose
+/// (`CaseProcessor::inductionHypothesisDemandedAt`) or a record of a rule
+/// that concludes a goal of the block (`CaseProcessor::goalRuleDemandedAt`,
+/// D-751, D-1056), every parsed gated rule whose
 /// case-demand template matches @p groundText is built: the template binds
 /// the variables the disjunct names, the remaining ones take their values
 /// from known statements on the demand scope's chain that match a premise
@@ -1005,6 +1869,22 @@ void buildDemandedOrCaseInstances(Memory& memoryBlock, StrSpan groundText, StrSp
 void buildGatedOrCaseInstances(Memory& memoryBlock, StrSpan groundText, StrSpan validityName);
 
 private:
+/// @brief Match and build all `CaseDemand` trigger templates across the ordered
+///        `DemandBuiltRuleRegistry` entries @p order `[0, count)`.
+/// @details Scans @p order sequentially and evaluates each `CaseDemand` trigger template on @p text
+///          via `matchDemandBuiltTemplate`, forwarding matched variable tuples to
+///          `buildDemandedInstance` at @p scope into @p output.
+/// @param memoryBlock The owning block.
+/// @param order       Sorted registry indices of candidate OR-headed rules.
+/// @param count       Number of indices in @p order.
+/// @param text        Ground demanded disjunct text (caller-owned copy across mints).
+/// @param scope       Demand scope text (caller-owned copy across mints).
+/// @param output      Internal-mail channel receiving built instances.
+/// @return Nothing.
+/// @invariant Heap-free; delegates every matched build to `buildDemandedInstance`.
+/// @see buildDemandedOrCaseInstances, buildWaitingInstances.
+void buildMatchingOrCaseRules(Memory& memoryBlock, const int32_t* order, int32_t count,
+            StrSpan text, StrSpan scope, ColdMail& output);
 /// @brief Build one demand-built rule's instance for matched values, exactly
 ///        as the rule's firing would.
 ///
@@ -1039,6 +1919,44 @@ DemandBuildResult buildDemandedInstance(Memory& memoryBlock, const DemandBuiltRu
             const StrSpan* values, StrSpan validityName, ColdMail& output, int32_t& missingPremise);
 
 public:
+/// @brief Build the instances of the caller's already-filtered, sorted held
+///        gated OR rules for one demanded disjunct, reusing @p knownIndex.
+///
+/// @details
+/// Shared interior of `buildGatedOrCaseInstances`, `buildWaitingInstances`, and
+/// `IntegrationProcessor::wakeGoalDemandedParkedOrs`:
+/// checks chain rule ownership (`expandedImplications`) and pre-bound premises
+/// before triggering lazy construction of @p knownIndex, then joins only over
+/// the indexed predicate/arity bucket of each unbound premise while pruning
+/// dead branches on newly closed premises. Every binding is collected before
+/// the first build. Caller must already have verified shape and hypothesis/goal
+/// demand eligibility.
+///
+/// @param memoryBlock    The owning block.
+/// @param groundText     The demanded disjunct, ground text (caller-owned).
+/// @param validityName   The demand's scope (caller-owned).
+/// @param heldGatedRules Indices into `GatedOrCopyRegistry` held by @p memoryBlock,
+///                       sorted by rule text.
+/// @param heldGatedN     Count of @p heldGatedRules.
+/// @param knownIndex     Lazy per-signature bucket index over `intKnownStatements`.
+/// @return Nothing; writes the internal mail.
+/// @invariant Heap-free (gen & string scratch arenas); `intKnownStatements`
+///            is unmodified across all builds in a sweep.
+/// @see buildGatedOrCaseInstances, buildWaitingInstances, IntegrationProcessor::wakeGoalDemandedParkedOrs.
+void buildGatedOrCaseInstancesForHeld(Memory& memoryBlock, StrSpan groundText, StrSpan validityName,
+            const int32_t* heldGatedRules, int32_t heldGatedN, GatedOrKnownIndex& knownIndex);
+
+/// @brief Collect held `GatedOrCopyRegistry` rule indices for @p memoryBlock sorted by rule text.
+/// @details Delegates to `collectSortedHeldRuleIndices` over `GatedOrCopyRegistry::instance()`.
+/// @param memoryBlock Owning logical block filtering held rules.
+/// @param genArena    General-tier scratch arena hosting the returned sorted array.
+/// @param outCount    Receives the number of held gated rules.
+/// @return Sorted index array on @p genArena, or null when @p outCount is zero.
+/// @invariant Zero heap allocation; deterministic byte-lexicographic rule ordering.
+/// @see buildWaitingInstances, buildGatedOrCaseInstances.
+static int32_t* collectSortedHeldGatedRules(
+        const Memory& memoryBlock, ScratchArena& genArena, int32_t& outCount);
+
 /// @brief Build an instance of a rule the block holds, from its premise and
 ///        head instances, exactly as the rule's firing would.
 ///
@@ -1049,8 +1967,13 @@ public:
 /// and reads a positive equality of one name by reflexivity at the chain's
 /// root, D-864), every premise is known on the chain
 /// (`Untyped`), no premise is beyond the generation cap
-/// (`BeyondGeneration`), and the head is not known at the firing scope or
-/// above (`Known`). Otherwise the head is written as the firing record would
+/// (`BeyondGeneration`), the head is not known at the firing scope or
+/// above (`Known`), and outside compressor mode and mid-absorb rule staging
+/// (`Memory::ruleStagingArmDepth == 0`) a positive OR-head or non-registry
+/// OR/implication head is not already implied by a known disjunct
+/// (`Implied`, via `CaseProcessor::compactStatementImplied`, preserving
+/// `I-174` via `CaseProcessor::stageOrReleaseForRefusedDeposit` when the head
+/// is minted). Otherwise the head is written as the firing record would
 /// deposit it: at the deepest of the rule's scope and the premises' scopes,
 /// with the union of their levels and the rule's (the carrier's; for an
 /// equality introduction the block's own install levels,
@@ -1084,9 +2007,7 @@ DemandBuildResult buildRuleInstance(Memory& memoryBlock, StrSpan rule, StrSpan c
             int32_t premiseN, StrSpan head, StrSpan validityName, ColdMail& output, int32_t& missingPremise,
             const DemandBuiltRule* demandRule = nullptr);
 
-public:
 
-public:
 /// @brief Wake the parked integration sources a newly filed double-marker
         ///        key admits (D-492).
         ///
@@ -1097,7 +2018,7 @@ public:
         /// is comparable to @p validityName. A park at that scope or below is
         /// revisited at its own scope; a park at a strict ancestor is revisited
         /// at the key's scope, which releases it into the key's scope
-        /// (`releaseAncestorRejectedIntegration2`). A candidate is revisited only
+        /// (`releaseAncestorRejectedImpl<true>`). A candidate is revisited only
         /// when the route-5 probe (`AdmissionMemory::isAdmittedIntegrationDouble`)
         /// admits its marked text at the revisit scope. Revisits run in decoded
         /// (template, scope) order, each distinct pair once; the park texts are
@@ -1114,7 +2035,6 @@ public:
         ///      revisitRejectedIntegration2.
 void revisitRejectedIntegrationDouble(Memory& mb, StrSpan keyTemplate, StrSpan validityName);
 
-public:
 /// @brief Wake the integration parks in the OR cases a scope that gained a
         ///        route-3 demand key serves (D-572).
         ///
@@ -1205,7 +2125,6 @@ void collectServedIntegrationParks(const Memory& mb, NameId keyScope, StrSpan he
         /// @see wakeWildcardIntegrationParks.
 void collectVisibleIntegrationParks(const Memory& mb, NameId keyScope, PagedVector<int64_t>& out) const;
 
-public:
 /// @brief Wake the parked integration sources a newly filed wildcard key
         ///        admits (D-586).
         ///
@@ -1257,36 +2176,363 @@ void wakeWildcardIntegrationParks(Memory& mb, StrSpan bareKey, StrSpan validityN
 void wakeWildcardIntegrationParks(Memory& mb, StrSpan bareKey, StrSpan validityName,
                                   const PagedVector<int64_t>& visible);
 
+/// @brief Batch anchor predicate name.
+/// @return Span over `anchorInfo.name`.
+StrSpan batchAnchorName() const { return anchorInfo.nameSpan(); }
+
 private:
-/// @brief Release into `validityName` every `rejectedMapIntegration`
-        ///        cohort parked under `markedKey` at a strict ancestor scope
-        ///        of `validityName`; the ancestor parks stay.
-        ///
-        /// @details
-        /// The integration twin of @ref releaseAncestorRejected2: owned
-        /// ancestor copies (@ref copyStrictAncestorSpans), a non-minting
-        /// `rejectedMapIntegration` probe per `(markedKey, ancestor)`, a
-        /// gen-scratch snapshot of each hit, and one
-        /// @ref releaseParkedProductIntoScope call per record — constituent
-        /// plus siblings, with the compound's level run looked up at the PARK
-        /// scope (where the compound is known), exactly as the exact-scope
-        /// revival looks it up at its own scope. No budget gates (the
-        /// integration revival has none) and nothing erased.
-        ///
-        /// @param markedKey    The bare marker-form integration template that
-        ///                     gained a key.
-        /// @param memoryBlock  The owning LB.
-        /// @param validityName The key's scope — the release target.
-        /// @return (void)
-        /// @invariant Never writes `rejectedMapIntegration` (I-37); probes
-        ///            never mint (I-89); I-22 untouched (no admission entry
-        ///            is consumed).
-        /// @see revisitRejectedIntegration2 — the caller;
-        ///      releaseParkedProductIntoScope — the per-record door.
-void releaseAncestorRejectedIntegration2(StrSpan markedKey,
-            Memory& memoryBlock,
-            StrSpan validityName);
-private:
+/// @brief Classification bits describing whether a deferred-OR queue key is active.
+/// @details Groups the four independent event roles evaluated inside `drainDeferredOrEvents`.
+struct DeferredOrEventState {
+    bool known = false;
+    bool goal = false;
+    bool requested = false;
+    bool contraRequested = false;
+
+    /// @brief Whether at least one event role is active.
+    /// @details Returns logical disjunction across `known`, `goal`, `requested`, and `contraRequested`.
+    /// @return `true` iff any event flag is set.
+    /// @invariant Pure read; allocates and mutates nothing.
+    bool any() const { return known || goal || requested || contraRequested; }
+};
+
+/// @brief Insert or overwrite @p value under @p key in a 64-bit-to-32-bit cold hash map.
+/// @details Updates the existing slot in place when @p key is present, otherwise inserts a new entry.
+/// @param targetMap Destination cold hash map.
+/// @param key       64-bit key to upsert.
+/// @param value     32-bit value stored under @p key.
+/// @return Nothing.
+/// @invariant Zero heap allocation; preserves existing map invariants.
+static GL_FORCEINLINE void upsertInt64ToInt32(
+        ColdHashMap<PodKeyStore<int64_t>, int32_t>& targetMap, int64_t key, int32_t value) {
+    const int32_t slotId = targetMap.lookup(key);
+    if (slotId != 0) targetMap.setValueAt(slotId, value);
+    else targetMap.insert(key, value);
+}
+
+/// @brief Whether @p scopeId (or any ancestor) is ignored, closed, pending wipe, frozen, restricted, or hypothetical.
+/// @details Combines `phase3IgnoresScope`, `ScopeSyntax::atOrBelowRestrictedScope`, and the ancestor walk
+///          checking `intValidityNamesToFilter`, `pendingWipeScopes`, `frozenOrBranches`, and `"_hypo_"`.
+/// @param memoryBlock Owning logical block.
+/// @param scopeId     Validity scope identifier to classify.
+/// @return `true` iff deferred-OR goal activation must skip @p scopeId.
+/// @invariant Pure read; allocates and mints nothing.
+/// @see classifyDeferredOrEvent, drainDeferredOrEvents.
+static GL_FORCEINLINE bool scopeClosedOrIgnoredOrHypo(const Memory& memoryBlock, NameId scopeId) {
+    if (memoryBlock.phase3IgnoresScope(scopeId)
+        || ScopeSyntax::atOrBelowRestrictedScope(memoryBlock.nameMap, scopeId)) {
+        return true;
+    }
+    for (NameId ancestor = scopeId; ancestor != 0; ancestor = memoryBlock.nameMap.parentOf(ancestor)) {
+        if (memoryBlock.intValidityNamesToFilter.lookup(ancestor) != 0
+            || memoryBlock.pendingWipeScopes.lookup(ancestor) != 0
+            || memoryBlock.frozenOrBranches.lookup(ancestor) != 0
+            || findSpanFrom(memoryBlock.nameMap.decodeView(ancestor), StrSpan("_hypo_", 6), 0) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief Classify a packed deferred-OR key's current event roles in @p memoryBlock.
+/// @details Checks known-statement membership, direct or active-ancestor goal status (gated by
+///          `scopeClosedOrIgnoredOrHypo`), equality-introduction request status, and negated-contrapositive
+///          request status.
+/// @param memoryBlock Owning logical block.
+/// @param packedKey   Packed `(originalId, scopeId)` statement key.
+/// @param originalId  Expression `NameId` unpacked from @p packedKey.
+/// @param scopeId     Scope `NameId` unpacked from @p packedKey.
+/// @return Populated `DeferredOrEventState`.
+/// @invariant Pure read; allocates and mints nothing.
+/// @see scopeClosedOrIgnoredOrHypo, drainDeferredOrEvents.
+static GL_FORCEINLINE DeferredOrEventState classifyDeferredOrEvent(
+        const Memory& memoryBlock, int64_t packedKey, NameId originalId, NameId scopeId) {
+    assert(packedKey == packStatementKey(originalId, scopeId)
+        && "classifyDeferredOrEvent: packedKey must match originalId and scopeId");
+    DeferredOrEventState state;
+    state.known = memoryBlock.intKnownStatements.find(StatementKey{ originalId, scopeId }) != nullptr;
+    if (!scopeClosedOrIgnoredOrHypo(memoryBlock, scopeId)) {
+        if (memoryBlock.intToBeProved.lookup(packedKey) != 0) {
+            state.goal = true;
+        } else {
+            for (NameId ancestor = memoryBlock.nameMap.parentOf(scopeId);
+                    ancestor != 0; ancestor = memoryBlock.nameMap.parentOf(ancestor)) {
+                if (memoryBlock.intToBeProved.lookup(packStatementKey(originalId, ancestor)) != 0) {
+                    state.goal = true;
+                    break;
+                }
+            }
+        }
+    }
+    state.requested = !memoryBlock.equalityIntroductionRequests.empty()
+        && memoryBlock.equalityIntroductionRequests.lookup(packedKey) != 0;
+    state.contraRequested = !memoryBlock.negatedContrapositiveRequests.empty()
+        && memoryBlock.negatedContrapositiveRequests.lookup(packedKey) != 0;
+    return state;
+}
+
+/// @brief Populate @p outScopes with @p validityName followed by owned copies of its strict ancestors.
+/// @details Writes @p validityName at index 0 and appends strict ancestors from `ScopeSyntax::copyStrictAncestorSpans`.
+/// @param memoryBlock  Owning logical block.
+/// @param validityName Caller-stable scope spelling placed at `outScopes[0]`.
+/// @param outScopes    Output array of length `ExecutionParameters::MAX_SCOPE_DEPTH + 1` (non-null, asserted).
+/// @param stringArena  String-tier scratch arena hosting ancestor copies.
+/// @return Total number of scopes written to @p outScopes (at least 1).
+/// @invariant Zero heap allocation; mints nothing.
+/// @see sourceParkedUnderKey, demandOnlyGoalBacktrack.
+static GL_FORCEINLINE int32_t collectScopeAndAncestors(
+        const Memory& memoryBlock, StrSpan validityName, StrSpan* outScopes, ScratchArena& stringArena) {
+    assert(outScopes != nullptr && "collectScopeAndAncestors: output scope array required");
+    outScopes[0] = validityName;
+    return 1 + ScopeSyntax::copyStrictAncestorSpans(memoryBlock, validityName, outScopes + 1, stringArena);
+}
+
+/// @brief Record the validated install-level run for a held local demand-built rule.
+/// @details Shared implementation of `recordEqualityIntroductionLevels` and `recordNegatedContrapositiveLevels`:
+///          verifies registration, kind match, block ownership at @p scope, strips non-derived `{-1}`, asserts
+///          ascending non-negative levels, writes the matching level map, and mints `heldNegatedContrapositiveRules`
+///          for `NegatedContrapositive` rules.
+/// @param memoryBlock  Owning logical block.
+/// @param rule         Registered demand-built rule text.
+/// @param scope        Scope at which the rule is held.
+/// @param levels       Ascending level run (or `{-1}`).
+/// @param levelCount   Length of @p levels.
+/// @param expectedKind `DemandBuiltKind::EqualityIntroduction` or `DemandBuiltKind::NegatedContrapositive` (asserted).
+/// @return Nothing.
+/// @invariant Zero heap allocation; mints nothing in `nameMap`.
+/// @see recordEqualityIntroductionLevels, recordNegatedContrapositiveLevels.
+static void recordLocalDemandBuiltLevels(
+        Memory& memoryBlock, StrSpan rule, StrSpan scope,
+        const int* levels, int32_t levelCount, DemandBuiltKind expectedKind);
+
+/// @brief Replay all `rejectedMap` (`!Integration`) or `rejectedMapIntegration`
+///        (`Integration`) cohorts matching `visit.key` at @p parkValidity into
+///        `visit.target`.
+/// @details Resolves canonical template matches via `matchingCanonicalTemplates`
+///          using the corresponding rejected map and canonical use index, snapshots
+///          each matching run onto @p arena, and forwards every record to
+///          `queueParkedExistence` with the caller's shared `ReplayVisit`.
+/// @tparam Integration  True for `rejectedMapIntegration`; false for `rejectedMap`.
+/// @param mb            Owning memory block.
+/// @param arena         Scratch arena hosting temporary match vectors and snapshots.
+/// @param parkValidity  Scope at which parked cohorts are stored.
+/// @param visit         Shared per-visit replay state whose `key` and `target`
+///                      name the demand key and target validity scope.
+/// @return Nothing.
+/// @invariant Never mutates the underlying rejected map (I-37); probes never mint (I-89).
+/// @see revisitRejectedImpl, releaseAncestorRejectedImpl, queueParkedExistence.
+template <bool Integration>
+void replayParkedScopes(Memory& mb, ScratchArena& arena, StrSpan parkValidity, ReplayVisit& visit);
+
+/// @brief Shared implementation of `revisitRejected2` (`Integration == false`) and
+///        `revisitRejectedIntegration2` (`Integration == true`).
+/// @details Defers during canonical maintenance (`queueCanonicalWake`), copies
+///          @p key and @p validityName onto string scratch, initializes `ReplayVisit`
+///          (wiring `route3Arena` when `Integration`), filters via
+///          `hasPotentialParkedDemand` unless @p demandKnown, offers demand-built
+///          instances, replays exact-scope parks, and releases compatible
+///          ancestor parks via `releaseAncestorRejectedImpl<Integration>`. An
+///          algebra key whose visible demand is only goal back tracking values
+///          (`demandOnlyGoalBacktrack`) gets none of the three: its one replay
+///          is the one `GoalBacktrack::fileAdmission` made.
+/// @tparam Integration  True for `rejectedMapIntegration`; false for `rejectedMap`.
+/// @param key           Bare marker-form admission template key.
+/// @param mb            Owning memory block.
+/// @param validityName  Target validity scope spelling.
+/// @param demandKnown   True when caller already verified an admitting demand at @p validityName.
+/// @return Nothing.
+/// @invariant Probes never mint (I-89); consumes no admission entry.
+/// @see revisitRejected2, revisitRejectedIntegration2, releaseAncestorRejectedImpl.
+template <bool Integration>
+void revisitRejectedImpl(StrSpan key, Memory& mb, StrSpan validityName, bool demandKnown);
+
+/// @brief Shared ancestor-scope cohort release for algebra (`Integration == false`)
+///        and integration (`Integration == true`) wakes.
+/// @details Exits early if the selected rejected map is empty, copies @p key and
+///          @p validityName onto string scratch, initializes or reuses `ReplayVisit`
+///          (wiring `route3Arena` when `Integration`), and walks owned strict-ancestor
+///          scopes from `ScopeSyntax::copyStrictAncestorSpans`, forwarding each to
+///          `replayParkedScopes<Integration>`.
+/// @tparam Integration  True for `rejectedMapIntegration`; false for `rejectedMap`.
+/// @param key           Bare marker-form admission template key.
+/// @param mb            Owning memory block.
+/// @param validityName  Demanding target validity scope spelling.
+/// @param sharedVisit   Optional caller `ReplayVisit` shared across exact and ancestor probes.
+/// @return Nothing.
+/// @invariant Never mutates `rejectedMap` or `rejectedMapIntegration` (I-37);
+///            when `sharedVisit != nullptr && sharedVisit->route3Arena == &arena`
+///            (caller owns the scratch frame), lazy `route3ExtraMatches`
+///            allocations stay valid on return for `sharedVisit`.
+/// @see revisitRejectedImpl, replayParkedScopes.
+template <bool Integration>
+void releaseAncestorRejectedImpl(StrSpan key, Memory& mb, StrSpan validityName, ReplayVisit* sharedVisit);
+
+/// @brief Populate `visit.route3Matches` (or `route3ExtraMatches`) with visible
+///        integration demands that are not served, filtered by
+///        `strongStepKeyAdmits`, for @p key at @p target.
+/// @details Sets `visit.route3MatchCount = 0` and returns 0 immediately if
+///          @p key is ineligible or @p target == 0. Otherwise prefixes non-marker
+///          arguments with `u_`, gathers visible demands via
+///          `matchingVisibleIntegrationDemands`, drops every key whose every
+///          instruction is served at @p target (`AdmissionMemory::route3ColdRunAdmits`
+///          with every other gate off, an empty run counting; the served gate
+///          `AdmissionMemory::instructionGoalServed`), compacts the rest by
+///          `strongStepKeyAdmits`, and stores inline up to `kInlineRoute3Matches`,
+///          on `visit.route3Arena`, or marks overflow (`-2`) when no overflow
+///          arena is provided.
+/// @param mb        Owning memory block.
+/// @param key       Concrete bare marker-form demand key.
+/// @param validity  Target validity scope spelling.
+/// @param target    Registered NameMap identifier for @p validity.
+/// @param visit     Visit cache receiving populated Route-3 matches and count.
+/// @return The count of visible integration demands that are not served
+///         (`rawCount`), before `strongStepKeyAdmits` filtering.
+/// @invariant Rewinds temporary scratch allocations on return unless storing
+///            overflow matches into `visit.route3Arena` when `visit.route3Arena == &arena`.
+/// @see hasPotentialParkedDemand, queueParkedExistence.
+inline int32_t populateRoute3Matches(Memory& mb, StrSpan key, StrSpan validity, NameId target, ReplayVisit& visit);
+
+/// @brief Return the active replay internal-mail channel (`replayMailDuringAbsorb` if set, else `sameIterationInternalMail`).
+/// @details Routes replayed deposits into the absorb output channel whenever an absorb pass is active.
+/// @param mb Owning memory block.
+/// @return Borrowed `ColdMail` reference.
+/// @invariant Mints and allocates nothing.
+static inline ColdMail& activeReplayMail(Memory& mb) {
+    return mb.replayMailDuringAbsorb != nullptr
+        ? *mb.replayMailDuringAbsorb : mb.sameIterationInternalMail;
+}
+
+/// @brief Return the per-expression history cap configured for the current prover mode.
+/// @details Selects `compressor_max_origins_per_expr` under compressor mode, otherwise `max_origin_per_expr`.
+/// @return Non-negative history citation cap.
+/// @invariant Pure read; allocates and mints nothing.
+int maxOriginsCap() const {
+    return parameters.compressor_mode
+        ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
+}
+
+/// @brief Select either the integration or algebra rejected park map from @p mb.
+/// @details Uses compile-time `if constexpr` so callers share traversal templates across both maps.
+/// @tparam Integration True for `rejectedMapIntegration`; false for `rejectedMap`.
+/// @param mb Owning memory block.
+/// @return Const reference to the selected rejected map.
+/// @invariant Pure read; allocates and mints nothing.
+template <bool Integration>
+static inline const auto& selectRejectedMap(const Memory& mb) {
+    if constexpr (Integration) return mb.overallHashMemory.rejectedMapIntegration;
+    else return mb.overallHashMemory.rejectedMap;
+}
+
+/// @brief Visit @p count wake records in ascending decoded `(template, scope)` order with I-3-safe copies.
+/// @details Sorts ordinals `[0, count)` via `ChunkSortedOrdinals` comparing `textAt(idx)` then `mb.nameMap.decodeView(scopeAt(idx))` under `compareSpans`, opens a per-row string `ScratchScope`, copies the text (optionally stripping `"u_"` prefixes when @p stripU is true) and scope onto @p strings, and invokes @p visit.
+/// @tparam TextAtFn  Callable `StrSpan(int32_t idx)` returning the sortable template span.
+/// @tparam ScopeAtFn Callable `NameId(int32_t idx)` returning the scope identifier.
+/// @tparam VisitFn   Callable `void(int32_t idx, StrSpan text, StrSpan scope)` receiving owned copies.
+/// @param mb      Owning logical block providing `nameMap`.
+/// @param arena   General-tier scratch arena hosting sort ordinals (reclaimed on return).
+/// @param strings String-tier scratch arena hosting per-row copies.
+/// @param count   Number of wake records (`<= 0` is a no-op).
+/// @param textAt  Accessor returning the unsorted template span at `idx`.
+/// @param scopeAt Accessor returning the scope identifier at `idx`.
+/// @param visit   Callback invoked once per record in canonical decoded order.
+/// @param stripU  True to copy via `DefinitionExpansion::removeUPrefixScratch` instead of `copyFrom`.
+/// @return Nothing.
+/// @invariant Zero heap; deterministic `I-84` order; `arena` sort frame rewinds on return.
+template <class TextAtFn, class ScopeAtFn, class VisitFn>
+static inline void forEachSortedWake(const Memory& mb, ScratchArena& arena, ScratchArena& strings,
+        int32_t count, TextAtFn&& textAt, ScopeAtFn&& scopeAt, VisitFn&& visit, bool stripU = false) {
+    if (count <= 0) return;
+    ScratchScope sortFrame(arena);
+    const auto less = [&](int32_t a, int32_t b) {
+        const int c = compareSpans(textAt(a), textAt(b));
+        return c != 0 ? c < 0
+            : compareSpans(mb.nameMap.decodeView(scopeAt(a)), mb.nameMap.decodeView(scopeAt(b))) < 0;
+    };
+    ChunkSortedOrdinals<decltype(less)> order(arena, count, 0, less);
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t idx = order.next();
+        ScratchScope rowFrame(strings);
+        const StrSpan rawText = textAt(idx);
+        const ScratchString text = stripU
+            ? gl::DefinitionExpansion::removeUPrefixScratch(strings, rawText)
+            : copySpanToScratch(strings, rawText);
+        const ScratchString scope = copyDecodedNameToScratch(mb.nameMap, scopeAt(idx), strings);
+        visit(idx, StrSpan(text), StrSpan(scope));
+    }
+}
+
+/// @brief Collect and wake integration parks matching @p bareKey for either descendant-served or visible-scope mode.
+/// @details Early-exits on empty `rejectedMapIntegration`, asserts that @p validityName is registered, collects matching packed park keys onto temporary general-tier scratch, and delegates to `wakeCollectedIntegrationParks`.
+/// @param mb           Owning memory block.
+/// @param bareKey      Key template in bare marker form whose predicate filters candidates.
+/// @param validityName Filing scope spelling.
+/// @param descendant   True for descendant-served mode; false for visible-ancestor/self wildcard mode.
+/// @return Nothing.
+/// @invariant Preserves distinct mode assertions verbatim; heap-free.
+void wakeIntegrationParksForScope(Memory& mb, StrSpan bareKey, StrSpan validityName, bool descendant);
+
+/// @brief Wake precollected @p candidates for either descendant-served or visible-scope wildcard mode.
+/// @details Early-exits when @p candidates is empty, verifies mode-specific per-candidate scope invariants under `assert`, and forwards filtered candidates through `wakeIntegrationParksByPredicate`.
+/// @param mb           Owning memory block.
+/// @param bareKey      Key template in bare marker form whose predicate filters candidates.
+/// @param validityName Filing scope spelling.
+/// @param candidates   Packed candidate park keys in park order.
+/// @param descendant   True for descendant-served mode; false for visible-ancestor/self wildcard mode.
+/// @return Nothing.
+/// @invariant Every candidate key passes the mode-appropriate ownership assertion.
+void wakeCollectedIntegrationParks(Memory& mb, StrSpan bareKey, StrSpan validityName,
+    const PagedVector<int64_t>& candidates, bool descendant);
+
+/// @brief Collect, deduplicate, sort, probe, and revisit `rejectedMapIntegration`
+///        parks matching the predicate head of @p keyTemplate.
+/// @details Looks up and asserts @p validityName, locates `'['` in @p keyTemplate,
+///          copies the predicate prefix head onto string scratch, invokes
+///          @p collect to propose `(orig, revisitScope)` pairs accepted iff their
+///          template begins with the predicate head, sorts unique pairs by
+///          decoded `(text, scope)`, copies each pair onto string scratch, filters
+///          by @p admit, and calls `revisitRejectedIntegration2(..., demandKnownOnWake)`.
+/// @tparam CollectFn          Callable `(NameId keyScope, StrSpan head, AddWakeFn&& addWake)`.
+/// @tparam AdmitFn            Callable `(StrSpan text, StrSpan scope) -> bool`.
+/// @param mb                  Owning memory block.
+/// @param keyTemplate         Key template whose predicate prefix filters candidate parks.
+/// @param validityName        Registered scope spelling for @p keyTemplate.
+/// @param demandKnownOnWake   Value forwarded to `revisitRejectedIntegration2`'s `demandKnown`.
+/// @param collect             Collector yielding candidate `(orig, revisitScope)` pairs.
+/// @param admit               Probe predicate deciding whether each sorted pair wakes.
+/// @return Nothing.
+/// @invariant Copies template and scope strings before invoking probes or revisits (I-3).
+/// @see revisitRejectedIntegrationDouble, wakeDescendantIntegrationParks,
+///      wakeWildcardIntegrationParks.
+template <class CollectFn, class AdmitFn>
+void wakeIntegrationParksByPredicate(Memory& mb, StrSpan keyTemplate,
+            StrSpan validityName, bool demandKnownOnWake, CollectFn&& collect, AdmitFn&& admit) {
+            const NameId keyScope = mb.nameMap.lookup(validityName);
+            assert(keyScope != 0 && "wakeIntegrationParksByPredicate: expected a registered scope");
+            const StrSpan prefix = CanonicalTemplateMatcher::shapePrefixSpan(keyTemplate);
+            assert(prefix.len < keyTemplate.len && "wakeIntegrationParksByPredicate: a key without arguments");
+            ScratchArena& arena = workerGenScratch();
+            ScratchArena& strings = workerStringScratch();
+            ScratchScope frame(arena), stringFrame(strings);
+            const ScratchString head = copySpanToScratch(strings, StrSpan(keyTemplate.ptr, prefix.len + 1));
+            const StrSpan headSpan(head);
+            DirtyState dirty = DirtyState::Clean;
+            struct Wake { NameId text; NameId scope; };
+            PagedVector<Wake> wakes(&arena, &dirty);
+            ColdHashSet<PodKeyStore<int64_t>> pairs(&arena, &dirty);
+            const auto addWake = [&](NameId orig, NameId revisitScope) {
+                if (!startsWithSpan(mb.templateInterner.decodeView(orig), headSpan.ptr, static_cast<std::size_t>(headSpan.len)))
+                    return;
+                if (mintSetKeyIfAbsent(pairs, packInt32Pair(orig, revisitScope)))
+                    wakes.push_back(Wake{ orig, revisitScope });
+            };
+            collect(keyScope, headSpan, addWake);
+            forEachSortedWake(mb, arena, strings, wakes.size(),
+                [&](int32_t i) { return mb.templateInterner.decodeView(wakes[i].text); },
+                [&](int32_t i) { return wakes[i].scope; },
+                [&](int32_t, StrSpan text, StrSpan scope) {
+                    if (admit(text, scope)) revisitRejectedIntegration2(text, mb, scope, demandKnownOnWake);
+                });
+        }
 
 AdmissionPolicy& admissionPolicy;
 const ce::AnchorInfo& anchorInfo;
@@ -1300,6 +2546,7 @@ CaseLedger& caseLedger;
 ProofHistory& proofHistory;
 WatchProcessor& watchProcessor;
 HashRuleClassifier& hashRuleClassifier;
+CaseProcessor& caseProcessor;
 /// @brief Whether equality introductions stay eager: false in every run.
 /// @details The unit tests' eager reference world of
 ///          D-815 sets it through
@@ -1310,9 +2557,6 @@ bool equalityIntroductionsEager = false;
 };
 }
 #include "../logical_block/admission_memory.hpp"
-#include "../logical_block/case_ledger.hpp"
-#include "../logical_block/proof_history.hpp"
-#include "../logical_block/watch_processor.hpp"
 namespace gl {
 
 /// @brief Wake newly parked or rewritten sources against existing demand.
@@ -1329,19 +2573,32 @@ namespace gl {
         /// @return Void.
 inline void RejectedSourceReplay::wakeParkedExistencesAtExistingDemands(Memory& memoryBlock,
             const ColdHashSet<BytesKeyStore>& algebraParks,
-            const ColdHashSet<BytesKeyStore>& integrationParks, bool defer) {
+            const ColdHashSet<BytesKeyStore>& integrationParks, bool defer,
+            ColdHashSet<BytesKeyStore>* sharedTexts,
+            ColdHashSet<PodKeyStore<int64_t>>* visitedAlgebra,
+            ColdHashSet<PodKeyStore<int64_t>>* visitedIntegration) {
             auto& pending = memoryBlock.lbMemory.canonicalUses;
             if (defer && pending.deferWakes) {
                 for (int32_t i=1;i<=algebraParks.count();++i) pending.algebraWakeParks.mint(algebraParks.keyAt(i));
                 for (int32_t i=1;i<=integrationParks.count();++i) pending.integrationWakeParks.mint(integrationParks.keyAt(i));
                 return;
             }
-            const unsigned slot = gl::WorkerContext::coreId() >= 0
-                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-            ScratchArena& arena = genScratchArenas().forSlot(slot);
-            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchArena& arena = workerGenScratch();
+            ScratchArena& strings = workerStringScratch();
             ScratchScope frame(arena);
             ScratchScope stringFrame(strings);
+            DirtyState wakeDirty = DirtyState::Clean;
+            ColdHashSet<BytesKeyStore> localSeenTexts(&arena, &wakeDirty);
+            ColdHashSet<PodKeyStore<int64_t>> localVisitedAlg(&arena, &wakeDirty);
+            ColdHashSet<PodKeyStore<int64_t>> localVisitedInt(&arena, &wakeDirty);
+            ColdHashSet<BytesKeyStore>& seenTexts = sharedTexts != nullptr ? *sharedTexts : localSeenTexts;
+            ColdHashSet<PodKeyStore<int64_t>>& algVisited =
+                visitedAlgebra != nullptr ? *visitedAlgebra : localVisitedAlg;
+            ColdHashSet<PodKeyStore<int64_t>>& intVisited =
+                visitedIntegration != nullptr ? *visitedIntegration : localVisitedInt;
+            const auto markWakeVisited = [&](ColdHashSet<PodKeyStore<int64_t>>& visited, StrSpan text, NameId scope) {
+                return mintSetKeyIfAbsent(visited, packInt32Pair(seenTexts.mint(text), scope));
+            };
             const auto wakeExisting = [&](const auto& demands, CanonicalTemplateIndex& lookup, bool integration, bool prefixed) {
                 DirtyState dirty = DirtyState::Clean;
                 PagedVector<int64_t> matches(&arena, &dirty);
@@ -1356,13 +2613,10 @@ inline void RejectedSourceReplay::wakeParkedExistencesAtExistingDemands(Memory& 
                         const StrSpan park=parks.keyAt(i);
                         const ScratchString query = prefixed
                             ? gl::DefinitionExpansion::prefixNonMarkerArgumentsWithUScratch(strings, park)
-                            : ScratchString::copyFrom(strings, park.ptr, park.len);
-
+                            : copySpanToScratch(strings, park);
 
                         const StrSpan text(query);
-                        int32_t length=0;
-                        while(length<text.len && text[length]!='[') ++length;
-                        const int32_t label=lookup.labels.lookup(StrSpan(text.ptr,length));
+                        const int32_t label = lookup.labels.lookup(CanonicalTemplateMatcher::shapePrefixSpan(text));
                         if(label==0) continue;
                         PagedVector<NameId> scopes(&arena,&dirty);
                         lookup.scopesByShape.forEach(label,[&](int64_t scope) { scopes.push_back(static_cast<NameId>(scope)); });
@@ -1375,25 +2629,15 @@ inline void RejectedSourceReplay::wakeParkedExistencesAtExistingDemands(Memory& 
                     for(int32_t i=1;i<=selected.count();++i) matches.push_back(selected.keyAt(i));
                 }
                 RT_SCOPE_HERE("SOURCE_DEMAND_ORDER_AND_WAKE");
-                const int32_t n = matches.size();
-                const auto less = [&](int32_t a, int32_t b) {
-                    const auto ka = Codec<StatementKey>::decode(matches[a]);
-                    const auto kb = Codec<StatementKey>::decode(matches[b]);
-                    const int c = compareSpans(memoryBlock.templateInterner.decodeView(ka.orig),
-                        memoryBlock.templateInterner.decodeView(kb.orig));
-                    return c != 0 ? c < 0 : compareSpans(memoryBlock.nameMap.decodeView(ka.validity),
-                        memoryBlock.nameMap.decodeView(kb.validity)) < 0;
-                };
-                ChunkSortedOrdinals<decltype(less)> order(arena, n, 0, less);
-                for (int32_t i = 0; i < n; ++i) {
-                    ScratchScope demandFrame(strings);
-                    const auto key = Codec<StatementKey>::decode(matches[order.next()]);
-                    const ScratchString clean = gl::DefinitionExpansion::removeUPrefixScratch(strings, memoryBlock.templateInterner.decodeView(key.orig));
-                    const StrSpan scopeView = memoryBlock.nameMap.decodeView(key.validity);
-                    const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
-                    if (integration) revisitRejectedIntegration2(StrSpan(clean), memoryBlock, StrSpan(scope));
-                    else revisitRejected2(StrSpan(clean), memoryBlock, StrSpan(scope));
-                }
+                forEachSortedWake(memoryBlock, arena, strings, matches.size(),
+                    [&](int32_t i) { return memoryBlock.templateInterner.decodeView(Codec<StatementKey>::decode(matches[i]).orig); },
+                    [&](int32_t i) { return Codec<StatementKey>::decode(matches[i]).validity; },
+                    [&](int32_t idx, StrSpan clean, StrSpan scope) {
+                        if (!markWakeVisited(integration ? intVisited : algVisited, clean,
+                                Codec<StatementKey>::decode(matches[idx]).validity)) return;
+                        if (integration) revisitRejectedIntegration2(clean, memoryBlock, scope);
+                        else revisitRejected2(clean, memoryBlock, scope);
+                    }, /*stripU=*/true);
             };
             auto& indexes = memoryBlock.lbMemory.canonicalUses;
             if (!algebraParks.empty())
@@ -1417,113 +2661,106 @@ inline void RejectedSourceReplay::wakeParkedExistencesAtExistingDemands(Memory& 
             PagedVector<DoubleWake> wakes(&arena, &doubleDirty);
             for (int32_t i = 1; i <= integrationParks.count(); ++i) {
                 ScratchScope parkFrame(strings);
-                const ScratchString park = ScratchString::copyFrom(strings,
-                    integrationParks.keyAt(i).ptr, integrationParks.keyAt(i).len);
-                int32_t predicate = 0;
-                while (predicate < StrSpan(park).len && StrSpan(park).ptr[predicate] != '[') ++predicate;
+                const ScratchString park = copySpanToScratch(strings, integrationParks.keyAt(i));
+                const StrSpan parkSpan(park);
+                const int32_t predicate = CanonicalTemplateMatcher::shapePrefixSpan(parkSpan).len;
                 for (int32_t id = 1; id <= doubles.count(); ++id) {
                     const StatementKey key = Codec<StatementKey>::decode(doubles.keyAt(id));
-                    {
-                        const StrSpan keyText = memoryBlock.templateInterner.decodeView(key.orig);
-                        if (keyText.len <= predicate || keyText.ptr[predicate] != '['
-                            || std::memcmp(keyText.ptr, StrSpan(park).ptr, static_cast<std::size_t>(predicate)) != 0)
-                            continue;
-                    }
-                    ScratchScope scopeFrame(strings);
-                    const StrSpan scopeView = memoryBlock.nameMap.decodeView(key.validity);
-                    const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
-                    if (!admissionMemory.isAdmittedIntegrationDouble(memoryBlock, StrSpan(park), StrSpan(scope)))
+                    const StrSpan keyText = memoryBlock.templateInterner.decodeView(key.orig);
+                    if (keyText.len <= predicate || keyText.ptr[predicate] != '['
+                        || !startsWithSpan(keyText, parkSpan.ptr, static_cast<std::size_t>(predicate)))
                         continue;
-                    const int32_t text = texts.mint(StrSpan(park));
-                    const int32_t before = pairs.count();
-                    pairs.mint(packInt32Pair(text, key.validity));
-                    if (pairs.count() != before) wakes.push_back(DoubleWake{ text, key.validity });
+                    ScratchScope scopeFrame(strings);
+                    const ScratchString scope = copyDecodedNameToScratch(memoryBlock.nameMap, key.validity, strings);
+                    if (!admissionMemory.isAdmittedIntegrationDouble(memoryBlock, parkSpan, StrSpan(scope)))
+                        continue;
+                    const int32_t text = texts.mint(parkSpan);
+                    if (mintSetKeyIfAbsent(pairs, packInt32Pair(text, key.validity)))
+                        wakes.push_back(DoubleWake{ text, key.validity });
                 }
             }
-            const auto less = [&](int32_t a, int32_t b) {
-                const int c = compareSpans(texts.keyAt(wakes[a].text), texts.keyAt(wakes[b].text));
-                return c != 0 ? c < 0 : compareSpans(memoryBlock.nameMap.decodeView(wakes[a].scope),
-                    memoryBlock.nameMap.decodeView(wakes[b].scope)) < 0;
-            };
-            ChunkSortedOrdinals<decltype(less)> order(arena, wakes.size(), 0, less);
-            for (int32_t i = 0; i < wakes.size(); ++i) {
-                ScratchScope wakeFrame(strings);
-                const DoubleWake wake = wakes[order.next()];
-                const StrSpan textView = texts.keyAt(wake.text);
-                const ScratchString text = ScratchString::copyFrom(strings, textView.ptr, textView.len);
-                const StrSpan scopeView = memoryBlock.nameMap.decodeView(wake.scope);
-                const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
-                revisitRejectedIntegration2(StrSpan(text), memoryBlock, StrSpan(scope));
-            }
+            forEachSortedWake(memoryBlock, arena, strings, wakes.size(),
+                [&](int32_t i) { return texts.keyAt(wakes[i].text); },
+                [&](int32_t i) { return wakes[i].scope; },
+                [&](int32_t idx, StrSpan text, StrSpan scope) {
+                    if (!markWakeVisited(intVisited, text, wakes[idx].scope)) return;
+                    revisitRejectedIntegration2(text, memoryBlock, scope);
+                });
         }
 
-/// @brief Coalesce a wake while canonical source and demand identities change.
-        /// @details Outside maintenance the caller continues its ordinary immediate
-        /// wake. During maintenance only logical template and scope keys are stored.
-        /// @param mb Owning block.
-        /// @param text Bare marked or ground wake template.
-        /// @param validity Existing target scope.
-        /// @param kind Algebra, integration, OR or OR2 bit (1, 2, 4 or 8).
-        /// @return True when queued, false when immediate wake processing applies.
-inline bool RejectedSourceReplay::queueCanonicalWake(Memory& mb, StrSpan text, StrSpan validity, int32_t kind) {
-            assert(kind==1 || kind==2 || kind==4 || kind==8);
-            auto& pending=mb.lbMemory.canonicalUses;
-            if (!pending.deferWakes) return false;
-            const NameId scope=mb.nameMap.lookup(validity);
-            assert(scope!=0);
-            const int64_t key=packStatementKey(mb.templateInterner.encode(text),scope);
-            const int32_t* previous=pending.wakeKinds.find(key);
-            pending.wakeKinds.upsert(key,kind | (previous==nullptr ? 0 : *previous));
-            return true;
-        }
-
-/// @brief Release coalesced wakes after the complete canonical maintenance pass.
-        /// @details Source-last matches are collected against settled demand keys.
-        /// Wakes run in decoded template and scope order with original kind priority;
-        /// the queue is detached first so ordinary arrivals can wake immediately.
-        /// @param mb Owning block with an active maintenance pass.
-        /// @return Nothing.
-        /// @invariant Obsolete rule removal and all source/demand re-keying precede this call.
-inline void RejectedSourceReplay::drainCanonicalWakes(Memory& mb) {
-            auto& pending=mb.lbMemory.canonicalUses;
-            assert(pending.deferWakes);
-            wakeParkedExistencesAtExistingDemands(mb,pending.algebraWakeParks,pending.integrationWakeParks,false);
-            pending.algebraWakeParks.resetToFresh();
-            pending.integrationWakeParks.resetToFresh();
-            const unsigned slot=gl::WorkerContext::coreId()>=0 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount()-1;
-            ScratchArena& arena=genScratchArenas().forSlot(slot);
-            ScratchArena& strings=scratchArenas().forSlot(slot);
-            ScratchScope frame(arena), textFrame(strings);
-            DirtyState dirty=DirtyState::Clean;
-            struct Wake { int64_t key; int32_t kinds; };
-            PagedVector<Wake> wakes(&arena,&dirty);
-            for(int32_t i=1;i<=pending.wakeKinds.count();++i) {
-                const int64_t key=pending.wakeKinds.keyAt(i);
-                wakes.push_back(Wake{key,*pending.wakeKinds.find(key)});
+/// @brief Populate `visit.route3Matches` (or `route3ExtraMatches`) with visible
+///        integration demands that are not served, filtered by
+///        `strongStepKeyAdmits`, for @p key at @p target.
+/// @details Sets `visit.route3MatchCount = 0` and returns 0 immediately if
+///          @p key is ineligible or @p target == 0. Otherwise prefixes non-marker
+///          arguments with `u_`, gathers visible demands via
+///          `matchingVisibleIntegrationDemands`, drops every key whose every
+///          instruction is served at @p target (`AdmissionMemory::route3ColdRunAdmits`
+///          with every other gate off, an empty run counting; the served gate
+///          `AdmissionMemory::instructionGoalServed`), compacts the rest by
+///          `strongStepKeyAdmits`, and stores inline up to `kInlineRoute3Matches`,
+///          on `visit.route3Arena`, or marks overflow (`-2`) when no overflow
+///          arena is provided.
+/// @param mb        Owning memory block.
+/// @param key       Concrete bare marker-form demand key.
+/// @param validity  Target validity scope spelling.
+/// @param target    Registered NameMap identifier for @p validity.
+/// @param visit     Visit cache receiving populated Route-3 matches and count.
+/// @return The count of visible integration demands that are not served
+///         (`rawCount`), before `strongStepKeyAdmits` filtering.
+/// @invariant Rewinds temporary scratch allocations on return unless storing
+///            overflow matches into `visit.route3Arena` when `visit.route3Arena == &arena`.
+/// @see hasPotentialParkedDemand, queueParkedExistence.
+inline int32_t RejectedSourceReplay::populateRoute3Matches(Memory& mb, StrSpan key,
+            StrSpan validity, NameId target, ReplayVisit& visit) {
+            if (target == 0) {
+                visit.route3MatchCount = 0;
+                return 0;
             }
-            pending.wakeKinds.resetToFresh();
-            pending.deferWakes=false;
-            const auto less=[&](int32_t a,int32_t b) {
-                const auto x=Codec<StatementKey>::decode(wakes[a].key);
-                const auto y=Codec<StatementKey>::decode(wakes[b].key);
-                const int c=compareSpans(mb.templateInterner.decodeView(x.orig),mb.templateInterner.decodeView(y.orig));
-                return c!=0 ? c<0 : compareSpans(mb.nameMap.decodeView(x.validity),mb.nameMap.decodeView(y.validity))<0;
-            };
-            ChunkSortedOrdinals<decltype(less)> order(arena,wakes.size(),0,less);
-            for(int32_t i=0;i<wakes.size();++i) {
-                ScratchScope rowFrame(strings);
-                const Wake wake=wakes[order.next()];
-                const auto key=Codec<StatementKey>::decode(wake.key);
-                if(mb.phase3IgnoresScope(key.validity)) continue;
-                const StrSpan textView=mb.templateInterner.decodeView(key.orig);
-                const ScratchString text=ScratchString::copyFrom(strings,textView.ptr,textView.len);
-                const StrSpan scopeView=mb.nameMap.decodeView(key.validity);
-                const ScratchString scope=ScratchString::copyFrom(strings,scopeView.ptr,scopeView.len);
-                if(wake.kinds&1) revisitRejected2(StrSpan(text),mb,StrSpan(scope));
-                if(wake.kinds&2) revisitRejectedIntegration2(StrSpan(text),mb,StrSpan(scope));
-                if(wake.kinds&4) revisitRejectedOrdis(StrSpan(text),mb,StrSpan(scope));
-                if(wake.kinds&8) revisitRejectedOrdis2(StrSpan(text),mb,StrSpan(scope));
+            ScratchArena& arena = workerGenScratch();
+            const ArenaOffset arenaMark = arena.cursor();
+            DirtyState dirty = DirtyState::Clean;
+            PagedVector<int64_t> matched(&arena, &dirty);
+            if (admissionMemory.resolveVisibleIntegrationDemands(mb, key, validity,
+                    /*checkEligible=*/true, /*assertRegistered=*/false, matched, arena, target) == 0) {
+                arena.popTo(arenaMark);
+                visit.route3MatchCount = 0;
+                return 0;
             }
+            const int32_t visibleCount = matched.size();
+            // A key whose every instruction is served is no demand
+            // (`AdmissionMemory::instructionGoalServed`, read through the
+            // cold-run gate with every other gate off), nor in a block whose
+            // hypothesis was retired one whose every instruction has a dead
+            // goal (`CanonicalTemplateMatcher::retiredHypothesisGoal`, read by
+            // the same gate): it is neither counted
+            // nor kept.
+            int32_t openCount = 0;
+            int32_t kept = 0;
+            for (int32_t m = 0; m < visibleCount; ++m) {
+                if (!admissionMemory.route3ColdRunAdmits(mb, matched[m], target, /*markId=*/0,
+                        /*checkCross=*/false, /*checkShared=*/false, /*checkCatch=*/false, nullptr, 0, nullptr,
+                        /*emptyRunAdmits=*/true))
+                    continue;
+                ++openCount;
+                if (admissionMemory.strongStepKeyAdmits(mb, matched[m], target))
+                    matched.setAt(kept++, matched[m]);
+            }
+            if (kept <= ReplayVisit::kInlineRoute3Matches) {
+                for (int32_t m = 0; m < kept; ++m) visit.route3Matches[m] = matched[m];
+                visit.route3MatchCount = kept;
+                arena.popTo(arenaMark);
+            } else if (visit.route3Arena != nullptr) {
+                int64_t* extra = gl::allocScratchArray<int64_t>(*visit.route3Arena, kept);
+                for (int32_t m = 0; m < kept; ++m) extra[m] = matched[m];
+                visit.route3ExtraMatches = extra;
+                visit.route3MatchCount = kept;
+                if (visit.route3Arena != &arena) arena.popTo(arenaMark);
+            } else {
+                visit.route3MatchCount = -2;
+                arena.popTo(arenaMark);
+            }
+            return openCount;
         }
 
 /// @brief Reject parked-source searches with no possible admission route.
@@ -1532,8 +2769,11 @@ inline void RejectedSourceReplay::drainCanonicalWakes(Memory& mb) {
         /// and ancestor demands at the target scope and preserves standalone
         /// single-input operator admission. Integration reads the prefixed
         /// instruction keys visible at the scope — owned there or at a strict
-        /// ancestor (`AdmissionMemory::integrationDemandVisible`,
-        /// D-572) — and the exact-scope ordinary
+        /// ancestor (`AdmissionMemory::integrationDemandVisible`, or in an
+        /// induction step block with a visit cache `populateRoute3Matches`;
+        /// D-572), a key whose every instruction is served
+        /// (`AdmissionMemory::instructionGoalServed`) counting as no demand in
+        /// every block — and the exact-scope ordinary
         /// admission set, then the double-marker keys at the scope and its
         /// ancestors (route 5), then route 7, the value of a single-valued
         /// function at the weak step's index
@@ -1545,6 +2785,7 @@ inline void RejectedSourceReplay::drainCanonicalWakes(Memory& mb) {
         /// @param key Caller-owned concrete marked key, stable across cache updates.
         /// @param validity Caller-owned interned target scope spelling.
         /// @param integration Select the integration rather than algebra route.
+        /// @param visit Optional per-visit replay cache reused across exact and ancestor probes.
         /// @return False only when the existing replay predicate cannot admit a source.
         /// @invariant Ancestor demand is visible through the ordinary algebra
         ///            route and the double-marker route; the integration
@@ -1554,36 +2795,58 @@ inline void RejectedSourceReplay::drainCanonicalWakes(Memory& mb) {
         ///            admission set stays exact-scope.
         /// @see queueParkedExistence, revisitRejected2, revisitRejectedIntegration2.
 inline bool RejectedSourceReplay::hasPotentialParkedDemand(Memory& mb, StrSpan key,
-                StrSpan validity, bool integration) {
+                StrSpan validity, bool integration, ReplayVisit* visit) {
             RT_SCOPE_HERE("PARK_DEMAND_PREFILTER");
             const NameId target = mb.nameMap.lookup(validity);
             assert(target != 0);
-            const unsigned slot = gl::WorkerContext::coreId() >= 0
-                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchArena& strings = workerStringScratch();
             ScratchScope frame(strings);
             if (integration) {
                 if (!mb.overallHashMemory.admissionMapIntegration.empty()) {
-                    const ScratchString prefixed = gl::DefinitionExpansion::prefixNonMarkerArgumentsWithUScratch(strings, key);
-                    if (admissionMemory.integrationDemandVisible(mb, StrSpan(prefixed), validity, target))
-                        return true;
+                    if (visit != nullptr && mb.recursionAuxyImplId != 0) {
+                        const int32_t rawCount = populateRoute3Matches(mb, key, validity, target, *visit);
+                        if (visit->route3MatchCount != 0
+                            || (rawCount > 0 && DemandBuiltRuleRegistry::instance().hasWitnessRules()))
+                            return true;
+                    } else {
+                        const ScratchString prefixed =
+                            gl::DefinitionExpansion::prefixNonMarkerArgumentsWithUScratch(strings, key);
+                        if (admissionMemory.integrationDemandVisible(mb, StrSpan(prefixed), validity, target)) {
+                            if (visit != nullptr) visit->route3PlainAdmitted = 1;
+                            return true;
+                        }
+                        if (visit != nullptr) visit->route3PlainAdmitted = 0;
+                    }
+                } else if (visit != nullptr) {
+                    visit->route3PlainAdmitted = 0;
+                    visit->route3MatchCount = 0;
                 }
-                if (!mb.overallHashMemory.admissionSetIntegration.empty()
-                    && canonicalTemplates.canonicalTemplatePresent(mb, mb.overallHashMemory.admissionSetIntegration,
-                        mb.lbMemory.canonicalUses.integrationSetMatches, key, validity, target))
-                    return true;
+                if (!mb.overallHashMemory.admissionSetIntegration.empty()) {
+                    const bool r4 = admissionMemory.admissionSetIntegrationAdmits(mb, key, validity, target);
+                    if (visit != nullptr) visit->route4Admitted = r4 ? int8_t{1} : int8_t{0};
+                    if (r4) return true;
+                } else if (visit != nullptr) {
+                    visit->route4Admitted = 0;
+                }
                 // Route 5: a double-marker key at the scope or an ancestor
                 // (D-492).
-                if (admissionMemory.isAdmittedIntegrationDouble(mb, key, validity)) return true;
+                const bool r5 = admissionMemory.isAdmittedIntegrationDouble(mb, key, validity);
+                if (visit != nullptr) {
+                    if (r5) visit->route5Admitted[1] = 1;
+                    else { visit->route5Admitted[0] = 0; visit->route5Admitted[1] = 0; }
+                }
+                if (r5) return true;
                 // Route 7 reads facts, not demands: the value of a single-valued
                 // function at the weak step's induction variable or its successor
                 // (D-887).
-                return admissionMemory.stepFunctionValueAdmits(mb, key, StrSpan("marker", 6), validity);
+                const bool r7 = admissionMemory.stepFunctionValueAdmits(mb, key, StrSpan("marker", 6), validity);
+                if (visit != nullptr) visit->route7Admitted = r7 ? int8_t{1} : int8_t{0};
+                return r7;
             }
             if (admissionPolicy.extractMaxIterationNumber(key) > parameters.maxIterationNumberVariable) return false;
             const StrSpan core = extractExpressionSpan(key);
-            if (this->definitions.operatorNames().find(std::string_view(core.ptr, core.len)) != this->definitions.operatorNames().end()) {
-                const ce::CoreExpressionConfig* config = this->definitions.coreConfig(core);
+            if (this->definitions.staticImage().isOperator(core)) {
+                const StaticCoreConfig* config = this->definitions.staticImage().coreConfig(core);
                 if (config != nullptr && config->inputIndices.size() == 1 && !config->outputIndices.empty()) {
                     StrSpan arguments[ExecutionParameters::MAX_ARITY];
                     const int32_t count = getArgsSpans(key, arguments, ExecutionParameters::MAX_ARITY);
@@ -1605,13 +2868,19 @@ inline bool RejectedSourceReplay::hasPotentialParkedDemand(Memory& mb, StrSpan k
         }
 
 /// @brief Queue one demanded existence for ordinary internal-mail absorption.
-        /// @details Admission is probed without effects. Completed source/scope
+        /// @details Admission is probed without effects. A target scope that
+        /// mints no witness (`ScopeSyntax::mintsNoWitness`: at or below a
+        /// restricted scope or the block's step-head scope) queues nothing, as
+        /// the split there admits nothing. Completed source/scope
         /// constructions and already queued constructions are deduplicated. The
         /// ancestor record stays available to other demanding scopes. The
         /// algebra admission answer and the parked-record depth minimum are
         /// reused from @p visit for the same inputs; the depth scan skips a
         /// record that cannot lower the running minimum and stops at 0, the
-        /// lower bound of every saved depth.
+        /// lower bound of every saved depth. The scan reads the canonical
+        /// identities of the parked source and of the records it compares
+        /// through `RejectedSourceMemory::parkedSourceIdentity` (the identity
+        /// cache of D-814 when one is bound).
         /// @param mb Owning memory block.
         /// @param key Concrete marked demand key.
         /// @param source Parked source record.
@@ -1627,42 +2896,64 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
             assert(equalSpans(visit.key, key) && equalSpans(visit.target, targetValidity)
                 && visit.integration == integration
                 && "queueParkedExistence: a visit reads one marked key at one target scope through one map");
-            // An integration trial scope, the usefulness scope and the scopes
-            // below them mint no witness, so a parked existence never replays
-            // into one (D-481, D-521); the park stays
-            // available to the other demanding scopes.
-            const NameId target = mb.nameMap.lookup(targetValidity);
-            if (target != 0 && gl::ScopeSyntax::atOrBelowRestrictedScope(mb.nameMap, target))
-                return false;
             const StrSpan marker("marker", 6);
-            int32_t markerOccurrences = 0;
-            StrSpan arguments[ExecutionParameters::MAX_ARITY];
-            const int32_t argumentCount = getArgsSpans(key, arguments, ExecutionParameters::MAX_ARITY);
-            for (int32_t i = 0; i < argumentCount; ++i)
-                if (equalSpans(arguments[i], marker)) ++markerOccurrences;
-            assert(markerOccurrences != 0);
+            if (!visit.initialized) {
+                std::memset(visit.algebraAdmitted, -1, sizeof(visit.algebraAdmitted));
+                visit.targetId = mb.nameMap.lookup(targetValidity);
+                assert(visit.targetId != 0
+                    && "queueParkedExistence: target scope must be interned before the visit");
+                // An integration trial scope, the usefulness scope, the block's
+                // step-head scope and the scopes below them mint no witness, so a
+                // parked existence never replays into one (D-481, D-521,
+                // D-1014); the split asks the same predicate
+                // (G-89, I-384). The park stays available to the other demanding
+                // scopes.
+                visit.targetRestricted = gl::ScopeSyntax::mintsNoWitness(mb.nameMap, visit.targetId,
+                    mb.stepHeadContradictionScope);
+                if (!visit.targetRestricted) {
+                    canonicalizer.initializeCanonicalScope(mb, visit.targetId);
+                    StrSpan arguments[ExecutionParameters::MAX_ARITY];
+                    const int32_t argumentCount = getArgsSpans(key, arguments, ExecutionParameters::MAX_ARITY);
+                    int32_t markers = 0;
+                    for (int32_t i = 0; i < argumentCount; ++i)
+                        if (equalSpans(arguments[i], marker)) ++markers;
+                    assert(markers != 0);
+                    visit.markerOccurrences = markers;
+                    visit.keyMaxIteration = admissionPolicy.extractMaxIterationNumber(key);
+                    // The key's unknowns at the demanding scope it is read at
+                    // (D-1040), plus its markers.
+                    visit.keySecondaryCount =
+                        admissionPolicy.countPatternOccurrences(key, mb, visit.targetId) + markers;
+                }
+                visit.initialized = true;
+            }
+            if (visit.targetRestricted) return false;
+            if (!integration && (source.iteration() > parameters.maxIterationNumberVariable
+                || visit.keyMaxIteration > parameters.maxIterationNumberVariable)) return false;
+            const StrSpan existence = mb.valueInterner.decodeView(source.sourceExpressionId());
+            const int32_t mask = source.flags() & 3;
+            assert(mask != 0 && "queueParkedExistence: a replayed record holds a construction kind");
+            // Non-minting pre-check: an existence whose construction kinds at
+            // `targetValidity` are already complete (and not pending a lower
+            // depth) skips the expensive `SRQ_DEMAND` admission probe altogether.
+            NameId preCanonical = 0;
+            int32_t preAggregate = 0;
+            bool havePreState = false;
+            if (!mb.existenceReplays.empty()) {
+                preCanonical = rejectedSources.lookupCanonicalExistenceIdOfParked(
+                    mb, source.sourceExpressionId(), existence, visit.targetId);
+                if (preCanonical != 0) {
+                    preAggregate = rejectedSources.existenceStateAt(mb, preCanonical, visit.targetId);
+                    havePreState = true;
+                    const int32_t preAvailable = mask & ~(preAggregate | (preAggregate >> 2));
+                    if (preAvailable == 0 && ((preAggregate >> 2) & mask) == 0) return false;
+                }
+            }
             {
                 RT_SCOPE_HERE("SRQ_DEMAND");
-                const WitnessAdmissionMetrics metrics{source.iteration(),
-                    admissionPolicy.countPatternOccurrences(key, mb.overallHashMemory, mb.nameMap) + markerOccurrences};
-                if (!integration && (source.iteration() > parameters.maxIterationNumberVariable
-                    || admissionPolicy.extractMaxIterationNumber(key) > parameters.maxIterationNumberVariable)) return false;
-                // The source is demanded exactly when the split of it at the target
-                // would admit the parked constituent: the same decision with the
-                // same route set and gates (D-726).
-                // The parked source becomes the original of its replay, so its
-                // own arguments set the induction gates (I-285, D-502, D-530,
-                // D-601, D-723). A slot that only route 5 may admit
-                // asks route 5 alone (its park flag, I-302), one that only
-                // route 7 may admit route 7 alone, one of both exceptions
-                // route 5, then route 7 (D-887).
-                // An instruction that
-                // already refused this source through the witness-link gate is no
-                // demand for it (D-529), nor is a key the
-                // route-3 probe skips at the demanding scope
-                // (D-602).
-                const StrSpan sourceText = mb.valueInterner.decodeView(source.sourceExpressionId());
-                const OriginalInductionGates gates = admissionMemory.originalInductionGates(mb, sourceText, target);
+                const WitnessAdmissionMetrics metrics{source.iteration(), visit.keySecondaryCount};
+                const OriginalInductionGates gates = admissionMemory.originalInductionGates(
+                    mb, existence, visit.targetId);
                 const bool doubleOnly = (source.flags() & kRejectedFlagDoubleMarkerOnly) != 0;
                 const bool stepValueOnly = (source.flags() & kRejectedFlagStepValueOnly) != 0;
                 const SlotRoutes routes = !integration ? SlotRoutes::algebra
@@ -1670,48 +2961,100 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
                     : doubleOnly ? SlotRoutes::doubleMarkerOnly
                     : stepValueOnly ? SlotRoutes::stepValueOnly
                     : SlotRoutes::integration;
-                InstructionRoutesGate instructions;
-                instructions.parkedSource = &sourceText;
-                // The algebra routes read the source only through its generation,
-                // its secondary count and its recursion-value gate, so the visit's
-                // last answer for the same three serves. The integration routes
-                // read the source's refusal marks and route set: each source asks.
-                bool demanded;
+                bool demanded = false;
+                const auto cachedBool = [](int8_t& slot, auto&& eval) -> bool {
+                    if (slot < 0) slot = eval() ? int8_t{1} : int8_t{0};
+                    return slot != 0;
+                };
                 if (routes == SlotRoutes::algebra) {
-                    const int mode = gates.recursionValues ? 1 : 0;
-                    if (visit.generation[mode] != metrics.generation || visit.secondary[mode] != metrics.secondaryCount) {
-                        visit.admitted[mode] = admissionMemory.slotConstituentRoute(mb, routes, gates, key, marker, key,
+                    const auto probeAlgebra = [&]() -> bool {
+                        InstructionRoutesGate instructions;
+                        instructions.parkedSource = &existence;
+                        return admissionMemory.slotConstituentRoute(mb, routes, gates, key, marker, key,
                             targetValidity, &metrics, nullptr, instructions) != 0;
-                        visit.generation[mode] = metrics.generation;
-                        visit.secondary[mode] = metrics.secondaryCount;
+                    };
+                    if (!gates.recursionValues) {
+                        // D-782 (`chainHoldsOriginal`) depends on each parked source's
+                        // own arguments, so never cache `!gates.recursionValues` across
+                        // distinct parked sources or ancestor scopes.
+                        demanded = probeAlgebra();
+                    } else if (metrics.generation >= 0 && metrics.generation < ReplayVisit::kCachedGenCap) {
+                        demanded = cachedBool(visit.algebraAdmitted[metrics.generation], probeAlgebra);
+                        visit.generation = metrics.generation;
+                        visit.secondary = metrics.secondaryCount;
+                        visit.admitted = demanded;
+                    } else {
+                        if (visit.generation != metrics.generation || visit.secondary != metrics.secondaryCount) {
+                            visit.admitted = probeAlgebra();
+                            visit.generation = metrics.generation;
+                            visit.secondary = metrics.secondaryCount;
+                        }
+                        demanded = visit.admitted;
                     }
-                    demanded = visit.admitted[mode];
                 } else {
-                    demanded = admissionMemory.slotConstituentRoute(mb, routes, gates, key, marker, key,
-                        targetValidity, &metrics, nullptr, instructions) != 0;
+                    const auto evalRoute3 = [&]() -> bool {
+                        if (mb.recursionAuxyImplId == 0) {
+                            return cachedBool(visit.route3PlainAdmitted, [&]() {
+                                return admissionMemory.integrationDemandOpen(mb, key, targetValidity, existence);
+                            });
+                        }
+                        if (visit.route3MatchCount == -1)
+                            populateRoute3Matches(mb, key, targetValidity, visit.targetId, visit);
+                        if (visit.route3MatchCount == 0) return false;
+                        const int64_t* matchesPtr = visit.route3MatchCount <= ReplayVisit::kInlineRoute3Matches
+                            ? visit.route3Matches : visit.route3ExtraMatches;
+                        return visit.route3MatchCount > 0
+                            ? admissionMemory.integrationDemandOpen(
+                                mb, key, targetValidity, existence, matchesPtr, visit.route3MatchCount)
+                            : admissionMemory.integrationDemandOpen(mb, key, targetValidity, existence);
+                    };
+                    const auto evalRoute4 = [&]() -> bool {
+                        return cachedBool(visit.route4Admitted, [&]() {
+                            return admissionMemory.admissionSetIntegrationAdmits(
+                                mb, key, targetValidity, visit.targetId);
+                        });
+                    };
+                    const auto evalRoute5 = [&]() -> bool {
+                        return cachedBool(visit.route5Admitted[gates.strongDemands ? 1 : 0], [&]() {
+                            return admissionMemory.isAdmittedIntegrationDouble(
+                                mb, key, targetValidity, gates.strongDemands, nullptr);
+                        });
+                    };
+                    const auto evalRoute7 = [&]() -> bool {
+                        return cachedBool(visit.route7Admitted, [&]() {
+                            return admissionMemory.stepFunctionValueAdmits(mb, key, marker, targetValidity);
+                        });
+                    };
+                    if (routes == SlotRoutes::doubleMarkerOnly) {
+                        demanded = evalRoute5();
+                    } else if (routes == SlotRoutes::stepValueOnly) {
+                        demanded = evalRoute7();
+                    } else if (routes == SlotRoutes::doubleMarkerOrStepValue) {
+                        demanded = evalRoute5() || evalRoute7();
+                    } else {
+                        demanded = evalRoute3() || evalRoute4() || evalRoute5()
+                            || admissionMemory.markedGroupAdmits(mb, existence, key, targetValidity, &visit.markedGroupCache)
+                            || evalRoute7();
+                    }
                 }
                 if (!demanded) return false;
             }
-            const StrSpan existence = mb.valueInterner.decodeView(source.sourceExpressionId());
             // The replay's receipt identity, (source, target), is minted
             // before the canonical lookups; queueSourceReplay reads it.
             mb.nameMap.encode(existence);
-            const NameId scopeId = mb.nameMap.encode(targetValidity);
-            canonicalizer.initializeCanonicalScope(mb, scopeId);
-            // The same parked source is probed by many demand keys of one
-            // drain: its identity at the scope comes from the drain's cache.
-            const NameId canonical = rejectedSources.canonicalExistenceIdOfParked(mb,
-                source.sourceExpressionId(), existence, scopeId);
-            const int32_t aggregate = rejectedSources.existenceStateAt(mb, canonical, scopeId);
-            const int32_t available = (source.flags() & 3) & ~(aggregate | (aggregate >> 2));
-            if (available == 0 && ((aggregate >> 2) & source.flags() & 3) == 0) return false;
-            const unsigned replaySlot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& replayArena = genScratchArenas().forSlot(replaySlot);
+            const NameId scopeId = visit.targetId;
+            const NameId canonical = havePreState ? preCanonical
+                : rejectedSources.canonicalExistenceIdOfParked(mb, source.sourceExpressionId(), existence, scopeId);
+            const int32_t aggregate = havePreState ? preAggregate
+                : rejectedSources.existenceStateAt(mb, canonical, scopeId);
+            const int32_t available = mask & ~(aggregate | (aggregate >> 2));
+            if (available == 0 && ((aggregate >> 2) & mask) == 0) return false;
+            ScratchArena& replayArena = workerGenScratch();
             ScratchScope replayFrame(replayArena);
             const NameId parkScope = mb.nameMap.lookup(parkValidity);
             assert(parkScope != 0);
-            const NameId parkedCanonical = rejectedSources.canonicalExistenceId(mb, existence, parkScope);
+            const NameId parkedCanonical = rejectedSources.parkedSourceIdentity(mb, source.sourceExpressionId(),
+                existence, parkScope);
             int32_t replayDepth = source.integrationDepth();
             // Saved depths are nonnegative (asserted by their readers): a
             // record at or above the running minimum cannot lower it, and 0
@@ -1724,12 +3067,14 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
             // park scope's classes (the park doors, refreshCanonicalSourceUses,
             // parks only at initialized scopes); a stale entry would skip a
             // mint that the full scan makes. Stopping at 0 and a cache hit also
-            // skip the run != 0 check of the entries not visited.
+            // skip the run != 0 check of the entries not visited. The records
+            // of a posted key's run are mostly other sources parked under the
+            // same key, compared again by every scan of the bound scope: their
+            // identities come through parkedSourceIdentity, from the identity
+            // cache when one is bound.
             const auto minimizeParkedDepth = [&](const auto& map, ExistenceSourceLookup& lookup) {
                 rejectedSources.ensureExistenceSourceLookup(map, lookup, replayArena, mb);
                 const int64_t sourceScope = packInt32Pair(parkedCanonical, parkScope);
-                const int32_t mask = source.flags() & 3;
-                assert(mask != 0 && "queueParkedExistence: a replayed record holds a construction kind");
                 ReplayVisit::Depth& minimum = visit.minimum[mask - 1];
                 if (minimum.sourceScope == sourceScope) {
                     replayDepth = std::min(replayDepth, minimum.value);
@@ -1747,8 +3092,12 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
                         if ((candidate.flags() & mask) == 0) continue;
                         const int32_t depth = candidate.integrationDepth();
                         if (depth >= replayDepth) continue;
-                        const NameId identity = rejectedSources.canonicalExistenceId(mb,
-                            mb.valueInterner.decodeView(candidate.sourceExpressionId()), parkScope);
+                        NameId identity = 0;
+                        {
+                            RT_SCOPE_HERE("SRQ_DEPTH_CANONICAL");
+                            identity = rejectedSources.parkedSourceIdentity(mb, candidate.sourceExpressionId(),
+                                mb.valueInterner.decodeView(candidate.sourceExpressionId()), parkScope);
+                        }
                         if (identity == parkedCanonical) replayDepth = depth;
                     }
                 });
@@ -1762,23 +3111,24 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
                     mb.lbMemory.existenceLookups.algebraSources);
             }
             if (available == 0) {
-                const int32_t pending = (aggregate >> 2) & source.flags() & 3;
+                const int32_t pending = (aggregate >> 2) & mask;
                 if (pending != 0) {
                     auto& carriers = mb.lbMemory.canonicalUses.pendingCarriers;
                     const int64_t group = packOriginKey(canonical, scopeId);
+                    const auto forEachPendingCarrier = [&](bool stopAtZero, auto&& fn) {
+                        carriers.forEach(group, [&](int64_t carrier) {
+                            if (stopAtZero && replayDepth == 0) return;
+                            const int32_t* receipt = mb.existenceReplays.find(carrier);
+                            assert(receipt != nullptr);
+                            if (((*receipt >> 2) & pending) != 0) fn(carrier);
+                        });
+                    };
                     // The lowering pass below visits every carrier and asserts
                     // its carried assignment, so the minimum may stop at 0.
-                    if (replayDepth > 0) carriers.forEach(group, [&](int64_t carrier) {
-                        if (replayDepth == 0) return;
-                        const int32_t* receipt = mb.existenceReplays.find(carrier);
-                        assert(receipt != nullptr);
-                        if (((*receipt >> 2) & pending) == 0) return;
+                    if (replayDepth > 0) forEachPendingCarrier(true, [&](int64_t carrier) {
                         replayDepth = std::min(replayDepth, mb.pendingIntegrationDepth(carrier));
                     });
-                    carriers.forEach(group, [&](int64_t carrier) {
-                        const int32_t* receipt = mb.existenceReplays.find(carrier);
-                        assert(receipt != nullptr);
-                        if (((*receipt >> 2) & pending) == 0) return;
+                    forEachPendingCarrier(false, [&](int64_t carrier) {
                         mb.lowerPendingIntegrationDepth(carrier, replayDepth);
                     });
                 }
@@ -1790,8 +3140,7 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
                 assert(source.levelCount() <= 256);
                 source.copyLevels(levels);
                 if (parameters.trackHistory) {
-                    const int cap = parameters.compressor_mode
-                        ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
+                    const int cap = maxOriginsCap();
                     for (int32_t i = 0; i < source.rewriteCount(); i += 3) {
                         const StrSpan pre = mb.valueInterner.decodeView(source.rewriteId(i));
                         const StrSpan post = mb.valueInterner.decodeView(source.rewriteId(i + 1));
@@ -1810,289 +3159,4 @@ inline bool RejectedSourceReplay::queueParkedExistence(Memory& mb, StrSpan key,
             return true;
         }
 
-/// @brief Queue one existence source for ordinary internal-mail replay at
-        ///        a scope — the shared tail of every source replay.
-        ///
-        /// @details
-        /// Marks the construction kinds @p available as pending in the
-        /// source's receipt at @p targetValidity (bits `available << 2`, the
-        /// relay bit 16 following @p flags bit 8), deposits the source on the
-        /// replay mail (`Memory::replayMailDuringAbsorb` while an absorb
-        /// runs, `sameIterationInternalMail` otherwise) with its level run and
-        /// a disintegration signal carrying the OR permission (@p flags bit 4),
-        /// @p iteration and @p replayDepth, and marks the burst mutated. With
-        /// history on, the deposit cites the source at @p parkValidity: a
-        /// `zoom in` origin when the scopes differ, otherwise the source's own
-        /// origin records copied onto the mail.
-        ///
-        /// @param mb             Owning block.
-        /// @param existence      Source existence text (stable across mints
-        ///                       into the NameMap, origin interner and mail).
-        /// @param parkValidity   Scope where the source is known.
-        /// @param targetValidity Scope that replays the source (the park scope
-        ///                       or one below it).
-        /// @param available      Construction kinds to replay (bit 1 algebra,
-        ///                       bit 2 integration), nonzero.
-        /// @param flags          Park-layout flags (4 OR disintegration
-        ///                       allowed, 8 inherited relay source).
-        /// @param iteration      Witness generation of the replayed source.
-        /// @param levels         Ascending level run of the source.
-        /// @param levelCount     Length of @p levels.
-        /// @param replayDepth    Integration depth the replay assigns.
-        /// @return Void.
-        /// @invariant Mints the source and target into the NameMap only when new.
-        /// @see queueParkedExistence, replayTrialSource.
-inline void RejectedSourceReplay::queueSourceReplay(Memory& mb, StrSpan existence, StrSpan parkValidity,
-            StrSpan targetValidity, int32_t available, int32_t flags, int32_t iteration,
-            const int* levels, int32_t levelCount, int32_t replayDepth) {
-            assert(available != 0 && (available & ~3) == 0
-                && "queueSourceReplay: replays a nonempty set of construction kinds");
-            const NameId expressionId = mb.nameMap.encode(existence);
-            const NameId scopeId = mb.nameMap.encode(targetValidity);
-            const int64_t receiptKey = packOriginKey(expressionId, scopeId);
-            const int32_t* saved = mb.existenceReplays.find(receiptKey);
-            const int32_t state = saved ? *saved : 0;
-            ColdMail& replayMail = mb.replayMailDuringAbsorb != nullptr
-                ? *mb.replayMailDuringAbsorb : mb.sameIterationInternalMail;
-            int32_t queued = state | (available << 2);
-            if ((flags & 8) == 0) queued &= ~16;
-            else if ((state & 12) == 0) queued |= 16;
-            rejectedSources.writeExistenceState(mb, receiptKey, queued);
-            insertInternalStatement(replayMail, mb.nameMap,
-                existence, targetValidity, levels, levelCount);
-            replayMail.setDisintegrationSignal(
-                packOriginKey(expressionId, scopeId), false,
-                (flags & 4) != 0, iteration, false, false, replayDepth);
-            mb.mutatedThisBurst = true;
-            if (parameters.trackHistory) {
-                const int cap = parameters.compressor_mode
-                    ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
-                if (!equalSpans(parkValidity, targetValidity)) {
-                    const OriginDep dependency{existence, parkValidity};
-                    addInternalMailOrigin(replayMail, mb.originInterner, existence,
-                        targetValidity, OriginTag::zoomIn, &dependency, 1, cap);
-                    // The replayed source rides the internal mail, never the
-                    // delta `fillMailOut` walks, while what is derived from it
-                    // reaches the descendants; they must resolve its citation
-                    // here (I-64 exception).
-                    mb.addMailOutOrigin(existence, targetValidity, OriginTag::zoomIn, &dependency, 1, cap);
-                } else {
-                    // Ordinary absorption requires the source's paired history.
-                    // Internal mail and local origins share the origin interner.
-                    int64_t originKey = 0;
-                    const bool hasKey = lookupOriginKey(mb.originInterner,
-                        existence, parkValidity, originKey);
-                    assert(hasKey);
-                    const int32_t originId = mb.exprOriginMap.lookup(originKey);
-                    assert(originId != 0 && mb.exprOriginMap.runLen(originId) > 0);
-                    const unsigned slot = gl::WorkerContext::coreId() >= 0
-                        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-                    ScratchArena& arena = genScratchArenas().forSlot(slot);
-                    ScratchScope historyFrame(arena);
-                    for (int32_t r = 0; r < mb.exprOriginMap.runLen(originId); ++r) {
-                        int32_t length = 0;
-                        const char* bytes = mb.exprOriginMap.peekRecordBytes(originId, r, length, arena);
-                        const IdOriginBlobView view = viewIdOriginBlob(bytes, length);
-                        int64_t dependencies[ExecutionParameters::kMaxOriginDeps];
-                        assert(view.depN <= ExecutionParameters::kMaxOriginDeps);
-                        for (int32_t i = 0; i < view.depN; ++i)
-                            dependencies[i] = idOriginDepAt(view, i);
-                        addMailOriginRecord(replayMail.origins_, originKey,
-                            view.tag, dependencies, view.depN, cap);
-                    }
-                }
-            }
-        }
-
-/// @brief Replay a promoted integration trial's source at its parent scope
-        ///        (D-481).
-        ///
-        /// @details
-        /// The parent is the trial scope's NameMap parent. The source's level
-        /// run is read at the nearest scope at or above the parent that
-        /// stores it — the scope where the source is known, which the replay
-        /// cites. When the source's integration construction at the parent is
-        /// neither completed nor already pending (`existenceStateAt`), the
-        /// construction is queued through `queueSourceReplay` with the trial's
-        /// flags, generation and integration depth; the replayed source then
-        /// meets the passed trial record, which admits the recorded witnesses
-        /// under their recorded names, and the ordinary routes commit. A
-        /// completed or pending construction needs no new replay.
-        ///
-        /// @param mb    Owning block.
-        /// @param trial The passed trial record.
-        /// @return True iff a replay was queued.
-        /// @invariant Asserts that the source is known with levels at or above
-        ///            the parent.
-        /// @see ImplicationSubproofs::drainIntegrationTrials, queueSourceReplay.
-inline bool RejectedSourceReplay::replayTrialSource(Memory& mb, const IntegrationTrialRec& trial) {
-            assert(trial.status == IntegrationTrialRec::kPassed
-                && "replayTrialSource: only a passed trial replays its source");
-            const NameId parent = mb.nameMap.parentOf(trial.trialScope);
-            assert(parent != 0 && "replayTrialSource: a trial scope has a parent");
-            const unsigned slot = gl::WorkerContext::coreId() >= 0
-                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-            ScratchArena& strings = scratchArenas().forSlot(slot);
-            ScratchScope frame(strings);
-            const StrSpan sourceView = mb.nameMap.decodeView(trial.source);
-            const ScratchString source = ScratchString::copyFrom(strings, sourceView.ptr, sourceView.len);
-            const StrSpan parentView = mb.nameMap.decodeView(parent);
-            const ScratchString parentValidity = ScratchString::copyFrom(strings, parentView.ptr, parentView.len);
-            const NameId canonical = rejectedSources.canonicalExistenceId(mb, StrSpan(source), parent);
-            const int32_t aggregate = rejectedSources.existenceStateAt(mb, canonical, parent);
-            const int32_t available = 2 & ~(aggregate | (aggregate >> 2));
-            if (available == 0) return false;
-            // The source is known at the parent, or at an ancestor when it
-            // reached the parent as a replay of an ancestor's park.
-            NameId known = parent;
-            int32_t run = 0;
-            while (known != 0) {
-                run = lookupStatementLevels(mb.intStatementLevelsMap, mb.nameMap, StrSpan(source),
-                    mb.nameMap.decodeView(known));
-                if (run != 0) break;
-                known = mb.nameMap.parentOf(known);
-            }
-            assert(run != 0 && "replayTrialSource: the source is known with levels at or above the parent");
-            const int32_t levelCount = mb.intStatementLevelsMap.runLen(run);
-            assert(levelCount <= 256);
-            int levels[256];
-            for (int32_t i = 0; i < levelCount; ++i) levels[i] = mb.intStatementLevelsMap.valueAt(run, i);
-            const StrSpan knownView = mb.nameMap.decodeView(known);
-            const ScratchString knownValidity = ScratchString::copyFrom(strings, knownView.ptr, knownView.len);
-            queueSourceReplay(mb, StrSpan(source), StrSpan(knownValidity), StrSpan(parentValidity),
-                available, trial.flags, trial.generation, levels, levelCount, trial.integrationDepth);
-            return true;
-        }
-
-// Push a set of constituents (primary + siblings) onto this LB's
-        // sameIterationInternalMail for revival at the next hashburst. Used by both the
-        // equi-class-driven rewrite path and the new-admission-key revisit
-        // path. The compound is NOT re-emitted — it is already in LB memory
-        // via normal applyEquivalenceClass deposit (or was already present at
-        // the rejection time). Each emitted statement carries its original
-        // validity (may be non-main).
-        //
-        // Origin uses the `equality1` tag (eq-class substitution), so the
-        // origin.second[0] slot must be the PRE-rewrite form of each emitted
-        // statement — not the compound — to match the verifier's equality1
-        // checker. For the direct-revisit path (no rewrite), pre == post.
-inline void RejectedSourceReplay::emitIntegrationRevivalToInternalMailIn(
-            const std::string& primaryConstituentPre,
-            const std::string& primaryConstituentPost,
-            const std::vector<std::string>& siblingsPre,
-            const std::vector<std::string>& siblingsPost,
-            const std::set<int>& levels,
-            const std::string& validityName,
-            const std::set<std::string>& equalitiesForOrigin,
-            Memory& mb) {
-            auto emitOne = [&](const std::string& pre, const std::string& post) {
-                insertInternalStatement(mb.sameIterationInternalMail, mb.nameMap,
-                    StrSpan(post), StrSpan(validityName), levels);
-
-                if (parameters.trackHistory) {
-                    // L3: "equality1" antecedents (pre + the equalitiesForOrigin
-                    // set, all in-hand std::string) fill a bounded stack
-                    // OriginDep[]; validityName is a stable local.
-                    OriginDep eqDeps[64];
-                    int eqDepN = 0;
-                    eqDeps[eqDepN++] = { StrSpan(pre), StrSpan(validityName) };
-                    for (const std::string& eq : equalitiesForOrigin) {
-                        assert(eqDepN < 64 && "equality1 origin chain exceeds 64");
-                        eqDeps[eqDepN++] = { StrSpan(eq), StrSpan(validityName) };
-                    }
-                    addInternalMailOrigin(mb.sameIterationInternalMail, mb.originInterner,
-                              StrSpan(post), StrSpan(validityName),
-                              OriginTag::equality1, eqDeps, eqDepN,
-                              (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
-                }
-            };
-            emitOne(primaryConstituentPre, primaryConstituentPost);
-            const std::size_t n = std::min(siblingsPre.size(), siblingsPost.size());
-            for (std::size_t i = 0; i < n; ++i) emitOne(siblingsPre[i], siblingsPost[i]);
-        }
-
-/// @brief Span/run door of @ref emitIntegrationRevivalToInternalMailIn —
-        ///        revive a rejected cohort onto `sameIterationInternalMail` from
-        ///        spans plus an ascending level run, no transient
-        ///        `std::string` / `std::set` materialized.
-        ///
-        /// @details
-        /// Exact twin of the string overload: the same `emitOne(pre, post)`
-        /// core — the levels-RUN `insertInternalStatement` door followed
-        /// (under `trackHistory`) by the span-antecedent
-        /// `addInternalMailOrigin` with a bounded stack `OriginDep[64]` filled
-        /// `pre` first then the equalities in array order, the same
-        /// `maxOrigins` expression — applied to the primary and then the
-        /// paired siblings `i in [0, min(siblingsPreN, siblingsPostN))`
-        /// (mirroring the string form's `std::min` pairing).
-        ///
-        /// Per emitted statement this door performs the SAME interner touches
-        /// in the SAME order as the string form: `nm.encode(post)`,
-        /// `nm.encode(validityName)` (statement door), then under
-        /// `trackHistory` `mintOriginKey(oi, post, validityName)` followed by
-        /// the positional dep mints inside `encodeOriginSpans`. The string
-        /// form already routes through these span doors internally; only its
-        /// parameters were heap, so the deposits are byte-identical.
-        ///
-        /// @pre `[levels, levels + levelCount)` is sorted ascending strictly
-        ///      unique — `ColdMail::insertStatement`'s run-door key-byte
-        ///      contract; `levelCount == 0` equals the empty set.
-        /// @pre `[equalitiesForOrigin, equalitiesForOrigin + equalityN)` is
-        ///      sorted ascending unique under `compareSpans` — the string form
-        ///      iterates its `std::set<std::string>` ascending.
-        /// @param primaryPre          Pre-rewrite form of the primary
-        ///                            constituent (origin antecedent slot 0).
-        /// @param primaryPost         Post form of the primary constituent
-        ///                            (the deposited statement).
-        /// @param siblingsPre         Pre-rewrite sibling spans, positional.
-        /// @param siblingsPreN        Count of `siblingsPre`.
-        /// @param siblingsPost        Post sibling spans, positional.
-        /// @param siblingsPostN       Count of `siblingsPost`.
-        /// @param levels              Pointer to `levelCount` ascending-unique
-        ///                            levels; may be null only when
-        ///                            `levelCount` is 0.
-        /// @param levelCount          The level count (`>= 0`).
-        /// @param validityName        The emitted statements' validity scope.
-        /// @param equalitiesForOrigin Extra `equality1` origin antecedents;
-        ///                            may be null only when `equalityN` is 0.
-        /// @param equalityN           Count of `equalitiesForOrigin`.
-        /// @param mb                  The owning LB.
-        /// @invariant Span lifetime: the door mints `nameMap` +
-        ///            `originInterner`, so caller spans must alias OTHER
-        ///            buffers — `valueInterner` `decodeView`s and gen-arena
-        ///            blob copies qualify (I-3 different-interner rule).
-        /// @see emitIntegrationRevivalToInternalMailIn(const std::string&, const std::string&, const std::vector<std::string>&, const std::vector<std::string>&, const std::set<int>&, const std::string&, const std::set<std::string>&, Memory&)
-        ///      — the byte-oracle string overload; insertInternalStatement —
-        ///      the levels-run statement door; addInternalMailOrigin — the
-        ///      span-antecedent origin door.
-inline void RejectedSourceReplay::emitIntegrationRevivalToInternalMailIn(
-            StrSpan primaryPre, StrSpan primaryPost,
-            const StrSpan* siblingsPre, int32_t siblingsPreN,
-            const StrSpan* siblingsPost, int32_t siblingsPostN,
-            const int* levels, int32_t levelCount,
-            StrSpan validityName,
-            const StrSpan* equalitiesForOrigin, int32_t equalityN,
-            Memory& mb) {
-            auto emitOne = [&](const StrSpan& pre, const StrSpan& post) {
-                insertInternalStatement(mb.sameIterationInternalMail, mb.nameMap,
-                    post, validityName, levels, levelCount);
-
-                if (parameters.trackHistory) {
-                    OriginDep eqDeps[64];
-                    int eqDepN = 0;
-                    eqDeps[eqDepN++] = { pre, validityName };
-                    for (int32_t i = 0; i < equalityN; ++i) {
-                        assert(eqDepN < 64 && "equality1 origin chain exceeds 64");
-                        eqDeps[eqDepN++] = { equalitiesForOrigin[i], validityName };
-                    }
-                    addInternalMailOrigin(mb.sameIterationInternalMail, mb.originInterner,
-                              post, validityName,
-                              OriginTag::equality1, eqDeps, eqDepN,
-                              (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
-                }
-            };
-            emitOne(primaryPre, primaryPost);
-            const int32_t n = std::min(siblingsPreN, siblingsPostN);
-            for (int32_t i = 0; i < n; ++i) emitOne(siblingsPre[i], siblingsPost[i]);
-        }
 }

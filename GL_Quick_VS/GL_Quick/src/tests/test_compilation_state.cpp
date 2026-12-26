@@ -18,16 +18,20 @@ namespace {
 std::string symmetricTestOr(gl::tests::ProverFixture& analyzer, bool equality = true) {
     std::vector<std::string> leaves{"(in2[u_1,u_2,u_3])", "(in2[u_2,u_1,u_3])"};
     if (equality) leaves.insert(leaves.begin() + 1, "(=[u_1,u_2])");
-    return analyzer.orRuleCompiler.findOrMintOrOperator(leaves, 3);
+    const std::string name = analyzer.orRuleCompiler.findOrMintOrOperator(leaves, 3);
+    analyzer.definitions.syncStaticImage();
+    return name;
 }
 
 void clearCompiler(gl::tests::ProverFixture& analyzer) {
     gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).clear();
     analyzer.compilationReuse.clear();
+    analyzer.definitions.rebuildCompiledOrIndex();
     gl::CompiledDefinitionFixture::implCounter(analyzer.definitions) = gl::CompiledDefinitionFixture::existenceCounter(analyzer.definitions) = gl::CompiledDefinitionFixture::andCounter(analyzer.definitions) = gl::CompiledDefinitionFixture::orCounter(analyzer.definitions) = 0;
     gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["in"] = gl::LogicalEntity("atomic", {""}, "(in[u_1,u_2])", 2);
     gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["in3"] = gl::LogicalEntity("atomic", {""}, "(in3[u_1,u_2,u_3,u_4])", 4);
     gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["="] = gl::LogicalEntity("atomic", {""}, "(=[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
 }
 
 gl::LogicalEntity preorder(const std::string& name, bool numbered) {
@@ -78,6 +82,7 @@ void definePublic(gl::tests::ProverFixture& engine, const std::string& name, con
     config.arity = arity;
     config.definition = body;
     gl::CompiledDefinitionFixture::coreExpressionMap(engine.definitions)[name] = config;
+    gl::CompiledDefinitionFixture::sync(engine.definitions);
     ASSERT_EQ(compile(engine, config.signature), config.signature);
 }
 
@@ -118,6 +123,7 @@ TEST(compilation_state, symmetric_or_marks_typed_totality_and_trichotomy) {
         {"(in2[u_1,u_2,u_3])", "(in2[u_2,u_1,u_3])"}, "(or999[u_1,u_2,u_3])", 3);
     gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or998"] = gl::LogicalEntity("or",
         {"(or999[u_1,u_2,u_3])", "!(=[u_1,u_2])"}, "(or998[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
     analyzer.orRuleCompiler.compileOrSymmetry("or998");
     ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).at("or998").symmetricDigitSlots[1], 2);
 }
@@ -133,6 +139,7 @@ TEST(compilation_state, symmetric_or_rejects_order_polarity_multiplicity_and_thr
         const int arity = i == 3 ? 4 : 3;
         const std::string signature = arity == 4 ? "(or999[u_1,u_2,u_3,u_4])" : "(or999[u_1,u_2,u_3])";
         gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or999"] = gl::LogicalEntity("or", examples[i], signature, arity);
+        gl::CompiledDefinitionFixture::sync(analyzer.definitions);
         analyzer.orRuleCompiler.compileOrSymmetry("or999");
         ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).at("or999").symmetricDigitSlots[0], 0);
     }
@@ -412,6 +419,65 @@ TEST(compilation_state, replacement_chain_is_composed_before_intermediate_defini
     ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).count("existence16"), std::size_t(0));
     ASSERT_EQ(analyzer.compilationReuse.replacements().at("existence15").target, std::string("preorder"));
     ASSERT_TRUE(analyzer.compilationReuse.replacements().at("existence15").arguments == std::vector<int>({1, 4, 2, 3}));
+}
+
+// The replacement records every existence whose elements it renames, over all
+// its calls, and forgets a recorded existence it retires later; a conjunction
+// it renames and an entity it leaves as it is are not recorded. The record is
+// handed over and emptied by takeRenamedExistences, emptied by clear and
+// carried by state and restoreState (I-209,
+// D-1207).
+TEST(compilation_reuse, the_replacement_records_the_existences_it_renames) {
+    gl::tests::ProverFixture analyzer("Peano");
+    clearCompiler(analyzer);
+    auto& registry = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions);
+    // An existence whose second element applies the numbered preorder
+    // `inner`, with the outer witness in its third slot.
+    const auto over = [](const std::string& name, const std::string& inner) {
+        return gl::LogicalEntity("existence", {"(in[1,u_1])", "(" + inner + "[u_1,u_2,1,u_3])"},
+            "(" + name + "[u_1,u_2,u_3])", 3);
+    };
+    registry["preorder"] = preorder("preorder", false);
+    analyzer.compilationReuse.registerLoadedNamedCompilation("preorder");
+    registry["existence16"] = preorder("existence16", true);
+    registry["existence20"] = over("existence20", "existence16");
+    registry["strictOrder"] = gl::LogicalEntity("and",
+        {"(existence16[u_1,u_3,u_4,u_2])", "!(=[u_3,u_4])"}, "(strictOrder[u_1,u_2,u_3,u_4])", 4);
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences.empty());
+
+    // First call: existence16 is retired to preorder; existence20 and
+    // strictOrder are renamed, only the existence is recorded.
+    analyzer.compilationReuse.finalizeCompilationReplacements();
+    ASSERT_EQ(registry.count("existence16"), std::size_t(0));
+    ASSERT_EQ(registry.at("existence20").elements[1].rfind("(preorder[", 0), std::size_t(0));
+    ASSERT_EQ(registry.at("strictOrder").elements[0].rfind("(preorder[", 0), std::size_t(0));
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences == std::set<std::string>({"existence20"}));
+
+    // Second call: existence21 is renamed and recorded beside existence20;
+    // existence20 is retired, so the record forgets it.
+    registry["existence17"] = preorder("existence17", true);
+    registry["existence21"] = over("existence21", "existence17");
+    analyzer.compilationReuse.restoreReplacement("existence20", {"existence21", {1, 2, 3}});
+    analyzer.compilationReuse.finalizeCompilationReplacements();
+    ASSERT_EQ(registry.count("existence17"), std::size_t(0));
+    ASSERT_EQ(registry.count("existence20"), std::size_t(0));
+    ASSERT_EQ(registry.at("existence21").elements[1].rfind("(preorder[", 0), std::size_t(0));
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences == std::set<std::string>({"existence21"}));
+
+    // A state copy carries the record; clear empties it; restoreState brings
+    // it back; takeRenamedExistences hands it over and empties it.
+    const gl::CompilationReuseState recorded = analyzer.compilationReuse.state();
+    analyzer.compilationReuse.clear();
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences.empty());
+    analyzer.compilationReuse.restoreState(recorded);
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences == std::set<std::string>({"existence21"}));
+    ASSERT_TRUE(analyzer.compilationReuse.takeRenamedExistences() == std::set<std::string>({"existence21"}));
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences.empty());
+    ASSERT_TRUE(analyzer.compilationReuse.takeRenamedExistences().empty());
+
+    // A call that renames nothing records nothing.
+    analyzer.compilationReuse.finalizeCompilationReplacements();
+    ASSERT_TRUE(analyzer.compilationReuse.state().renamedExistences.empty());
 }
 
 TEST(compilation_reuse, owns_metadata_and_exposes_ordered_read_views) {
@@ -895,4 +961,891 @@ TEST(compiled_definition_registry, configure_preserves_definitions_and_exposes_c
     ASSERT_TRUE(view.configurations().empty());
     ASSERT_TRUE(view.operatorNames().empty());
     ASSERT_EQ(view.entries().size(), std::size_t(1));
+}
+
+TEST(compiled_definition_registry, mark_compiled_entity_dirty_routes_by_category_and_overwrite_falls_back) {
+    gl::CompiledDefinitionRegistry registry;
+    using F = gl::CompiledDefinitionFixture;
+    F::fullOrRescan(registry) = false;
+    F::fullContrapositionRescan(registry) = false;
+    F::fullConjunctionRescan(registry) = false;
+    F::fullSupportingRescan(registry) = false;
+    F::fullDisintegrationRescan(registry) = false;
+    F::contrapositionAndSupportDirty(registry) = false;
+    F::disintegrationPackagesDirty(registry) = false;
+    F::reducedOrClosureDirty(registry) = false;
+
+    std::vector<std::string> log;
+    F::newEntityLog(registry) = &log;
+
+    // Atomic inserts touch no derived cache queue, only the active new-entity log.
+    F::markCompiledEntityDirty(registry, "atomA", "atomic", /*isNew=*/true);
+    ASSERT_TRUE(!F::reducedOrClosureDirty(registry));
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+    ASSERT_TRUE(!F::disintegrationPackagesDirty(registry));
+    ASSERT_TRUE(F::pendingOrEntities(registry).empty());
+    ASSERT_TRUE(F::pendingExistenceEntities(registry).empty());
+    ASSERT_TRUE(F::pendingContrapositionEntities(registry).empty());
+    ASSERT_EQ(log.size(), std::size_t(1));
+    ASSERT_EQ(log[0], std::string("atomA"));
+
+    F::markCompiledEntityDirty(registry, "orA", "or", /*isNew=*/true);
+    ASSERT_TRUE(F::reducedOrClosureDirty(registry));
+    ASSERT_EQ(F::pendingOrEntities(registry).size(), std::size_t(1));
+    ASSERT_EQ(F::pendingOrEntities(registry)[0], std::string("orA"));
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+    ASSERT_TRUE(!F::disintegrationPackagesDirty(registry));
+
+    F::markCompiledEntityDirty(registry, "andA", "and", /*isNew=*/true);
+    ASSERT_TRUE(F::contrapositionAndSupportDirty(registry));
+    ASSERT_EQ(F::pendingContrapositionEntities(registry).size(), std::size_t(1));
+    ASSERT_EQ(F::pendingConjunctionEntities(registry).size(), std::size_t(1));
+    ASSERT_TRUE(F::pendingSupportingEntities(registry).empty());
+
+    F::markCompiledEntityDirty(registry, "impA", "implication", /*isNew=*/true);
+    ASSERT_EQ(F::pendingContrapositionEntities(registry).size(), std::size_t(2));
+    ASSERT_EQ(F::pendingSupportingEntities(registry).size(), std::size_t(1));
+    ASSERT_EQ(F::pendingSupportingEntities(registry)[0], std::string("impA"));
+
+    F::markCompiledEntityDirty(registry, "exA", "existence", /*isNew=*/true);
+    ASSERT_TRUE(F::disintegrationPackagesDirty(registry));
+    ASSERT_EQ(F::pendingExistenceEntities(registry).size(), std::size_t(1));
+    ASSERT_EQ(F::pendingExistenceEntities(registry)[0], std::string("exA"));
+    ASSERT_EQ(log.size(), std::size_t(5));
+
+    // Overwriting an existing entry falls back to full rescans and clears pending queues.
+    F::newEntityLog(registry) = nullptr;
+    F::markCompiledEntityDirty(registry, "impA", "implication", /*isNew=*/false);
+    ASSERT_TRUE(F::fullOrRescan(registry));
+    ASSERT_TRUE(F::fullContrapositionRescan(registry));
+    ASSERT_TRUE(F::fullConjunctionRescan(registry));
+    ASSERT_TRUE(F::fullSupportingRescan(registry));
+    ASSERT_TRUE(F::fullDisintegrationRescan(registry));
+    ASSERT_TRUE(F::pendingOrEntities(registry).empty());
+    ASSERT_TRUE(F::pendingExistenceEntities(registry).empty());
+    ASSERT_TRUE(F::pendingContrapositionEntities(registry).empty());
+    ASSERT_TRUE(F::pendingConjunctionEntities(registry).empty());
+    ASSERT_TRUE(F::pendingSupportingEntities(registry).empty());
+}
+
+TEST(compiled_definition_registry, incremental_supporting_compilers_process_deduped_queues_and_preserve_midpass_dirty) {
+    gl::tests::ProverFixture engine("Peano");
+    auto& registry = engine.definitions;
+    using F = gl::CompiledDefinitionFixture;
+
+    // Fresh atomic predicates used to keep every test entity distinct from Peano's registry.
+    for (const char* name : { "incP", "incQ", "incR", "incS" }) {
+        const std::string signature = std::string("(") + name + "[1,2])";
+        F::coreExpressionMap(registry)[name] = ce::CoreExpressionConfig(2, signature, signature);
+        ASSERT_EQ(compile(engine, "(" + std::string(name) + "[a,b])"), "(" + std::string(name) + "[a,b])");
+    }
+    const std::string sig3 = "(incT[1,2,3])";
+    F::coreExpressionMap(registry)["incT"] = ce::CoreExpressionConfig(3, sig3, sig3);
+    ASSERT_EQ(compile(engine, "(incT[a,b,c])"), "(incT[a,b,c])");
+
+    // Initial full flush clears all dirty and full-rescan flags.
+    engine.orRuleCompiler.preMintReducedOrs();
+    ASSERT_TRUE(!F::reducedOrClosureDirty(registry));
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+    ASSERT_TRUE(!F::disintegrationPackagesDirty(registry));
+    ASSERT_TRUE(!F::fullOrRescan(registry));
+    ASSERT_TRUE(!F::fullContrapositionRescan(registry));
+    ASSERT_TRUE(!F::fullConjunctionRescan(registry));
+    ASSERT_TRUE(!F::fullSupportingRescan(registry));
+    ASSERT_TRUE(!F::fullDisintegrationRescan(registry));
+    ASSERT_TRUE(F::newEntityLog(registry) == nullptr);
+
+    // 1. Incremental preMintReducedOrs with duplicate queue entry and 3-leaf OR closure.
+    const std::string or3 = engine.orRuleCompiler.findOrMintOrOperator(
+        { "(incP[u_1,u_2])", "(incQ[u_2,u_3])", "(incR[u_1,u_3])" }, 3);
+    ASSERT_TRUE(!F::fullOrRescan(registry));
+    ASSERT_TRUE(F::reducedOrClosureDirty(registry));
+    F::pendingOrEntities(registry).push_back(or3); // duplicate entry exercises dedup + sort
+    engine.orRuleCompiler.preMintReducedOrs();
+    ASSERT_TRUE(!F::reducedOrClosureDirty(registry));
+    ASSERT_TRUE(F::pendingOrEntities(registry).empty());
+    ASSERT_TRUE(registry.compiledOrIndexSynced());
+    const gl::LogicalEntity* or3Entity = registry.compiledEntity(gl::StrSpan(or3));
+    ASSERT_TRUE(or3Entity != nullptr);
+    ASSERT_EQ(static_cast<int32_t>(or3Entity->implications.size()),
+        gl::OrRuleCompiler::expectedOrImplicationCount(3));
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+
+    // 2. Incremental compileContrapositionFamilies + compileConjunctionRefutations
+    //    including grouped-carrier preparedBefore advancing discoverWalkGeneration.
+    const std::string carrierHeadRaw = compile(engine, "(&(incP[a,c])(incQ[b,c]))");
+    const std::string carrierHead = ce::replaceKeysInString(
+        carrierHeadRaw, std::map<std::string, std::string>{ { "a", "x" }, { "b", "y" }, { "c", "u_1" } });
+    const std::string carrierCompact = engine.structuralCompiler.compileImplicationToCompact(
+        gl::ImplicationBuilder::reconstructImplicationFullBind(
+            { "(incT[u_1,x,y])" }, carrierHead));
+    const std::string carrierName = operatorOf(carrierCompact);
+    engine.orRuleCompiler.preMintReducedOrs();
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+    // Simulate a carrier previously prepared with an empty contrapositives list
+    // so grouped-carrier resolution exercises the preparedBefore generation bump.
+    F::compiledExpressions(registry).at(carrierName).contrapositives.clear();
+    F::fullOrRescan(registry) = false;
+    F::fullContrapositionRescan(registry) = false;
+    F::fullConjunctionRescan(registry) = false;
+    F::fullSupportingRescan(registry) = false;
+    F::fullDisintegrationRescan(registry) = false;
+    F::reducedOrClosureDirty(registry) = false;
+    F::contrapositionAndSupportDirty(registry) = false;
+    F::disintegrationPackagesDirty(registry) = false;
+    const int32_t genBefore = registry.discoverWalkGeneration();
+    const std::string impA = engine.structuralCompiler.compileImplicationToCompact(
+        gl::ImplicationBuilder::reconstructImplicationFullBind(
+            { "(incT[u_1,x,y])" }, "(incP[x,u_1])"));
+    const std::string impB = engine.structuralCompiler.compileImplicationToCompact(
+        gl::ImplicationBuilder::reconstructImplicationFullBind(
+            { "(incT[u_1,x,y])" }, "(incQ[y,u_1])"));
+    const std::string famCompact = compile(engine, "(&" + impA + impB + ")");
+    const std::string famName = operatorOf(famCompact);
+    ASSERT_TRUE(!F::fullContrapositionRescan(registry));
+    ASSERT_TRUE(!F::fullConjunctionRescan(registry));
+    ASSERT_TRUE(F::contrapositionAndSupportDirty(registry));
+    F::pendingContrapositionEntities(registry).push_back(famName);
+    F::pendingConjunctionEntities(registry).push_back(famName);
+    engine.supportingRuleCompiler.compileContrapositionFamilies();
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+    ASSERT_TRUE(F::pendingContrapositionEntities(registry).empty());
+    ASSERT_TRUE(F::pendingConjunctionEntities(registry).empty());
+    ASSERT_TRUE(F::pendingSupportingEntities(registry).empty());
+    ASSERT_TRUE(registry.discoverWalkGeneration() > genBefore);
+    const gl::LogicalEntity* famEntity = registry.compiledEntity(gl::StrSpan(famName));
+    ASSERT_TRUE(famEntity != nullptr);
+    ASSERT_TRUE(famEntity->contrapositionPrepared);
+    ASSERT_TRUE(famEntity->conjunctionRefutationsPrepared);
+    ASSERT_TRUE(!famEntity->contrapositives.empty());
+    ASSERT_TRUE(!famEntity->conjunctionRefutations.empty());
+    const gl::LogicalEntity* carrierEntity = registry.compiledEntity(gl::StrSpan(carrierName));
+    ASSERT_TRUE(carrierEntity != nullptr && !carrierEntity->contrapositives.empty());
+    for (const auto& pair : famEntity->conjunctionRefutations) {
+        const gl::LogicalEntity* helper = registry.compiledEntity(gl::StrSpan(operatorOf(pair.second)));
+        ASSERT_TRUE(helper != nullptr && helper->supportingImplicationAuxiliary);
+        ASSERT_TRUE(helper->contrapositionAuxiliary && helper->contrapositionPrepared);
+    }
+
+    // 3. Incremental compileSupportingImplications on a negated conjunction premise.
+    const std::string conjName = operatorOf(compile(engine, "(&(incP[a,b])(incQ[b,a]))"));
+    const std::string supCompact = engine.structuralCompiler.compileImplicationToCompact(
+        gl::ImplicationBuilder::reconstructImplicationFullBind(
+            { "!(" + conjName + "[x,y])" }, "(incS[x,y])"));
+    const std::string supName = operatorOf(supCompact);
+    ASSERT_TRUE(!F::fullSupportingRescan(registry));
+    F::pendingSupportingEntities(registry).push_back(supName);
+    engine.supportingRuleCompiler.compileContrapositionFamilies();
+    ASSERT_TRUE(!F::contrapositionAndSupportDirty(registry));
+    ASSERT_TRUE(F::pendingContrapositionEntities(registry).empty());
+    ASSERT_TRUE(F::pendingSupportingEntities(registry).empty());
+    const gl::LogicalEntity* supEntity = registry.compiledEntity(gl::StrSpan(supName));
+    ASSERT_TRUE(supEntity != nullptr && supEntity->supportingImplicationsPrepared);
+    ASSERT_TRUE(!supEntity->supportingImplications.empty());
+    for (const std::string& helperCompact : supEntity->supportingImplications) {
+        const gl::LogicalEntity* helper = registry.compiledEntity(gl::StrSpan(operatorOf(helperCompact)));
+        ASSERT_TRUE(helper != nullptr && helper->supportingImplicationAuxiliary);
+        ASSERT_TRUE(helper->contrapositionAuxiliary && helper->contrapositionPrepared);
+    }
+
+    // 4. Incremental compileDisintegrationPackages with duplicate queue entry.
+    const std::string exCompact = compile(engine, "!(>[w](incP[a,w])!(incQ[w,b]))");
+    const std::string exName = operatorOf(exCompact);
+    const gl::LogicalEntity* exBefore = registry.compiledEntity(gl::StrSpan(exName));
+    ASSERT_TRUE(exBefore != nullptr && exBefore->category == "existence");
+    ASSERT_TRUE(!F::fullDisintegrationRescan(registry));
+    ASSERT_TRUE(F::disintegrationPackagesDirty(registry));
+    F::pendingExistenceEntities(registry).push_back(exName);
+    engine.supportingRuleCompiler.compileDisintegrationPackages();
+    ASSERT_TRUE(!F::disintegrationPackagesDirty(registry));
+    ASSERT_TRUE(F::pendingExistenceEntities(registry).empty());
+    const gl::LogicalEntity* exEntity = registry.compiledEntity(gl::StrSpan(exName));
+    ASSERT_TRUE(exEntity != nullptr && exEntity->shotsPrepared);
+
+    // 5. Mid-pass markCompiledExpressionsDirty() in compileContrapositionFamilies
+    //    must preserve contrapositionAndSupportDirty and fullContrapositionRescan.
+    {
+        const std::string targetImp = operatorOf(engine.structuralCompiler.compileImplicationToCompact(
+            gl::ImplicationBuilder::reconstructImplicationFullBind(
+                { "(incR[x,u_1])" }, "(incS[u_1,x])")));
+        const std::string stubName = "implication" + std::to_string(registry.nextImplication());
+        auto& map = F::compiledExpressions(registry);
+        map[stubName] = gl::LogicalEntity("atomic", { "" }, "(" + stubName + "[u_1])", 1);
+        F::fullOrRescan(registry) = false;
+        F::fullContrapositionRescan(registry) = false;
+        F::fullConjunctionRescan(registry) = false;
+        F::fullSupportingRescan(registry) = false;
+        F::fullDisintegrationRescan(registry) = false;
+        F::reducedOrClosureDirty(registry) = false;
+        F::disintegrationPackagesDirty(registry) = false;
+        F::contrapositionAndSupportDirty(registry) = true;
+        F::pendingContrapositionEntities(registry) = { targetImp };
+        F::pendingConjunctionEntities(registry).clear();
+        F::pendingSupportingEntities(registry).clear();
+        engine.supportingRuleCompiler.compileContrapositionFamilies();
+        ASSERT_TRUE(F::fullContrapositionRescan(registry));
+        ASSERT_TRUE(F::contrapositionAndSupportDirty(registry));
+    }
+
+    // 6. Mid-pass markCompiledExpressionsDirty() in preMintReducedOrs
+    //    must preserve reducedOrClosureDirty and fullOrRescan.
+    {
+        gl::tests::ProverFixture orEngine("Peano");
+        auto& orReg = orEngine.definitions;
+        for (const char* name : { "midP", "midQ", "midR" }) {
+            const std::string signature = std::string("(") + name + "[1,2])";
+            F::coreExpressionMap(orReg)[name] = ce::CoreExpressionConfig(2, signature, signature);
+            ASSERT_EQ(compile(orEngine, "(" + std::string(name) + "[a,b])"), "(" + std::string(name) + "[a,b])");
+        }
+        orEngine.orRuleCompiler.preMintReducedOrs();
+        const std::string orMid = orEngine.orRuleCompiler.findOrMintOrOperator(
+            { "(midP[u_1,u_2])", "(midQ[u_2,u_3])", "(midR[u_1,u_3])" }, 3);
+        // Stub upcoming implication slots so subset-exclusion compilation hits isNew == false mid-pass.
+        const int baseImpl = orReg.nextImplication();
+        auto& orMap = F::compiledExpressions(orReg);
+        for (int offset = 0; offset < 12; ++offset) {
+            const std::string stubName = "implication" + std::to_string(baseImpl + offset);
+            orMap[stubName] = gl::LogicalEntity("atomic", { "" }, "(" + stubName + "[u_1])", 1);
+        }
+        F::fullOrRescan(orReg) = false;
+        F::reducedOrClosureDirty(orReg) = true;
+        F::pendingOrEntities(orReg) = { orMid };
+        orEngine.orRuleCompiler.preMintReducedOrs();
+        ASSERT_TRUE(F::fullOrRescan(orReg));
+        ASSERT_TRUE(F::reducedOrClosureDirty(orReg));
+    }
+}
+
+TEST(compiled_definition_registry, static_definition_image_matches_host_and_reclaims_blocks) {
+    auto spanEq = [](const gl::StrSpan& sp, const std::string& s) {
+        return gl::equalSpans(sp, gl::StrSpan(s));
+    };
+    auto strVecEq = [&](const gl::StaticSpan<gl::StrSpan>& actual, const std::vector<std::string>& expected) {
+        if (actual.size() != static_cast<int32_t>(expected.size())) return false;
+        for (int32_t i = 0; i < actual.size(); ++i) {
+            if (!spanEq(actual[i], expected[static_cast<std::size_t>(i)])) return false;
+        }
+        return true;
+    };
+    auto intVecEq = [](const gl::StaticSpan<int32_t>& actual, const auto& expected) {
+        if (actual.size() != static_cast<int32_t>(expected.size())) return false;
+        for (int32_t i = 0; i < actual.size(); ++i) {
+            if (actual[i] != static_cast<int32_t>(expected[static_cast<std::size_t>(i)])) return false;
+        }
+        return true;
+    };
+    auto entityEq = [&](const gl::StaticLogicalEntity& s, const gl::LogicalEntity& h) {
+        ASSERT_TRUE(spanEq(s.categoryText, h.category));
+        ASSERT_TRUE(s.category == gl::entityCategoryFromSpan(gl::StrSpan(h.category)));
+        ASSERT_TRUE(strVecEq(s.elements, h.elements));
+        ASSERT_TRUE(spanEq(s.signature, h.signature));
+        ASSERT_EQ(s.arity, static_cast<int32_t>(h.arity));
+        ASSERT_TRUE(spanEq(s.definedSet, h.definedSet));
+        ASSERT_EQ(s.symmetricDigitSlots[0], h.symmetricDigitSlots[0]);
+        ASSERT_EQ(s.symmetricDigitSlots[1], h.symmetricDigitSlots[1]);
+        ASSERT_EQ(s.caseTable, h.caseTable);
+        ASSERT_TRUE(strVecEq(s.implications, h.implications));
+        ASSERT_EQ(s.integrationImplications.size(), static_cast<int32_t>(h.integrationImplications.size()));
+        for (int32_t i = 0; i < s.integrationImplications.size(); ++i) {
+            const auto& si = s.integrationImplications[i];
+            const auto& hi = h.integrationImplications[static_cast<std::size_t>(i)];
+            ASSERT_TRUE(spanEq(si.compact, hi.compact));
+            ASSERT_TRUE(si.kind == hi.kind);
+            ASSERT_EQ(si.cites, hi.cites);
+        }
+        ASSERT_EQ(s.contrapositives.size(), static_cast<int32_t>(h.contrapositives.size()));
+        for (int32_t i = 0; i < s.contrapositives.size(); ++i) {
+            const auto& sc = s.contrapositives[i];
+            const auto& hc = h.contrapositives[static_cast<std::size_t>(i)];
+            ASSERT_TRUE(strVecEq(sc.sources, hc.sources));
+            ASSERT_TRUE(spanEq(sc.sourceRule, hc.sourceRule));
+            ASSERT_TRUE(spanEq(sc.reverseRule, hc.reverseRule));
+        }
+        ASSERT_EQ(s.contrapositionPrepared, h.contrapositionPrepared);
+        ASSERT_EQ(s.contrapositionAuxiliary, h.contrapositionAuxiliary);
+        ASSERT_EQ(s.conjunctionRefutations.size(), static_cast<int32_t>(h.conjunctionRefutations.size()));
+        for (int32_t i = 0; i < s.conjunctionRefutations.size(); ++i) {
+            ASSERT_TRUE(spanEq(s.conjunctionRefutations[i].first, h.conjunctionRefutations[static_cast<std::size_t>(i)].first));
+            ASSERT_TRUE(spanEq(s.conjunctionRefutations[i].second, h.conjunctionRefutations[static_cast<std::size_t>(i)].second));
+        }
+        ASSERT_EQ(s.conjunctionRefutationsPrepared, h.conjunctionRefutationsPrepared);
+        ASSERT_TRUE(strVecEq(s.supportingImplications, h.supportingImplications));
+        ASSERT_TRUE(strVecEq(s.composedSupportingImplications, h.composedSupportingImplications));
+        ASSERT_EQ(s.supportingImplicationsPrepared, h.supportingImplicationsPrepared);
+        ASSERT_EQ(s.supportingImplicationAuxiliary, h.supportingImplicationAuxiliary);
+        ASSERT_TRUE(strVecEq(s.shotBinders, h.shotBinders));
+        ASSERT_TRUE(strVecEq(s.shotPlaceholders, h.shotPlaceholders));
+        ASSERT_EQ(s.shots.size(), static_cast<int32_t>(h.shots.size()));
+        for (int32_t i = 0; i < s.shots.size(); ++i) {
+            const auto& ss = s.shots[i];
+            const auto& hs = h.shots[static_cast<std::size_t>(i)];
+            ASSERT_TRUE(spanEq(ss.universal, hs.universal));
+            ASSERT_TRUE(strVecEq(ss.premises, hs.premises));
+            ASSERT_TRUE(spanEq(ss.head, hs.head));
+            ASSERT_EQ(ss.binder, hs.binder);
+        }
+        ASSERT_EQ(s.shotsPrepared, h.shotsPrepared);
+        ASSERT_TRUE(intVecEq(s.singleValuedSlots, h.singleValuedSlots));
+    };
+
+    for (const char* batch : { "Peano", "FTA" }) {
+        gl::tests::ProverFixture fixture(batch);
+        auto& reg = fixture.definitions;
+        // Inject a synthetic tableJoin, finite table OR, and non-table OR.
+        gl::CompiledDefinitionRegistry::TableJoinEntry tj;
+        tj.compact = "(or999[tj1,tj2])";
+        tj.arity = 2;
+        tj.needed = { { 1, 2 }, { 2, 3 } };
+        gl::CompiledDefinitionFixture::tableJoins(reg)["(finTbl[1,2])|1"] = tj;
+        gl::CompiledDefinitionFixture::compiledExpressions(reg)["finTbl"] =
+            gl::LogicalEntity("or", { "(=[u_1,u_2])", "(=[u_2,u_1])" }, "(finTbl[u_1,u_2])", 2);
+        reg.indexCompiledOr("finTbl");
+        gl::CompiledDefinitionFixture::sync(reg);
+
+        const gl::StaticDefinitionImage& img = reg.staticImage();
+        ASSERT_TRUE(img.synced());
+        ASSERT_TRUE(img.blocksHeld() > 0);
+        ASSERT_TRUE(img.bytesUsed() > 0);
+
+        for (const auto& [name, cfg] : reg.configurations()) {
+            const gl::StaticCoreConfig* sc = img.coreConfig(gl::StrSpan(name));
+            ASSERT_TRUE(sc != nullptr);
+            ASSERT_EQ(sc->arity, cfg.arity);
+            ASSERT_TRUE(spanEq(sc->signature, cfg.signature));
+            ASSERT_EQ(sc->definitionSets.size(), static_cast<int32_t>(cfg.definitionSets.size()));
+            for (int slot = 1; slot <= cfg.arity + 1; ++slot) {
+                const auto* hds = gl::CompiledDefinitionRegistry::findDefinitionSet(&cfg, slot);
+                const auto* sds = gl::StaticDefinitionImage::findDefinitionSet(sc, slot);
+                ASSERT_EQ(sds != nullptr, hds != nullptr);
+                if (hds != nullptr) {
+                    ASSERT_TRUE(spanEq(sds->pattern, hds->first));
+                    ASSERT_EQ(sds->mandatory, hds->second);
+                }
+            }
+            ASSERT_TRUE(strVecEq(sc->inputArgs, cfg.inputArgs));
+            ASSERT_TRUE(strVecEq(sc->outputArgs, cfg.outputArgs));
+            ASSERT_TRUE(strVecEq(sc->uniquelyDefinableArgs, cfg.uniquelyDefinableArgs));
+            ASSERT_TRUE(strVecEq(sc->noInductionArgs, cfg.noInductionArgs));
+            ASSERT_TRUE(intVecEq(sc->inputIndices, cfg.inputIndices));
+            ASSERT_TRUE(intVecEq(sc->outputIndices, cfg.outputIndices));
+            ASSERT_TRUE(intVecEq(sc->uniquelyDefinableIndices, cfg.uniquelyDefinableIndices));
+            ASSERT_TRUE(intVecEq(sc->noInductionIndices, cfg.noInductionIndices));
+            ASSERT_TRUE(intVecEq(sc->fixedElementIndices, cfg.fixedElementIndices));
+            ASSERT_EQ(sc->symmetric, cfg.symmetric);
+            ASSERT_EQ(sc->typedThroughElements, cfg.typedThroughElements);
+            ASSERT_EQ(sc->incubatorEqualityHead, cfg.incubatorEqualityHead);
+            ASSERT_EQ(sc->incubatorBackReformulation, cfg.incubatorBackReformulation);
+            ASSERT_EQ(sc->incubatorBroadcast, cfg.incubatorBroadcast);
+            ASSERT_EQ(sc->incubatorNegatedHeadContradiction, cfg.incubatorNegatedHeadContradiction);
+            ASSERT_EQ(img.isOperator(gl::StrSpan(name)), reg.operatorNames().count(name) != 0);
+            ASSERT_EQ(img.isConfigured(gl::StrSpan(name)), reg.configuredNames().count(name) != 0);
+        }
+
+        for (const auto& [name, ent] : reg.entries()) {
+            const gl::StaticLogicalEntity* se = img.compiledEntity(gl::StrSpan(name));
+            ASSERT_TRUE(se != nullptr);
+            entityEq(*se, ent);
+            const std::string posExpr = "(" + name + "[a,b])";
+            ASSERT_EQ(img.isConfiguredImplication(gl::StrSpan(posExpr)),
+                      reg.isConfiguredImplication(gl::StrSpan(posExpr)));
+            ASSERT_EQ(img.isConfiguredOr(gl::StrSpan(posExpr)),
+                      reg.isConfiguredOr(gl::StrSpan(posExpr)));
+            ASSERT_EQ(img.isFiniteTable(gl::StrSpan(posExpr)),
+                      reg.isFiniteTable(gl::StrSpan(posExpr)));
+            const auto* hor = reg.compiledOr(gl::StrSpan(name));
+            const auto* sor = img.compiledOr(gl::StrSpan(name));
+            ASSERT_EQ(sor != nullptr, hor != nullptr);
+            if (hor != nullptr) {
+                ASSERT_TRUE(spanEq(sor->name, hor->name));
+                ASSERT_TRUE(strVecEq(sor->sigArgs, hor->sigArgs));
+                ASSERT_EQ(sor->leafShapeSum, hor->leafShapeSum);
+                ASSERT_EQ(sor->arity, hor->arity);
+                ASSERT_EQ(sor->leafCount, hor->leafCount);
+                ASSERT_EQ(sor->leaves.size(), hor->leafCount);
+                for (int32_t li = 0; li < sor->leaves.size(); ++li) {
+                    const auto& sl = sor->leaves[li];
+                    const auto& hl = hor->leaves[static_cast<std::size_t>(li)];
+                    ASSERT_TRUE(spanEq(sl.rawText, hl.rawText));
+                    ASSERT_TRUE(spanEq(sl.headPrefix, hl.headPrefix));
+                    ASSERT_TRUE(strVecEq(sl.argTexts, hl.argTexts));
+                    ASSERT_EQ(sl.shapeHash, hl.shapeHash);
+                    ASSERT_EQ(sl.arity, hl.arity);
+                    ASSERT_EQ(sl.negated, hl.negated);
+                    ASSERT_EQ(sl.hasBrackets, hl.hasBrackets);
+                    ASSERT_EQ(sl.simpleAtom, hl.simpleAtom);
+                    for (int32_t a = 0; a < gl::ExecutionParameters::MAX_ARITY; ++a) {
+                        ASSERT_EQ(sl.sigSlot[a], hl.sigSlot[static_cast<std::size_t>(a)]);
+                        ASSERT_EQ(sl.sigTokIdx[a], hl.sigTokIdx[static_cast<std::size_t>(a)]);
+                    }
+                }
+                std::vector<std::string> hMatches, sMatches;
+                reg.forEachCompiledOrWithShape(hor->leafCount, hor->leafShapeSum,
+                    [&](const gl::CompiledDefinitionRegistry::CompiledOrEntry& e) {
+                        hMatches.push_back(e.name);
+                        return false;
+                    });
+                img.forEachCompiledOrWithShape(sor->leafCount, sor->leafShapeSum,
+                    [&](const gl::StaticCompiledOrEntry& e) {
+                        sMatches.push_back(e.name.toStdString());
+                        return false;
+                    });
+                ASSERT_TRUE(sMatches == hMatches);
+            }
+        }
+
+        const auto* stj = img.tableJoin(gl::StrSpan("(finTbl[1,2])|1"));
+        ASSERT_TRUE(stj != nullptr);
+        ASSERT_TRUE(spanEq(stj->compact, "(or999[tj1,tj2])"));
+        ASSERT_EQ(stj->arity, 2);
+        ASSERT_EQ(stj->needed.size(), 2);
+        ASSERT_EQ(stj->needed[0].first, 1);
+        ASSERT_EQ(stj->needed[0].second, 2);
+        ASSERT_EQ(stj->needed[1].first, 2);
+        ASSERT_EQ(stj->needed[1].second, 3);
+        ASSERT_EQ(stj->needed.front().first, 1);
+        ASSERT_EQ(stj->needed.front().second, 2);
+        ASSERT_EQ(stj->needed.back().first, 2);
+        ASSERT_EQ(stj->needed.back().second, 3);
+        ASSERT_TRUE(reg.staticImageBytesUsed() > int64_t(0));
+        ASSERT_EQ(img.bytesUsed(), reg.staticImageBytesUsed());
+        ASSERT_TRUE(img.tableJoin(gl::StrSpan("missing_key")) == nullptr);
+        ASSERT_TRUE(img.coreConfig(gl::StrSpan()) == nullptr);
+        ASSERT_TRUE(img.compiledEntity(gl::StrSpan("no_such_entity")) == nullptr);
+        ASSERT_TRUE(img.compiledOr(gl::StrSpan("no_such_or")) == nullptr);
+        ASSERT_TRUE(img.typedEqualityEntity(gl::StrSpan("no_such_set")) == nullptr);
+        ASSERT_TRUE(img.isFiniteTable(gl::StrSpan("(finTbl[a,b])")));
+        ASSERT_FALSE(img.isFiniteTable(gl::StrSpan("!(finTbl[a,b])")));
+        ASSERT_FALSE(img.isFiniteTable(gl::StrSpan("(no_such_or[a,b])")));
+
+        const auto& hostSlots = reg.singleValuedSlotList();
+        const auto staticSlots = img.singleValuedSlots();
+        ASSERT_EQ(staticSlots.size(), static_cast<int32_t>(hostSlots.size()));
+        for (int32_t i = 0; i < staticSlots.size(); ++i) {
+            ASSERT_TRUE(spanEq(staticSlots[i].name, hostSlots[static_cast<std::size_t>(i)].first));
+            ASSERT_EQ(staticSlots[i].slot, hostSlots[static_cast<std::size_t>(i)].second);
+        }
+
+        // Typed equality lookup matches host registry when present.
+        for (const auto& t : gl::CompiledDefinitionFixture::typedEqualityEntities(reg)) {
+            const gl::StaticLogicalEntity* ste = img.typedEqualityEntity(gl::StrSpan(t.label));
+            ASSERT_TRUE(ste != nullptr);
+            entityEq(*ste, t.entity);
+        }
+
+        // AnchorInfo::syncStatic() and nameSpan().
+        fixture.anchorInfo.syncStatic();
+        ASSERT_TRUE(spanEq(fixture.anchorInfo.nameSpan(), fixture.anchorInfo.name));
+
+        // Copy leaves static image and lazy table-join request pool empty (0 blocks held).
+        gl::CompiledDefinitionRegistry copied = reg;
+        ASSERT_EQ(copied.staticImageBlocksHeld(), int64_t(0));
+        ASSERT_EQ(copied.tableJoinRequestPoolBlocksHeld(), int64_t(0));
+        ASSERT_TRUE(copied.takeTableJoinRequests().empty());
+        ASSERT_EQ(copied.tableJoinRequestPoolBlocksHeld(), int64_t(0));
+
+        // Lazy request pool allocates on first request, deduplicates, sorts, and releases cleanly.
+        copied.requestTableJoin(gl::StrSpan("k_b"));
+        ASSERT_TRUE(copied.tableJoinRequestPoolBlocksHeld() > 0);
+        copied.requestTableJoin(gl::StrSpan("k_a"));
+        copied.requestTableJoin(gl::StrSpan("k_b"));
+        const std::vector<std::string> taken = copied.takeTableJoinRequests();
+        ASSERT_TRUE(taken == (std::vector<std::string>{ "k_a", "k_b" }));
+        ASSERT_TRUE(copied.takeTableJoinRequests().empty());
+        copied.releaseTableJoinRequestPool();
+        ASSERT_EQ(copied.tableJoinRequestPoolBlocksHeld(), int64_t(0));
+
+        // Explicit clear returns every block held by a standalone StaticDefinitionImage.
+        gl::StaticDefinitionImage standalone;
+        ASSERT_EQ(standalone.blocksHeld(), int64_t(0));
+        ASSERT_EQ(standalone.bytesUsed(), int64_t(0));
+        ASSERT_FALSE(standalone.synced());
+        standalone.rebuild(reg);
+        ASSERT_TRUE(standalone.synced());
+        ASSERT_TRUE(standalone.blocksHeld() > 0);
+        ASSERT_TRUE(standalone.bytesUsed() > int64_t(0));
+        standalone.clear();
+        ASSERT_FALSE(standalone.synced());
+        ASSERT_EQ(standalone.blocksHeld(), int64_t(0));
+        ASSERT_EQ(standalone.bytesUsed(), int64_t(0));
+    }
+
+    // AnchorInfo default/value constructors sync inline name buffer immediately.
+    ce::AnchorInfo emptyAnchor;
+    ASSERT_TRUE(emptyAnchor.nameSpan().empty());
+    ce::AnchorInfo namedAnchor("(AnchorX[1])", 1, {}, "AnchorX");
+    ASSERT_TRUE(spanEq(namedAnchor.nameSpan(), "AnchorX"));
+}
+
+// Rule-18 unit test: StaticImageSyncDeferGuard coalesces nested syncStaticImage()
+// calls into a single rebuild on outermost exit, clean guarded scopes rebuild zero
+// times, compileConjunctionRefutations() on a clean registry rebuilds zero times,
+// and synthetic finite-table "or" entities absent from coreExpressionMap still
+// index into the compact hot-key table (SmallSlot).
+TEST(compilation_state, static_image_sync_defer_guard_and_split_tables) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::CompiledDefinitionRegistry& reg = ea.definitions;
+    reg.syncStaticImage();
+    const int64_t baseline = reg.staticImageRebuildCount();
+
+    // Clean defer guard performs zero rebuilds.
+    {
+        gl::CompiledDefinitionRegistry::StaticImageSyncDeferGuard outer(reg);
+        {
+            gl::CompiledDefinitionRegistry::StaticImageSyncDeferGuard inner(reg);
+            reg.syncStaticImage();
+        }
+        reg.syncStaticImage();
+    }
+    ASSERT_EQ(reg.staticImageRebuildCount(), baseline);
+
+    // Nested defer guards over mutations coalesce all sync calls into exactly 1 rebuild.
+    {
+        gl::CompiledDefinitionRegistry::StaticImageSyncDeferGuard outer(reg);
+        gl::CompiledDefinitionFixture::compiledExpressions(reg)["synth_fin_tbl"] =
+            gl::LogicalEntity("or", { "(=[u_1,u_2])", "(=[u_2,u_1])" }, "(synth_fin_tbl[u_1,u_2])", 2);
+        reg.syncStaticImage();
+        {
+            gl::CompiledDefinitionRegistry::StaticImageSyncDeferGuard inner(reg);
+            gl::CompiledDefinitionFixture::compiledExpressions(reg)["synth_extra_atom"] =
+                gl::LogicalEntity("atomic", {}, "(synth_extra_atom[u_1])", 1);
+            reg.syncStaticImage();
+        }
+        ASSERT_EQ(reg.staticImageRebuildCount(), baseline);
+    }
+    ASSERT_EQ(reg.staticImageRebuildCount(), baseline + 1);
+
+    // syncStaticImageNow() flushes immediately even while a defer guard is active.
+    {
+        gl::CompiledDefinitionRegistry::StaticImageSyncDeferGuard active(reg);
+        gl::CompiledDefinitionFixture::compiledExpressions(reg)["synth_flush_atom"] =
+            gl::LogicalEntity("atomic", {}, "(synth_flush_atom[u_1])", 1);
+        reg.syncStaticImage();
+        ASSERT_EQ(reg.staticImageRebuildCount(), baseline + 1);
+        reg.syncStaticImageNow();
+        ASSERT_EQ(reg.staticImageRebuildCount(), baseline + 2);
+        ASSERT_TRUE(reg.staticImage().compiledEntity(gl::StrSpan("synth_flush_atom")) != nullptr);
+    }
+    ASSERT_EQ(reg.staticImageRebuildCount(), baseline + 2);
+
+    // Verify split-table lookups: synthetic finite-table OR absent from coreExpressionMap
+    // hits SmallSlot for isFiniteTable and EntitySlot for compiledEntity.
+    const gl::StaticDefinitionImage& img = reg.staticImage();
+    ASSERT_TRUE(img.isFiniteTable(gl::StrSpan("(synth_fin_tbl[a,b])")));
+    ASSERT_TRUE(img.coreConfig(gl::StrSpan("synth_fin_tbl")) == nullptr);
+    ASSERT_TRUE(img.compiledEntity(gl::StrSpan("synth_fin_tbl")) != nullptr);
+    ASSERT_TRUE(img.compiledEntity(gl::StrSpan("synth_extra_atom")) != nullptr);
+    ASSERT_FALSE(img.isFiniteTable(gl::StrSpan("(synth_extra_atom[a])")));
+
+    // compileConjunctionRefutations() on a clean registry triggers zero rebuilds.
+    const int64_t afterTables = reg.staticImageRebuildCount();
+    ea.supportingRuleCompiler.compileConjunctionRefutations();
+    ASSERT_EQ(reg.staticImageRebuildCount(), afterTables);
+}
+
+// Rule-18 differential unit test: incremental StaticDefinitionImage::applyIncremental()
+// matches a fresh full StaticDefinitionImage::rebuild() field-for-field across inserts,
+// overwrites, finite-table toggles, table doubling, OR-index appends, table joins,
+// typed-equality entities, and single-valued slots; unchanged compileOrSymmetry leaves
+// the snapshot clean; oversized keys miss cleanly.
+TEST(compilation_state, static_image_incremental_patch_matches_rebuild) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::CompiledDefinitionRegistry& reg = ea.definitions;
+    reg.syncStaticImage();
+
+    const auto sameSpan = [](gl::StrSpan a, gl::StrSpan b) {
+        return a.len == b.len && (a.len == 0 || std::memcmp(a.ptr, b.ptr, static_cast<std::size_t>(a.len)) == 0);
+    };
+    const auto assertSameStrSpanList = [&](gl::StaticSpan<gl::StrSpan> a, gl::StaticSpan<gl::StrSpan> b) {
+        ASSERT_EQ(a.size(), b.size());
+        for (int32_t i = 0; i < a.size(); ++i) ASSERT_TRUE(sameSpan(a[i], b[i]));
+    };
+    const auto assertSameIntSpanList = [&](gl::StaticSpan<int32_t> a, gl::StaticSpan<int32_t> b) {
+        ASSERT_EQ(a.size(), b.size());
+        for (int32_t i = 0; i < a.size(); ++i) ASSERT_EQ(a[i], b[i]);
+    };
+    const auto assertSameEntity = [&](const gl::StaticLogicalEntity* a, const gl::StaticLogicalEntity* b) {
+        ASSERT_TRUE((a == nullptr) == (b == nullptr));
+        if (a == nullptr) return;
+        ASSERT_EQ(static_cast<int>(a->category), static_cast<int>(b->category));
+        ASSERT_TRUE(sameSpan(a->categoryText, b->categoryText));
+        assertSameStrSpanList(a->elements, b->elements);
+        ASSERT_TRUE(sameSpan(a->signature, b->signature));
+        ASSERT_EQ(a->arity, b->arity);
+        ASSERT_TRUE(sameSpan(a->definedSet, b->definedSet));
+        ASSERT_EQ(a->symmetricDigitSlots[0], b->symmetricDigitSlots[0]);
+        ASSERT_EQ(a->symmetricDigitSlots[1], b->symmetricDigitSlots[1]);
+        ASSERT_EQ(a->caseTable, b->caseTable);
+        assertSameStrSpanList(a->implications, b->implications);
+        ASSERT_EQ(a->integrationImplications.size(), b->integrationImplications.size());
+        for (int32_t i = 0; i < a->integrationImplications.size(); ++i) {
+            ASSERT_TRUE(sameSpan(a->integrationImplications[i].compact, b->integrationImplications[i].compact));
+            ASSERT_EQ(static_cast<int>(a->integrationImplications[i].kind),
+                static_cast<int>(b->integrationImplications[i].kind));
+            ASSERT_EQ(a->integrationImplications[i].cites, b->integrationImplications[i].cites);
+        }
+        ASSERT_EQ(a->contrapositives.size(), b->contrapositives.size());
+        for (int32_t i = 0; i < a->contrapositives.size(); ++i) {
+            assertSameStrSpanList(a->contrapositives[i].sources, b->contrapositives[i].sources);
+            ASSERT_TRUE(sameSpan(a->contrapositives[i].sourceRule, b->contrapositives[i].sourceRule));
+            ASSERT_TRUE(sameSpan(a->contrapositives[i].reverseRule, b->contrapositives[i].reverseRule));
+        }
+        ASSERT_EQ(a->contrapositionPrepared, b->contrapositionPrepared);
+        ASSERT_EQ(a->contrapositionAuxiliary, b->contrapositionAuxiliary);
+        ASSERT_EQ(a->conjunctionRefutations.size(), b->conjunctionRefutations.size());
+        for (int32_t i = 0; i < a->conjunctionRefutations.size(); ++i) {
+            ASSERT_TRUE(sameSpan(a->conjunctionRefutations[i].first, b->conjunctionRefutations[i].first));
+            ASSERT_TRUE(sameSpan(a->conjunctionRefutations[i].second, b->conjunctionRefutations[i].second));
+        }
+        ASSERT_EQ(a->conjunctionRefutationsPrepared, b->conjunctionRefutationsPrepared);
+        assertSameStrSpanList(a->supportingImplications, b->supportingImplications);
+        assertSameStrSpanList(a->composedSupportingImplications, b->composedSupportingImplications);
+        ASSERT_EQ(a->supportingImplicationsPrepared, b->supportingImplicationsPrepared);
+        ASSERT_EQ(a->supportingImplicationAuxiliary, b->supportingImplicationAuxiliary);
+        assertSameStrSpanList(a->shotBinders, b->shotBinders);
+        assertSameStrSpanList(a->shotPlaceholders, b->shotPlaceholders);
+        ASSERT_EQ(a->shots.size(), b->shots.size());
+        for (int32_t i = 0; i < a->shots.size(); ++i) {
+            ASSERT_TRUE(sameSpan(a->shots[i].universal, b->shots[i].universal));
+            assertSameStrSpanList(a->shots[i].premises, b->shots[i].premises);
+            ASSERT_TRUE(sameSpan(a->shots[i].head, b->shots[i].head));
+            ASSERT_EQ(a->shots[i].binder, b->shots[i].binder);
+        }
+        ASSERT_EQ(a->shotsPrepared, b->shotsPrepared);
+        assertSameIntSpanList(a->singleValuedSlots, b->singleValuedSlots);
+    };
+    const auto assertSameConfig = [&](const gl::StaticCoreConfig* a, const gl::StaticCoreConfig* b) {
+        ASSERT_TRUE((a == nullptr) == (b == nullptr));
+        if (a == nullptr) return;
+        ASSERT_EQ(a->arity, b->arity);
+        ASSERT_TRUE(sameSpan(a->signature, b->signature));
+        ASSERT_EQ(a->definitionSets.size(), b->definitionSets.size());
+        for (int32_t i = 0; i < a->definitionSets.size(); ++i) {
+            ASSERT_TRUE(sameSpan(a->definitionSets[i].slotKey, b->definitionSets[i].slotKey));
+            ASSERT_TRUE(sameSpan(a->definitionSets[i].pattern, b->definitionSets[i].pattern));
+            ASSERT_EQ(a->definitionSets[i].mandatory, b->definitionSets[i].mandatory);
+        }
+        assertSameStrSpanList(a->inputArgs, b->inputArgs);
+        assertSameStrSpanList(a->outputArgs, b->outputArgs);
+        assertSameStrSpanList(a->uniquelyDefinableArgs, b->uniquelyDefinableArgs);
+        assertSameStrSpanList(a->noInductionArgs, b->noInductionArgs);
+        assertSameIntSpanList(a->inputIndices, b->inputIndices);
+        assertSameIntSpanList(a->outputIndices, b->outputIndices);
+        assertSameIntSpanList(a->uniquelyDefinableIndices, b->uniquelyDefinableIndices);
+        assertSameIntSpanList(a->noInductionIndices, b->noInductionIndices);
+        assertSameIntSpanList(a->fixedElementIndices, b->fixedElementIndices);
+        ASSERT_EQ(a->symmetric, b->symmetric);
+        ASSERT_EQ(a->typedThroughElements, b->typedThroughElements);
+        ASSERT_EQ(a->incubatorEqualityHead, b->incubatorEqualityHead);
+        ASSERT_EQ(a->incubatorBackReformulation, b->incubatorBackReformulation);
+        ASSERT_EQ(a->incubatorBroadcast, b->incubatorBroadcast);
+        ASSERT_EQ(a->incubatorNegatedHeadContradiction, b->incubatorNegatedHeadContradiction);
+    };
+
+    // Unchanged compileOrSymmetry leaves the image clean (0 rebuilds, 0 patches).
+    const std::string nonSymOr = ea.orRuleCompiler.findOrMintOrOperator(
+        { "(in2[u_1,u_2,u_3])", "(in2[u_1,u_3,u_2])" }, 3);
+    reg.syncStaticImage();
+    ea.orRuleCompiler.compileOrSymmetry(nonSymOr);
+    reg.syncStaticImage();
+    const int64_t cleanRebuilds = reg.staticImageRebuildCount();
+    const int64_t cleanPatches = reg.staticImagePatchCount();
+    ea.orRuleCompiler.compileOrSymmetry(nonSymOr);
+    reg.syncStaticImage();
+    ASSERT_EQ(reg.staticImageRebuildCount(), cleanRebuilds);
+    ASSERT_EQ(reg.staticImagePatchCount(), cleanPatches);
+
+    const int64_t rebuildBase = reg.staticImageRebuildCount();
+    const int64_t patchBase = reg.staticImagePatchCount();
+
+    // Insert 160 entities (exceeding initial 128 headroom) plus overwrites and table doubling.
+    auto& comps = gl::CompiledDefinitionFixture::rawCompiledExpressions(reg);
+    for (int i = 0; i < 160; ++i) {
+        const std::string name = "inc_ent_" + std::to_string(i);
+        comps[name] = gl::LogicalEntity("atomic", {}, "(" + name + "[u_1])", 1);
+        reg.markEntityDirty(name);
+    }
+    reg.syncStaticImage();
+
+    // Overwrite one entity exercising every field and toggle finite-table membership on/off/on.
+    {
+        gl::LogicalEntity rich("or", { "(=[u_1,u_2])", "(=[u_2,u_1])" }, "(inc_ent_0[u_1,u_2])", 2);
+        rich.definedSet = "u_1";
+        rich.symmetricDigitSlots = { 1, 2 };
+        rich.caseTable = true;
+        rich.implications = { "(imp_a[u_1,u_2])" };
+        rich.integrationImplications = { { "(int_a[u_1])", gl::IntegrationRuleKind::OneLevel, -1 } };
+        rich.contrapositives = { gl::ContrapositionTemplate{ { "(src_a[u_1])" }, "(sr[u_1])", "(rr[u_1])" } };
+        rich.contrapositionPrepared = true;
+        rich.contrapositionAuxiliary = true;
+        rich.conjunctionRefutations = { { "(m_a[u_1])", "(h_a[u_1])" } };
+        rich.conjunctionRefutationsPrepared = true;
+        rich.supportingImplications = { "(sup_a[u_1])" };
+        rich.composedSupportingImplications = { "(csup_a[u_1])" };
+        rich.supportingImplicationsPrepared = true;
+        rich.supportingImplicationAuxiliary = true;
+        rich.shotBinders = { "b1" };
+        rich.shotPlaceholders = { "p1" };
+        rich.shots = { gl::DisintegrationShot{ "u_a", { "(pr_a[u_1])" }, "(hd_a[u_1])", 1 } };
+        rich.shotsPrepared = true;
+        rich.singleValuedSlots = { 0 };
+        comps["inc_ent_0"] = rich;
+        reg.markEntityDirty("inc_ent_0");
+        reg.syncStaticImage();
+        ASSERT_TRUE(reg.staticImage().isFiniteTable(gl::StrSpan("(inc_ent_0[a,b])")));
+
+        comps["inc_ent_0"].category = "atomic";
+        reg.markEntityDirty("inc_ent_0");
+        reg.syncStaticImage();
+        ASSERT_FALSE(reg.staticImage().isFiniteTable(gl::StrSpan("(inc_ent_0[a,b])")));
+
+        comps["inc_ent_0"].category = "or";
+        reg.markEntityDirty("inc_ent_0");
+        reg.syncStaticImage();
+        ASSERT_TRUE(reg.staticImage().isFiniteTable(gl::StrSpan("(inc_ent_0[a,b])")));
+    }
+
+    // Insert and overwrite 40 coreExpressionMap entries (exceeding initial 32 headroom).
+    auto& cores = gl::CompiledDefinitionFixture::rawCoreExpressionMap(reg);
+    for (int i = 0; i < 40; ++i) {
+        const std::string name = "inc_cfg_" + std::to_string(i);
+        ce::CoreExpressionConfig cfg;
+        cfg.arity = 2;
+        cfg.signature = "(" + name + "[a,b])";
+        cfg.definitionSets["1"] = { "(1)", true };
+        cfg.inputArgs = { "a" };
+        cfg.outputArgs = { "b" };
+        cfg.uniquelyDefinableArgs = { "b" };
+        cfg.noInductionArgs = { "a" };
+        cfg.inputIndices = { 0 };
+        cfg.outputIndices = { 1 };
+        cfg.uniquelyDefinableIndices = { 1 };
+        cfg.noInductionIndices = { 0 };
+        cfg.fixedElementIndices = { 0 };
+        cfg.symmetric = (i % 2 == 0);
+        cfg.typedThroughElements = (i % 3 == 0);
+        cfg.incubatorEqualityHead = false;
+        cfg.incubatorBackReformulation = false;
+        cfg.incubatorBroadcast = false;
+        cfg.incubatorNegatedHeadContradiction = true;
+        cores[name] = cfg;
+        reg.markCoreConfigDirty(name);
+    }
+    reg.syncStaticImage();
+    cores["inc_cfg_0"].arity = 3;
+    cores["inc_cfg_0"].signature = "(inc_cfg_0[a,b,c])";
+    reg.markCoreConfigDirty("inc_cfg_0");
+    reg.syncStaticImage();
+
+    // Insert and overwrite 40 tableJoins entries (exceeding initial 32 headroom).
+    auto& joins = gl::CompiledDefinitionFixture::rawTableJoins(reg);
+    for (int i = 0; i < 40; ++i) {
+        const std::string key = "inc_tj_" + std::to_string(i) + "|1,2";
+        gl::CompiledDefinitionRegistry::TableJoinEntry entry;
+        entry.compact = "(tj" + std::to_string(i) + "[tj1,tj2])";
+        entry.arity = 2;
+        entry.needed = { { 1, 2 } };
+        joins[key] = entry;
+        reg.markTableJoinDirty(key);
+    }
+    reg.syncStaticImage();
+    joins["inc_tj_0|1,2"].arity = 3;
+    joins["inc_tj_0|1,2"].needed.push_back({ 2, 3 });
+    reg.markTableJoinDirty("inc_tj_0|1,2");
+    reg.syncStaticImage();
+
+    // Append 20 typedEqualityEntities entries (exceeding initial 16 headroom).
+    auto& typedEq = gl::CompiledDefinitionFixture::rawTypedEqualityEntities(reg);
+    for (int i = 0; i < 20; ++i) {
+        gl::LogicalEntity te("and", { "(p[u_1,u_2])" }, "(=[u_1,u_2])", 2);
+        typedEq.push_back({ "(inc_te_" + std::to_string(i) + ")", te });
+        reg.markTypedEqDirty();
+    }
+    reg.syncStaticImage();
+
+    // Append 20 singleValuedSlots entries (exceeding initial 16 headroom).
+    auto& svSlots = gl::CompiledDefinitionFixture::rawSingleValuedSlots(reg);
+    for (int i = 0; i < 20; ++i) {
+        svSlots.push_back({ "inc_sv_" + std::to_string(i), i });
+        reg.markSingleValuedSlotsDirty();
+    }
+    reg.syncStaticImage();
+
+    // Mint a new OR incrementally (exercises markEntityDirty + markOrIndexDirty + markCoreConfigDirty).
+    const std::string mintedOr = ea.orRuleCompiler.findOrMintOrOperator(
+        { "(in2[u_1,u_2,u_3])", "(=[u_2,u_3])", "(=[u_1,u_3])" }, 3);
+    reg.syncStaticImage();
+
+    ASSERT_EQ(reg.staticImageRebuildCount(), rebuildBase);
+    ASSERT_TRUE(reg.staticImagePatchCount() > patchBase);
+    ASSERT_TRUE(reg.staticImage().deadBytes() > 0);
+
+    // Compare incrementally patched snapshot field-for-field against a fresh full rebuild.
+    gl::StaticDefinitionImage fresh;
+    fresh.rebuild(reg);
+    const gl::StaticDefinitionImage& inc = reg.staticImage();
+
+    for (const auto& [name, entity] : reg.entries()) {
+        (void)entity;
+        const gl::StrSpan key(name);
+        assertSameEntity(inc.compiledEntity(key), fresh.compiledEntity(key));
+        ASSERT_EQ(inc.isOperator(key), fresh.isOperator(key));
+        ASSERT_EQ(inc.isConfigured(key), fresh.isConfigured(key));
+        const std::string app = "(" + name + "[a,b])";
+        ASSERT_EQ(inc.isFiniteTable(gl::StrSpan(app)), fresh.isFiniteTable(gl::StrSpan(app)));
+        ASSERT_EQ(inc.isConfiguredImplication(gl::StrSpan(app)), fresh.isConfiguredImplication(gl::StrSpan(app)));
+        ASSERT_EQ(inc.isConfiguredOr(gl::StrSpan(app)), fresh.isConfiguredOr(gl::StrSpan(app)));
+    }
+    for (const auto& [name, cfg] : reg.configurations()) {
+        (void)cfg;
+        assertSameConfig(inc.coreConfig(gl::StrSpan(name)), fresh.coreConfig(gl::StrSpan(name)));
+    }
+    const auto* incOr = inc.compiledOr(gl::StrSpan(mintedOr));
+    const auto* freshOr = fresh.compiledOr(gl::StrSpan(mintedOr));
+    ASSERT_TRUE(incOr != nullptr && freshOr != nullptr);
+    ASSERT_TRUE(sameSpan(incOr->name, freshOr->name));
+    ASSERT_EQ(incOr->arity, freshOr->arity);
+    ASSERT_EQ(incOr->leafCount, freshOr->leafCount);
+    ASSERT_EQ(incOr->leafShapeSum, freshOr->leafShapeSum);
+    std::vector<std::string> incShapeNames, freshShapeNames;
+    inc.forEachCompiledOrWithShape(freshOr->leafCount, freshOr->leafShapeSum,
+        [&](const gl::StaticCompiledOrEntry& e) { incShapeNames.push_back(e.name.toStdString()); return false; });
+    fresh.forEachCompiledOrWithShape(freshOr->leafCount, freshOr->leafShapeSum,
+        [&](const gl::StaticCompiledOrEntry& e) { freshShapeNames.push_back(e.name.toStdString()); return false; });
+    ASSERT_TRUE(incShapeNames == freshShapeNames);
+
+    for (int i = 0; i < 40; ++i) {
+        const std::string key = "inc_tj_" + std::to_string(i) + "|1,2";
+        const auto* a = inc.tableJoin(gl::StrSpan(key));
+        const auto* b = fresh.tableJoin(gl::StrSpan(key));
+        ASSERT_TRUE(a != nullptr && b != nullptr);
+        ASSERT_TRUE(sameSpan(a->compact, b->compact));
+        ASSERT_EQ(a->arity, b->arity);
+        ASSERT_EQ(a->needed.size(), b->needed.size());
+        for (int32_t j = 0; j < a->needed.size(); ++j) {
+            ASSERT_EQ(a->needed[j].first, b->needed[j].first);
+            ASSERT_EQ(a->needed[j].second, b->needed[j].second);
+        }
+    }
+    for (int i = 0; i < 20; ++i) {
+        const std::string label = "(inc_te_" + std::to_string(i) + ")";
+        assertSameEntity(inc.typedEqualityEntity(gl::StrSpan(label)),
+            fresh.typedEqualityEntity(gl::StrSpan(label)));
+    }
+    const auto incSlots = inc.singleValuedSlots();
+    const auto freshSlots = fresh.singleValuedSlots();
+    ASSERT_EQ(incSlots.size(), freshSlots.size());
+    for (int32_t i = 0; i < incSlots.size(); ++i) {
+        ASSERT_TRUE(sameSpan(incSlots[i].name, freshSlots[i].name));
+        ASSERT_EQ(incSlots[i].slot, freshSlots[i].slot);
+    }
+
+    // Defined miss for keys longer than SmallSlot::keyLen (uint16_t max = 65535).
+    const std::string overlong(65536, 'k');
+    ASSERT_TRUE(inc.coreConfig(gl::StrSpan(overlong)) == nullptr);
+
+    // Explicit full rebuild resets deadBytes() back to 0.
+    reg.markStaticImageDirty();
+    reg.syncStaticImage();
+    ASSERT_EQ(reg.staticImageRebuildCount(), rebuildBase + 1);
+    ASSERT_EQ(reg.staticImage().deadBytes(), int64_t(0));
 }

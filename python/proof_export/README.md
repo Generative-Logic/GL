@@ -5,36 +5,39 @@ backend-neutral certificate and renders that certificate as a Lean 4 project.
 It does not invoke GL.
 
 **Inside the run.** The export is a pipeline stage (`python/proof_export/live.py`):
-the full run (`python main.py`) exports, for every branch of the run's tree, the
-Peano, Gauss and FTA-anchor theorems of that branch's processed theorem list as
-one connected Lean project and kernel-checks it: the first branch's in
-`files/runs/<run>/full_proof_graph/lean_export/`, every other branch's in
-`lean_export_<tip>/` beside it. The FTA certificate covers every batch on the
-FTA anchor (in run `main`: FTA1, FTA2, ENT1 and ENT2 on the first branch; FTA1,
-FTA2 and HWD1 on the second); it depends on the same run's Peano and Gauss
-certificates, and its Lean module calls their proved theorems. The selection is
-derived from the run — the anchor blocks of `global_theorem_list.txt`, the
-computed theorem-list hash, cited theorems resolved by content
-(alpha-equivalence or registry-independent base form) — so nothing is pinned by
-hand for a run. `python/proof_export/nat.py` proves the anchors on Lean's natural
-numbers, supplies induction from `Nat.rec`, and instantiates every public
+a full run (`python main.py`) or a branch run (`--branch <tip>`) exports, for
+every branch it runs, the Peano, Gauss and FTA-anchor theorems of that branch's
+processed theorem list as one connected Lean project inside the branch's proof
+book, `files/runs/<run>/books/<tip>/lean_export/`, and kernel-checks it. The FTA
+certificate covers every batch on the FTA anchor (in run `main`: FTA1, FTA2,
+ENT1 and ENT2 on branch ENT2; FTA1, FTA2, HWD1, HWD2 and HWD3 on branch HWD3;
+FTAD on branch FTAD); it depends on the same run's Peano and Gauss
+certificates, and its Lean module calls their proved theorems. A branch must
+have theorems on each of these three anchors and on no other main anchor; the
+export stops the run otherwise. The selection is derived from the run — the
+anchor blocks of `global_theorem_list.txt`, the computed theorem-list hash, cited
+theorems resolved by content (alpha-equivalence or registry-independent base
+form) — so nothing is pinned by hand for a run. `python/proof_export/nat.py`
+proves the anchors on Lean's natural numbers, supplies induction from `Nat.rec`
+and strong induction from `Nat.strongRecOn`, and instantiates every public
 theorem; the single default Lake target includes all those instances. The
 folder holds the selections, the certificates under `certificates/<kind>/`, a
 complete Lake project with the generated modules and manifests, and
-`kernel_check.log`; every HTML chapter of the main proof graph links its Lean
+`kernel_check.log`; every HTML chapter of the branch's proof book links its Lean
 twin (`chapter<N>_lean.html`). The incubator graph is not exported. The development shortcut (`python main.py
 --shortcut`) produces no Lean export. The stage needs `lake` on the PATH or
 under `ELAN_HOME/bin` (default `~/.elan/bin`); without a toolchain the run
-prints one notice and produces no Lean export. Kernel-check children receive
+prints a notice and produces no Lean export. Kernel-check children receive
 explicit `ELAN_HOME`, preserving a configured override or defaulting to
 `~/.elan`, so elan does not rely on implicit home-directory discovery. This
 changes neither the project's toolchain pin nor the rule that a kernel failure
 fails the run. Inside the pipeline the check runs in the background while the
-main HTML renders and the main graph is verified; the run waits for it at the end.
+branch's main graph is verified and, for the last branch, the proof books are
+written; the run waits for it before it goes on.
 Lake keeps its build folder `.lake/` between runs and rebuilds only the modules
 whose sources or imports changed; `python main.py --fresh-lean` removes it first.
-The export folder is the release's Lean package: a release commits it with
-its other proofs and also packs it into the proof archive. Outside a release
+The export folders are the release's Lean packages: a release commits them with
+its other proofs and also packs them into the proof archive. Outside a release
 commit the repository tracks only the project skeleton (`lean_export/` at the
 repository root), never a generated export.
 
@@ -46,14 +49,14 @@ value becomes a Lean type and the export defines no term-indexed type family.
 **What a run exports.** Every Peano source index of the run's proof graph,
 every Gauss main source and every FTA source, with an empty exclusion list;
 each later certificate pins the earlier certificates' hashes and the theorems
-it cites. Counts follow the run (v0.13.0: 67 Peano, 33 Gauss and 132 FTA
-theorems; the `main` landing gate of 2026-12-01: 471 FTA-anchor theorems on the
-first branch, 410 on the HWD1 branch); nothing is pinned ahead of it.
+it cites. Counts follow the run; nothing is pinned ahead of it. In the full run
+of run `main` of 2026-12-25 every branch had 111 Peano and 44 Gauss theorems,
+and branch ENT2 had 272, HWD3 485 and FTAD 364 FTA-anchor theorems.
 
 Integration and OR scopes are emitted as ordinary universally quantified
 implications: Gauss and FTA chapters always record their scope contexts, a
-Peano chapter when one of its rows stands in a scope (a supplied conclusion
-proved by OR integration, for example). GL existence compacts remain propositions: the renderer builds a
+Peano chapter when one of its rows stands in a scope (a conclusion proved by OR
+integration, for example). GL existence compacts remain propositions: the renderer builds a
 set-comprehension or relation-lambda witness for each `reformulated statement`
 theorem and proves its defining predicate. No GL existence axiom or dependent
 GL type family is introduced.
@@ -68,17 +71,18 @@ Check the renderer contract and a run's Lean project:
 
 ```powershell
 python -m unittest tests.test_proof_export_lean -v
-Set-Location files\runs\main\full_proof_graph\lean_export
+Set-Location files\runs\main\books\ENT2\lean_export   # or HWD3, FTAD
 lake build
 ```
 
 The Lean toolchain is pinned in `lean_export/lean-toolchain`, which every
 export copies. The build must contain no `sorry`, `admit`, `axiom`, `opaque`,
-or `unsafe` shortcut. Peano induction is an explicit theorem premise named
-`relationalInduction`; it is not introduced as an axiom or hidden inside the
-compiled anchor. FTA carries the same premise as an explicit
-`AnchorFTA`-indexed schema, so a zero-argument compiled proposition can
-introduce an arbitrary FTA context and replay its earlier theorem there. The
+or `unsafe` shortcut. Induction is an explicit premise of every exported
+theorem, in two forms: `relationalInduction` and, for proofs by strong
+induction, `strongRelationalInduction`. Neither is introduced as an axiom or
+hidden inside the compiled anchor. A compiled proposition that binds an anchor
+of its own carries both premises inside that binder, so it can introduce an
+arbitrary context and replay an earlier theorem there. The
 renderer and all generated proof modules contain no `grind`: induction typing,
 base, successor, induction-hypothesis, and final composition steps apply their
 named premises explicitly.
@@ -88,11 +92,11 @@ Tests that kernel-check generated Lean files use the `lean` beside the Lake
 the export would find (`PATH`, then `ELAN_HOME/bin`, default `~/.elan/bin`)
 and are skipped on a host without a Lean toolchain.
 
-The official release requires the full run's connected export with a green
-`kernel_check.log`, re-runs `lake build` in it, runs the contract suite, and
-publishes the folder with the release's other proofs in the repository and in
-the proof archive attached to the release's tag (`GL_proofs_<version>.zip`),
-checking that both carry it byte for byte. Neither
+The official release requires the connected export of every branch of the full
+run with a green `kernel_check.log`, re-runs `lake build` in each, runs the
+contract suite, and publishes the folders with the release's other proofs in the
+repository and in the proof archive attached to the release's tag
+(`GL_proofs_<version>.zip`), checking that both carry them byte for byte. Neither
 includes the rebuildable `.lake/` cache.
 
 `zoom in` rows replay as explicit scope inheritance from one exact local parent

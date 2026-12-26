@@ -95,8 +95,10 @@ namespace gl {
         ///        bit 1 = `allowOrDisintegration`, bit 2 = `recursionHead`,
         ///        bit 3 = OR-source continuation, bits 4..31 = the firing's
         ///        witness-generation `iteration + 1` — 0 means "nothing
-        ///        carried", decoding to iteration -1; bits 32..61 = the
-        ///        original integration depth plus one; bit 62 = forced case
+        ///        carried", decoding to iteration -1; bits 32..60 = the
+        ///        original integration depth plus one; bit 61 = the statement
+        ///        was produced by an implication or compilation (`D-771`), even
+        ///        when `trackHistory` is false; bit 62 = forced case
         ///        assumption, see `packSignals`).
         TypedColdMap<int64_t, int64_t> disintegrationSignals_;
         TypedColdMap<int64_t, int64_t>::KeysView disintegrationSignalsKeys;
@@ -150,11 +152,15 @@ namespace gl {
         ///        came from a conjecture premise: the absorb disintegrates it like
         ///        a premise, with `force_` witnesses
         ///        (D-527).
+        /// @param impliedRefusable The statement was produced with `implication`
+        ///        or `compilation` origin semantics and is eligible for the `D-771`
+        ///        implied-compact refusal even when `trackHistory` is false.
         /// @return Flags/generation in the low word; depth plus one in bits
-        ///         32..61 and the forced flag in bit 62 of the high word.
+        ///         32..60, impliedRefusable in bit 61, and the forced flag in
+        ///         bit 62 of the high word.
         static int64_t packSignals(bool dnd, bool aod, int32_t iteration,
                                    bool rh = false, bool orSource = false, int32_t integrationDepth = -1,
-                                   bool forced = false) {
+                                   bool forced = false, bool impliedRefusable = false) {
             assert(iteration >= -1 && "packSignals: iteration below -1");
             assert(iteration < (INT32_MAX >> 4) && "packed iteration capacity exceeded");
             assert(integrationDepth >= -1 && integrationDepth < kIntegrationDepthMask
@@ -163,14 +169,25 @@ namespace gl {
                                         | (rh ? 4 : 0) | (orSource ? 8 : 0))
                 | ((iteration + 1) << 4)
                 | (static_cast<int64_t>(integrationDepth + 1) << 32)
+                | (impliedRefusable ? kImpliedRefusableBit : 0)
                 | (forced ? kForcedBit : 0);
         }
 
         /// @brief Mask of the high-word integration-depth field (depth plus one).
-        static constexpr int64_t kIntegrationDepthMask = (int64_t{1} << 30) - 1;
+        static constexpr int64_t kIntegrationDepthMask = (int64_t{1} << 29) - 1;
+        /// @brief Bit marking a deposit whose origin is `implication` or `compilation`
+        ///        so `D-771` implied-compact refusal applies even with `trackHistory == false`.
+        static constexpr int64_t kImpliedRefusableBit = int64_t{1} << 61;
         /// @brief The forced-assumption flag bit
         ///        (D-527).
         static constexpr int64_t kForcedBit = int64_t{1} << 62;
+
+        /// @brief Read the implied-refusable origin flag of a packed signal value.
+        /// @param packed Complete internal signal value.
+        /// @return Whether the deposit carries `implication` or `compilation` semantics.
+        static bool unpackImpliedRefusable(int64_t packed) {
+            return (packed & kImpliedRefusableBit) != 0;
+        }
 
         /// @brief Read the forced-assumption flag of a packed signal value.
         /// @details Set only on the seed of a case branch whose OR came from a
@@ -287,9 +304,11 @@ namespace gl {
         /// @param integrationDepth Original assignment; real values min-merge independently.
         /// @param forced Sticky forced-assumption flag
         ///        (D-527).
+        /// @param impliedRefusable Sticky flag marking `implication` /
+        ///        `compilation` origin semantics for `D-771`.
         void setDisintegrationSignal(int64_t key, bool dnd, bool aod,
                                      int32_t iteration, bool rh = false, bool orSource = false, int32_t integrationDepth = -1,
-                                     bool forced = false) {
+                                     bool forced = false, bool impliedRefusable = false) {
             const int32_t id = disintegrationSignals_.lookup(key);
             if (id != 0) {
                 const int64_t old = disintegrationSignals_.valueAt(id);
@@ -305,10 +324,11 @@ namespace gl {
                 disintegrationSignals_.upsert(key,
                     packSignals(dnd, aod, mergedIt, rh,
                         orSource || (old & 8) != 0, integrationDepth,
-                        forced || unpackForced(old)));
+                        forced || unpackForced(old),
+                        impliedRefusable || unpackImpliedRefusable(old)));
                 return;
             }
-            disintegrationSignals_.upsert(key, packSignals(dnd, aod, iteration, rh, orSource, integrationDepth, forced));
+            disintegrationSignals_.upsert(key, packSignals(dnd, aod, iteration, rh, orSource, integrationDepth, forced, impliedRefusable));
         }
 
         /// @brief Read one statement's firing-time disintegration signals — the
@@ -359,10 +379,11 @@ namespace gl {
         /// @param integrationDepth Optional original expansion assignment output.
         /// @param forced Optional forced-assumption output
         ///        (D-527).
+        /// @param impliedRefusable Optional `D-771` implied-refusable origin output.
         void getDisintegrationSignal(int64_t key, bool& dnd, bool& aod,
                                      int32_t& iteration, bool* rh = nullptr,
                                      bool* orSource = nullptr, int32_t* integrationDepth = nullptr,
-                                     bool* forced = nullptr) const {
+                                     bool* forced = nullptr, bool* impliedRefusable = nullptr) const {
             const int32_t id = disintegrationSignals_.lookup(key);
             if (id == 0) {
                 dnd = false;
@@ -372,6 +393,7 @@ namespace gl {
                 iteration = -1;
                 if (integrationDepth != nullptr) *integrationDepth = -1;
                 if (forced != nullptr) *forced = false;
+                if (impliedRefusable != nullptr) *impliedRefusable = false;
                 return;
             }
             const int64_t packed = disintegrationSignals_.valueAt(id);
@@ -382,6 +404,7 @@ namespace gl {
             iteration = unpackIteration(packed);
             if (integrationDepth != nullptr) *integrationDepth = unpackIntegrationDepth(packed);
             if (forced != nullptr) *forced = unpackForced(packed);
+            if (impliedRefusable != nullptr) *impliedRefusable = unpackImpliedRefusable(packed);
         }
 
         /// @brief Whether the statements column is empty.

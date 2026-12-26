@@ -1,0 +1,20 @@
+(chainSpec[N,s,+,*,i0,k,W,A,C,S]) :=
+!(>[a]
+	(placeVal[N,s,+,*,i0,k,W,A,a])
+	(>[x]
+		(placeVal[N,s,+,*,i0,k,W,S,x])
+		(>[m]
+			(in2[k,m,s])
+			(>[w]
+				(in2[m,w,W])
+				(>[c]
+					(in2[i0,c,C])
+					(>[y]
+						(in2[m,y,C])
+						!(incEq[+,*,a,c,x,y,w])
+					)
+				)
+			)
+		)
+	)
+)

@@ -1,108 +1,102 @@
 {
   "batch": "ENT1",
-  "built_at": "2026-12-02 08:03:21",
+  "built_at": "2026-12-26 10:34:50",
   "generates": false,
-  "id": "8d7e07e2f2ea3aae18f913313119a7c3fbada3f5ca1f316238bc8b70cabcef3d",
+  "id": "9027d303c08a5d37af513e2831cfa074ba03591f449d7b5c10bd07a5147bbf0f",
   "inputs": {
-    "config": "047a1ba127aceeebacf1c570283873428e1dc1a9a2c45e6f3cfe88e9f7b86ebd",
+    "config": "3da42796956b7a1fc00a485196a11e84d5e3f67f024425217ec17474f87427fb",
     "conjectures": "d3d56bc8bd11450638553773b3269dd57bee4253c96ad7e98959b992c037f139",
-    "definitions": "fd14e057abb9ac0b6d3afdfe99ada88569bb2502ac152fbac7f3b3bf31c58978",
-    "visu": "5d39834a2aae1abc983e31713145c17a7df517269232be3974da55621c21265a"
+    "definitions": "9c49c861e7b650b146a115606c08f44d89a94b2f9fb2a78157d7dd5d0792bff6",
+    "visu": "6658e872c8ca442559aaefb8174c9f712f10206538e4b1793f4d1fe50d240cc5"
   },
   "outputs": {
-    "GL_binaries/GL_binary_ENT1.json": "303dd8d39bf40526d25b7e151a031731a02cc38cc611127d87b1c3cef689e8eb",
-    "GL_binaries/GL_binary_shared.json": "96b772817beceaf215ad92021a3608263f5de486cc8ecd448118771e6c188f71",
-    "GL_binaries/GL_compilation_state_ENT1.json": "129136a4130e983d93f63826eda8ae11f80da508a395cad515f2581a2c9af1bb",
-    "GL_binaries/GL_compilation_state_shared.json": "129136a4130e983d93f63826eda8ae11f80da508a395cad515f2581a2c9af1bb",
-    "raw_proof_graph/0_single_chapter_proof.txt": "c26ce69e8c55efce842dd571cc00f94022d5349cf8713023ed8986bbebd8af7b",
-    "raw_proof_graph/10_single_chapter_proof.txt": "281d1743f31a08edab42d251f8d387f9c68f3283a7fe043a05f937a7aa515993",
-    "raw_proof_graph/11_single_chapter_proof.txt": "c2fec13b2b82f90dacebdc4e59367a05f7142fe739b0037e03a5667b03fbe8d2",
-    "raw_proof_graph/12_single_chapter_proof.txt": "5cc56f42f339c42a48dfb3c43d3eb46fc7856cc249b09c6c45a66e73f439e1d2",
-    "raw_proof_graph/13_single_chapter_proof.txt": "cf18c20ca74b07aca893b477b7e0a99f1e7c1d7b092a8f341ee7aa38bc3efa0a",
-    "raw_proof_graph/14_single_chapter_proof.txt": "59929329226a6da46cf2c734ac17f1351a58277baafa13c37dd41254864aafc9",
-    "raw_proof_graph/15_single_chapter_proof.txt": "8674a50db9350d62c9a4f07607e193c0de99291b5adb67cf7dc06dc880569c08",
-    "raw_proof_graph/16_single_chapter_proof.txt": "58f3c3bdd0be81395afab863f28bb725a33ff10d4f7373c09d6474d9de57ab9f",
+    "GL_binaries/GL_binary_ENT1.json": "78103f52c3e28a51022ba37bbca7e0118183bb8c133e4ed5edb7aa440c2748b6",
+    "GL_binaries/GL_binary_shared.json": "16afc6532bf8f9ffe1ee60959fe8c6b5515967950bd33bc8b701fd9234234a2e",
+    "GL_binaries/GL_compilation_state_ENT1.json": "1f49bb47360be2f3cda8db31b19528f95a4f60ce4003f028a8de99dd5bfefc79",
+    "GL_binaries/GL_compilation_state_shared.json": "1f49bb47360be2f3cda8db31b19528f95a4f60ce4003f028a8de99dd5bfefc79",
+    "raw_proof_graph/0_single_chapter_proof.txt": "2f91937e85d7cd3da9e6f9ac31ab59075a31e7485c5ba0c3a93b5c323b0f0a92",
+    "raw_proof_graph/10_single_chapter_proof.txt": "26b4190034e7a895b233d703b63d486a68adf51049654e7db4d376c707e3583f",
+    "raw_proof_graph/11_single_chapter_proof.txt": "7191eefce8ad09c3ffaee5d2b8142a273ae2c9faa29f2f390e9f6f9247bec366",
+    "raw_proof_graph/12_single_chapter_proof.txt": "efb690d3359dbefdf8a9f8f663bc2823513e2cc278ad3e399e80989dd9770963",
+    "raw_proof_graph/13_single_chapter_proof.txt": "7aa5acf6498067f991e700f75d1be540e8b667790f8c5f591ff1408f43a268fa",
+    "raw_proof_graph/14_single_chapter_proof.txt": "377b6d2f3165a32c8a92897981b5b64aae50be5fda9d88e05ce31416e9f64226",
+    "raw_proof_graph/15_single_chapter_proof.txt": "2ae204a576a5f945f97242f414bd50c333e38cd5d6f1bd59680de47e31eb2467",
+    "raw_proof_graph/16_single_chapter_proof.txt": "0466808d9f13c47f632fbd49bd88e1746085ee89ae9a13aa081c570d1683e4a1",
     "raw_proof_graph/17_single_chapter_proof.txt": "6667a8e1a1b6afc58dd50752606d867ffbfd51a2e2b4318d96077765f8bb207c",
-    "raw_proof_graph/18_single_chapter_proof.txt": "c6c39d7c1d981597d4edc4e40fff91a3f1bac044293d029cc4ad60c833440f43",
-    "raw_proof_graph/19_induction_typing.txt": "e19f24a4dc5759efe09131b54ced36d685a8a8215378bffa5ec2b036870f7737",
-    "raw_proof_graph/1_single_chapter_proof.txt": "7c418e1e565fbdc12a2ce39a59264882b2808d5b108b25f4abe2ad1e9537e704",
-    "raw_proof_graph/20_check_zero.txt": "48676bf6567a49da6ec63e588196dc3a095eb34c605292cddc5401a0470f1521",
-    "raw_proof_graph/21_check_induction_condition.txt": "1cdfe42470b470a2aa4881dd01bccd282b7c4509709c57e2ca961d4df1750a99",
-    "raw_proof_graph/22_single_chapter_proof.txt": "193c1f855ba760e683f93ee8c79578355bea445347af6e4706324d0bba800e51",
-    "raw_proof_graph/23_single_chapter_proof.txt": "644b7acdeaab7d7c64fabfc10b99f777535df1dd5172b7f3d47133958bf50643",
-    "raw_proof_graph/24_single_chapter_proof.txt": "649fde4372d09e87d239b6d47d60bc98a57db6872523dc2f7107d5e42309ebb8",
-    "raw_proof_graph/25_single_chapter_proof.txt": "7747df2d9d3909dc5108d190661ee485357df8e3c65873a76c56d6e696606d11",
-    "raw_proof_graph/26_single_chapter_proof.txt": "e87022f788448c4e2230b20f4267c9c2cdee57db59a3231f7f863453196d211b",
-    "raw_proof_graph/27_single_chapter_proof.txt": "243b1dfbd128c126287af752130b9791ceed0bc96f8fb535eedf75f56f7d374b",
-    "raw_proof_graph/28_induction_typing.txt": "65c2caea465cd9258f917222e2f7834a8dbd19a655603d71a3bd5fc443d83124",
-    "raw_proof_graph/29_check_zero.txt": "4d8215787d342a7ad17caedd91174c67b90333fd9c1ccf8848d587f00dac3faa",
-    "raw_proof_graph/2_single_chapter_proof.txt": "9a9121543f28f44faf0d1f8e15b110e4b1d06b92ac3b2f14e677d857083600ff",
-    "raw_proof_graph/30_check_induction_condition.txt": "ae72063425f422b49cbf22a99ee88c1e7789399afbb4e7948a520408fe306fb2",
-    "raw_proof_graph/31_single_chapter_proof.txt": "9e5cf4b1b7e4a5da8bfccff0915dbf24d3c4dce00e124696a650ad4098138520",
-    "raw_proof_graph/32_single_chapter_proof.txt": "d47f2127949def9c88fe232f388a32d15ad3c9ff2e1728455fd5c44928750b7c",
-    "raw_proof_graph/33_single_chapter_proof.txt": "1cd4d3cde4184cf2bc7bb14f37c7b8321b3465bcacbeef26116d29ce4893d0af",
-    "raw_proof_graph/34_single_chapter_proof.txt": "46e89e4db7a63613c7c05d210c9483fa2b2835b7204c49dfcba4f9f55e21eaa1",
-    "raw_proof_graph/35_single_chapter_proof.txt": "b5fd1d6e928de38a1ea3cfd2ac990d15941e4f2892c30f16ad48a42eca77257f",
-    "raw_proof_graph/36_single_chapter_proof.txt": "84947c517a34cd1f9cf243615853d427534c3d063d0ca78756836b43608c5457",
-    "raw_proof_graph/37_single_chapter_proof.txt": "db2980ef9c098692534a437fbe1777d7aa516c4b64b183da45b5a12a3b7bb71e",
-    "raw_proof_graph/38_single_chapter_proof.txt": "6e323adaf067aa58e8779aa95926c3c769adf56bfe91a9954b01f3cc7441dbcf",
-    "raw_proof_graph/39_single_chapter_proof.txt": "4402d09f62c32c98942f43da300a79367eba64911e4a2ec1da64acf4d57feafd",
-    "raw_proof_graph/3_single_chapter_proof.txt": "e2fc0929bd724aa698d8f0fb9daa256c64602721455e0af3fa929c7f9edbcf10",
-    "raw_proof_graph/40_single_chapter_proof.txt": "361c24b0ce8fbb2465cbc5cc7e79d72458e65b0a5006951b536e659f0e9093e1",
-    "raw_proof_graph/41_proved_not_broadcast.txt": "bbb0931aa29b8da7184f48ddd99f3d3c0a6b56d69205b0011dbb7f620f97f64a",
-    "raw_proof_graph/4_single_chapter_proof.txt": "fbf3ee0f47b2c42695f40f42cfb1bbe998ac0c9d563850a0820d26355ab7acfb",
-    "raw_proof_graph/5_single_chapter_proof.txt": "d66c255b25bb9fc7cf4de74f523359161e70e506aeba5d2fff27e595063d22ca",
-    "raw_proof_graph/6_single_chapter_proof.txt": "fec528b1844a5bf384df1a9df8be54b6a4e7e5ee9bf0d1609902b1e20c517b58",
-    "raw_proof_graph/7_single_chapter_proof.txt": "36c6d80afcdc6c81650daec539412f124916c1e33d8d07426acb52dfa1507294",
-    "raw_proof_graph/8_single_chapter_proof.txt": "4a78bc98ddb7a747feffa31baa56df76053591dc9f676ce3f07b35cdd09f89e6",
-    "raw_proof_graph/9_single_chapter_proof.txt": "2aef86ddb59559a964ca97337c7f1c422c7fa0aa77502bdee3b743956a9125b7",
-    "raw_proof_graph/global_theorem_list.txt": "4012f9e6e6244f3054b9485b43cbe146247d1ea2c866489eb890fe77b0bfdb61",
-    "theorems/compiled_theorems.txt": "1b21609598ad877e489b3b8cc1e6dcb3bb54fb0562c441c917b4b447bc761536",
+    "raw_proof_graph/18_single_chapter_proof.txt": "070fbd15847722495dd8f91bdd08899ebd14321b492e04b5a90895d057ba4a21",
+    "raw_proof_graph/19_single_chapter_proof.txt": "99329af0dc9e5e3b8347049b4f29ae9a3ca2e80c8bd6bb74170b38bf832d3e7d",
+    "raw_proof_graph/1_single_chapter_proof.txt": "9eb41f73b8389a7aca57f5fa9aef09d9627495a730dd4944fad53ad2bb0cddfc",
+    "raw_proof_graph/20_single_chapter_proof.txt": "193c1f855ba760e683f93ee8c79578355bea445347af6e4706324d0bba800e51",
+    "raw_proof_graph/21_single_chapter_proof.txt": "bfd9e71023cd53cb64a092e68a1b0e59ed502f8064af6062c9124c43e6949b1e",
+    "raw_proof_graph/22_single_chapter_proof.txt": "89b04dfc707e1d9de4db865302d2fe2f899ad99f2edabef3e9ffbfe05fd9edf4",
+    "raw_proof_graph/23_single_chapter_proof.txt": "ed5fdcc7cb5b342fd920670b33866cb9d6708a19d1580d57d2adc2fae889a0cd",
+    "raw_proof_graph/24_single_chapter_proof.txt": "106184eb5ba29cc71f4ec29312a9f9fa7205885f53535457766ab7f1214f9fa4",
+    "raw_proof_graph/25_single_chapter_proof.txt": "243b1dfbd128c126287af752130b9791ceed0bc96f8fb535eedf75f56f7d374b",
+    "raw_proof_graph/26_induction_typing.txt": "65c2caea465cd9258f917222e2f7834a8dbd19a655603d71a3bd5fc443d83124",
+    "raw_proof_graph/27_check_zero.txt": "747259eae4ab05b79c5b691ebeb4281e3615b73c5e05367ad17f66247b101578",
+    "raw_proof_graph/28_check_induction_condition.txt": "a495ae0b23eb82129f053937caf4561795fc66b12e229d7c877153a6f5635769",
+    "raw_proof_graph/29_single_chapter_proof.txt": "594e0a77e82cfb3aeeeb9ff4f4e7c4882c5f128cc9be9c82994ac8e20e796202",
+    "raw_proof_graph/2_single_chapter_proof.txt": "8c29d8c8c420a083ade2bcae47bbb0ba3a094c38ab3963f821eb7b9ee4223737",
+    "raw_proof_graph/30_single_chapter_proof.txt": "7ea285f3004397a36a32568f07cf730ff2f295ad6b7cf040a021e20929a930f9",
+    "raw_proof_graph/31_single_chapter_proof.txt": "53273f92ed377d77e8daada86ce0ad57fa7bd99996b1001fde55860ba15b676f",
+    "raw_proof_graph/32_single_chapter_proof.txt": "165db97f4c620c4324b137347359c4a245ccaa4754ebaaa06d7c30f06e75a2bc",
+    "raw_proof_graph/33_single_chapter_proof.txt": "1db9c5d6648de61ad0c4fa92fda02278d5b046c27d05df909c9bfda08bc2e8f6",
+    "raw_proof_graph/34_single_chapter_proof.txt": "37977804ead97c5ccc20f94245a854dd3ee9b3ee1bf594c3eb61ae76cbc70ca6",
+    "raw_proof_graph/35_single_chapter_proof.txt": "1e29ed6186c4d68c146ef39de112a9e1feab13d35e04e1325c84382e78d2359c",
+    "raw_proof_graph/36_single_chapter_proof.txt": "da136283cd7b8dd2191f5cfb5010810f5aa612d27b0e497ce0c673103de71d87",
+    "raw_proof_graph/37_single_chapter_proof.txt": "5a64e34cf79d97753544070c3a8f196b6cc9bffdcdcdb4d6fdf3ea94a3d9956b",
+    "raw_proof_graph/38_single_chapter_proof.txt": "f8daff6e3119dec56f2eccd17a3d815d1bed1accbff2440959452a821d6a9a85",
+    "raw_proof_graph/39_proved_not_broadcast.txt": "bbb0931aa29b8da7184f48ddd99f3d3c0a6b56d69205b0011dbb7f620f97f64a",
+    "raw_proof_graph/3_single_chapter_proof.txt": "c8895039cb48c8381e7658b6de888db2fa1598aab12bde3e04b8af82ee9a6323",
+    "raw_proof_graph/4_single_chapter_proof.txt": "2a1e35f5d503febe1dbed965382b7dcaa5d46481e1297d5b102bcb93c5e1c091",
+    "raw_proof_graph/5_single_chapter_proof.txt": "277a2026d8a6622ca588559cd8496a4ea514645a5b4797938a70f125b98e9bb4",
+    "raw_proof_graph/6_single_chapter_proof.txt": "644189b105e9f5931bc1acff44aa76a7620ced701da8d14f2b8c5f5b426fd77d",
+    "raw_proof_graph/7_single_chapter_proof.txt": "0b8c818ecd26d7c4371651c880ae2bf5cbf3496c7455a539256baf20d60d6479",
+    "raw_proof_graph/8_single_chapter_proof.txt": "97d575dd6c6085b9952b28e875fefaa05c12537909dfcaf9f56109f1c89af3ad",
+    "raw_proof_graph/9_single_chapter_proof.txt": "e91fc1994a9120c58530402c0a2dc05819522f75528498dcbf3593813e02ec24",
+    "raw_proof_graph/global_theorem_list.txt": "34c2704b7e05ce01c7365d5007f52af4647a05dd386bea35aad6b0f03d4514d5",
+    "theorems/compiled_theorems.txt": "f8cd4916bc2eefad5d7d3e296f5f006013c13dd126553aa8ede3215d829d37a2",
     "theorems/conjectures.txt": "a3c8ce54246346debc259033a215e76de5b519704e1f69d98068072040bc42bd",
     "theorems/mirror_pairs.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "theorems/theorems.txt": "1b21609598ad877e489b3b8cc1e6dcb3bb54fb0562c441c917b4b447bc761536"
+    "theorems/theorems.txt": "f8cd4916bc2eefad5d7d3e296f5f006013c13dd126553aa8ede3215d829d37a2"
   },
   "pool_mode": "append",
   "precursors": [
     {
       "batch": "IncubatorPeano1",
-      "id": "39dcec9eff2f399ec96a553052ac61279439f603a71736e13385c6dab7f882b2"
+      "id": "08a658c8cf3ae457b04b4a05b4cbef888a04e64376f6d56960a959934006b13d"
     },
     {
       "batch": "IncubatorPeano2",
-      "id": "6ce914d70a26076b5cc8e97e3463b05abd2056bc25d73c81a07ef8acbc35d985"
+      "id": "6d03538e8e123963f9351a8b8b5a1058afe374a8a1be3546fadb2a4d1c7b62d0"
     },
     {
       "batch": "Peano",
-      "id": "9bd915580301f6e856932e2563fdc204f5548c4ccbe345c6b9d470108061ef0c"
+      "id": "5c9180b7b98d3734f86f6db7a194ebd0ab5db7c69db85938e9395a9567633386"
     },
     {
       "batch": "IncubatorGauss1",
-      "id": "a275fff8780c6d7d0316098c1a080607da211dd45a8239c27b5e12f2a6a98334"
+      "id": "b5edfb378d7b95d20d5c8ba495d41984471766369f37f0266fb2479ed51b84f3"
     },
     {
       "batch": "IncubatorGauss2",
-      "id": "7d430ee0f9ffe4f69e84679efdc1a32808754fc10c307e4dc02132a111c1147d"
+      "id": "d89e9ff9165c0e8b706204311d739b0b9d9280d2b5b9d01f916a6cbe524b4d52"
     },
     {
       "batch": "IncubatorGauss3",
-      "id": "bbab7ae82251cd709e9da184709d197755a295efb605d2527d8a12c7a80848ca"
+      "id": "26ae2d0820d37c574b7ef0b69566e89edbcf37fe4791a3759f8f2bbea45ca73b"
     },
     {
       "batch": "Gauss",
-      "id": "e2dc0d6783eb332887caa2073b00ad6a5be1100e1b0494b4b64e271423aaa8ce"
-    },
-    {
-      "batch": "IncubatorFTA1",
-      "id": "07faf5d7d1db3f06f86e819238b9115309979c5bce4a9efc5046ddb6b84a225f"
+      "id": "bc71a1db0dd2ad20cd5785b224cd3d4764b9c8ea68ddee5bfefc3b2a8fe918a0"
     },
     {
       "batch": "FTA1",
-      "id": "834d12ab0eb679d0a1a333b45498d6a4437caa1835ee32ba881e5fdfb51ca811"
+      "id": "70d9a9d62769a96cb94f28930c02fb65860876377ac2ee917965a08e8164805e"
     },
     {
       "batch": "FTA2",
-      "id": "f9efb4131d1a57f1ac374202bd26417eea5888d4b026c55008f152d3f2ef7bfa"
+      "id": "d7abd512e88c9d755ef52e95f6e18df77aa60f253798c236fe5276a8bf0aad5c"
     }
   ],
   "raw_folder": "raw_proof_graph",

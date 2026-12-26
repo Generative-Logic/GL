@@ -18,7 +18,8 @@
 ///
 ///   - helper_*     — every free function in conj:: namespace
 ///   - intpath_*    — encodeExpr/decodeExpr/encodeDefSetMap/decodeDefSetMap round-trip
-///   - mappings_*   — createMap, createMapAnchor, makeAllConnectionMaps*, connectExpressions*
+///   - mappings_*   — createMap, createMapAnchor, admissibleAnchorAssignments, largestAnchorGroupSize,
+///                    makeAllConnectionMaps*, connectExpressions*
 ///   - filter_*     — most filters in the cascade with positive + negative
 ///                     cases (controlEquality, numbersGood, prohibitedHeadsGood,
 ///                     exprGood / exprGood2, qualifiedForEquality,
@@ -43,9 +44,16 @@
 ///                    premiseSettledByDefinition, comparisonsOutnumberOperators,
 ///                    dropRelationRuleViolations, negated-atom exclusion patterns,
 ///                    holdsBarredPositivePremise, dropBarredPositivePremises
+///   - closure_*    — closureLawRelationInt (both forms), closureLawRelation, usageCountsHoldInt /
+///                    numbersGoodInt, passesPairPrecheckInt candidates, emitAnchorConnectedVariantsInt's
+///                    count, FTA1's group limit and restated conclusion, relation rule 3, one search path
 ///   - settled_*    — resolveOperatorConstants, settlingPremise, holdsForEveryNumber,
-///                    settledShape, dropSettledShapes
+///                    settledShapeOfChain, substitutedReadings, settledShape,
+///                    dropSettledShapes
 ///   - worker_*     — singleThreadCalculation, singleExprAnchorConnection, singleThreadCalculationInt, singleExprAnchorConnectionInt, qualifiesAsGrowingTheorem
+///   - int_*        — buildFlatMappingsDirect parity, compiled exclusion matchers (Peano/FTA/FTA1),
+///                    streaming forEachConnectionMapInt + prepareConnectionInt/finalizeConnectionInt,
+///                    parallel post-loop drops/folding and direct chainOfAtoms scan
 ///   - legacy_*     — renameVariablesInExpr (legacy reshuffle predecessor)
 ///   - ctor_*       — Conjecturer{"Peano"} / Conjecturer{"Gauss"} construct without throw, accessors
 ///   - invariant_*  — direct guards for I-8, I-9, I-10, I-11
@@ -62,11 +70,13 @@
 /// @see [`docs/agentic_swdd/_meta/testing.md`](../../../docs/agentic_swdd/_meta/testing.md)
 ///      — harness contract, performance budget, sacred boundaries.
 
+#include "isolated_test_directory.hpp"
 #include "test_harness.hpp"
 
 #include "../conjecturer.hpp"
 #include "../compiler.hpp"
 #include "../project_paths.hpp"
+#include <json.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -74,6 +84,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -100,6 +111,13 @@ public:
     }
     static MappingsMap createMapAnchor(int leftMax, int rightMax) {
         return Conjecturer::createMapAnchor(leftMax, rightMax);
+    }
+    static int admissibleAnchorAssignments(int p, int q, const uint32_t* allowedTargets,
+                                           const bool* mayStayOpen, std::vector<int8_t>& out) {
+        return Conjecturer::admissibleAnchorAssignments(p, q, allowedTargets, mayStayOpen, out);
+    }
+    static int largestAnchorGroupSize(int leftMax, int rightMax) {
+        return Conjecturer::largestAnchorGroupSize(leftMax, rightMax);
     }
     static int determineLeftSideBoundary(const Conjecturer& c) {
         return c.determineLeftSideBoundary();
@@ -171,6 +189,84 @@ public:
     static bool uniformSlotsAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
         return c.uniformSlotsAgreeInt(chain, anchorMap);
     }
+    static void setTupleAndPairRules(
+        Conjecturer& c,
+        const std::map<std::string, SlotTupleRule>& tuples,
+        const std::map<std::string, AllowedProducerPairRule>& pairs) {
+        c.config_.slot_tuples = tuples;
+        c.config_.allowed_producer_pairs = pairs;
+        c.buildIntExprConfigs();
+    }
+    static bool allowedProducerPairsPrecheckInt(const Conjecturer& c, const IntConjBuf& chain) {
+        return c.allowedProducerPairsPrecheckInt(chain);
+    }
+    static bool allowedProducerPairsAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
+        return c.allowedProducerPairsAgreeInt(chain, anchorMap);
+    }
+    static void setProducerContainsSlotRules(
+        Conjecturer& c,
+        const std::map<std::string, ProducerContainsSlotRule>& rules) {
+        c.config_.producer_contains_slot = rules;
+        c.buildIntExprConfigs();
+    }
+    static bool producerContainsSlotAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
+        return c.producerContainsSlotAgreeInt(chain, anchorMap);
+    }
+    static bool producerTuplesContainedAt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap,
+                                          int subAtomIdx, int supAtomIdx, int16_t elementArity) {
+        Conjecturer::MatchedProducerAtom atoms[64];
+        int nAtoms = 0;
+        int pos = 0;
+        while (pos < chain.len) {
+            const int16_t bc = chain.data[pos++];
+            pos += bc;
+            const int16_t nameId = chain.data[pos++];
+            const int16_t ar = chain.data[pos++];
+            assert(nAtoms < 64);
+            atoms[nAtoms++] = {nameId, ar, pos};
+            pos += ar;
+        }
+        assert(subAtomIdx >= 0 && subAtomIdx < nAtoms && supAtomIdx >= 0 && supAtomIdx < nAtoms);
+        return Conjecturer::producerTuplesContainedInt(
+            chain, anchorMap, static_cast<int16_t>(c.anchorDefSetsInt_.count),
+            atoms[subAtomIdx], atoms[supAtomIdx], elementArity);
+    }
+    static bool slotTuplesAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
+        return c.slotTuplesAgreeInt(chain, anchorMap);
+    }
+    static void setPremiseComboAndDisjointRules(
+        Conjecturer& c,
+        const std::vector<std::vector<std::string>>& premiseCombos,
+        const std::vector<DisjointSlotGroupRule>& disjointGroups) {
+        c.config_.prohibited_premise_combinations = premiseCombos;
+        c.config_.disjoint_slot_groups = disjointGroups;
+        c.buildIntExprConfigs();
+    }
+    static bool prohibitedPremiseCombosGoodInt(const Conjecturer& c, const IntConjBuf& chain) {
+        return c.prohibitedPremiseCombosGoodInt(chain);
+    }
+    static bool disjointSlotGroupsAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
+        return c.disjointSlotGroupsAgreeInt(chain, anchorMap);
+    }
+    static void setRequiredPremiseRules(Conjecturer& c, const std::vector<RequiredPremiseRule>& rules) {
+        c.config_.required_premises = rules;
+        c.buildIntExprConfigs();
+    }
+    static bool requiredPremisesAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
+        return c.requiredPremisesAgreeInt(chain, anchorMap);
+    }
+    static bool requiredPremisesSignedAgreeInt(const Conjecturer& c, const SignedIntConjBuf& sbuf) {
+        return c.requiredPremisesSignedAgreeInt(sbuf);
+    }
+    static std::string createReshuffledMirroredSignedText(const Conjecturer& c, const SignedIntConjBuf& sbuf) {
+        char outText[MAX_CONJ_TEXT];
+        const int len = c.createReshuffledMirroredSignedInt(sbuf, outText, MAX_CONJ_TEXT);
+        return len > 0 ? std::string(outText, static_cast<std::size_t>(len)) : std::string();
+    }
+    static std::vector<std::string> createReshuffledInjectiveMirrorsSignedInt(
+        const Conjecturer& c, const SignedIntConjBuf& sbuf) {
+        return c.createReshuffledInjectiveMirrorsSignedInt(sbuf);
+    }
     static const IntDefSetMap& anchorDefSets(const Conjecturer& c) { return c.anchorDefSetsInt_; }
 
     // ---- Validation filters (string path) ----
@@ -235,6 +331,12 @@ public:
     static bool evaluateOperatorExprs2(const Conjecturer& c, const std::string& expression,
                                         bool anchorAttached) {
         return c.evaluateOperatorExprs2(expression, anchorAttached);
+    }
+    static std::vector<int> operatorProducerInputIndices(const ExpressionDescription& desc) {
+        return Conjecturer::operatorProducerInputIndices(desc);
+    }
+    static auto producerAtoms(const Conjecturer& c, const std::vector<std::string>& chain) {
+        return c.producerAtoms(chain);
     }
     static bool operatorTermsConnected(
         const std::vector<std::vector<std::string>>& atomNodes,
@@ -303,6 +405,10 @@ public:
                                                 bool anchorFirst = false) {
         return c.createReshuffledMirrored(expr, anchorFirst);
     }
+    static std::vector<std::string> createReshuffledInjectiveMirrors(
+        const Conjecturer& c, const std::string& expr) {
+        return c.createReshuffledInjectiveMirrors(expr);
+    }
     static int countOperatorOccurrences(const Conjecturer& c, const std::string& s) {
         return c.countOperatorOccurrences(s);
     }
@@ -327,6 +433,21 @@ public:
                                                     const std::string& expr,
                                                     const DefSetMap& exprDefSets) {
         return c.singleExprAnchorConnection(expr, exprDefSets);
+    }
+    static void singleThreadCalculationIntInto(const Conjecturer& c,
+                                               const IntConjBuf& intStatement,
+                                               const IntConjBuf& intGrowingTheorem,
+                                               int nseStatement, int nseGrowingTheorem,
+                                               const IntDefSetMap& intArgsStatement,
+                                               const IntDefSetMap& intArgsGrowingTheorem,
+                                               WorkerResult& result,
+                                               const PackedGrowingPool* existingPool = nullptr,
+                                               const std::unordered_set<std::string>* existingResults = nullptr,
+                                               const std::unordered_set<std::string>* existingControl = nullptr) {
+        c.singleThreadCalculationIntInto(intStatement, intGrowingTheorem,
+                                         nseStatement, nseGrowingTheorem,
+                                         intArgsStatement, intArgsGrowingTheorem,
+                                         result, existingPool, existingResults, existingControl);
     }
     static WorkerResult singleThreadCalculationInt(const Conjecturer& c,
                                                     const IntConjBuf& intStatement,
@@ -360,6 +481,7 @@ public:
     }
     static void allowNegatedConclusion(Conjecturer& c, const std::string& expression) {
         c.config_.data.at(expression).allow_negated_conclusion = true;
+        c.buildIntExprConfigs();
     }
     static void setSymmetric(Conjecturer& c, const std::string& expression, bool symmetric) {
         c.config_.data.at(expression).symmetric = symmetric;
@@ -378,8 +500,57 @@ public:
     static std::vector<std::string> generateTotalityConjectures(const Conjecturer& c) {
         return c.generateTotalityConjectures();
     }
+    static std::vector<std::vector<std::string>> relationSlotFillings(const Conjecturer& c,
+                                                                      const std::string& relation) {
+        return c.relationSlotFillings(c.config_.data.at(relation), ce::getArgs(c.anchor_.short_mpl_normalized));
+    }
+
+    // ---- Transitivity addon ----
+    static std::vector<std::string> transitivityQualifyingRelations(const Conjecturer& c) {
+        return c.transitivityQualifyingRelations();
+    }
+    static std::vector<std::string> generateTransitivityConjectures(const Conjecturer& c) {
+        return c.generateTransitivityConjectures();
+    }
+    static void setMaxCount(Conjecturer& c, const std::string& expression, int count) {
+        c.config_.data.at(expression).max_count_per_conjecture = count;
+        c.buildIntExprConfigs();
+    }
+    static void setDefinitionSet(Conjecturer& c, const std::string& expression, const std::string& position,
+                                 const std::string& set) {
+        std::get<0>(c.config_.data.at(expression).definition_sets.at(position)) = set;
+    }
+    static void setSlotCombinable(Conjecturer& c, const std::string& expression, const std::string& position,
+                                  bool combinable) {
+        std::get<1>(c.config_.data.at(expression).definition_sets.at(position)) = combinable;
+        c.buildIntExprConfigs();
+    }
+    static void setOnlyInHeadRaw(Conjecturer& c, std::vector<std::string> handles) {
+        c.config_.only_in_head_raw = std::move(handles);
+        c.buildIntExprConfigs();
+    }
+    static void setProhibitedHeads(Conjecturer& c, std::vector<std::string> names) {
+        c.config_.prohibited_heads = std::move(names);
+        c.buildIntExprConfigs();
+    }
+    static void setMaxOperatorOutputUses(Conjecturer& c, int cap) {
+        c.config_.parameters.max_operator_output_uses = cap;
+    }
+    static void setOperatorThreshold(Conjecturer& c, int threshold) {
+        c.config_.parameters.operator_threshold = threshold;
+    }
+    static void clearProhibitedCombinations(Conjecturer& c) {
+        c.config_.prohibited_combinations.clear();
+        c.buildIntExprConfigs();
+    }
 
     // ---- Open premise argument / typed second conjecture ----
+    static bool unaryObjectDefinerSlots(const Conjecturer& c, const std::string& name,
+                                        int16_t& inputSlot, int16_t& definedSlot) {
+        const int16_t id = c.nameMap_.lookup(name);
+        if (id <= 0 || id >= (int16_t)c.intExprConfigs_.size()) return false;
+        return Conjecturer::unaryObjectDefinerSlots(c.intExprConfigs_[id], inputSlot, definedSlot);
+    }
     static bool openPremiseArgumentQualifies(const Conjecturer& c, const IntConjBuf& chain,
                                              const IntDefSetMap& chainDefSets, int16_t arg,
                                              const IntConnMap& anchorMap) {
@@ -396,8 +567,48 @@ public:
     static std::string equivalenceKey(const Conjecturer& c, const std::string& conj) {
         return c.equivalenceKey(conj);
     }
+    static std::string chainEquivalenceKey(const Conjecturer& c, const std::vector<ChainLiteral>& premises,
+                                           const ChainLiteral& head, const std::vector<std::string>& anchorArgs) {
+        return c.chainEquivalenceKey(premises, head, anchorArgs);
+    }
+    static int dropEarlierSettled(const Conjecturer& c, std::vector<std::string>& pool,
+                                  const std::set<std::string>& earlier) {
+        return c.dropEarlierSettled(pool, earlier);
+    }
     static int foldEquivalentConjectures(const Conjecturer& c, std::vector<std::string>& pool) {
         return c.foldEquivalentConjectures(pool);
+    }
+    static bool symmetricRelationInputSlots(const Conjecturer& c, const std::string& name,
+                                            const std::vector<std::string>& args, int& first, int& second) {
+        return c.symmetricRelationInputSlots(name, args, first, second);
+    }
+    static bool isSymmetricRelationLemma(const Conjecturer& c, const std::vector<ChainLiteral>& premises,
+                                         const ChainLiteral& head, const std::vector<std::string>& anchorArgs) {
+        return c.isSymmetricRelationLemma(premises, head, anchorArgs);
+    }
+    static std::vector<std::string> generateSymmetricRelationLemmas(const Conjecturer& c,
+                                                                    const std::vector<std::string>& pool) {
+        return c.generateSymmetricRelationLemmas(pool);
+    }
+    static std::vector<std::vector<int>> finiteEnumerationTupleSlots(const Conjecturer& c, const std::string& name) {
+        return c.finiteEnumerationTupleSlots(name);
+    }
+    static int dropNonCanonicalEnumerations(const Conjecturer& c, std::vector<std::string>& pool) {
+        return c.dropNonCanonicalEnumerations(pool);
+    }
+    static void setExpressionDescription(Conjecturer& c, const std::string& name, const ExpressionDescription& desc) {
+        c.config_.data[name] = desc;
+    }
+    static void setExpressionAllowNegation(Conjecturer& c, const std::string& name, bool allow) {
+        c.config_.data.at(name).allow_negation = allow;
+        c.buildIntExprConfigs();
+    }
+    static void setExpressionInputArgs(Conjecturer& c, const std::string& name,
+                                     std::vector<std::string> args, std::vector<int> indices) {
+        auto& desc = c.config_.data.at(name);
+        desc.input_args = std::move(args);
+        desc.indices_input_args = std::move(indices);
+        c.buildIntExprConfigs();
     }
     static bool qualifiesForTypedSecondConjecture(const Conjecturer& c, const std::string& conj) {
         return c.qualifiesForTypedSecondConjecture(conj);
@@ -428,6 +639,24 @@ public:
     }
     static bool conclusionNamesUntypedVariable(const Conjecturer& c, const std::string& conj) {
         return c.conclusionNamesUntypedVariable(conj);
+    }
+    static bool isComprehensionDefiningExpr(const Conjecturer& c, const std::string& name, int& outSlot) {
+        return c.isComprehensionDefiningExpr(name, outSlot);
+    }
+    using NonNumberTruth = Conjecturer::NonNumberTruth;
+    static NonNumberTruth evalNonNumberFormula(const Conjecturer& c, const std::string& formulaText,
+                                               const std::set<std::string>& targetParams,
+                                               const std::set<std::string>& anchorParams,
+                                               const std::set<std::string>& subsetOfN,
+                                               const std::set<std::string>& codomainInN) {
+        TreeGuard formulaTree(ce::parseExpr(formulaText));
+        assert(formulaTree.root != nullptr && "Friend::evalNonNumberFormula: failed to parse formula");
+        return c.evalNonNumberFormula(formulaTree.root, targetParams, anchorParams, subsetOfN, codomainInN);
+    }
+    static NonNumberTruth nonNumberAtomTruth(const Conjecturer& c, const std::string& atomText,
+                                             const std::string& var,
+                                             const std::vector<std::string>& anchorArgs) {
+        return c.nonNumberAtomTruth(atomText, var, anchorArgs);
     }
     static int dropUntypedConclusions(const Conjecturer& c, std::vector<std::string>& pool) {
         return c.dropUntypedConclusions(pool);
@@ -493,17 +722,29 @@ public:
                                     const std::vector<std::string>& anchorArgs) {
         return c.holdsForEveryNumber(atom, anchorArgs);
     }
-    // 0 none, 1 universal conclusion, 2 universal premise, 3 witnessed conclusion.
+    // 0 none, 1 universal conclusion, 2 universal premise, 3 witnessed conclusion, 4 substituted equality.
     static int settledShape(const Conjecturer& c, const std::string& conj) {
         return (int)c.settledShape(conj);
     }
+    static int settledShapeOfChain(const Conjecturer& c, const std::vector<std::string>& anchorArgs,
+                                   const std::vector<std::string>& atoms) {
+        return (int)c.settledShapeOfChain(anchorArgs, atoms);
+    }
+    static std::vector<std::vector<std::string>> substitutedReadings(const Conjecturer& c,
+                                                                     const std::vector<std::string>& anchorArgs,
+                                                                     const std::vector<std::string>& atoms) {
+        return c.substitutedReadings(anchorArgs, atoms);
+    }
     static int dropSettledShapes(const Conjecturer& c, std::vector<std::string>& pool, int& universalConclusion,
-                                 int& universalPremise, int& witnessedConclusion) {
-        return c.dropSettledShapes(pool, universalConclusion, universalPremise, witnessedConclusion);
+                                 int& universalPremise, int& witnessedConclusion, int& substitutedEquality) {
+        return c.dropSettledShapes(pool, universalConclusion, universalPremise, witnessedConclusion,
+                                   substitutedEquality);
     }
     static void setExclusionPatterns(Conjecturer& c, const std::vector<std::string>& patterns) {
+        c.config_.patterns_to_exclude_raw = patterns;
         c.config_.patterns_to_exclude.clear();
         for (const std::string& p : patterns) c.config_.patterns_to_exclude.emplace_back(p);
+        c.compileExclusionPatterns();
     }
     static bool holdsBarredPositivePremise(const Conjecturer& c, const std::string& conj) {
         return c.holdsBarredPositivePremise(conj);
@@ -529,8 +770,10 @@ public:
         return c.generateTemplateConjectures();
     }
     static void precomputeAnchorTables(Conjecturer& c) {
+        c.anchorLeftBound_ = c.determineLeftSideBoundary();
+        c.anchorRightBound_ = c.determineRightSideBoundary();
         c.mappingsMapAnchor_ = Conjecturer::createMapAnchor(
-            c.determineLeftSideBoundary(), c.determineRightSideBoundary());
+            c.anchorLeftBound_, c.anchorRightBound_);
         c.allPermutations_ = ce::generateAllPermutations(
             c.config_.parameters.max_number_simple_expressions + 1);
     }
@@ -584,8 +827,8 @@ public:
         return c.checkDefSetsPriorInt(argsStmt, argsGT);
     }
     static bool exprGood2Int(const Conjecturer& c, const IntConjBuf& buf, int nse,
-                              const IntDefSetMap& connMap) {
-        return c.exprGood2Int(buf, nse, connMap);
+                              const IntDefSetMap& connMap, bool pairPrechecked = false) {
+        return c.exprGood2Int(buf, nse, connMap, pairPrechecked);
     }
     static bool onlyInHeadGoodInt(const Conjecturer& c, const IntConjBuf& buf) {
         return c.onlyInHeadGoodInt(buf);
@@ -627,8 +870,326 @@ public:
         return c.nameMap_.lookup(name);
     }
 
+    // ---- Extended integer-native pipeline parity helpers ----
+    using SignedBuf = conj::SignedIntConjBuf;
+    using AnchorDomains = Conjecturer::AnchorSlotDomains;
+    using ConnMapInt = conj::IntConnMap;
+    static SignedBuf encodeSigned(const Conjecturer& c, const std::string& signedConj) {
+        using ChainEntry = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
+        std::vector<ChainEntry> chain;
+        std::string head = ce::disintegrateImplication(signedConj, chain, c.coreExprMap_);
+        SignedBuf out;
+        std::string posHead = (!head.empty() && head[0] == '!') ? head.substr(1) : head;
+        out.negated[chain.size()] = (!head.empty() && head[0] == '!') ? 1 : 0;
+        std::string cur = posHead;
+        for (int i = (int)chain.size() - 1; i >= 0; --i) {
+            const std::string& prem = std::get<0>(chain[i]);
+            const bool isNeg = (!prem.empty() && prem[0] == '!');
+            out.negated[i] = isNeg ? 1 : 0;
+            const std::string posPrem = isNeg ? prem.substr(1) : prem;
+            const std::string bvs = ce::joinWithComma(std::get<1>(chain[i]));
+            cur = "(>[" + bvs + "]" + posPrem + cur + ")";
+        }
+        out.buf = c.encodeExpr(cur);
+        return out;
+    }
+    static bool evaluateOperatorExprs2Int(const Conjecturer& c, const IntConjBuf& buf, bool anchorAttached,
+                                          const uint8_t* negated = nullptr) {
+        return c.evaluateOperatorExprs2Int(buf, anchorAttached, negated);
+    }
+    static bool checkProhibitedCombinationsInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.checkProhibitedCombinationsInt(buf);
+    }
+    static bool checkMinSizeExpressionInt(const Conjecturer& c, const IntConjBuf& buf, int chainSize) {
+        return c.checkMinSizeExpressionInt(buf, chainSize);
+    }
+    static bool passesMaxSizeFinishedInt(const Conjecturer& c, const IntConjBuf& buf, int leafCount) {
+        return c.passesMaxSizeFinishedInt(buf, leafCount);
+    }
+    static bool controlEqualityInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.controlEqualityInt(buf);
+    }
+    static bool passesMaxDistinctAnchorValuesPerTypeInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.passesMaxDistinctAnchorValuesPerTypeInt(buf);
+    }
+    static bool passesComplexityFinishedInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.passesComplexityFinishedInt(buf);
+    }
+    static std::size_t defSetIsPTypeSize(const Conjecturer& c) {
+        return c.defSetIsPType_.size();
+    }
+    static bool isPTypeDefSet(const Conjecturer& c, int16_t dsId) {
+        return c.defSetIsPType_[dsId] != 0;
+    }
+    static bool passesInPremiseFilterInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.passesInPremiseFilterInt(buf);
+    }
+    static bool checkInputVariablesTheoremOperatorHeadInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.checkInputVariablesTheoremOperatorHeadInt(buf);
+    }
+    static bool checkInputVariablesOrderInt(const Conjecturer& c, const IntConjBuf& buf) {
+        return c.checkInputVariablesOrderInt(buf);
+    }
+    static bool patternInConjectureSignedInt(const Conjecturer& c, const SignedBuf& sbuf) {
+        return c.patternInConjectureSignedInt(sbuf);
+    }
+    static std::string decodeSignedExpr(const Conjecturer& c, const SignedBuf& sbuf) {
+        char buf[conj::MAX_CONJ_TEXT];
+        const int n = c.decodeSignedExpr(sbuf, buf, conj::MAX_CONJ_TEXT);
+        return std::string(buf, (size_t)n);
+    }
+    static std::string reshuffleSignedInt(const Conjecturer& c, const SignedBuf& sbuf) {
+        char buf[conj::MAX_CONJ_TEXT];
+        const int n = c.reshuffleSignedInt(sbuf, buf, conj::MAX_CONJ_TEXT);
+        return std::string(buf, (size_t)n);
+    }
+    static std::string createReshuffledMirroredSignedInt(const Conjecturer& c, const SignedBuf& sbuf) {
+        char buf[conj::MAX_CONJ_TEXT];
+        const int n = c.createReshuffledMirroredSignedInt(sbuf, buf, conj::MAX_CONJ_TEXT);
+        return std::string(buf, (size_t)n);
+    }
+    static bool passesPairPrecheckInt(const Conjecturer& c, const IntConjBuf& stmt, const IntConjBuf& gt) {
+        bool closureCandidate = false;
+        return c.passesPairPrecheckInt(stmt, gt, closureCandidate);
+    }
+    static bool passesCompositionPrecheckInt(const Conjecturer& c,
+                                             const int16_t* counts,
+                                             const bool* present, uint64_t presentMask,
+                                             const bool* premisePresent, uint64_t premisePresentMask,
+                                             int chainLen, int16_t headNid,
+                                             bool& closureCandidate) {
+        return c.passesCompositionPrecheckInt(
+            counts, present, presentMask, premisePresent, premisePresentMask,
+            chainLen, headNid, closureCandidate);
+    }
+    static bool passesPairPrecheckInt(const Conjecturer& c, const IntConjBuf& stmt, const IntConjBuf& gt,
+                                      bool& closureCandidate,
+                                      bool* requiredPremisesSatisfiedOut = nullptr) {
+        return c.passesPairPrecheckInt(stmt, gt, closureCandidate, requiredPremisesSatisfiedOut);
+    }
+    static bool requiredPremisesCompositionSatisfiedInt(const Conjecturer& c,
+                                                          const int16_t* counts,
+                                                          const bool* premisePresent,
+                                                          int16_t headNid) {
+        return c.requiredPremisesCompositionSatisfiedInt(counts, premisePresent, headNid);
+    }
+    static int16_t nameIdOf(const Conjecturer& c, const std::string& name) {
+        return c.nameMap_.lookup(name);
+    }
+    static void setMaxNumberSimpleExpressions(Conjecturer& c, int maxNse) {
+        c.config_.parameters.max_number_simple_expressions = maxNse;
+        c.buildIntExprConfigs();
+    }
+    static bool canCompositionGrowFurtherInt(const Conjecturer& c, const IntConjBuf& stmt, const IntConjBuf& gt,
+                                             bool closureCandidate) {
+        return c.canCompositionGrowFurtherInt(stmt, gt, closureCandidate);
+    }
+
+    // ---- Closure laws ----
+    static int16_t closureLawRelationInt(const Conjecturer& c, const std::string& expr, bool anchorAttached,
+                                         const uint8_t* negated = nullptr) {
+        conj::ParsedChainInt chain;
+        Conjecturer::parseChainInt(c.encodeExpr(expr), chain, negated);
+        return c.closureLawRelationInt(chain, anchorAttached);
+    }
+    static int16_t closureLawRelationSignedInt(const Conjecturer& c, const SignedBuf& sbuf) {
+        conj::ParsedChainInt chain;
+        Conjecturer::parseChainInt(sbuf.buf, chain, sbuf.negated);
+        return c.closureLawRelationInt(chain, true);
+    }
+    static bool usageCountsHoldInt(const Conjecturer& c, const IntConjBuf& buf, bool anchorAttached,
+                                   bool& closureRelief) {
+        return c.usageCountsHoldInt(buf, anchorAttached, closureRelief);
+    }
+    static bool closureLawRelation(const Conjecturer& c, const std::string& conj, std::string& relation) {
+        return c.closureLawRelation(conj, relation);
+    }
+    // Change an expression's usage count and rebuild the integer tables the int path reads.
+    static void setMaxCountInt(Conjecturer& c, const std::string& expression, int count) {
+        c.config_.data.at(expression).max_count_per_conjecture = count;
+        c.buildIntExprConfigs();
+    }
+    static void setSymmetricInt(Conjecturer& c, const std::string& expression, bool symmetric) {
+        c.config_.data.at(expression).symmetric = symmetric;
+        c.buildIntExprConfigs();
+    }
+    // The kind the raw exclusion pattern `rawIndex` compiled to (one compiled entry per raw pattern).
+    static int compiledExcludePatternKind(const Conjecturer& c, int rawIndex) {
+        int kind = -1;
+        int found = 0;
+        for (const auto& p : c.compiledExcludePatterns_) {
+            if (p.rawIndex == rawIndex) { kind = (int)p.kind; ++found; }
+        }
+        assert(found == 1 && "compiledExcludePatternKind: one compiled entry per raw pattern");
+        return kind;
+    }
+    // The tables `run` builds before its search (flat mappings, anchor bounds, permutations, sign lists).
+    static void prepareSearch(Conjecturer& c) {
+        c.buildFlatMappingsDirect(c.config_.parameters.max_size_mapping_def_set);
+        c.anchorLeftBound_ = c.determineLeftSideBoundary();
+        c.anchorRightBound_ = c.determineRightSideBoundary();
+        c.allPermutations_ = ce::generateAllPermutations(c.config_.parameters.max_number_simple_expressions + 1);
+        for (int num = 0; num < c.config_.parameters.max_size_binary_list; ++num)
+            c.binarySeqsMap_[num] = ce::generateBinarySequencesAsLists(num);
+    }
+    // A seed of the search, as `run` builds it: the expression's short MPL and its definition sets.
+    static std::pair<IntConjBuf, IntDefSetMap> seed(const Conjecturer& c, const std::string& name) {
+        const conj::ExpressionDescription& desc = c.config_.data.at(name);
+        return {c.encodeExpr(desc.short_mpl_normalized), c.encodeDefSetMap(desc.definition_sets)};
+    }
+    static int kindMinNameSetCount() { return (int)Conjecturer::CompiledExcludePattern::Kind::MinNameSetCount; }
+    static int kindTailAtomMatchesEarlierPrefixDiffSlot() {
+        return (int)Conjecturer::CompiledExcludePattern::Kind::TailAtomMatchesEarlierPrefixDiffSlot;
+    }
+    static bool tightenAnchorSlotDomainsInt(const Conjecturer& c, const IntConjBuf& chain,
+                                            const IntDefSetMap& defSets, AnchorDomains& domains) {
+        return c.tightenAnchorSlotDomainsInt(chain, defSets, domains);
+    }
+    template <typename Cb>
+    static void forEachAnchorMapInt(const Conjecturer& c,
+                                    const IntDefSetMap& defSets, const AnchorDomains& domains, Cb&& cb) {
+        c.forEachAnchorMapInt(defSets, domains, std::forward<Cb>(cb));
+    }
+    static void makeAllConnectionMapsInt(const Conjecturer& c, const IntDefSetMap& m1, const IntDefSetMap& m2,
+                                         bool withAnchor, std::vector<ConnMapInt>& out,
+                                         const AnchorDomains* domains) {
+        MappingsMap emptyTable;
+        c.makeAllConnectionMapsInt(m1, m2, withAnchor, emptyTable, out, domains);
+    }
+    static void buildFlatMappings(Conjecturer& c, int maxSize) {
+        c.mappingsMap_ = Conjecturer::createMap(maxSize);
+        c.buildFlatMappings();
+    }
+    static void parseChainInt(const IntConjBuf& buf, conj::ParsedChainInt& out,
+                              const uint8_t* negated = nullptr) {
+        Conjecturer::parseChainInt(buf, out, negated);
+    }
+    static bool qualifiedForEqualityInt(const Conjecturer& c, const conj::ParsedChainInt& chain) {
+        return c.qualifiedForEqualityInt(chain);
+    }
+    static bool evaluateOperatorExprs2Parsed(const Conjecturer& c, const conj::ParsedChainInt& chain,
+                                             bool anchorAttached) {
+        return c.evaluateOperatorExprs2Parsed(chain, anchorAttached);
+    }
+    static void emitAnchorConnectedVariantsInt(const Conjecturer& c, const IntConjBuf& outExpr2, int nse,
+                                               bool checkOperatorHead, WorkerResult& result) {
+        c.emitAnchorConnectedVariantsInt(outExpr2, nse, checkOperatorHead, result);
+    }
+    static const MappingsMap& mappingsMap(const Conjecturer& c) { return c.mappingsMap_; }
+    static void buildFlatMappingsDirect(Conjecturer& c, int maxSize) {
+        c.buildFlatMappingsDirect(maxSize);
+    }
+    static const std::vector<Conjecturer::FlatMappingBlock>& flatMappings(const Conjecturer& c) {
+        return c.flatMappings_;
+    }
+    static const std::vector<int>& flatMappingLookup(const Conjecturer& c) {
+        return c.flatMappingLookup_;
+    }
+    static int flatMappingMaxN(const Conjecturer& c) { return c.flatMappingMaxN_; }
+    static std::size_t compiledExcludePatternCount(const Conjecturer& c) {
+        return c.compiledExcludePatterns_.size();
+    }
+    static bool hasAnyFallbackRegexExcludePattern(const Conjecturer& c) {
+        for (const auto& p : c.compiledExcludePatterns_) {
+            if (p.kind == Conjecturer::CompiledExcludePattern::Kind::FallbackRegex) return true;
+        }
+        return false;
+    }
+    static int firstFallbackRegexExcludePattern(const Conjecturer& c) {
+        for (std::size_t i = 0; i < c.compiledExcludePatterns_.size(); ++i) {
+            if (c.compiledExcludePatterns_[i].kind == Conjecturer::CompiledExcludePattern::Kind::FallbackRegex)
+                return static_cast<int>(i);
+        }
+        return -1;
+    }
+    static void makeAllConnectionMapsIntFromTable(
+        const Conjecturer& c, const IntDefSetMap& m1, const IntDefSetMap& m2,
+        std::vector<ConnMapInt>& out) {
+        c.makeAllConnectionMapsInt(m1, m2, false, c.mappingsMap_, out, nullptr);
+    }
+    template <typename Cb>
+    static void forEachConnectionMapInt(const Conjecturer& c, const IntDefSetMap& m1,
+                                        const IntDefSetMap& m2, Cb&& cb) {
+        c.forEachConnectionMapInt(m1, m2, std::forward<Cb>(cb));
+    }
+    using PreparedConn = Conjecturer::PreparedConnectionInt;
+    static bool prepareConnectionInt(
+        const Conjecturer& c,
+        const IntConjBuf& expr1, const IntConjBuf& expr2,
+        const IntDefSetMap& map1, const IntDefSetMap& map2,
+        const ConnMapInt& subMap, PreparedConn& out) {
+        return c.prepareConnectionInt(expr1, expr2, map1, map2, subMap, out);
+    }
+    static bool finalizeConnectionInt(
+        const Conjecturer& c,
+        const PreparedConn& prep,
+        const int16_t* binaryList, int binaryLen,
+        IntConjBuf& outExpr, IntDefSetMap& outMap) {
+        return c.finalizeConnectionInt(prep, binaryList, binaryLen, outExpr, outMap);
+    }
+    static void parsePreparedBodyInt(const PreparedConn& prep, conj::ParsedChainInt& out) {
+        Conjecturer::parsePreparedBodyInt(prep, out);
+    }
+    static bool checkPreparedConnectionInvariantInt(const Conjecturer& c,
+                                                    const conj::ParsedChainInt& baseChain,
+                                                    bool closureCandidate,
+                                                    bool& needZeroSizeArgs) {
+        return c.checkPreparedConnectionInvariantInt(baseChain, closureCandidate, needZeroSizeArgs);
+    }
+    static bool buildSubsetOutMapInt(
+        const Conjecturer& c,
+        const PreparedConn& prep,
+        const int16_t* binaryList, int binaryLen,
+        IntDefSetMap& outMap,
+        int16_t* argsToRemove, int& numToRemove) {
+        return c.buildSubsetOutMapInt(prep, binaryList, binaryLen, outMap, argsToRemove, numToRemove);
+    }
+    using SubsetFilterPlan = Conjecturer::SubsetFilterPlanInt;
+    static int popcount32(uint32_t x) noexcept {
+        return Conjecturer::popcount32(x);
+    }
+    static bool buildSubsetFilterPlanInt(
+        const Conjecturer& c,
+        const PreparedConn& prep,
+        const conj::ParsedChainInt& baseChain,
+        bool needZeroSizeArgs,
+        bool mayGrow,
+        int baseComplexityLevel,
+        SubsetFilterPlan& plan) {
+        return c.buildSubsetFilterPlanInt(
+            prep, baseChain, needZeroSizeArgs, mayGrow, baseComplexityLevel, plan);
+    }
+    static bool buildSubsetOutMapMaskInt(
+        const Conjecturer& c,
+        const PreparedConn& prep,
+        uint32_t mask,
+        IntDefSetMap& outMap,
+        int16_t* argsToRemove, int& numToRemove) {
+        return c.buildSubsetOutMapMaskInt(prep, mask, outMap, argsToRemove, numToRemove);
+    }
+    static bool canGrowPrecheckParsedInt(const Conjecturer& c, const conj::ParsedChainInt& parsed,
+                                         const IntDefSetMap& openDefSets) {
+        return c.canGrowPrecheckParsedInt(parsed, openDefSets);
+    }
+    static void materializeConnectionExprInt(
+        const Conjecturer& c,
+        const PreparedConn& prep,
+        const int16_t* argsToRemove, int numToRemove,
+        IntConjBuf& outExpr, IntDefSetMap& outMap) {
+        c.materializeConnectionExprInt(prep, argsToRemove, numToRemove, outExpr, outMap);
+    }
+    static const std::vector<std::vector<int>>* findBinarySeqs(const Conjecturer& c, int numRemovable) {
+        const auto it = c.binarySeqsMap_.find(numRemovable);
+        return (it != c.binarySeqsMap_.end()) ? &it->second : nullptr;
+    }
+
     // ---- Equivalent literals (D-763) ----
     static void switchEquivalenceRound(Conjecturer& c, bool on) { c.config_.parameters.equivalence_round = on; }
+    static void setAllowNegation(Conjecturer& c, const std::string& name, bool on) {
+        const auto it = c.config_.data.find(name);
+        assert(it != c.config_.data.end() && "setAllowNegation: expression must exist in config");
+        it->second.allow_negation = on;
+    }
     static void clearNumberSet(Conjecturer& c) { c.anchorNumberSet_ = 0; }
     static bool readLiteralChain(const Conjecturer& c, const std::string& conj, std::vector<std::string>& anchorArgs,
                                  std::vector<ChainLiteral>& premises, ChainLiteral& head) {
@@ -714,6 +1275,153 @@ public:
     }
     static bool mergeReadable(const Conjecturer& c, const std::string& row) {
         return c.mergeReadable(row);
+    }
+    static void setIncubatorMode(Conjecturer& c, bool on) {
+        c.config_.parameters.incubator_mode = on;
+    }
+    static ConfigurationData loadConfigurationFromPath(Conjecturer& c,
+                                                       const std::filesystem::path& configPath,
+                                                       const std::string& anchorId) {
+        return c.loadConfigurationFromPath(configPath, anchorId);
+    }
+    static const ConfigurationData& configData(const Conjecturer& c) {
+        return c.config_;
+    }
+    static void setAllowSpecialShapes(Conjecturer& c, const std::string& name, bool allowed) {
+        c.config_.data.at(name).allow_special_shapes = allowed;
+    }
+    static void setAllowAsDomain(Conjecturer& c, const std::string& name, bool allowed) {
+        c.config_.data.at(name).allow_as_domain = allowed;
+    }
+    static void setIncubatorEqualityHead(Conjecturer& c, const std::string& name, bool enabled) {
+        c.config_.data.at(name).incubator_equality_head = enabled;
+    }
+    static void setSlotOnlyValues(Conjecturer& c, const std::string& mplName,
+                                  int oneBasedSlot, const std::vector<int>& values) {
+        SlotValueRule rule;
+        rule.only = true;
+        rule.values = values;
+        std::sort(rule.values.begin(), rule.values.end());
+        c.config_.slot_values[mplName][oneBasedSlot] = std::move(rule);
+    }
+    static void setSlotNeverValues(Conjecturer& c, const std::string& mplName,
+                                   int oneBasedSlot, const std::vector<int>& values) {
+        SlotValueRule rule;
+        rule.only = false;
+        rule.values = values;
+        std::sort(rule.values.begin(), rule.values.end());
+        c.config_.slot_values[mplName][oneBasedSlot] = std::move(rule);
+    }
+    static std::vector<std::string> operatorExistenceQualifyingOperators(const Conjecturer& c) {
+        return c.operatorExistenceQualifyingOperators();
+    }
+    static int anchorNumberSetSlot(const Conjecturer& c) {
+        return c.anchorNumberSetSlot();
+    }
+    static std::vector<int> slotAdmittedAnchorArgs(const Conjecturer& c,
+                                                   const std::string& mplName,
+                                                   int oneBasedSlot,
+                                                   const std::string& defSet) {
+        return c.slotAdmittedAnchorArgs(mplName, oneBasedSlot, defSet);
+    }
+    static std::vector<std::string> generateIncubatorOperatorExistenceConjectures(const Conjecturer& c) {
+        return c.generateIncubatorOperatorExistenceConjectures();
+    }
+    using DomainAtomSpec = Conjecturer::DomainAtomSpec;
+    static std::vector<DomainAtomSpec> generateDomainAtoms(const Conjecturer& c,
+                                                           const std::string& targetDefSet) {
+        return c.generateDomainAtoms(targetDefSet);
+    }
+    static std::vector<std::string> generateOperatorExistenceConjectures(const Conjecturer& c) {
+        return c.generateOperatorExistenceConjectures();
+    }
+    static std::vector<std::string> generateOperatorUniquenessConjectures(const Conjecturer& c) {
+        return c.generateOperatorUniquenessConjectures();
+    }
+    static void mutateExpressionForTest(Conjecturer& c,
+                                        const std::string& name,
+                                        std::vector<std::string> inputs,
+                                        std::vector<std::string> outputs,
+                                        const std::vector<std::string>& uniquelyDefinable,
+                                        DefSetMap defSets) {
+        auto& desc = c.config_.data.at(name);
+        desc.input_args = std::move(inputs);
+        desc.output_args = std::move(outputs);
+        desc.definition_sets = std::move(defSets);
+        const auto args = ce::getArgs(desc.short_mpl_raw);
+        desc.indices_input_args.clear();
+        for (const auto& a : desc.input_args) {
+            const auto it = std::find(args.begin(), args.end(), a);
+            assert(it != args.end());
+            desc.indices_input_args.push_back(static_cast<int>(it - args.begin()));
+        }
+        desc.indices_output_args.clear();
+        for (const auto& a : desc.output_args) {
+            const auto it = std::find(args.begin(), args.end(), a);
+            assert(it != args.end());
+            desc.indices_output_args.push_back(static_cast<int>(it - args.begin()));
+        }
+        desc.indices_uniquely_definable.clear();
+        for (const auto& a : uniquelyDefinable) {
+            const auto it = std::find(args.begin(), args.end(), a);
+            assert(it != args.end());
+            desc.indices_uniquely_definable.push_back(static_cast<int>(it - args.begin()));
+        }
+    }
+    static int64_t memoryLimitBytes(const Conjecturer& c) {
+        return c.memoryLimitBytes_;
+    }
+    static void setMemoryLimitBytes(Conjecturer& c, int64_t limitBytes) {
+        c.memoryLimitBytes_ = limitBytes;
+    }
+    static int64_t processMemoryBytes(int64_t workingSetBytes, int64_t privateBytes) {
+        return Conjecturer::processMemoryBytes(workingSetBytes, privateBytes);
+    }
+    static bool memoryWithinLimit(int64_t workingSetBytes, int64_t privateBytes,
+                                  int64_t limitBytes, int64_t& usedBytesOut) {
+        return Conjecturer::memoryWithinLimit(workingSetBytes, privateBytes, limitBytes, usedBytesOut);
+    }
+    static int waveChunkEnd(int chunkStart, int waveEnd, int chunkSize) {
+        return Conjecturer::waveChunkEnd(chunkStart, waveEnd, chunkSize);
+    }
+    static bool checkMemoryWithinLimit(const Conjecturer& c, int64_t& usedBytesOut,
+                                       int64_t& workingSetBytesOut, int64_t& privateBytesOut) {
+        return c.checkMemoryWithinLimit(usedBytesOut, workingSetBytesOut, privateBytesOut);
+    }
+    static void enforceMemoryLimit(const Conjecturer& c, const char* stage, int nse,
+                                   std::size_t growingCount, std::size_t resultCount,
+                                   const std::string& exprName) {
+        c.enforceMemoryLimit(stage, nse, growingCount, resultCount, exprName);
+    }
+
+    // ---- Early pruning helpers ----
+    static bool canGrowIntoClosureLawInt(const Conjecturer& c, const int16_t* counts, int chainLen,
+                                         int16_t headNid, int operatorAtoms, int operatorNid) {
+        return c.canGrowIntoClosureLawInt(counts, chainLen, headNid, operatorAtoms, operatorNid);
+    }
+    static bool canGrowPrecheckInt(const Conjecturer& c, const IntConjBuf& chain,
+                                   const IntDefSetMap& openDefSets) {
+        return c.canGrowPrecheckInt(chain, openDefSets);
+    }
+    static void setMaxUncombDefSet(Conjecturer& c, const std::string& defSet, int cap) {
+        c.config_.parameters.max_values_for_uncomb_def_sets[defSet] = cap;
+        c.buildIntExprConfigs();
+    }
+    static void setMaxNseAndBuilding(Conjecturer& c, const std::string& exprName, int maxNse, int buildingCap) {
+        c.config_.parameters.max_number_simple_expressions = maxNse;
+        c.config_.data.at(exprName).max_size_expression_building = buildingCap;
+        c.buildIntExprConfigs();
+    }
+    static void setOnlyInHead(Conjecturer& c, const std::string& exprName, bool onlyInHead) {
+        const std::string& handle = c.config_.data.at(exprName).handle;
+        auto& raw = c.config_.only_in_head_raw;
+        raw.erase(std::remove(raw.begin(), raw.end(), handle), raw.end());
+        if (onlyInHead) raw.push_back(handle);
+        c.buildIntExprConfigs();
+    }
+    static void setMinSizeExpression(Conjecturer& c, const std::string& exprName, int minSize) {
+        c.config_.data.at(exprName).min_size_expression = minSize;
+        c.buildIntExprConfigs();
     }
 };
 
@@ -1949,6 +2657,208 @@ TEST(conjecturer, mappings_create_map_anchor_for_peano_dimensions_fast) {
 }
 
 
+// ---- admissibleAnchorAssignments, largestAnchorGroupSize, anchor maps from slot domains (5 tests) ----
+
+namespace {
+
+// The anchor table's entries for the pair (p, q) in table order, each as q values: 0 for a chain position
+// that stays open, else its target 1..p.
+std::vector<std::vector<int8_t>> anchorTableEntries(int p, int q) {
+    const auto table = conj::testing::Friend::createMapAnchor(p, q);
+    const auto& maps = table.at(p + q).at(std::make_pair(p, q));
+    std::vector<std::vector<int8_t>> entries;
+    for (const auto& m : maps) {
+        std::vector<int8_t> entry((size_t)q);
+        for (int j = 0; j < q; ++j) {
+            const int position = p + 1 + j;
+            const int value = m.at(position);
+            entry[(size_t)j] = (int8_t)(value == position ? 0 : value);
+        }
+        entries.push_back(entry);
+    }
+    return entries;
+}
+
+// Gives chain position j each of its states in turn (its allowed targets, a subset of 1..p, and its
+// stay-open flag), keeps the table entries whose value at j that state admits, and after the last position
+// compares the kept entries, in table order, with what admissibleAnchorAssignments writes for the states.
+void compareWithFilteredTable(int p, int q, int j, const std::vector<std::vector<int8_t>>& table,
+                              const std::vector<int>& kept, uint32_t* allowed, bool* stay,
+                              std::vector<int8_t>& out, long long& cases, long long& mismatches) {
+    if (j == q) {
+        ++cases;
+        const int count = conj::testing::Friend::admissibleAnchorAssignments(p, q, allowed, stay, out);
+        bool same = count == (int)kept.size() && out.size() == (size_t)count * (size_t)q;
+        for (int e = 0; same && e < count; ++e)
+            for (int k = 0; same && k < q; ++k)
+                same = out[(size_t)e * (size_t)q + (size_t)k] == table[(size_t)kept[(size_t)e]][(size_t)k];
+        if (!same) ++mismatches;
+        return;
+    }
+    std::vector<int> next;
+    for (int state = 0; state < (1 << (p + 1)); ++state) {
+        allowed[j] = (uint32_t)(state >> 1) << 1;
+        stay[j] = (state & 1) != 0;
+        next.clear();
+        for (int e : kept) {
+            const int v = table[(size_t)e][(size_t)j];
+            if (v == 0 ? stay[j] : ((allowed[j] >> v) & 1u) != 0) next.push_back(e);
+        }
+        compareWithFilteredTable(p, q, j + 1, table, next, allowed, stay, out, cases, mismatches);
+    }
+}
+
+// The connectable anchor arguments of the definition set of every argument of a chain's def-set map,
+// indexed by the chain's argument id.
+std::vector<std::vector<int16_t>> anchorTargetsOf(const conj::IntDefSetMap& chain, const conj::IntDefSetMap& anchor) {
+    std::vector<std::vector<int16_t>> targets(conj::MAX_CONJ_ARGS * 2);
+    for (int i = 0; i < chain.count; ++i)
+        for (int k = 0; k < anchor.count; ++k)
+            if (anchor.connectable[k] && anchor.defSetId[k] == chain.defSetId[i])
+                targets[(size_t)chain.argId[i]].push_back(anchor.argId[k]);
+    return targets;
+}
+
+}  // namespace
+
+TEST(conjecturer, mappings_admissible_anchor_assignments_match_the_filtered_table_order) {
+    // Every combination of allowed targets and stay-open flags for p 1..3 and q 1..5: the direct
+    // enumeration writes exactly the admissible entries of the anchor table, entry for entry and in order.
+    for (int p = 1; p <= 3; ++p) {
+        for (int q = 1; q <= 5; ++q) {
+            const auto table = anchorTableEntries(p, q);
+            long long tableSize = 1;
+            long long combinations = 1;
+            for (int k = 0; k < q; ++k) {
+                tableSize *= p + 1;
+                combinations *= 1LL << (p + 1);
+            }
+            ASSERT_EQ((long long)table.size(), tableSize);
+            std::vector<int> every(table.size());
+            for (size_t e = 0; e < table.size(); ++e) every[e] = (int)e;
+            uint32_t allowed[conj::MAX_PER_GROUP] = {};
+            bool stay[conj::MAX_PER_GROUP] = {};
+            std::vector<int8_t> out;
+            long long cases = 0;
+            long long mismatches = 0;
+            compareWithFilteredTable(p, q, 0, table, every, allowed, stay, out, cases, mismatches);
+            ASSERT_EQ(cases, combinations);
+            ASSERT_EQ(mismatches, 0LL);
+        }
+    }
+}
+
+TEST(conjecturer, mappings_admissible_anchor_assignments_keep_fixed_arguments_and_refuse_a_targetless_one) {
+    // p = 2, q = 2. Position 0 may take target 1 or 2 or stay open; position 1 must take target 2.
+    // The table order (0,0) (1,0) (2,0) (0,1) (0,2) (1,1) (1,2) (2,1) (2,2) keeps (0,2) (1,2) (2,2).
+    const uint32_t allowed[2] = {0b110u, 0b100u};
+    const bool stay[2] = {true, false};
+    std::vector<int8_t> out;
+    ASSERT_EQ(conj::testing::Friend::admissibleAnchorAssignments(2, 2, allowed, stay, out), 3);
+    const std::vector<int8_t> expected = {0, 2, 1, 2, 2, 2};
+    ASSERT_TRUE(out == expected);
+    // Position 1 may not stay open and has no allowed target: no entry, whatever the others allow.
+    const uint32_t noTarget[3] = {0b110u, 0u, 0b010u};
+    const bool stayNoTarget[3] = {true, false, true};
+    ASSERT_EQ(conj::testing::Friend::admissibleAnchorAssignments(2, 3, noTarget, stayNoTarget, out), 0);
+    ASSERT_TRUE(out.empty());
+}
+
+TEST(conjecturer, mappings_anchor_maps_from_slot_domains_match_the_filtered_table_maps) {
+    using F = conj::testing::Friend;
+    conj::Conjecturer c("Peano");
+    // A chain with the numbers 1, 2, 3 and the operations 4, 5; AnchorPeano[N,i0,s,+,*,i1] offers the
+    // numbers i0, i1 and the operations +, *. Every combination of slot domains (each argument: a subset of
+    // its two anchor arguments, and the stay-open flag) gives exactly the table path's maps that the
+    // domains admit, map for map and in order.
+    conj::DefSetMap chain;
+    for (const char* a : {"1", "2", "3"}) chain[a] = std::make_tuple(std::string("(1)"), true, true);
+    for (const char* a : {"4", "5"}) chain[a] = std::make_tuple(std::string("P(x(1)(x(1)(1)))"), true, true);
+    const auto defSets = F::encodeDefSetMap(c, chain);
+    const auto& anchor = F::anchorDefSets(c);
+    const auto mm = F::createMapAnchor(F::determineLeftSideBoundary(c), F::determineRightSideBoundary(c));
+    std::vector<conj::IntConnMap> all;
+    F::makeAllConnectionMapsInt(c, defSets, anchor, true, mm, all);
+    ASSERT_EQ((int)all.size(), 243);   // 3^3 number assignments times 3^2 operation assignments
+    const auto targetsOf = anchorTargetsOf(defSets, anchor);
+    for (int a = 1; a <= 5; ++a) ASSERT_EQ((int)targetsOf[(size_t)a].size(), 2);
+    const int shift = F::anchorArgCount(c);
+    long long cases = 0;
+    long long mismatches = 0;
+    std::vector<conj::IntConnMap> restricted;
+    for (int combination = 0; combination < (1 << 15); ++combination) {
+        F::AnchorSlotDomains domains{};
+        for (int a = 1; a <= 5; ++a) {
+            const int state = (combination >> (3 * (a - 1))) & 7;
+            for (int t = 0; t < 2; ++t)
+                if ((state >> t) & 1) domains.anchorValues[a] |= 1u << targetsOf[(size_t)a][(size_t)t];
+            domains.mayStayOpen[a] = ((state >> 2) & 1) != 0;
+        }
+        F::makeAllConnectionMapsInt(c, defSets, anchor, true, mm, restricted, &domains);
+        std::vector<const conj::IntConnMap*> expected;
+        for (const auto& m : all) {
+            bool admitted = true;
+            for (int a = 1; admitted && a <= 5; ++a) {
+                const int16_t target = m.map[a + shift];
+                admitted = target == a + shift ? domains.mayStayOpen[a]
+                                               : ((domains.anchorValues[a] >> target) & 1u) != 0;
+            }
+            if (admitted) expected.push_back(&m);
+        }
+        ++cases;
+        bool same = restricted.size() == expected.size();
+        for (size_t i = 0; same && i < expected.size(); ++i) {
+            same = restricted[i].maxArg == expected[i]->maxArg;
+            for (int x = 0; same && x <= expected[i]->maxArg; ++x) same = restricted[i].map[x] == expected[i]->map[x];
+        }
+        if (!same) ++mismatches;
+    }
+    ASSERT_EQ(cases, 32768LL);
+    ASSERT_EQ(mismatches, 0LL);
+}
+
+TEST(conjecturer, mappings_anchor_group_of_twelve_arguments_yields_one_map) {
+    using F = conj::testing::Friend;
+    conj::Conjecturer c("Peano");
+    // Twelve numbers against the anchor's two (i0, i1), each with one admissible anchor argument and no
+    // stay-open: exactly one map, although no anchor table of that size exists.
+    conj::DefSetMap chain;
+    for (int a = 1; a <= 12; ++a) chain[std::to_string(a)] = std::make_tuple(std::string("(1)"), true, true);
+    const auto defSets = F::encodeDefSetMap(c, chain);
+    const auto& anchor = F::anchorDefSets(c);
+    const auto mm = F::createMapAnchor(F::determineLeftSideBoundary(c), F::determineRightSideBoundary(c));
+    const auto targetsOf = anchorTargetsOf(defSets, anchor);
+    const auto& numbers = targetsOf[1];
+    ASSERT_EQ((int)numbers.size(), 2);
+    ASSERT_TRUE(mm.find((int)numbers.size() + 12) == mm.end());
+    F::AnchorSlotDomains domains{};
+    for (int a = 1; a <= 12; ++a) {
+        domains.anchorValues[a] = 1u << numbers[(size_t)(a % 2)];
+        domains.mayStayOpen[a] = false;
+    }
+    std::vector<conj::IntConnMap> out;
+    F::makeAllConnectionMapsInt(c, defSets, anchor, true, mm, out, &domains);
+    ASSERT_EQ((int)out.size(), 1);
+    const int shift = F::anchorArgCount(c);
+    for (int a = 1; a <= 12; ++a) ASSERT_EQ(out[0].map[a + shift], numbers[(size_t)(a % 2)]);
+    for (int k = 0; k < anchor.count; ++k) ASSERT_EQ(out[0].map[anchor.argId[k]], anchor.argId[k]);
+}
+
+TEST(conjecturer, mappings_largest_anchor_group_size_equals_the_tables_largest_key) {
+    using F = conj::testing::Friend;
+    // The nse = 1 anchor attachment's guard value, computed from the bounds, is the largest key of the
+    // table the bounds would build; a bound below 1 builds no table and gives 0.
+    const std::pair<int, int> bounds[] = {{1, 1}, {2, 5}, {4, 3}, {0, 3}};
+    for (const auto& [left, right] : bounds) {
+        const auto table = F::createMapAnchor(left, right);
+        const int largestKey = table.empty() ? 0 : table.rbegin()->first;
+        ASSERT_EQ(F::largestAnchorGroupSize(left, right), largestKey);
+    }
+    ASSERT_EQ(F::largestAnchorGroupSize(2, 5), 7);
+    ASSERT_EQ(F::largestAnchorGroupSize(0, 3), 0);
+}
+
+
 // ---- makeAllConnectionMaps (string + int, 10 tests) ----
 
 TEST(conjecturer, mappings_make_all_connection_maps_int_empty_inputs_emits_one_identity) {
@@ -2780,6 +3690,423 @@ TEST(conjecturer, filter_check_input_variables_theorem_op_head_anchor_passes) {
     conj::Conjecturer c("Peano");
     ASSERT_TRUE(conj::testing::Friend::checkInputVariablesTheoremOperatorHead(
         c, "(AnchorPeano[1,2,3,4,5,6])"));
+}
+
+TEST(conjecturer, filter_check_input_variables_theorem_op_head_defined_arguments) {
+    // A premise that is no operator produces the argument its definition
+    // determines: f = {(a,b)} and g = {(a,b)} are the relations two
+    // enumerations define from the numbers the head names, so the head
+    // "g is f with (a,b) appended" is accepted.
+    conj::Conjecturer c("FTA");
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    ASSERT_TRUE(conj::testing::Friend::checkInputVariablesTheoremOperatorHead(
+        c, anchor + "(>[9,10,11](EnumerationRelationSet1[9,10,11])(>[12](EnumerationRelationSet1[9,10,12])"
+                    "(appendToSequence[9,10,11,12]))))"));
+    // No premise produces the output: refused as before.
+    ASSERT_FALSE(conj::testing::Friend::checkInputVariablesTheoremOperatorHead(
+        c, anchor + "(>[9,10,11,12](EnumerationRelationSet1[9,10,11])(appendToSequence[9,10,11,12])))"));
+    // The output's enumeration depends on a number the head does not
+    // determine (13): the two producers differ in their entry arguments.
+    ASSERT_FALSE(conj::testing::Friend::checkInputVariablesTheoremOperatorHead(
+        c, anchor + "(>[9,10,11](EnumerationRelationSet1[9,10,11])(>[12,13](EnumerationRelationSet1[9,13,12])"
+                    "(appendToSequence[9,10,11,12]))))"));
+}
+
+TEST(conjecturer, producer_atoms_are_the_operators_and_the_defining_premises_they_use) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // Two enumerations define the relations 11 and 12; the operator reads 11
+    // and gives 12: three producers, each with its inputs and its output.
+    const auto producers = Friend::producerAtoms(c, {"(EnumerationRelationSet1[9,10,11])",
+        "(EnumerationRelationSet1[9,10,12])", "(appendToSequence[9,10,11,12])"});
+    ASSERT_EQ(producers.size(), static_cast<std::size_t>(3));
+    ASSERT_EQ(producers[0].index, 0);
+    ASSERT_EQ(producers[0].inputs, (std::vector<std::string>{"9", "10"}));
+    ASSERT_EQ(producers[0].outputs, (std::vector<std::string>{"11"}));
+    ASSERT_EQ(producers[1].outputs, (std::vector<std::string>{"12"}));
+    ASSERT_EQ(producers[2].index, 2);
+    ASSERT_EQ(producers[2].inputs, (std::vector<std::string>{"9", "10", "11"}));
+    ASSERT_EQ(producers[2].outputs, (std::vector<std::string>{"12"}));
+    // A defining premise no operator uses (13), a negated one, an interval
+    // beside a sum and the anchor are no producers: the operator alone.
+    const auto unused = Friend::producerAtoms(c, {"(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(EnumerationRelationSet1[9,10,13])", "!(EnumerationRelationSet1[9,10,11])",
+        "(interval[1,4,9,10,14])", "(appendToSequence[9,10,11,12])"});
+    ASSERT_EQ(unused.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(unused[0].index, 4);
+    const auto sum = Friend::producerAtoms(c, {"(interval[1,4,9,10,14])", "(in3[9,10,11,4])"});
+    ASSERT_EQ(sum.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(sum[0].outputs, (std::vector<std::string>{"11"}));
+    // An atom that is no configured expression (an empty conjecture's chain) is no producer.
+    ASSERT_TRUE(Friend::producerAtoms(c, {""}).empty());
+    // No operator: no producer.
+    ASSERT_TRUE(Friend::producerAtoms(c, {"(EnumerationRelationSet1[9,10,11])", "(interval[1,4,9,10,14])"}).empty());
+}
+
+TEST(conjecturer, evaluate_operator_exprs2_counts_a_defining_premise_as_second_producer) {
+    // The head's output 12 is also the output of the enumeration premise:
+    // two end producers over the same entry arguments, accepted. Without
+    // that premise the operator head has one producer and is refused.
+    conj::Conjecturer c("FTA");
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    ASSERT_TRUE(conj::testing::Friend::evaluateOperatorExprs2(
+        c, anchor + "(>[9,10,11](EnumerationRelationSet1[9,10,11])(>[12](EnumerationRelationSet1[9,10,12])"
+                    "(appendToSequence[9,10,11,12]))))", true));
+    ASSERT_FALSE(conj::testing::Friend::evaluateOperatorExprs2(
+        c, anchor + "(>[9,10,11,12](EnumerationRelationSet1[9,10,11])(appendToSequence[9,10,11,12])))", true));
+}
+
+TEST(conjecturer, filter_incubator_operator_head_accepts_anchor_constant_output) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::string ftaAnchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string foldAnchorOut =
+        ftaAnchor + "(>[9](EnumerationRelationSet1[2,6,9])(fold[1,3,4,5,9,2,6,7])))";
+    const std::string foldSameArg =
+        ftaAnchor + "(>[9](EnumerationRelationSet1[2,6,9])(fold[1,3,4,5,9,2,6,6])))";
+    const std::string foldVarOut =
+        ftaAnchor + "(>[9,10](EnumerationRelationSet1[2,6,9])(fold[1,3,4,5,9,2,6,10])))";
+
+    ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHead(c, foldAnchorOut));
+    ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHead(c, foldSameArg));
+    ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHead(c, foldVarOut));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(c, foldAnchorOut, true));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(c, foldVarOut, true));
+
+    Friend::setIncubatorMode(c, true);
+    ASSERT_TRUE(Friend::checkInputVariablesTheoremOperatorHead(c, foldAnchorOut));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(c, foldAnchorOut, true));
+    ASSERT_TRUE(Friend::checkInputVariablesTheoremOperatorHead(c, foldSameArg));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(c, foldSameArg, true));
+    ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHead(c, foldVarOut));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(c, foldVarOut, true));
+
+    conj::Conjecturer inc("IncubatorGauss3");
+    const std::string incAnchor = "(>[1,2,3,4,5,6,7,8,9](AnchorIncubator3[1,2,3,4,5,6,7,8,9])";
+    const std::string incAnchorOut =
+        incAnchor + "(>[10](EnumerationSet2[2,6,10])(fold[1,3,4,5,8,2,6,7])))";
+    const std::string incVarOut =
+        incAnchor + "(>[10,11](EnumerationSet2[2,6,10])(fold[1,3,4,5,8,2,6,11])))";
+    ASSERT_TRUE(Friend::checkInputVariablesTheoremOperatorHead(inc, incAnchorOut));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(inc, incAnchorOut, true));
+    ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHead(inc, incVarOut));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(inc, incVarOut, true));
+}
+
+TEST(conjecturer, operator_producer_input_indices_include_combinable_non_output_slots) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    const auto& cfgData = Friend::config(fta).data;
+
+    // in3 and appendToSequence have no combinable non-output slots beyond input_args.
+    ASSERT_EQ(Friend::operatorProducerInputIndices(cfgData.at("in3")),
+              (std::vector<int>{0, 1}));
+    ASSERT_EQ(Friend::operatorProducerInputIndices(cfgData.at("appendToSequence")),
+              (std::vector<int>{0, 1, 2}));
+
+    // When fold.f (slot "5", index 4) is non-combinable, only configured input_args (6) is included.
+    Friend::setSlotCombinable(fta, "fold", "5", false);
+    ASSERT_EQ(Friend::operatorProducerInputIndices(cfgData.at("fold")),
+              (std::vector<int>{6}));
+
+    // Enabling combinable on fold.f (slot "5") adds index 4 alongside m (6) in ascending order.
+    Friend::setSlotCombinable(fta, "fold", "5", true);
+    ASSERT_EQ(Friend::operatorProducerInputIndices(cfgData.at("fold")),
+              (std::vector<int>{4, 6}));
+
+    // Even when m (slot "7") is non-combinable (as in IncubatorFTA2), {4, 6} is returned.
+    Friend::setSlotCombinable(fta, "fold", "7", false);
+    ASSERT_EQ(Friend::operatorProducerInputIndices(cfgData.at("fold")),
+              (std::vector<int>{4, 6}));
+
+    // Negative / precondition assertions triggered on demand via test environment variable.
+    const auto mode = gl::tests::testEnvironment("GL_TEST_OPERATOR_PRODUCER_INPUT_INDICES");
+    if (mode && *mode == "non_operator") {
+        (void)Friend::operatorProducerInputIndices(cfgData.at("EnumerationRelationSet1"));
+    }
+    if (mode && *mode == "arity_too_large") {
+        conj::ExpressionDescription bad = cfgData.at("fold");
+        bad.arity = gl::ExecutionParameters::MAX_ARITY + 1;
+        (void)Friend::operatorProducerInputIndices(bad);
+    }
+    if (mode && *mode == "input_oob") {
+        conj::ExpressionDescription bad = cfgData.at("fold");
+        bad.indices_input_args = {bad.arity};
+        (void)Friend::operatorProducerInputIndices(bad);
+    }
+    if (mode && *mode == "output_oob") {
+        conj::ExpressionDescription bad = cfgData.at("fold");
+        bad.indices_output_args = {bad.arity};
+        (void)Friend::operatorProducerInputIndices(bad);
+    }
+    if (mode && *mode == "input_output_overlap") {
+        conj::ExpressionDescription bad = cfgData.at("fold");
+        bad.indices_output_args = {bad.indices_input_args[0]};
+        (void)Friend::operatorProducerInputIndices(bad);
+    }
+    if (mode && *mode == "missing_def_set") {
+        conj::ExpressionDescription bad = cfgData.at("fold");
+        bad.definition_sets.erase("1");
+        (void)Friend::operatorProducerInputIndices(bad);
+    }
+}
+
+TEST(conjecturer, producer_atoms_and_round_trip_accept_row6_and_reject_mismatches) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::setSlotCombinable(c, "fold", "5", true);
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+
+    // EnumerationRelationSet1 outputs 10 consumed by fold's combinable slot f (index 4).
+    const auto producers = Friend::producerAtoms(
+        c, {"(in[9,1])", "(EnumerationRelationSet1[2,9,10])", "(fold[1,3,4,5,10,2,2,9])"});
+    ASSERT_EQ(producers.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(producers[0].index, 1);
+    ASSERT_EQ(producers[0].inputs, (std::vector<std::string>{"2", "9"}));
+    ASSERT_EQ(producers[0].outputs, (std::vector<std::string>{"10"}));
+    ASSERT_EQ(producers[1].index, 2);
+    ASSERT_EQ(producers[1].inputs, (std::vector<std::string>{"10", "2"}));
+    ASSERT_EQ(producers[1].outputs, (std::vector<std::string>{"9"}));
+
+    const auto checkBothLanes = [&](const std::string& expr, bool expectedHead, bool expectedEval) {
+        const auto buf = Friend::encodeExpr(c, expr);
+        ASSERT_EQ(Friend::checkInputVariablesTheoremOperatorHead(c, expr), expectedHead);
+        ASSERT_EQ(Friend::checkInputVariablesTheoremOperatorHeadInt(c, buf), expectedHead);
+        ASSERT_EQ(Friend::evaluateOperatorExprs2(c, expr, true), expectedEval);
+        ASSERT_EQ(Friend::evaluateOperatorExprs2Int(c, buf, true), expectedEval);
+    };
+
+    // Positive: Row 6 defining-premise round-trip passes both checks in both lanes.
+    checkBothLanes(
+        anchor + "(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9]))))",
+        true, true);
+
+    // Negative: extra unconstrained entry variable (11) in EnumerationRelationSet1 or fold.
+    checkBothLanes(
+        anchor + "(>[9,10,11](EnumerationRelationSet1[11,9,10])(fold[1,3,4,5,10,2,2,9])))",
+        false, true);
+    checkBothLanes(
+        anchor + "(>[9,10,11](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,11,9])))",
+        false, true);
+
+    // Negative: mismatched output variable (head outputs 11 while defining premise reads 9).
+    checkBothLanes(
+        anchor + "(>[9,10,11](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,11])))",
+        false, false);
+
+    // Negative: anchor-constant output outside incubator mode.
+    checkBothLanes(
+        anchor + "(>[9](EnumerationRelationSet1[2,6,9])(fold[1,3,4,5,9,2,6,6])))",
+        false, false);
+
+    // Negative: unrelated defining premise not on head's upstream dependency chain.
+    checkBothLanes(
+        anchor + "(>[9,10,11,12](EnumerationRelationSet1[2,9,10])(>[](in2[11,12,3])(in2[12,11,3])))",
+        false, true);
+
+    // Negative: pure-operator cycles piggybacking on a grounded defining premise (CE1),
+    // direct head self-loops (CE2), disconnected upstream operator cycles (CE3), and
+    // multi-producer premise-order independence on both lanes.
+    checkBothLanes(
+        anchor + "(>[9,10,11](EnumerationRelationSet1[2,6,10])(>[](in2[9,11,3])(fold[1,3,4,5,10,2,11,9])))",
+        false, true);
+    checkBothLanes(
+        anchor + "(>[9,10](EnumerationRelationSet1[2,6,10])(fold[1,3,4,5,10,2,9,9]))",
+        false, true);
+    checkBothLanes(
+        anchor + "(>[9,10,11,12](EnumerationRelationSet1[2,9,10])(>[](in2[11,12,3])(>[](in2[12,11,3])(fold[1,3,4,5,10,2,11,9]))))",
+        false, false);
+    checkBothLanes(
+        anchor + "(>[9,10](in2[9,10,3])(>[](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9])))",
+        false, false);
+    checkBothLanes(
+        anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[](in2[9,10,3])(fold[1,3,4,5,10,2,2,9])))",
+        false, false);
+
+    // Negative: pure-operator cycles without any defining-premise producer on Peano.
+    conj::Conjecturer peano("Peano");
+    const std::string pAnchor = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])";
+    for (const std::string& pureCycle : {
+             pAnchor + "(>[7,8](in2[7,8,3])(in2[8,7,3])))",
+             pAnchor + "(>[7,8](in3[7,2,8,4])(in3[8,2,7,4])))"}) {
+        const auto buf = Friend::encodeExpr(peano, pureCycle);
+        ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHead(peano, pureCycle));
+        ASSERT_FALSE(Friend::checkInputVariablesTheoremOperatorHeadInt(peano, buf));
+    }
+}
+
+TEST(conjecturer, defining_premise_with_input_args_and_balanced_round_trip) {
+    using conj::testing::Friend;
+    conj::Conjecturer g("Gauss");
+    // In Gauss, limitSequence has `n` as an input_arg (empty output_args,
+    // uniquely_definable = ["g"]). When no operator uses `g` (sequence[N,+,i0,a,Q]),
+    // producerAtoms returns only the operators and skips limitSequence.
+    const auto gaussProducers = Friend::producerAtoms(g, {
+        "(in2[9,10,3])", "(limitSequence[1,4,9,11,13])",
+        "(sequence[1,4,2,10,11])", "(sequence[1,4,2,9,13])"});
+    ASSERT_TRUE(gaussProducers.size() == 1 && gaussProducers[0].index == 0);
+
+    // When an operator (appendToSequence) uses `g`, limitSequence acts as a
+    // defining-premise producer even though `n` carries `input_args`.
+    conj::Conjecturer fta("FTA");
+    Friend::setSlotCombinable(fta, "in2", "3", true);
+    const auto row9Producers = Friend::producerAtoms(fta, {
+        "(in2[9,10,3])", "(sequence[1,4,2,10,11])", "(in2[10,12,11])",
+        "(limitSequence[1,4,9,11,13])", "(appendToSequence[10,12,13,11])"});
+    ASSERT_EQ(row9Producers.size(), static_cast<std::size_t>(4));
+    ASSERT_EQ(row9Producers[0].index, 0);
+    ASSERT_EQ(row9Producers[1].index, 2);
+    ASSERT_EQ(row9Producers[2].index, 3);
+    ASSERT_EQ(row9Producers[2].inputs, (std::vector<std::string>{"1", "4", "9", "11"}));
+    ASSERT_EQ(row9Producers[2].outputs, (std::vector<std::string>{"13"}));
+    ASSERT_EQ(row9Producers[3].index, 4);
+
+    // Both lanes accept Row 9 on evaluateOperatorExprs2 and checkInputVariablesTheoremOperatorHead.
+    const std::string ftaAnchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const auto checkBothLanes = [&](const std::string& expr, bool expectedHead, bool expectedEval) {
+        const auto buf = Friend::encodeExpr(fta, expr);
+        ASSERT_EQ(Friend::checkInputVariablesTheoremOperatorHead(fta, expr), expectedHead);
+        ASSERT_EQ(Friend::checkInputVariablesTheoremOperatorHeadInt(fta, buf), expectedHead);
+        ASSERT_EQ(Friend::evaluateOperatorExprs2(fta, expr, true), expectedEval);
+        ASSERT_EQ(Friend::evaluateOperatorExprs2Int(fta, buf, true), expectedEval);
+    };
+
+    const std::string row9Expr =
+        ftaAnchor + "(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(>[12](in2[10,12,11])"
+        "(>[13](limitSequence[1,4,9,11,13])(appendToSequence[10,12,13,11]))))))";
+    // Under default max_operator_output_uses == 1, Row 9 fails evaluateOperatorExprs2 in both lanes.
+    checkBothLanes(row9Expr, true, false);
+    Friend::setMaxOperatorOutputUses(fta, 2);
+    checkBothLanes(row9Expr, true, true);
+
+    // Unbalanced auxiliary parameter: limitSequence uses free var 14 not in non-defining path.
+    const std::string unbalancedAux =
+        ftaAnchor + "(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(>[12](in2[10,12,11])"
+        "(>[13,14](limitSequence[1,4,14,11,13])(appendToSequence[10,12,13,11]))))))";
+    checkBothLanes(unbalancedAux, false, true);
+
+    // Direct self-loop on head operator (reads 11 both from output and input Q=11).
+    const std::string selfLoop =
+        ftaAnchor + "(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(>[12](in2[10,12,11])"
+        "(>[13](limitSequence[1,4,9,11,13])(appendToSequence[10,12,11,11]))))))";
+    checkBothLanes(selfLoop, false, false);
+}
+
+TEST(conjecturer, dag_intermediate_outputs_and_exprgood2_input_slots) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::setSlotCombinable(fta, "fold", "5", true);
+    Friend::setSlotCombinable(fta, "in2", "3", true);
+    const std::string ftaAnchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+
+    // Row 21 DAG intermediate output: rejected at default max_operator_output_uses == 1, accepted at 2.
+    const std::string row21Body =
+        "(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,9,11])(>[12,13](appendToSequence[10,12,11,13])"
+        "(>[14](fold[1,3,4,5,11,2,9,14])(>[15](in3[14,12,15,5])(fold[1,3,4,5,13,2,10,15]))))))";
+    const auto row21Anchored = ftaAnchor + row21Body + ")";
+    const auto row21Buf = Friend::encodeExpr(fta, row21Anchored);
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(fta, row21Anchored, true));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2Int(fta, row21Buf, true));
+    Friend::setMaxOperatorOutputUses(fta, 2);
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(fta, row21Anchored, true));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2Int(fta, row21Buf, true));
+
+    // Triple-consumer intermediate output (10 consumed by 3 operators): rejected at cap 2, accepted at 3.
+    const std::string tripleFanout =
+        ftaAnchor + "(>[9,10](in2[9,10,3])(>[11](in3[10,9,11,4])(>[12](in3[10,11,12,5])(in3[10,9,12,5])))))";
+    const auto tripleBuf = Friend::encodeExpr(fta, tripleFanout);
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(fta, tripleFanout, true));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2Int(fta, tripleBuf, true));
+    Friend::setMaxOperatorOutputUses(fta, 3);
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(fta, tripleFanout, true));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2Int(fta, tripleBuf, true));
+    Friend::setMaxOperatorOutputUses(fta, 2);
+
+    // Dual-producer nOut == 2, nIn == 1 must stay rejected on both lanes.
+    const std::string dualProd =
+        ftaAnchor + "(>[9,10,11](in3[9,10,11,4])(>[12](in3[9,12,11,5])(in3[11,10,12,4]))))";
+    const auto dualProdBuf = Friend::encodeExpr(fta, dualProd);
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2(fta, dualProd, true));
+    ASSERT_FALSE(Friend::evaluateOperatorExprs2Int(fta, dualProdBuf, true));
+
+    // In exprGood2/exprGood2Int, lastOut consumed in a non-input combinable slot (in2[b,c,P])
+    // before appendToSequence[b,c,Q,P] is allowed, while consumption in an input_args slot
+    // (in3[a,b,c,+] before in3[c,d,a,+]) is still rejected.
+    conj::Conjecturer peano("Peano");
+    const std::string badCycle = "(>[7,8,9,10](in3[7,8,9,4])(in3[9,10,7,4]))";
+    ASSERT_FALSE(Friend::exprGood2(peano, badCycle, 2, conj::DefSetMap{}));
+    ASSERT_FALSE(Friend::exprGood2Int(peano, Friend::encodeExpr(peano, badCycle), 2, conj::IntDefSetMap{}));
+
+    Friend::setMaxCount(fta, "appendToSequence", 1);
+    const std::string okLookupRoundTrip = "(>[10,12](in2[10,12,11])(appendToSequence[10,12,13,11]))";
+    ASSERT_TRUE(Friend::exprGood2(fta, okLookupRoundTrip, 2, conj::DefSetMap{}));
+    ASSERT_TRUE(Friend::exprGood2Int(fta, Friend::encodeExpr(fta, okLookupRoundTrip), 2, conj::IntDefSetMap{}));
+
+    // Verify Row 9 un-anchored body passes evaluateOperatorExprs2 (non-input combinable slot for P).
+    const std::string row9Unanchored =
+        "(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(>[12](in2[10,12,11])"
+        "(>[13](limitSequence[1,4,9,11,13])(appendToSequence[10,12,13,11])))))";
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(fta, row9Unanchored, false));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2Int(fta, Friend::encodeExpr(fta, row9Unanchored), false));
+}
+
+TEST(conjecturer, exprgood2_operator_threshold_respects_dag_fanout) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::clearProhibitedCombinations(fta);
+    Friend::setSlotCombinable(fta, "fold", "5", true);
+    Friend::setSlotCombinable(fta, "in2", "3", true);
+    Friend::setMaxCount(fta, "sequence", 1);
+    Friend::setMaxCount(fta, "appendToSequence", 1);
+    Friend::setMaxCount(fta, "fold", 2);
+    Friend::setMaxCount(fta, "in3", 2);
+    Friend::setOperatorThreshold(fta, 5);
+
+    // 1. Row 21: b (10) is produced by in2[a,b,s] and consumed by appendToSequence[b,c,P,Q]
+    //    and head fold[Q,0,b,e]. Rejected at fan-out cap 1, accepted at cap 2 for both nse=6 and nse=5.
+    const std::string row21Nse6 =
+        "(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,9,11])(>[12,13](appendToSequence[10,12,11,13])"
+        "(>[14](fold[1,3,4,5,11,2,9,14])(>[15](in3[14,12,15,5])(fold[1,3,4,5,13,2,10,15]))))))";
+    const auto row21Nse6Buf = Friend::encodeExpr(fta, row21Nse6);
+    const std::string row21Nse5 =
+        "(>[9,10](in2[9,10,3])(>[11,12,13](appendToSequence[10,12,11,13])"
+        "(>[14](fold[1,3,4,5,11,2,9,14])(>[15](in3[14,12,15,5])(fold[1,3,4,5,13,2,10,15])))))";
+    const auto row21Nse5Buf = Friend::encodeExpr(fta, row21Nse5);
+
+    Friend::setMaxOperatorOutputUses(fta, 1);
+    ASSERT_FALSE(Friend::exprGood2(fta, row21Nse6, 6, conj::DefSetMap{}));
+    ASSERT_FALSE(Friend::exprGood2Int(fta, row21Nse6Buf, 6, conj::IntDefSetMap{}));
+    ASSERT_FALSE(Friend::exprGood2(fta, row21Nse5, 5, conj::DefSetMap{}));
+    ASSERT_FALSE(Friend::exprGood2Int(fta, row21Nse5Buf, 5, conj::IntDefSetMap{}));
+
+    Friend::setMaxOperatorOutputUses(fta, 2);
+    ASSERT_TRUE(Friend::exprGood2(fta, row21Nse6, 6, conj::DefSetMap{}));
+    ASSERT_TRUE(Friend::exprGood2Int(fta, row21Nse6Buf, 6, conj::IntDefSetMap{}));
+    ASSERT_TRUE(Friend::exprGood2(fta, row21Nse5, 5, conj::DefSetMap{}));
+    ASSERT_TRUE(Friend::exprGood2Int(fta, row21Nse5Buf, 5, conj::IntDefSetMap{}));
+
+    // 2. Unproduced shared input (prodCounter == 0, consCounter == 2) at numOps == 5 stays rejected at cap 2.
+    const std::string unproducedShared =
+        "(>[9,10,11,12,13](appendToSequence[10,11,12,13])(>[14](fold[1,3,4,5,12,2,9,14])"
+        "(>[15](in2[10,15,3])(>[16](in3[14,15,16,5])(fold[1,3,4,5,13,2,10,16])))))";
+    const auto unproducedBuf = Friend::encodeExpr(fta, unproducedShared);
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2(fta, unproducedShared, false));
+    ASSERT_TRUE(Friend::evaluateOperatorExprs2Int(fta, unproducedBuf, false));
+    ASSERT_FALSE(Friend::exprGood2(fta, unproducedShared, 5, conj::DefSetMap{}));
+    ASSERT_FALSE(Friend::exprGood2Int(fta, unproducedBuf, 5, conj::IntDefSetMap{}));
+
+    // 3. Triple fan-out (prodCounter == 1, consCounter == 2): rejected at cap 2, accepted at cap 3.
+    Friend::setMaxCount(fta, "in3", 4);
+    const std::string tripleFanout =
+        "(>[9,10](in2[9,10,3])(>[11](in3[10,9,11,4])(>[12](in3[10,11,12,5])"
+        "(>[13](in3[12,9,13,4])(in3[10,13,14,5])))))";
+    const auto tripleBuf = Friend::encodeExpr(fta, tripleFanout);
+    Friend::setMaxOperatorOutputUses(fta, 2);
+    ASSERT_FALSE(Friend::exprGood2(fta, tripleFanout, 5, conj::DefSetMap{}));
+    ASSERT_FALSE(Friend::exprGood2Int(fta, tripleBuf, 5, conj::IntDefSetMap{}));
+    Friend::setMaxOperatorOutputUses(fta, 3);
+    ASSERT_TRUE(Friend::exprGood2(fta, tripleFanout, 5, conj::DefSetMap{}));
+    ASSERT_TRUE(Friend::exprGood2Int(fta, tripleBuf, 5, conj::IntDefSetMap{}));
 }
 
 TEST(conjecturer, filter_check_input_variables_theorem_op_head_in2_rejected) {
@@ -3715,6 +5042,189 @@ TEST(conjecturer, reshuffle_mirror_in2_collapses) {
     ASSERT_TRUE(m.empty());
 }
 
+TEST(conjecturer, reshuffle_mirror_respects_only_in_head_and_prohibited_heads) {
+    using conj::testing::Friend;
+    const std::string expr =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(in3[7,2,8,4])))";
+    {
+        conj::Conjecturer base("Peano");
+        ASSERT_FALSE(Friend::createReshuffledMirrored(base, expr).empty());
+    }
+    {
+        conj::Conjecturer onlyHead("Peano");
+        Friend::setOnlyInHeadRaw(onlyHead, {"(in3["});
+        ASSERT_TRUE(Friend::createReshuffledMirrored(onlyHead, expr).empty());
+    }
+    {
+        conj::Conjecturer prohib("Peano");
+        Friend::setProhibitedHeads(prohib, {"in2"});
+        ASSERT_TRUE(Friend::createReshuffledMirrored(prohib, expr).empty());
+    }
+}
+
+// ---- createReshuffledInjectiveMirrors ----
+
+TEST(conjecturer, reshuffle_injective_mirror_recovers_row1_and_row6_with_int_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("Peano");
+    Friend::precomputeAnchorTables(c);
+
+    const std::string row1Forward =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7,8,9](in3[7,8,9,4])(>[10](in2[8,10,3])(>[11](in2[9,11,3])(in3[7,10,11,4])))))";
+    const std::string rawRow1 =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7,8](in2[7,8,3])(>[9,10](in2[9,10,3])(>[11](in3[11,8,10,4])(in3[11,7,9,4])))))";
+    const auto [expectedRow1, _r1Ds, _r1Map] = Friend::reshuffle(c, rawRow1, true);
+    const std::vector<std::string> r1Out = Friend::createReshuffledInjectiveMirrors(c, row1Forward);
+    ASSERT_EQ(r1Out.size(), 1u);
+    ASSERT_EQ(r1Out[0], expectedRow1);
+    ASSERT_EQ(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, row1Forward)), r1Out);
+
+    const std::string row6Forward =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7,8,9](in3[7,8,9,4])(>[10,11](in2[10,11,3])(>[](in3[7,10,8,5])(in3[7,11,9,5])))))";
+    const std::string rawRow6 =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7,8,9](in3[7,8,9,5])(>[10](in2[10,8,3])(>[11](in3[7,11,9,4])(in3[7,10,11,5])))))";
+    const auto [expectedRow6, _r6Ds, _r6Map] = Friend::reshuffle(c, rawRow6, true);
+    const std::vector<std::string> r6Out = Friend::createReshuffledInjectiveMirrors(c, row6Forward);
+    ASSERT_EQ(r6Out.size(), 1u);
+    ASSERT_EQ(r6Out[0], expectedRow6);
+    ASSERT_EQ(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, row6Forward)), r6Out);
+}
+
+TEST(conjecturer, reshuffle_injective_mirror_guards_and_filters) {
+    using conj::testing::Friend;
+    const std::string row1Forward =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7,8,9](in3[7,8,9,4])(>[10](in2[8,10,3])(>[11](in2[9,11,3])(in3[7,10,11,4])))))";
+
+    // Non-operator head, negated head, and negated candidate premise are skipped (string + direct SignedInt).
+    {
+        conj::Conjecturer c("Peano");
+        const std::string eqHead =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8](in2[7,8,3])(>[9](in3[7,8,9,4])(=[8,9]))))";
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(c, eqHead).empty());
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, eqHead)).empty());
+
+        const std::string negHead =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8,9](in3[7,8,9,4])(>[10](in2[8,10,3])(>[11](in2[9,11,3])!(in3[7,10,11,4])))))";
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(c, negHead).empty());
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, negHead)).empty());
+
+        const std::string negCand =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8,9]!(in3[7,8,9,4])(>[10](in2[8,10,3])(>[11](in2[9,11,3])(in3[7,10,11,4])))))";
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(c, negCand).empty());
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, negCand)).empty());
+    }
+
+    // only_in_head on original head and prohibited_heads on candidate head reject emission (string + direct SignedInt).
+    {
+        conj::Conjecturer onlyHead("Peano");
+        Friend::setOnlyInHeadRaw(onlyHead, {"(in3["});
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(onlyHead, row1Forward).empty());
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrorsSignedInt(onlyHead, Friend::encodeSigned(onlyHead, row1Forward)).empty());
+
+        conj::Conjecturer prohib("Peano");
+        Friend::setProhibitedHeads(prohib, {"in3"});
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(prohib, row1Forward).empty());
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrorsSignedInt(prohib, Friend::encodeSigned(prohib, row1Forward)).empty());
+    }
+
+    // Hidden variable unique to candidate premise is blocked by the elsewhere guard.
+    {
+        conj::Conjecturer c("Peano");
+        const std::string hiddenCand =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8,9](in3[7,8,9,4])(>[10](in2[9,10,3])(in3[2,8,10,4]))))";
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(c, hiddenCand).empty());
+    }
+
+    // Tight 1-hop rule emits candidate feeding P_alt directly, not a 2-hop upstream premise.
+    {
+        conj::Conjecturer c("Peano");
+        Friend::precomputeAnchorTables(c);
+        const std::string twoHop =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8](in2[7,8,3])(>[9,10](in3[10,8,9,4])(>[11](in2[9,11,3])(in3[10,7,11,4])))))";
+        const std::string expectedTwoHopRaw =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8](in2[7,8,3])(>[9,11](in2[9,11,3])(>[10](in3[10,7,11,4])(in3[10,8,9,4])))))";
+        const auto [expectedTwoHop, _tDs, _tMap] = Friend::reshuffle(c, expectedTwoHopRaw, true);
+        const std::vector<std::string> out = Friend::createReshuffledInjectiveMirrors(c, twoHop);
+        // Only in3 (1-hop feeding P_alt) swaps, not 2-hop in2.
+        ASSERT_EQ(out.size(), 1u);
+        ASSERT_EQ(out[0], expectedTwoHop);
+    }
+
+    // Post-swap premise filters (prohibited_premise_combinations, required_premises, patterns_to_exclude).
+    {
+        conj::Conjecturer prohibPrem("Peano");
+        Friend::setPremiseComboAndDisjointRules(prohibPrem, {{"in2", "in3"}}, {});
+        const std::string twoIn2Chain =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8](in2[7,8,3])(>[9](in2[8,9,3])(in3[2,7,9,4]))))";
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(prohibPrem, twoIn2Chain).empty());
+
+        conj::Conjecturer reqPrem("Peano");
+        conj::RequiredPremiseRule rule;
+        rule.premise = "in3";
+        rule.requires = "=";
+        rule.sharedSlots = {{1, 1}};
+        Friend::setRequiredPremiseRules(reqPrem, {rule});
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(reqPrem, row1Forward).empty());
+
+        conj::Conjecturer patExcl("Peano");
+        Friend::setExclusionPatterns(patExcl, {"\\(in3\\[7,8,9,4\\]\\)"});
+        ASSERT_TRUE(Friend::createReshuffledInjectiveMirrors(patExcl, row1Forward).empty());
+    }
+
+    // Negated bystander premise survives with negation preserved (string + SignedInt parity).
+    {
+        conj::Conjecturer c("Peano");
+        Friend::precomputeAnchorTables(c);
+        const std::string bystanderInput =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,8,9](in3[7,8,9,4])(>[10](in2[8,10,3])(>[11](in2[9,11,3])(>[]!(=[7,2])(in3[7,10,11,4]))))))";
+        const std::string expectedBystanderRaw =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,10,11](in3[7,10,11,4])(>[8](in2[8,10,3])(>[9](in2[9,11,3])(>[]!(=[7,2])(in3[7,8,9,4]))))))";
+        const auto [expectedBystander, _bDs, _bMap] = Friend::reshuffle(c, expectedBystanderRaw, true);
+        const std::vector<std::string> out = Friend::createReshuffledInjectiveMirrors(c, bystanderInput);
+        ASSERT_EQ(out.size(), 1u);
+        ASSERT_EQ(out[0], expectedBystander);
+        ASSERT_NE(out[0].find("!(=["), std::string::npos);
+        ASSERT_EQ(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, bystanderInput)), out);
+    }
+
+    // Multiple P_alt premises sharing outputVar emit both P_cand swaps and never swap either P_alt.
+    {
+        conj::Conjecturer c("Peano");
+        Friend::precomputeAnchorTables(c);
+        const std::string multiAlt =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,9](in2[7,9,3])(>[8,10](in3[8,10,9,4])(>[11](in2[11,7,3])(>[12](in2[12,10,3])(in3[11,12,9,4]))))))";
+        const std::string exp1Raw =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[8,10,9](in3[8,10,9,4])(>[7](in2[7,9,3])(>[11,12](in3[11,12,9,4])(>[](in2[12,10,3])(in2[11,7,3]))))))";
+        const std::string exp2Raw =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+            "(>[7,9](in2[7,9,3])(>[8,10](in3[8,10,9,4])(>[11](in2[11,7,3])(>[12](in3[11,12,9,4])(in2[12,10,3]))))))";
+        const auto [exp1, _m1Ds, _m1Map] = Friend::reshuffle(c, exp1Raw, true);
+        const auto [exp2, _m2Ds, _m2Map] = Friend::reshuffle(c, exp2Raw, true);
+        std::vector<std::string> expected{exp1, exp2};
+        std::sort(expected.begin(), expected.end());
+        std::vector<std::string> out = Friend::createReshuffledInjectiveMirrors(c, multiAlt);
+        std::sort(out.begin(), out.end());
+        ASSERT_EQ(out, expected);
+        ASSERT_EQ(Friend::createReshuffledInjectiveMirrorsSignedInt(c, Friend::encodeSigned(c, multiAlt)).size(), 2u);
+    }
+}
+
 
 // ---- consistsOnlyOfOperators (6 tests) ----
 // The mirror_pairs.txt emission gate: every non-anchor constituent must
@@ -4110,6 +5620,187 @@ TEST(conjecturer, commutative_operators_resolve_to_anchor_positions) {
     ASSERT_EQ(conj::testing::Friend::commutativeAnchorIds(c), (std::vector<int16_t>{4, 5}));
 }
 
+// ---- open argument in bound-set membership (6 tests) ----
+
+TEST(conjecturer, open_premise_argument_in_membership_of_bound_set_qualifies) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[1](subset[1,2])(>[](in[5,1])(hasMinimum[3,4,1])))";
+    ASSERT_TRUE(openQualifies(c, chain, 5));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    dom.anchorValues[5] = 0;
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(dom.mayStayOpen[5]);
+}
+
+TEST(conjecturer, open_premise_argument_in_membership_of_open_set_rejected) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[](in[5,2])(hasMinimum[3,4,2]))";
+    ASSERT_FALSE(openQualifies(c, chain, 5));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[5]);
+}
+
+TEST(conjecturer, open_premise_argument_in_membership_in_head_rejected) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[1](subset[1,2])(in[5,1]))";
+    ASSERT_FALSE(openQualifies(c, chain, 5));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[5]);
+}
+
+TEST(conjecturer, open_premise_argument_in_membership_set_slot_rejected) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[1,6](in[6,1])(>[](in[6,5])(hasMinimum[3,4,1])))";
+    ASSERT_FALSE(openQualifies(c, chain, 5));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[5]);
+}
+
+TEST(conjecturer, open_premise_argument_in_membership_negatable_in_rejected) {
+    conj::Conjecturer c("FTA");
+    conj::testing::Friend::setExpressionAllowNegation(c, "in", true);
+    const std::string chain = "(>[1](subset[1,2])(>[](in[5,1])(hasMinimum[3,4,1])))";
+    ASSERT_FALSE(openQualifies(c, chain, 5));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[5]);
+}
+
+TEST(conjecturer, open_premise_argument_in_membership_ignores_empty_input_args) {
+    conj::Conjecturer c("FTA");
+    conj::testing::Friend::setExpressionInputArgs(c, "in", {}, {});
+    const std::string chain = "(>[1](subset[1,2])(>[](in[5,1])(hasMinimum[3,4,1])))";
+    ASSERT_TRUE(openQualifies(c, chain, 5));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    dom.anchorValues[5] = 0;
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(dom.mayStayOpen[5]);
+}
+
+// ---- open argument in unary object-definer relation (6 tests) ----
+
+TEST(conjecturer, open_premise_argument_unary_object_definer_bound_defined_qualifies) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[1,2](minimum[3,4,1,2])(>[](divisorSet[3,4,5,6,7,1])(prime[3,4,5,8,6,2])))";
+    ASSERT_TRUE(openQualifies(c, chain, 7));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    dom.anchorValues[7] = 0;
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(dom.mayStayOpen[7]);
+}
+
+TEST(conjecturer, open_premise_argument_unary_object_definer_open_defined_rejected) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[](divisorSet[3,4,5,6,7,1])(>[2](minimum[3,4,1,2])(prime[3,4,5,8,6,2])))";
+    ASSERT_FALSE(openQualifies(c, chain, 7));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[7]);
+}
+
+TEST(conjecturer, open_premise_argument_unary_object_definer_in_head_rejected) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[1](hasMinimum[3,4,1])(divisorSet[3,4,5,6,7,1]))";
+    ASSERT_FALSE(openQualifies(c, chain, 7));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[7]);
+}
+
+TEST(conjecturer, open_premise_argument_unary_object_definer_negatable_rejected) {
+    conj::Conjecturer c("FTA");
+    conj::testing::Friend::setExpressionAllowNegation(c, "divisorSet", true);
+    const std::string chain = "(>[1,2](minimum[3,4,1,2])(>[](divisorSet[3,4,5,6,7,1])(prime[3,4,5,8,6,2])))";
+    ASSERT_FALSE(openQualifies(c, chain, 7));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[7]);
+}
+
+TEST(conjecturer, open_premise_argument_unary_object_definer_extra_combinable_slot_rejected) {
+    conj::Conjecturer c("FTA");
+    const std::string chain = "(>[1,2](sequence[3,4,8,9,2])(>[](limitSequence[3,4,7,1,2])(sequence[3,4,8,10,1])))";
+    ASSERT_FALSE(openQualifies(c, chain, 7));
+
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains dom{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_TRUE(conj::testing::Friend::tightenAnchorSlotDomainsInt(c, buf, defSets, dom));
+    ASSERT_FALSE(dom.mayStayOpen[7]);
+}
+
+TEST(conjecturer, unary_object_definer_slots_checks_arity_and_slot_properties) {
+    conj::Conjecturer c("FTA");
+    int16_t inSlot = -1;
+    int16_t defSlot = -1;
+    ASSERT_TRUE(conj::testing::Friend::unaryObjectDefinerSlots(c, "divisorSet", inSlot, defSlot));
+    ASSERT_EQ(inSlot, 4);
+    ASSERT_EQ(defSlot, 5);
+
+    ASSERT_FALSE(conj::testing::Friend::unaryObjectDefinerSlots(c, "limitSequence", inSlot, defSlot));
+    ASSERT_FALSE(conj::testing::Friend::unaryObjectDefinerSlots(c, "in3", inSlot, defSlot));
+    ASSERT_FALSE(conj::testing::Friend::unaryObjectDefinerSlots(c, "prime", inSlot, defSlot));
+    ASSERT_FALSE(conj::testing::Friend::unaryObjectDefinerSlots(c, "minimum", inSlot, defSlot));
+
+    conj::testing::Friend::setExpressionAllowNegation(c, "divisorSet", true);
+    ASSERT_FALSE(conj::testing::Friend::unaryObjectDefinerSlots(c, "divisorSet", inSlot, defSlot));
+}
+
 // ---- the commutativity resolution shared with the prover (4 tests) ----
 
 TEST(conjecturer, shared_commutative_resolution_maps_names_to_anchor_positions) {
@@ -4243,6 +5934,308 @@ TEST(conjecturer, fold_without_declaration_keeps_pool) {
     std::vector<std::string> pool = {kSumHeadFirst, kSumHeadSecond};
     ASSERT_EQ(conj::testing::Friend::foldEquivalentConjectures(c, pool), 0);
     ASSERT_EQ(pool, (std::vector<std::string>{kSumHeadFirst, kSumHeadSecond}));
+}
+
+TEST(conjecturer, symmetric_relation_fold_keeps_one_orientation_and_preserves_symmetry_lemma) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    // Asymmetric relation (preorder): swapped arguments must NOT fold.
+    const std::string preA = anchor + "(>[9,10](preorder[1,4,9,10])(preorder[1,5,9,10])))";
+    const std::string preB = anchor + "(>[9,10](preorder[1,4,10,9])(preorder[1,5,9,10])))";
+    // Symmetric relation (coprime): all 4 orientations collapse to one representative.
+    const std::string copAB_AB = anchor + "(>[9,10,11](coprime[1,2,3,5,9,10])(>[](preorder[1,4,9,11])(coprime[1,2,3,5,10,11]))))";
+    const std::string copBA_AB = anchor + "(>[9,10,11](coprime[1,2,3,5,10,9])(>[](preorder[1,4,9,11])(coprime[1,2,3,5,10,11]))))";
+    const std::string copAB_BA = anchor + "(>[9,10,11](coprime[1,2,3,5,9,10])(>[](preorder[1,4,9,11])(coprime[1,2,3,5,11,10]))))";
+    const std::string copBA_BA = anchor + "(>[9,10,11](coprime[1,2,3,5,10,9])(>[](preorder[1,4,9,11])(coprime[1,2,3,5,11,10]))))";
+    // Direct coprime symmetry lemma uses a distinct "sym|..." key and survives alongside folded rows.
+    const std::string copSym = anchor + "(>[9,10](coprime[1,2,3,5,9,10])(coprime[1,2,3,5,10,9])))";
+    const std::string copSymAlpha = anchor + "(>[10,9](coprime[1,2,3,5,10,9])(coprime[1,2,3,5,9,10])))";
+    // Symmetric `=` swaps in premises / heads fold together.
+    const std::string eqA = anchor + "(>[9,10]!(=[9,10])(preorder[1,4,9,10])))";
+    const std::string eqB = anchor + "(>[9,10]!(=[10,9])(preorder[1,4,9,10])))";
+
+    ASSERT_EQ(Friend::equivalenceKey(c, copSym).rfind("sym|", 0), std::size_t(0));
+    ASSERT_EQ(Friend::equivalenceKey(c, copSym), Friend::equivalenceKey(c, copSymAlpha));
+    ASSERT_NE(Friend::equivalenceKey(c, preA), Friend::equivalenceKey(c, preB));
+    ASSERT_EQ(Friend::equivalenceKey(c, eqA), Friend::equivalenceKey(c, eqB));
+
+    std::vector<std::string> pool = {
+        preA, preB, copAB_AB, copBA_AB, copAB_BA, copBA_BA, copSym, copSymAlpha, eqA, eqB
+    };
+    const int removed = Friend::foldEquivalentConjectures(c, pool);
+    // 3 extra coprime variants + 1 alpha symmetry duplicate + 1 eq swap = 5 removed.
+    ASSERT_EQ(removed, 5);
+    ASSERT_EQ(pool.size(), std::size_t(5));
+    ASSERT_TRUE(std::find(pool.begin(), pool.end(), preA) != pool.end());
+    ASSERT_TRUE(std::find(pool.begin(), pool.end(), preB) != pool.end());
+    ASSERT_TRUE(std::find(pool.begin(), pool.end(), std::min(copSym, copSymAlpha)) != pool.end());
+}
+
+TEST(conjecturer, generate_symmetric_relation_lemmas_emits_missing_symmetry_row) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string bezUsage = anchor + "(>[9,10](bez1[1,4,5,6,9,10])(in[9,1])))";
+    const std::string copUsage = anchor + "(>[9,10](coprime[1,2,3,5,9,10])(in[9,1])))";
+    const std::string eqAndPreUsage = anchor + "(>[9,10]!(=[9,10])(preorder[1,4,9,10])))";
+
+    const std::vector<std::string> generated =
+        Friend::generateSymmetricRelationLemmas(c, {bezUsage, copUsage, eqAndPreUsage});
+    const std::string wantBez = anchor + "(>[9,10](bez1[1,4,5,6,9,10])(bez1[1,4,5,6,10,9])))";
+    const std::string wantCop = anchor + "(>[9,10](coprime[1,2,3,5,9,10])(coprime[1,2,3,5,10,9])))";
+    // Asymmetric `preorder` and built-in `=` are not emitted.
+    ASSERT_EQ(generated.size(), std::size_t(2));
+    ASSERT_EQ(generated[0], wantBez);
+    ASSERT_EQ(generated[1], wantCop);
+
+    std::vector<std::string> anchorArgs;
+    std::vector<conj::ChainLiteral> premises;
+    conj::ChainLiteral head;
+    ASSERT_TRUE(Friend::readLiteralChain(c, generated[0], anchorArgs, premises, head));
+    ASSERT_TRUE(Friend::isSymmetricRelationLemma(c, premises, head, anchorArgs));
+    int f = -1, s = -1;
+    ASSERT_TRUE(Friend::symmetricRelationInputSlots(c, "bez1", premises[0].args, f, s));
+    ASSERT_EQ(f, 4);
+    ASSERT_EQ(s, 5);
+    ASSERT_TRUE(Friend::readLiteralChain(c, generated[1], anchorArgs, premises, head));
+    ASSERT_TRUE(Friend::isSymmetricRelationLemma(c, premises, head, anchorArgs));
+    ASSERT_FALSE(Friend::symmetricRelationInputSlots(c, "preorder", {"1", "4", "9", "10"}, f, s));
+
+    // Direct negative coverage for isSymmetricRelationLemma (Rule 18).
+    ASSERT_TRUE(Friend::readLiteralChain(
+        c, anchor + "(>[9,10](=[9,10])(=[10,9])))", anchorArgs, premises, head));
+    ASSERT_FALSE(Friend::isSymmetricRelationLemma(c, premises, head, anchorArgs));
+
+    ASSERT_TRUE(Friend::readLiteralChain(
+        c, anchor + "(>[9,10]!(bez1[1,4,5,6,9,10])!(bez1[1,4,5,6,10,9])))",
+        anchorArgs, premises, head));
+    ASSERT_FALSE(Friend::isSymmetricRelationLemma(c, premises, head, anchorArgs));
+
+    ASSERT_TRUE(Friend::readLiteralChain(
+        c, anchor + "(>[9](bez1[1,4,5,6,2,9])(bez1[1,4,5,6,9,2])))",
+        anchorArgs, premises, head));
+    ASSERT_FALSE(Friend::isSymmetricRelationLemma(c, premises, head, anchorArgs));
+
+    ASSERT_TRUE(Friend::readLiteralChain(
+        c, anchor + "(>[9,10](bez1[1,4,5,6,9,10])(>[](in[9,1])(bez1[1,4,5,6,10,9]))))",
+        anchorArgs, premises, head));
+    ASSERT_FALSE(Friend::isSymmetricRelationLemma(c, premises, head, anchorArgs));
+
+    // When an extra non-input slot (e.g. `+` vs `*`) aliases a swapped argument, skip lemma emission;
+    // distinct non-input slot variables normalize cleanly. Also check incubator_mode skips folding.
+    const std::string aliasedExtra = anchor + "(>[9,10](bez1[9,4,5,6,9,10])(in[9,1])))";
+    ASSERT_TRUE(Friend::generateSymmetricRelationLemmas(c, {aliasedExtra}).empty());
+
+    const std::string dirA = anchor + "(>[9,10](bez1[1,4,5,6,9,10])(in[9,1])))";
+    const std::string dirB = anchor + "(>[9,10](bez1[1,4,5,6,10,9])(in[9,1])))";
+    ASSERT_NE(Friend::equivalenceKey(c, dirA), "");
+    ASSERT_EQ(Friend::equivalenceKey(c, dirA), Friend::equivalenceKey(c, dirB));
+    Friend::setIncubatorMode(c, true);
+    ASSERT_NE(Friend::equivalenceKey(c, dirA), Friend::equivalenceKey(c, dirB));
+}
+
+namespace {
+void addRelationEnumerationFixtures(conj::Conjecturer& c) {
+    using conj::ExpressionDescription;
+    using conj::testing::Friend;
+    {
+        ExpressionDescription d;
+        d.arity = 5;
+        d.definition_sets = {{"1", {"(1)", true, true}}, {"2", {"(1)", true, true}},
+                             {"3", {"(1)", true, true}}, {"4", {"(1)", true, true}},
+                             {"5", {"P(x(1)(1))", true, true}}};
+        d.full_mpl = "(&(>[x,y](in2[x,y,X])!(&!(&(=[x,a])(=[y,b]))!(&(=[x,c])(=[y,d]))))"
+                     "(>[x,y]!(&!(&(=[x,a])(=[y,b]))!(&(=[x,c])(=[y,d])))(in2[x,y,X])))";
+        d.short_mpl_raw = "(EnumerationRelationSet2[a,b,c,d,X])";
+        d.short_mpl_normalized = "(EnumerationRelationSet2[1,2,3,4,5])";
+        d.indices_uniquely_definable = {4};
+        Friend::setExpressionDescription(c, "EnumerationRelationSet2", d);
+    }
+    {
+        ExpressionDescription d;
+        d.arity = 7;
+        d.definition_sets = {{"1", {"(1)", true, true}}, {"2", {"(1)", true, true}},
+                             {"3", {"(1)", true, true}}, {"4", {"(1)", true, true}},
+                             {"5", {"(1)", true, true}}, {"6", {"(1)", true, true}},
+                             {"7", {"P(x(1)(1))", true, true}}};
+        d.full_mpl = "(&(>[x,y](in2[x,y,X])!(&(&!(&(=[x,a])(=[y,b]))!(&(=[x,c])(=[y,d])))!(&(=[x,e])(=[y,f]))))"
+                     "(>[x,y]!(&(&!(&(=[x,a])(=[y,b]))!(&(=[x,c])(=[y,d])))!(&(=[x,e])(=[y,f])))(in2[x,y,X])))";
+        d.short_mpl_raw = "(EnumerationRelationSet3[a,b,c,d,e,f,X])";
+        d.short_mpl_normalized = "(EnumerationRelationSet3[1,2,3,4,5,6,7])";
+        d.indices_uniquely_definable = {6};
+        Friend::setExpressionDescription(c, "EnumerationRelationSet3", d);
+    }
+    {
+        ExpressionDescription d;
+        d.arity = 1;
+        d.definition_sets = {{"1", {"P(x(1)(1))", true, true}}};
+        d.full_mpl = "(>[x,y](in2[x,y,X])!(in2[x,y,X]))";
+        d.short_mpl_raw = "(emptyRelation[X])";
+        d.short_mpl_normalized = "(emptyRelation[1])";
+        d.indices_uniquely_definable = {0};
+        Friend::setExpressionDescription(c, "emptyRelation", d);
+    }
+    {
+        ExpressionDescription d;
+        d.arity = 7;
+        d.definition_sets = {{"1", {"(1)", true, true}}, {"2", {"(1)", true, true}},
+                             {"3", {"(1)", true, true}}, {"4", {"(1)", true, true}},
+                             {"5", {"(1)", true, true}}, {"6", {"(1)", true, true}},
+                             {"7", {"P(x(1)(x(1)(1)))", true, true}}};
+        d.full_mpl = "(&(>[x,y,z](in3[x,y,z,F])!(&!(&(&(=[x,a])(=[y,b]))(=[z,c]))!(&(&(=[x,d])(=[y,e]))(=[z,f]))))"
+                     "(>[x,y,z]!(&!(&(&(=[x,a])(=[y,b]))(=[z,c]))!(&(&(=[x,d])(=[y,e]))(=[z,f])))(in3[x,y,z,F])))";
+        d.short_mpl_raw = "(EnumerationOp2[a,b,c,d,e,f,F])";
+        d.short_mpl_normalized = "(EnumerationOp2[1,2,3,4,5,6,7])";
+        d.indices_uniquely_definable = {6};
+        Friend::setExpressionDescription(c, "EnumerationOp2", d);
+    }
+    {
+        ExpressionDescription d;
+        d.arity = 3;
+        d.definition_sets = {{"1", {"(1)", true, true}}, {"2", {"(1)", true, true}},
+                             {"3", {"P(1)", true, true}}};
+        d.full_mpl = "(&(>[x]!(&!(=[x,a])!(=[x,b]))(in[x,X]))"
+                     "(>[x](in[x,X])!(&!(=[x,a])!(=[x,b]))))";
+        d.short_mpl_raw = "(ReversedSet2[a,b,X])";
+        d.short_mpl_normalized = "(ReversedSet2[1,2,3])";
+        Friend::setExpressionDescription(c, "ReversedSet2", d);
+    }
+    {
+        ExpressionDescription d;
+        d.arity = 3;
+        d.definition_sets = {{"1", {"(1)", true, true}}, {"2", {"(1)", true, true}},
+                             {"3", {"P(x(1)(1))", true, true}}};
+        d.full_mpl = "(&(>[x](in[x,X])!(&!(=[x,a])!(=[x,b])))"
+                     "(>[x]!(&!(=[x,a])!(=[x,b]))(in[x,X])))";
+        d.short_mpl_raw = "(WrongOutTypeSet2[a,b,X])";
+        d.short_mpl_normalized = "(WrongOutTypeSet2[1,2,3])";
+        Friend::setExpressionDescription(c, "WrongOutTypeSet2", d);
+    }
+}
+}  // namespace
+
+TEST(conjecturer, finite_enumeration_tuple_slots_recognizes_multi_element_enumerations_only) {
+    using conj::testing::Friend;
+    conj::Conjecturer inc3("IncubatorGauss3");
+    addRelationEnumerationFixtures(inc3);
+    ASSERT_EQ(Friend::finiteEnumerationTupleSlots(inc3, "EnumerationSet2"),
+              (std::vector<std::vector<int>>{{0}, {1}}));
+    ASSERT_EQ(Friend::finiteEnumerationTupleSlots(inc3, "EnumerationSet3"),
+              (std::vector<std::vector<int>>{{0}, {1}, {2}}));
+    ASSERT_EQ(Friend::finiteEnumerationTupleSlots(inc3, "EnumerationRelationSet2"),
+              (std::vector<std::vector<int>>{{0, 1}, {2, 3}}));
+    ASSERT_EQ(Friend::finiteEnumerationTupleSlots(inc3, "EnumerationRelationSet3"),
+              (std::vector<std::vector<int>>{{0, 1}, {2, 3}, {4, 5}}));
+    ASSERT_EQ(Friend::finiteEnumerationTupleSlots(inc3, "EnumerationOp2"),
+              (std::vector<std::vector<int>>{{0, 1, 2}, {3, 4, 5}}));
+    ASSERT_EQ(Friend::finiteEnumerationTupleSlots(inc3, "ReversedSet2"),
+              (std::vector<std::vector<int>>{{0}, {1}}));
+    ASSERT_TRUE(Friend::finiteEnumerationTupleSlots(inc3, "WrongOutTypeSet2").empty());
+    for (const char* nonEnum : {"emptyRelation", "interval", "limitSequence", "sequence", "fold", "in2"}) {
+        ASSERT_TRUE(Friend::finiteEnumerationTupleSlots(inc3, nonEnum).empty());
+    }
+    const conj::Conjecturer fta("FTA");
+    for (const char* nonEnum : {"EnumerationSet1", "EnumerationRelationSet1", "empty", "addToSet", "appendToSequence"}) {
+        ASSERT_TRUE(Friend::finiteEnumerationTupleSlots(fta, nonEnum).empty());
+    }
+}
+
+TEST(conjecturer, drop_non_canonical_enumerations_drops_degenerate_and_folds_permutations) {
+    using conj::testing::Friend;
+    conj::Conjecturer inc3("IncubatorGauss3");
+    addRelationEnumerationFixtures(inc3);
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8,9](AnchorIncubator3[1,2,3,4,5,6,7,8,9])";
+    const std::string degRel1 = anchor + "(>[10](EnumerationRelationSet2[2,2,2,2,10])(sequence[1,4,2,2,10])))";
+    const std::string degRel2 = anchor + "(>[10](EnumerationRelationSet2[2,6,2,6,10])(sequence[1,4,2,2,10])))";
+    const std::string degSet = anchor + "(>[10](EnumerationSet2[6,6,10])(interval[1,4,2,2,10])))";
+    const std::string canon = anchor + "(>[10](EnumerationRelationSet2[2,2,2,6,10])(sequence[1,4,2,2,10])))";
+    const std::string permuted = anchor + "(>[10](EnumerationRelationSet2[2,6,2,2,10])(sequence[1,4,2,2,10])))";
+    const std::string unpairedPermuted = anchor + "(>[10](EnumerationRelationSet2[6,6,2,6,10])(sequence[1,4,2,2,10])))";
+    const std::string distinct1 = anchor + "(>[10](EnumerationRelationSet2[2,2,6,2,10])(sequence[1,4,2,2,10])))";
+    const std::string distinct2 = anchor + "(>[10](EnumerationRelationSet2[2,6,6,2,10])(sequence[1,4,2,2,10])))";
+    const std::string nonEnum = anchor + "(>[10](EnumerationRelationSet1[2,2,10])(sequence[1,4,2,2,10])))";
+
+    std::vector<std::string> pool = {
+        degRel1, degRel2, degSet, permuted, canon, unpairedPermuted, distinct1, distinct2, nonEnum
+    };
+    ASSERT_EQ(Friend::dropNonCanonicalEnumerations(inc3, pool), 4);
+    std::vector<std::string> expected = {
+        canon, unpairedPermuted, distinct1, distinct2, nonEnum
+    };
+    std::sort(expected.begin(), expected.end());
+    ASSERT_EQ(pool, expected);
+
+    // Non-anchor bound-variable enumerations preserve alpha-equivalence and fold
+    // tuple permutations interacting with other predicates.
+    const std::string varDeg = anchor + "(>[10,11](EnumerationSet2[10,10,11])(in[10,1])))";
+    const std::string rowA = anchor + "(>[10,11,12](EnumerationSet2[10,11,12])(>[](in[10,1])(in[11,1]))))";
+    const std::string rowB = anchor + "(>[10,11,12](EnumerationSet2[11,10,12])(>[](in[11,1])(in[10,1]))))";
+    const std::string rowC = anchor + "(>[10,11,12](EnumerationSet2[10,11,12])(>[](in[11,1])(in[10,1]))))";
+    std::vector<std::string> varPool = {varDeg, rowB, rowC, rowA};
+    ASSERT_EQ(Friend::dropNonCanonicalEnumerations(inc3, varPool), 3);
+    ASSERT_EQ(varPool, (std::vector<std::string>{rowA}));
+
+    // Mixed anchor + variable tuple permutations and multi-enumeration conjectures fold cleanly.
+    const std::string mixedA = anchor + "(>[10,11](EnumerationSet2[2,10,11])(in[10,1])))";
+    const std::string mixedB = anchor + "(>[10,11](EnumerationSet2[10,2,11])(in[10,1])))";
+    std::vector<std::string> mixedPool = {mixedB, mixedA};
+    ASSERT_EQ(Friend::dropNonCanonicalEnumerations(inc3, mixedPool), 1);
+    ASSERT_EQ(mixedPool, (std::vector<std::string>{mixedB}));
+
+    const std::string multiA =
+        anchor + "(>[10,11,12,13](EnumerationSet2[10,11,12])(>[](EnumerationSet2[11,10,13])(in[10,1]))))";
+    const std::string multiB =
+        anchor + "(>[10,11,12,13](EnumerationSet2[11,10,12])(>[](EnumerationSet2[10,11,13])(in[10,1]))))";
+    std::vector<std::string> multiPool = {multiB, multiA};
+    ASSERT_EQ(Friend::dropNonCanonicalEnumerations(inc3, multiPool), 1);
+    ASSERT_EQ(multiPool, (std::vector<std::string>{multiA}));
+}
+
+// ---- chainEquivalenceKey / dropEarlierSettled (2 tests) ----
+
+TEST(conjecturer, chain_equivalence_key_of_the_parts_is_the_equivalence_key) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("Peano");
+    Friend::declareCommutative(c, {"+"});
+    const std::string row =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[]!(=[7,9])(=[8,2]))))";
+    std::vector<std::string> anchorArgs;
+    std::vector<conj::ChainLiteral> premises;
+    conj::ChainLiteral head;
+    ASSERT_TRUE(Friend::readLiteralChain(c, row, anchorArgs, premises, head));
+    ASSERT_EQ(Friend::chainEquivalenceKey(c, premises, head, anchorArgs), Friend::equivalenceKey(c, row));
+    // The parts with the conclusion negated key the row with its conclusion negated.
+    head.negated = true;
+    const std::string negatedRow =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[]!(=[7,9])!(=[8,2]))))";
+    ASSERT_EQ(Friend::chainEquivalenceKey(c, premises, head, anchorArgs), Friend::equivalenceKey(c, negatedRow));
+    ASSERT_NE(Friend::equivalenceKey(c, negatedRow), Friend::equivalenceKey(c, row));
+}
+
+TEST(conjecturer, drop_earlier_settled_removes_proved_and_disproved_conjectures) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("Peano");
+    Friend::declareCommutative(c, {"+"});
+    const std::string anchor = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])";
+    // A product row, an earlier batch proved its negation: disproved.
+    const std::string disproved = anchor + "(>[7,8,9](in3[7,8,9,5])(=[9,7])))";
+    const std::string open = anchor + "(>[7,8,9](in3[7,8,9,5])(=[9,8])))";
+    const std::string nonChain =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(>[8](in[8,1])!(in2[8,7,3]))(=[7,2])))";
+    // kSumHeadSecond states kSumHeadFirst over the commutative +: proved under another spelling.
+    const std::set<std::string> earlier = {Friend::equivalenceKey(c, kSumHeadFirst),
+                                           Friend::equivalenceKey(c, anchor + "(>[7,8,9](in3[7,8,9,5])!(=[9,7])))"),
+                                           nonChain};
+    std::vector<std::string> pool = {kSumHeadSecond, disproved, open, nonChain};
+    ASSERT_EQ(Friend::dropEarlierSettled(c, pool, earlier), 3);
+    ASSERT_EQ(pool, (std::vector<std::string>{open}));
+    // Nothing settled earlier: the pool keeps every conjecture in its order.
+    std::vector<std::string> unchanged = {open, disproved, nonChain};
+    ASSERT_EQ(Friend::dropEarlierSettled(c, unchanged, {}), 0);
+    ASSERT_EQ(unchanged, (std::vector<std::string>{open, disproved, nonChain}));
 }
 
 // ---- bindOpenPremiseArgument (2 tests) ----
@@ -4447,6 +6440,83 @@ TEST(conjecturer, totality_addon_ignores_batch_rules_and_skips_symmetric_relatio
     ASSERT_TRUE(conj::testing::Friend::generateTotalityConjectures(c).empty());
 }
 
+TEST(conjecturer, relation_slot_fillings_fill_the_other_slots_with_anchor_arguments_in_odometer_order) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // preorder[N,+,n,m]: N takes the anchor's one P(1) argument, + both operations; n and m stay empty.
+    ASSERT_TRUE(Friend::relationSlotFillings(c, "preorder")
+                == (std::vector<std::vector<std::string>>{{"1", "4", "", ""}, {"1", "5", "", ""}}));
+    // coprime[N,i0,s,*,a,b]: three numbers, two sequences, two operations; the last slot runs fastest.
+    const std::vector<std::vector<std::string>> coprime = Friend::relationSlotFillings(c, "coprime");
+    ASSERT_EQ(coprime.size(), (size_t)12);
+    ASSERT_TRUE(coprime[0] == (std::vector<std::string>{"1", "2", "3", "4", "", ""}));
+    ASSERT_TRUE(coprime[1] == (std::vector<std::string>{"1", "2", "3", "5", "", ""}));
+    ASSERT_TRUE(coprime[2] == (std::vector<std::string>{"1", "2", "8", "4", "", ""}));
+    ASSERT_TRUE(coprime[11] == (std::vector<std::string>{"1", "7", "8", "5", "", ""}));
+    // A slot no anchor argument can fill: no filling at all.
+    Friend::setDefinitionSet(c, "preorder", "2", "P(x(1)(x(1)(x(1)(1))))");
+    ASSERT_TRUE(Friend::relationSlotFillings(c, "preorder").empty());
+}
+
+TEST(conjecturer, transitivity_addon_states_the_transitivity_of_every_relation_the_batch_uses) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // strictOrder, bez1 and coprime have count 0 in this config; = never qualifies.
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(c) == (std::vector<std::string>{"preorder"}));
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::vector<std::string> expected = {
+        anchor + "(>[9,10](preorder[1,4,9,10])(>[11](preorder[1,4,10,11])(preorder[1,4,9,11]))))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9,10](preorder[1,5,9,10])(>[11](preorder[1,5,10,11])(preorder[1,5,9,11]))))"};
+    ASSERT_TRUE(Friend::generateTransitivityConjectures(c) == expected);
+
+    // Peano: the same relation under its own anchor, with the variables 7, 8 and 9.
+    conj::Conjecturer peano("Peano");
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(peano) == (std::vector<std::string>{"preorder"}));
+    const std::string peanoAnchor = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])";
+    const std::vector<std::string> peanoExpected = {
+        peanoAnchor + "(>[7,8](preorder[1,4,7,8])(>[9](preorder[1,4,8,9])(preorder[1,4,7,9]))))",
+        peanoAnchor + "(>[7,8](preorder[1,5,7,8])(>[9](preorder[1,5,8,9])(preorder[1,5,7,9]))))"};
+    ASSERT_TRUE(Friend::generateTransitivityConjectures(peano) == peanoExpected);
+}
+
+TEST(conjecturer, transitivity_addon_takes_every_switched_on_relation_symmetric_or_not) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // strictOrder switched on: its rows follow preorder's, in relation, then filling order.
+    Friend::setMaxCount(c, "strictOrder", 1);
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(c)
+                == (std::vector<std::string>{"preorder", "strictOrder"}));
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::vector<std::string> expected = {
+        anchor + "(>[9,10](preorder[1,4,9,10])(>[11](preorder[1,4,10,11])(preorder[1,4,9,11]))))",
+        anchor + "(>[9,10](preorder[1,5,9,10])(>[11](preorder[1,5,10,11])(preorder[1,5,9,11]))))",
+        anchor + "(>[9,10](strictOrder[1,4,9,10])(>[11](strictOrder[1,4,10,11])(strictOrder[1,4,9,11]))))",
+        anchor + "(>[9,10](strictOrder[1,5,9,10])(>[11](strictOrder[1,5,10,11])(strictOrder[1,5,9,11]))))"};
+    ASSERT_TRUE(Friend::generateTransitivityConjectures(c) == expected);
+    // A symmetric relation switched on qualifies too.
+    Friend::setMaxCount(c, "coprime", 1);
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(c)
+                == (std::vector<std::string>{"preorder", "strictOrder", "coprime"}));
+}
+
+TEST(conjecturer, transitivity_addon_skips_equality_switched_off_and_mixed_type_relations) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // Equality never qualifies, whatever its count: GL assumes its transitivity.
+    Friend::setMaxCount(c, "=", 3);
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(c) == (std::vector<std::string>{"preorder"}));
+    // A relation whose two inputs have different definition-set types: the middle term cannot stand at both.
+    Friend::setDefinitionSet(c, "preorder", "4", "P(x(1)(1))");
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(c).empty());
+    ASSERT_TRUE(Friend::generateTransitivityConjectures(c).empty());
+    // A relation the batch has switched off gets no row.
+    conj::Conjecturer off("FTA");
+    Friend::setMaxCount(off, "preorder", 0);
+    ASSERT_TRUE(Friend::transitivityQualifyingRelations(off).empty());
+    ASSERT_TRUE(Friend::generateTransitivityConjectures(off).empty());
+}
+
 TEST(conjecturer, theorems_folder_cleanup_keeps_run_records_and_batch_lists) {
     // The run's theorem records and every earlier batch's kept lists survive a later batch's cleanup.
     for (const char* kept : {"theorems.txt", "compiled_theorems.txt", "compressed_out_theorems.txt",
@@ -4521,6 +6591,189 @@ TEST(conjecturer, untyped_drop_keeps_order_of_the_others) {
     std::vector<std::string> pool = {typedSecond, kUntypedSuccessorBound, typedFirst};
     ASSERT_EQ(conj::testing::Friend::dropUntypedConclusions(c, pool), 1);
     ASSERT_EQ(pool, (std::vector<std::string>{typedSecond, typedFirst}));
+}
+
+TEST(conjecturer, untyped_neither_flag_premise_leaves_element_slot_untyped_but_types_set_slot) {
+    using conj::testing::Friend;
+    using Truth = Friend::NonNumberTruth;
+    conj::Conjecturer c("FTA");
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::vector<std::string> anchorArgs = {"1", "2", "3", "4", "5", "6", "7", "8"};
+
+    // Helper coverage: isComprehensionDefiningExpr.
+    int outSlot = -1;
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "EnumerationRelationSet1", outSlot));
+    ASSERT_EQ(outSlot, 2);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "EnumerationSet1", outSlot));
+    ASSERT_EQ(outSlot, 1);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "appendToSequence", outSlot));
+    ASSERT_EQ(outSlot, 3);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "addToSet", outSlot));
+    ASSERT_EQ(outSlot, 2);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "limitSequence", outSlot));
+    ASSERT_EQ(outSlot, 4);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "limitSet", outSlot));
+    ASSERT_EQ(outSlot, 4);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "divisorSet", outSlot));
+    ASSERT_EQ(outSlot, 5);
+    ASSERT_TRUE(Friend::isComprehensionDefiningExpr(c, "identity", outSlot));
+    ASSERT_EQ(outSlot, 1);
+    ASSERT_FALSE(Friend::isComprehensionDefiningExpr(c, "split", outSlot));
+    ASSERT_FALSE(Friend::isComprehensionDefiningExpr(c, "sequence", outSlot));
+    ASSERT_FALSE(Friend::isComprehensionDefiningExpr(c, "interval", outSlot));
+    ASSERT_FALSE(Friend::isComprehensionDefiningExpr(c, "fold", outSlot));
+    ASSERT_FALSE(Friend::isComprehensionDefiningExpr(c, "in2", outSlot));
+    ASSERT_FALSE(Friend::isComprehensionDefiningExpr(c, "preorder", outSlot));
+
+    // Helper coverage: nonNumberAtomTruth (positive and negated atoms).
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(fold[1,3,4,5,10,2,2,9])", "9", anchorArgs) == Truth::False);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "!(fold[1,3,4,5,10,2,2,9])", "9", anchorArgs) == Truth::True);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(inSequence[1,9,10])", "9", anchorArgs) == Truth::Unknown);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(inSequence[1,9,3])", "9", anchorArgs) == Truth::False);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(preorder[1,4,2,9])", "9", anchorArgs) == Truth::False);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "!(preorder[1,4,2,9])", "9", anchorArgs) == Truth::True);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(coprime[1,2,3,5,9,10])", "9", anchorArgs) == Truth::True);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "!(coprime[1,2,3,5,9,10])", "9", anchorArgs) == Truth::False);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(in2[2,9,10])", "9", anchorArgs) == Truth::Unknown);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "!(in2[2,9,10])", "9", anchorArgs) == Truth::Unknown);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(in2[2,9,3])", "9", anchorArgs) == Truth::False);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(=[9,2])", "9", anchorArgs) == Truth::False);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "!(=[9,2])", "9", anchorArgs) == Truth::True);
+    ASSERT_TRUE(Friend::nonNumberAtomTruth(c, "(=[9,11])", "9", anchorArgs) == Truth::Unknown);
+
+    // Row 6: untyped fails (a = u not in N, P = {(0, u)}); adding in[9,1] types element variable 9.
+    ASSERT_TRUE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](in[9,1])(>[](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9]))))"));
+
+    // Additional positive premises constraining P keep the conjecture.
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[](sequence[1,4,2,2,10])(fold[1,3,4,5,10,2,2,9]))))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[](in2[2,2,10])(=[9,2]))))"));
+
+    // Polymorphic equality on sets and relations (I-267) is preserved: F13(72), F13(54), F13(73), F13(75).
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[11](EnumerationRelationSet1[2,9,11])(=[10,11]))))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](interval[1,4,2,9,10])(>[](interval[1,4,2,9,11])(=[10,11]))))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11,12](appendToSequence[9,10,11,12])(>[13](appendToSequence[9,10,11,13])(=[12,13]))))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](fXY[9,10,1])(>[](fXY[9,11,1])(=[10,11]))))"));
+
+    // Unconditional set-theory element theorems over free containers are kept:
+    // F5(70), F1(62), F6(63), EnumerationRelationSet1 => in2, EnumerationSet1 => in, addToSet => in.
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11,12](appendToSequence[9,10,11,12])(in2[9,10,12])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[11,12](in2[11,12,10])(=[12,9]))))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(inSequence[1,9,10])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(in2[2,9,10])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationSet1[9,10])(in[9,10])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](addToSet[10,9,11])(in[9,11])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9](EnumerationRelationSet1[2,2,9])(in2[2,6,9])))"));
+
+    // Anchor-constrained container (s in slot 3 of inSequence) still fails for u not in N.
+    ASSERT_TRUE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(inSequence[1,9,3])))"));
+
+    // Valid non-vacuous ZFC split theorems must NOT be dropped (split is not a bounded comprehension).
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](split[1,4,2,9,10,11])(in[9,1])))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](split[1,4,2,9,10,11])(preorder[1,4,2,9])))"));
+
+    // Exact contrapositive invariance:
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[]!(in2[2,6,10])(preorder[1,4,2,9]))))"));
+    ASSERT_FALSE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[]!(preorder[1,4,2,9])(in2[2,6,10]))))"));
+    ASSERT_TRUE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[]!(preorder[1,4,2,9])(preorder[1,4,6,9]))))"));
+    ASSERT_TRUE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10](EnumerationRelationSet1[2,9,10])(>[]!(preorder[1,4,6,9])(preorder[1,4,2,9]))))"));
+    ASSERT_TRUE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](EnumerationRelationSet1[2,9,10])(>[]!(=[11,2])(fold[1,3,4,5,10,2,2,9]))))"));
+    ASSERT_TRUE(Friend::conclusionNamesUntypedVariable(
+        c, anchor + "(>[9,10,11](EnumerationRelationSet1[2,9,10])(>[]!(fold[1,3,4,5,10,2,2,9])(=[11,2]))))"));
+}
+
+TEST(conjecturer, eval_non_number_formula_guards_shadowing_and_connectives) {
+    using conj::testing::Friend;
+    using Truth = Friend::NonNumberTruth;
+    conj::Conjecturer c("FTA");
+    const std::set<std::string> target = {"u"};
+    const std::set<std::string> anchor = {"N", "i0", "+"};
+    const std::set<std::string> emptySet;
+
+    // Interval guard requires BOTH domain N and operation + to be anchored.
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[M](interval[N,+,i0,i0,M])!(in[u,M]))", target, anchor, emptySet, emptySet) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[M](interval[N,op,i0,i0,M])!(in[u,M]))", target, anchor, emptySet, emptySet) == Truth::Unknown);
+
+    // Subset guard requires target set anchored.
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[M](subset[M,N])!(in[u,M]))", target, anchor, emptySet, emptySet) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[M](subset[M,S])!(in[u,M]))", target, anchor, emptySet, emptySet) == Truth::Unknown);
+
+    // fXY guard checks codomain Y anchored (and leaves domain index slot Unknown).
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[g](fXY[g,X,N])!(in2[i0,u,g]))", target, anchor, emptySet, emptySet) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[g](fXY[g,X,N])!(in2[u,i0,g]))", target, anchor, emptySet, emptySet) == Truth::Unknown);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[g](fXY[g,X,Y])!(in2[i0,u,g]))", target, anchor, emptySet, emptySet) == Truth::Unknown);
+
+    // Sequence guard checks domain N anchored for value slot u, not non-anchored X.
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[g](sequence[N,+,i0,i0,g])!(in2[i0,u,g]))", target, anchor, emptySet, emptySet) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(>[g](sequence[X,+,i0,i0,g])!(in2[i0,u,g]))", target, anchor, emptySet, emptySet) == Truth::Unknown);
+
+    // Quantifier shadowing strips shadowed binder variable from targetParams.
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "(>[u](in[u,N])(in[u,N]))", target, anchor, emptySet, emptySet) == Truth::Unknown);
+
+    // Connectives: &, !&, >[...], !>[...], and negated atoms.
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "(&(in[u,N])(=[u,x]))", target, anchor, emptySet, emptySet) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(&(in[u,N])(=[u,x]))", target, anchor, emptySet, emptySet) == Truth::True);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "(>[](in[u,N])(=[u,x]))", target, anchor, emptySet, emptySet) == Truth::True);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "!(&!(in[u,N])!(=[u,i0]))", target, anchor, emptySet, emptySet) == Truth::False);
+
+    // Non-empty subsetOfN and codomainInN arguments directly.
+    const std::set<std::string> subSets = {"M"};
+    const std::set<std::string> codoms = {"G"};
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "(in[u,M])", target, anchor, subSets, emptySet) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "(in2[i0,u,G])", target, anchor, emptySet, codoms) == Truth::False);
+    ASSERT_TRUE(Friend::evalNonNumberFormula(
+        c, "(in2[u,i0,G])", target, anchor, emptySet, codoms) == Truth::Unknown);
+
+    // Rule 19 disjointness abort hooks triggered on demand.
+    const auto abortMode = gl::tests::testEnvironment("GL_TEST_NON_NUMBER_DISJOINT_ABORT");
+    if (abortMode && *abortMode == "eval") {
+        const std::set<std::string> badTarget = {"N"};
+        (void)Friend::evalNonNumberFormula(
+            c, "(in[N,N])", badTarget, anchor, emptySet, emptySet);
+    }
+    if (abortMode && *abortMode == "atom") {
+        const std::vector<std::string> ftaAnchor = {"1", "2", "3", "4", "5", "6", "7", "8"};
+        (void)Friend::nonNumberAtomTruth(c, "(=[2,2])", "2", ftaAnchor);
+    }
 }
 
 // ---- generateNegatedPremiseVariants (5 tests) ----
@@ -4760,6 +7013,40 @@ TEST(conjecturer, worker_single_expr_anchor_connection_int_with_def_sets_no_surv
     ASSERT_TRUE(out.reshuffled_mirrored_list.empty());
 }
 
+TEST(conjecturer, worker_single_expr_anchor_connection_enforces_min_size_expression) {
+    using Friend = conj::testing::Friend;
+    {
+        conj::Conjecturer c("Peano");
+        Friend::setProhibitedHeads(c, {});
+        Friend::setMaxCount(c, "in", 1);
+        Friend::precomputeAnchorTables(c);
+        const auto inDefSets = Friend::config(c).data.at("in").definition_sets;
+        const auto inInt = Friend::encodeExpr(c, "(in[1,2])");
+        const auto inIntMap = Friend::encodeDefSetMap(c, inDefSets);
+
+        ASSERT_FALSE(Friend::singleExprAnchorConnection(c, "(in[1,2])", inDefSets).connected_list2.empty());
+        ASSERT_FALSE(Friend::singleExprAnchorConnectionInt(c, inInt, inIntMap).connected_list2.empty());
+
+        Friend::setMinSizeExpression(c, "in", 1);
+        ASSERT_FALSE(Friend::singleExprAnchorConnection(c, "(in[1,2])", inDefSets).connected_list2.empty());
+        ASSERT_FALSE(Friend::singleExprAnchorConnectionInt(c, inInt, inIntMap).connected_list2.empty());
+
+        Friend::setMinSizeExpression(c, "in", 2);
+        ASSERT_TRUE(Friend::singleExprAnchorConnection(c, "(in[1,2])", inDefSets).connected_list2.empty());
+        ASSERT_TRUE(Friend::singleExprAnchorConnectionInt(c, inInt, inIntMap).connected_list2.empty());
+    }
+    {
+        conj::Conjecturer cTpl("Peano");
+        Friend::precomputeAnchorTables(cTpl);
+        const std::string stump = "(>[1,2](in2[1,2,5])(>[3,4](in2[3,4,5])(>[]!(=[2,4])!(=[1,3]))))";
+        const conj::DefSetMap stumpMap{{"5", {std::string("P(x(1)(1))"), true, true}}};
+        ASSERT_FALSE(Friend::singleExprAnchorConnection(cTpl, stump, stumpMap).connected_list2.empty());
+
+        Friend::setMinSizeExpression(cTpl, "=", 5);
+        ASSERT_TRUE(Friend::singleExprAnchorConnection(cTpl, stump, stumpMap).connected_list2.empty());
+    }
+}
+
 
 // ============================================================================
 // legacy_*  — renameVariablesInExpr (legacy reshuffle predecessor)
@@ -4952,6 +7239,32 @@ TEST(conjecturer, anchor_connection_can_share_addition_between_both_fold_operati
     conj::Conjecturer c("Gauss");
     ASSERT_TRUE(conj::testing::Friend::controlEquality(c,
         "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](fold[1,3,4,4,8,2,9,10])(in[10,1])))"));
+}
+
+TEST(conjecturer, filter_count_arguments_allows_uncombinable_digit_repeat_only_both_lanes) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    const std::vector<std::string> allowed = {
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](EnumerationSet1[2,9])(interval[1,4,2,2,9])))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10]))))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9]))))",
+    };
+    for (const auto& expr : allowed) {
+        ASSERT_TRUE(Friend::countArgumentsFilter(fta, expr));
+        ASSERT_TRUE(Friend::controlEquality(fta, expr));
+        ASSERT_TRUE(Friend::controlEqualityInt(fta, Friend::encodeExpr(fta, expr)));
+    }
+    const std::vector<std::string> rejected = {
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,9,9])))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(=[2,2])))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(in3[2,2,9,4])))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[1,4,9,9])))",
+    };
+    for (const auto& expr : rejected) {
+        ASSERT_FALSE(Friend::countArgumentsFilter(fta, expr));
+        ASSERT_FALSE(Friend::controlEquality(fta, expr));
+        ASSERT_FALSE(Friend::controlEqualityInt(fta, Friend::encodeExpr(fta, expr)));
+    }
 }
 
 // ---- relation rules (10 tests) ----
@@ -5236,12 +7549,138 @@ TEST(conjecturer, settled_shapes_drop_keeps_the_order_and_counts_each_shape) {
     const std::string b10 = kRelationAnchor
         + "(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[](strictOrder[1,4,11,13])(strictOrder[1,4,9,12])))))";
     std::vector<std::string> pool = {universalConclusion, c1, universalPremise, witnessed, b10};
-    int u = -1, p = -1, w = -1;
-    ASSERT_EQ(Friend::dropSettledShapes(c, pool, u, p, w), 3);
+    int u = -1, p = -1, w = -1, s = -1;
+    ASSERT_EQ(Friend::dropSettledShapes(c, pool, u, p, w, s), 3);
     ASSERT_EQ(u, 1);
     ASSERT_EQ(p, 1);
     ASSERT_EQ(w, 1);
     ASSERT_TRUE(pool == (std::vector<std::string>{c1, b10}));
+}
+
+TEST(conjecturer, settled_shapes_of_a_chain_judge_split_atoms) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    const std::vector<std::string> anchorArgs = {"1", "2", "3", "4", "5", "6", "7", "8"};
+    // a * b = c, 1 <= d => 1 | d; a + b = c, 1 | c => a <= c; a * b = c, b <= a => a | c.
+    ASSERT_EQ(Friend::settledShapeOfChain(
+                  c, anchorArgs, {"(in3[9,10,11,5])", "(preorder[1,4,6,12])", "(preorder[1,5,6,12])"}),
+              1);
+    ASSERT_EQ(Friend::settledShapeOfChain(
+                  c, anchorArgs, {"(in3[9,10,11,4])", "(preorder[1,5,6,11])", "(preorder[1,4,9,11])"}),
+              2);
+    ASSERT_EQ(Friend::settledShapeOfChain(
+                  c, anchorArgs, {"(in3[9,10,11,5])", "(preorder[1,4,10,9])", "(preorder[1,5,9,11])"}),
+              3);
+    // a in N => a <= a: only the typing beside a conclusion that holds for every number.
+    ASSERT_EQ(Friend::settledShapeOfChain(c, anchorArgs, {"(in[9,1])", "(preorder[1,4,9,9])"}), 0);
+    // A conclusion that is one of the premises is no shape of the chain; settledShape tests it in readings only.
+    ASSERT_EQ(Friend::settledShapeOfChain(c, anchorArgs, {"(preorder[1,4,9,10])", "(preorder[1,4,9,10])"}), 0);
+    // A conclusion alone, no premise.
+    ASSERT_EQ(Friend::settledShapeOfChain(c, anchorArgs, {"(preorder[1,5,6,9])"}), 0);
+}
+
+TEST(conjecturer, settled_shapes_substituted_readings_of_a_chain) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<std::string> anchorArgs = {"1", "2", "3", "4", "5", "6", "7", "8"};
+    using Readings = std::vector<std::vector<std::string>>;
+    // a <= b, c !<= b => a != c: one negated premise, c replaced by a.
+    ASSERT_TRUE(Friend::substitutedReadings(
+                    c, anchorArgs, {"(preorder[1,4,9,10])", "!(preorder[1,4,11,10])", "!(=[9,11])"})
+                == (Readings{{"(preorder[1,4,9,10])", "(preorder[1,4,9,10])"}}));
+    // a <= b, a = c => c <= b: a positive equality premise.
+    ASSERT_TRUE(Friend::substitutedReadings(c, anchorArgs,
+                                            {"(preorder[1,4,9,10])", "(=[9,11])", "(preorder[1,4,11,10])"})
+                == (Readings{{"(preorder[1,4,9,10])", "(preorder[1,4,9,10])"}}));
+    // a !| b, b !<= a => a != 1: one reading per negated premise, the others keep their sign.
+    ASSERT_TRUE(Friend::substitutedReadings(
+                    c, anchorArgs, {"!(preorder[1,5,9,10])", "!(preorder[1,4,10,9])", "!(=[9,6])"})
+                == (Readings{{"!(preorder[1,4,10,6])", "(preorder[1,5,6,10])"},
+                             {"!(preorder[1,5,6,10])", "(preorder[1,4,10,6])"}}));
+    // b = d, a !<= d => a != b: the premise equality's reading first, then the conclusion's.
+    ASSERT_TRUE(Friend::substitutedReadings(c, anchorArgs, {"(=[10,12])", "!(preorder[1,4,9,12])", "!(=[9,10])"})
+                == (Readings{{"!(preorder[1,4,9,10])", "!(=[9,10])"}, {"(=[9,12])", "(preorder[1,4,9,12])"}}));
+    // Whole tokens: 11 is the larger number as an integer (as text 9 is), the arguments 1 and 10 stay.
+    ASSERT_TRUE(Friend::substitutedReadings(
+                    c, anchorArgs, {"(in3[9,10,11,5])", "!(preorder[1,4,11,10])", "!(=[11,9])"})
+                == (Readings{{"(in3[9,10,9,5])", "(preorder[1,4,9,10])"}}));
+    // Whole tokens: 9 is replaced by 6 (the constant 1), the variable 19 stays.
+    ASSERT_TRUE(Friend::substitutedReadings(
+                    c, anchorArgs, {"(in3[9,19,11,5])", "!(preorder[1,4,19,11])", "!(=[9,6])"})
+                == (Readings{{"(in3[6,19,11,5])", "(preorder[1,4,19,11])"}}));
+    for (const std::vector<std::string>& atoms : std::vector<std::vector<std::string>>{
+             // a <= b, 1 <= a => b != 0: no negated premise.
+             {"(preorder[1,4,9,10])", "(preorder[1,4,6,9])", "!(=[10,2])"},
+             // a <= b, a !<= b => 0 != 1 and 0 = 1, a <= b => a <= b: equalities between two anchor arguments.
+             {"(preorder[1,4,9,10])", "!(preorder[1,4,9,10])", "!(=[2,6])"},
+             {"(=[2,6])", "(preorder[1,4,9,10])", "(preorder[1,4,9,10])"},
+             // a != b, a <= b => b <= a and a <= b, b !<= a => a = b: no positive equality among the assumptions.
+             {"!(=[9,10])", "(preorder[1,4,9,10])", "(preorder[1,4,10,9])"},
+             {"(preorder[1,4,9,10])", "!(preorder[1,4,10,9])", "(=[9,10])"}})
+        ASSERT_TRUE(Friend::substitutedReadings(c, anchorArgs, atoms).empty());
+}
+
+TEST(conjecturer, settled_shapes_judge_conjectures_in_their_equality_substituted_readings) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    // a <= b, c !<= b => a != c reads a <= b => a <= b.
+    const std::string tautology =
+        kRelationAnchor + "(>[9,10](preorder[1,4,9,10])(>[11]!(preorder[1,4,11,10])!(=[9,11]))))";
+    // Nothing declared: no shape.
+    Friend::declareOperatorConstants(c, {}, {});
+    ASSERT_EQ(Friend::settledShape(c, tautology), 0);
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    ASSERT_EQ(Friend::settledShape(c, tautology), 4);
+    for (const char* body : {
+             // a | b, a !| c => b != c reads a | b => a | b.
+             "(>[9,10](preorder[1,5,9,10])(>[11]!(preorder[1,5,9,11])!(=[10,11]))))",
+             // a !| b, 1 <= b => a != 1 reads 1 <= b => 1 | b.
+             "(>[9,10]!(preorder[1,5,9,10])(>[](preorder[1,4,6,10])!(=[9,6]))))",
+             // a !<= b, 1 <= b => a != b reads 1 <= a => a <= a.
+             "(>[9,10]!(preorder[1,4,9,10])(>[](preorder[1,4,6,10])!(=[9,10]))))",
+             // a <= b, a = c => c <= b reads a <= b => a <= b.
+             "(>[9,10](preorder[1,4,9,10])(>[11](=[9,11])(preorder[1,4,11,10]))))"})
+        ASSERT_EQ(Friend::settledShape(c, kRelationAnchor + body), 4);
+    for (const char* body : {
+             // a in N, b !<= a => a != b reads a in N => a <= a: typed only.
+             "(>[9](in[9,1])(>[10]!(preorder[1,4,10,9])!(=[9,10]))))",
+             // a in N, b !| a => b != 1 reads a in N => 1 | a: typed only.
+             "(>[9](in[9,1])(>[10]!(preorder[1,5,10,9])!(=[10,6]))))",
+             // a <= b, 1 <= a => b != 0: no negated premise, no reading.
+             "(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,6,9])!(=[10,2]))))",
+             // a * b = c, b !<= c => a != 1 reads 1 * b = c => b <= c, which no test settles.
+             "(>[9,10,11](in3[9,10,11,5])(>[]!(preorder[1,4,10,11])!(=[9,6]))))",
+             // a <= b, a !<= b => 0 != 1: an equality between two anchor arguments gives no reading.
+             "(>[9,10](preorder[1,4,9,10])(>[]!(preorder[1,4,9,10])!(=[2,6]))))"})
+        ASSERT_EQ(Friend::settledShape(c, kRelationAnchor + body), 0);
+}
+
+TEST(conjecturer, settled_shapes_drop_counts_the_substituted_equality_shape) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    const std::string universalConclusion =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[12](preorder[1,4,6,12])(preorder[1,5,6,12]))))";
+    const std::string tautology =
+        kRelationAnchor + "(>[9,10](preorder[1,4,9,10])(>[11]!(preorder[1,4,11,10])!(=[9,11]))))";
+    const std::string typedReflexivity =
+        kRelationAnchor + "(>[9](in[9,1])(>[10]!(preorder[1,4,10,9])!(=[9,10]))))";
+    const std::string universalReading =
+        kRelationAnchor + "(>[9,10]!(preorder[1,5,9,10])(>[](preorder[1,4,6,10])!(=[9,6]))))";
+    const std::string withContent =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[]!(preorder[1,4,10,11])!(=[9,6]))))";
+    std::vector<std::string> pool = {tautology, typedReflexivity, universalConclusion, universalReading, withContent};
+    int u = -1, p = -1, w = -1, s = -1;
+    ASSERT_EQ(Friend::dropSettledShapes(c, pool, u, p, w, s), 3);
+    ASSERT_EQ(u, 1);
+    ASSERT_EQ(p, 0);
+    ASSERT_EQ(w, 0);
+    ASSERT_EQ(s, 2);
+    ASSERT_TRUE(pool == (std::vector<std::string>{typedReflexivity, withContent}));
 }
 
 TEST(conjecturer, relation_positive_premise_of_a_negated_only_expression_is_found) {
@@ -5296,6 +7735,319 @@ TEST(conjecturer, relation_rule2_negated_atom_pattern_bars_the_negated_atom_only
     ASSERT_TRUE(Friend::patternInConjecture(c, kRelationAnchor + "(>[9]!(preorder[1,4,2,9])(=[9,6])))"));
     ASSERT_FALSE(Friend::patternInConjecture(c, kRelationAnchor + "(>[9](preorder[1,4,2,9])(=[9,6])))"));
     ASSERT_FALSE(Friend::patternInConjecture(c, kRelationAnchor + "(>[9,10]!(preorder[1,4,9,10])(=[9,6])))"));
+}
+
+// ---- closure laws count as one comparison (D-985) (10 tests) ----
+// a | b is preorder[1,5,a,b] (over *), a <= b is preorder[1,4,a,b] (over +), b + c = d is in3[b,c,d,4].
+
+namespace {
+// C8: a | c, b + c = d, a | d => a | b (with a 12, b 9, c 10, d 11).
+const std::string kClosureC8 =
+    "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9]))))";
+// FTA1's compiled exclusion patterns (files/runs/main/configs/ConfigFTA1.json), in its order.
+const std::vector<std::string> kFta1ExclusionPatterns = {
+    R"re(\(=\[(?:7,\d+|\d+,[267])\]\))re",
+    R"re(\(in2\[(?:[267],\d+,\d+|\d+,[267],\d+|\d+,\d+,(?!3\])\d+)\]\))re",
+    R"re(\(in3\[(?:[267],\d+,\d+|\d+,[267],\d+|\d+,\d+,[267]),\d+\]\))re",
+    R"re(\(in3\[[^,\]]+,[^,\]]+,[^,\]]+,([^,\]]+)\]\).*\(in3\[[^,\]]+,[^,\]]+,[^,\]]+,(?!\1\])[^,\]]+\]\))re",
+    R"re(\(preorder\[\d+,(?:(?!4,)(?!5,)\d+,\d+,\d+|\d+,\d+,[267])\]\))re",
+    R"re(!\(preorder\[\d+,\d+,[267],\d+\]\))re",
+    R"re((?:\(preorder\[\d+,\d+,2,\d+\]\)!?\(|\((?:=|in2|in3|preorder|strictOrder)\[[^\]]*\]\).*\(preorder\[\d+,\d+,2,\d+\]\)\)*$))re",
+    R"re(\(strictOrder\[\d+,(?:(?!4,)\d+,\d+,\d+|\d+,[267],\d+|\d+,\d+,[267])\]\))re",
+    R"re(.*\(preorder\[([^,]+),([^,]+),([^,]+),([^,\]]+)\]\).*\(preorder\[\1,\2,\3,(?!\4\])[^,\]]+\]\)\)*$)re",
+    R"re((?:\(in3\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(in3\[\1,[^,\]]+,[^,\]]+,[^,\]]+\]\)|\(in3\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(in3\[[^,\]]+,\2,[^,\]]+,[^,\]]+\]\)|\(in3\[([^,\]]+),[^,\]]+,[^,\]]+,[^,\]]+\]\).*\(in3\[[^,\]]+,[^,\]]+,\3,[^,\]]+\]\)|\(in3\[[^,\]]+,([^,\]]+),[^,\]]+,[^,\]]+\]\).*\(in3\[[^,\]]+,[^,\]]+,\4,[^,\]]+\]\)))re",
+    R"re((?:\((?:in|preorder)\[[^\]]*\]\).*?){3})re",
+};
+// FTA1's two caps on comparisons among them: the restated conclusion of preorder and the group limit of in, preorder.
+const std::string kFta1Restated = kFta1ExclusionPatterns[8];
+const std::string kFta1GroupLimit = kFta1ExclusionPatterns[10];
+}  // namespace
+
+TEST(conjecturer, closure_recognizer_after_the_anchor_accepts_the_closure_laws) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const int16_t preorder = Friend::nameId(c, "preorder");
+    // a | c, b + c = d, a | d => a | b.
+    ASSERT_EQ(Friend::closureLawRelationInt(c, kRelationAnchor + kClosureC8 + ")", true), preorder);
+    // b + c = d, 1 <= b, 1 <= c => 1 <= d: the partner is the anchor's 1.
+    ASSERT_EQ(Friend::closureLawRelationInt(
+                  c, kRelationAnchor
+                         + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,6,9])(>[](preorder[1,4,6,10])(preorder[1,4,6,11])))))",
+                  true),
+              preorder);
+    // s(a) = b, c <= a => c <= b: two terms, two atoms.
+    ASSERT_EQ(Friend::closureLawRelationInt(
+                  c, kRelationAnchor + "(>[9,10](in2[9,10,3])(>[11](preorder[1,4,11,9])(preorder[1,4,11,10]))))", true),
+              preorder);
+    std::string relation;
+    ASSERT_TRUE(Friend::closureLawRelation(c, kRelationAnchor + kClosureC8 + ")", relation));
+    ASSERT_EQ(relation, std::string("preorder"));
+    relation.clear();
+    ASSERT_TRUE(Friend::closureLawRelation(
+        c, kRelationAnchor + "(>[9,10](in2[9,10,3])(>[11](preorder[1,4,11,9])(preorder[1,4,11,10]))))", relation));
+    ASSERT_EQ(relation, std::string("preorder"));
+}
+
+TEST(conjecturer, closure_recognizer_after_the_anchor_refuses_every_other_chain) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<std::string> bodies = {
+        // a | c, b + c = d, a <= d => a | b: two relations (the operation slot differs).
+        "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[](preorder[1,4,12,11])(preorder[1,5,12,9])))))",
+        // a | c, b + c = d, e | d => a | b: two partners.
+        "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[13](preorder[1,5,13,11])(preorder[1,5,12,9])))))",
+        // A further atom of the relation (1 <= a), and a further atom of another expression (a in N).
+        "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[](preorder[1,5,12,11])(>[](preorder[1,4,6,12])(preorder[1,5,12,9]))))))",
+        "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[](preorder[1,5,12,11])(>[](in[12,1])(preorder[1,5,12,9]))))))",
+        // c | a, b + c = d, a | d => a | b: the subject position differs.
+        "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,10,12])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))",
+        // a | b, a | c, a | d => b + c = d: the conclusion is the operator atom.
+        "(>[9,12](preorder[1,5,12,9])(>[10](preorder[1,5,12,10])(>[11](preorder[1,5,12,11])(in3[9,10,11,4])))))",
+        // a + a = b: a repeated term.
+        "(>[9,10](in3[9,9,10,4])(>[11](preorder[1,5,11,9])(preorder[1,5,11,10]))))",
+        // 1 + c = d, a | 1, a | d => a | c: an anchor argument as a term.
+        "(>[10,11](in3[6,10,11,4])(>[12](preorder[1,5,12,6])(>[](preorder[1,5,12,11])(preorder[1,5,12,10])))))",
+        // A second operator atom.
+        "(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[9,12,13,5])(>[](preorder[1,5,6,9])(preorder[1,5,6,11])))))",
+        // Too few relation atoms for the three terms.
+        "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(preorder[1,5,12,9]))))",
+        // The partner is a term: b | c, b + c = d, b | d => b | b would be no property of the terms.
+        "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,5,9,10])(>[](preorder[1,5,9,11])(preorder[1,5,9,9])))))",
+    };
+    for (const std::string& body : bodies) {
+        ASSERT_EQ(Friend::closureLawRelationInt(c, kRelationAnchor + body, true), 0);
+        std::string relation;
+        ASSERT_FALSE(Friend::closureLawRelation(c, kRelationAnchor + body, relation));
+        ASSERT_TRUE(relation.empty());
+    }
+    // A negated premise or conclusion.
+    for (const char* body : {
+             "(>[9,10,11](in3[9,10,11,4])(>[12]!(preorder[1,5,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))",
+             "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[](preorder[1,5,12,11])!(preorder[1,5,12,9])))))"}) {
+        ASSERT_EQ(Friend::closureLawRelationSignedInt(c, Friend::encodeSigned(c, kRelationAnchor + body)), 0);
+        std::string relation;
+        ASSERT_FALSE(Friend::closureLawRelation(c, kRelationAnchor + body, relation));
+    }
+}
+
+TEST(conjecturer, closure_recognizer_needs_a_relation_that_is_not_symmetric) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // a = c, b + c = d, a = d => a = b: = is symmetric.
+    const std::string equalities =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[12](=[12,10])(>[](=[12,11])(=[12,9])))))";
+    ASSERT_EQ(Friend::closureLawRelationInt(c, equalities, true), 0);
+    std::string relation;
+    ASSERT_FALSE(Friend::closureLawRelation(c, equalities, relation));
+    // The same chain is a closure law once = is declared not symmetric: the flag decides.
+    Friend::setSymmetricInt(c, "=", false);
+    ASSERT_EQ(Friend::closureLawRelationInt(c, equalities, true), Friend::nameId(c, "="));
+    ASSERT_TRUE(Friend::closureLawRelation(c, equalities, relation));
+    ASSERT_EQ(relation, std::string("="));
+}
+
+TEST(conjecturer, closure_recognizer_before_the_anchor_compares_the_combinable_positions_only) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const int16_t preorder = Friend::nameId(c, "preorder");
+    // Before the anchor each preorder atom has its own number set and operation (1..2 are not combinable);
+    // a = 7, b = 1, c = 2, d = 3.
+    ASSERT_EQ(Friend::closureLawRelationInt(
+                  c, "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(>[](preorder[8,9,7,3])(preorder[10,11,7,1]))))", false),
+              preorder);
+    // Two partners (7 and 12), a repeated subject, a partner that is a term, too few relation atoms.
+    for (const char* chain : {
+             "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(>[](preorder[8,9,12,3])(preorder[10,11,7,1]))))",
+             "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(>[](preorder[8,9,7,2])(preorder[10,11,7,1]))))",
+             "(>[](in3[1,2,3,4])(>[](preorder[5,6,1,2])(>[](preorder[8,9,1,3])(preorder[10,11,1,1]))))",
+             "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(preorder[10,11,7,1])))"}) {
+        ASSERT_EQ(Friend::closureLawRelationInt(c, chain, false), 0);
+    }
+}
+
+TEST(conjecturer, closure_law_counts_its_relation_once_in_the_usage_count) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto closure =
+        Friend::encodeExpr(c, "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(>[](preorder[8,9,7,3])(preorder[10,11,7,1]))))");
+    const auto twoPartners =
+        Friend::encodeExpr(c, "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(>[](preorder[8,9,12,3])(preorder[10,11,7,1]))))");
+    const auto withinCaps = Friend::encodeExpr(c, "(>[](in3[1,2,3,4])(preorder[5,6,7,3]))");
+    bool relief = true;
+    // preorder's cap is 2: the closure law passes, the chain of three preorder atoms that is none does not.
+    ASSERT_TRUE(Friend::numbersGoodInt(c, closure));
+    ASSERT_TRUE(Friend::usageCountsHoldInt(c, closure, false, relief));
+    ASSERT_TRUE(relief);
+    ASSERT_FALSE(Friend::numbersGoodInt(c, twoPartners));
+    ASSERT_FALSE(Friend::usageCountsHoldInt(c, twoPartners, false, relief));
+    ASSERT_FALSE(relief);
+    // Without a count violation nothing changes.
+    ASSERT_TRUE(Friend::usageCountsHoldInt(c, withinCaps, false, relief));
+    ASSERT_FALSE(relief);
+    // With cap 1 the closure law still passes: it counts preorder once.
+    Friend::setMaxCountInt(c, "preorder", 1);
+    ASSERT_TRUE(Friend::numbersGoodInt(c, closure));
+    ASSERT_FALSE(Friend::numbersGoodInt(c, twoPartners));
+    // After the anchor: C8 passes; a chain whose atoms got different operations at the anchor does not.
+    Friend::setMaxCountInt(c, "preorder", 2);
+    ASSERT_TRUE(Friend::usageCountsHoldInt(c, Friend::encodeExpr(c, kRelationAnchor + kClosureC8 + ")"), true, relief));
+    ASSERT_TRUE(relief);
+    ASSERT_FALSE(Friend::usageCountsHoldInt(
+        c,
+        Friend::encodeExpr(
+            c, kRelationAnchor
+                   + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))"),
+        true, relief));
+}
+
+TEST(conjecturer, closure_pair_precheck_lets_the_closure_composition_through_as_a_candidate) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto statement = Friend::encodeExpr(c, "(preorder[1,2,3,4])");
+    bool candidate = true;
+    // in3 and two preorder atoms grown, the head a preorder atom: three preorder atoms, one operator with three terms.
+    const auto grown = Friend::encodeExpr(c, "(>[](in3[1,2,3,4])(>[](preorder[5,6,7,2])(preorder[8,9,7,3])))");
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(c, statement, grown, candidate));
+    ASSERT_TRUE(candidate);
+    // Within the caps: no candidate.
+    const auto small = Friend::encodeExpr(c, "(>[](in3[1,2,3,4])(preorder[8,9,7,3]))");
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(c, statement, small, candidate));
+    ASSERT_FALSE(candidate);
+    // Three preorder atoms and a further atom, an equation (no operator, sizes within their caps): rejected as before.
+    const auto equation = Friend::encodeExpr(c, "(>[](=[1,2])(>[](preorder[5,6,7,1])(preorder[8,9,7,3])))");
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(c, statement, equation, candidate));
+    // With preorder's cap 1: two operator atoms beside two preorder atoms are rejected; s(x) = y with its two
+    // terms and two preorder atoms is a candidate; three terms with two preorder atoms are rejected.
+    Friend::setMaxCountInt(c, "preorder", 1);
+    const auto twoOperators = Friend::encodeExpr(c, "(>[](in3[1,2,3,4])(>[](in3[5,6,7,8])(preorder[9,10,11,3])))");
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(c, statement, twoOperators, candidate));
+    const auto successor = Friend::encodeExpr(c, "(>[](in2[1,2,3])(preorder[5,6,7,2]))");
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(c, statement, successor, candidate));
+    ASSERT_TRUE(candidate);
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(c, statement, small, candidate));
+}
+
+TEST(conjecturer, closure_anchor_step_refuses_a_candidate_with_two_operations_and_its_negated_variants) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::precomputeAnchorTables(c);
+    // No exclusion pattern: only the usage count can refuse.
+    Friend::setExclusionPatterns(c, {});
+    conj::WorkerResult closure;
+    Friend::emitAnchorConnectedVariantsInt(c, Friend::encodeExpr(c, kRelationAnchor + kClosureC8 + ")"), 4, true,
+                                           closure);
+    // The positive row only: its negated variants are no closure laws and exceed preorder's count.
+    ASSERT_EQ(closure.connected_list2.size(), std::size_t(1));
+    ASSERT_EQ(closure.connected_list2[0], kRelationAnchor + kClosureC8 + ")");
+    conj::WorkerResult twoOperations;
+    Friend::emitAnchorConnectedVariantsInt(
+        c,
+        Friend::encodeExpr(
+            c, kRelationAnchor
+                   + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))"),
+        4, true, twoOperations);
+    ASSERT_TRUE(twoOperations.connected_list2.empty());
+}
+
+TEST(conjecturer, closure_law_passes_fta1_group_limit_and_restated_conclusion) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::setExclusionPatterns(c, {kFta1Restated, kFta1GroupLimit});
+    // Both compile to structural kinds: a regex fallback would not know closure laws.
+    ASSERT_EQ(Friend::compiledExcludePatternKind(c, 0), Friend::kindTailAtomMatchesEarlierPrefixDiffSlot());
+    ASSERT_EQ(Friend::compiledExcludePatternKind(c, 1), Friend::kindMinNameSetCount());
+    ASSERT_FALSE(Friend::patternInConjectureSignedInt(c, Friend::encodeSigned(c, kRelationAnchor + kClosureC8 + ")")));
+    // Refused as before: two partners (group limit and restated), a restated a | b => a | d, a negated variant.
+    for (const char* body : {
+             "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[13](preorder[1,5,13,11])(preorder[1,5,12,9])))))",
+             "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,9])(preorder[1,5,12,11]))))",
+             "(>[9,10,11](in3[9,10,11,4])(>[12]!(preorder[1,5,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))"}) {
+        ASSERT_TRUE(Friend::patternInConjectureSignedInt(c, Friend::encodeSigned(c, kRelationAnchor + body)));
+    }
+    // Each rule alone: the group limit counts preorder once, the restated rule does not refuse the closure law.
+    Friend::setExclusionPatterns(c, {kFta1GroupLimit});
+    ASSERT_FALSE(Friend::patternInConjectureSignedInt(c, Friend::encodeSigned(c, kRelationAnchor + kClosureC8 + ")")));
+    ASSERT_TRUE(Friend::patternInConjectureSignedInt(
+        c, Friend::encodeSigned(
+               c, kRelationAnchor
+                      + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[13](preorder[1,5,13,11])(preorder[1,5,12,9])))))")));
+    Friend::setExclusionPatterns(c, {kFta1Restated});
+    ASSERT_FALSE(Friend::patternInConjectureSignedInt(c, Friend::encodeSigned(c, kRelationAnchor + kClosureC8 + ")")));
+}
+
+TEST(conjecturer, closure_law_is_not_dropped_by_relation_rule3) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // Three comparisons between two variables beside one operator atom, but one property of each term.
+    ASSERT_FALSE(Friend::comparisonsOutnumberOperators(c, kRelationAnchor + kClosureC8 + ")"));
+    // No closure law: still dropped (two partners; a negated variant of C8).
+    ASSERT_TRUE(Friend::comparisonsOutnumberOperators(
+        c, kRelationAnchor
+               + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[13](preorder[1,5,13,11])(preorder[1,5,12,9])))))"));
+    ASSERT_TRUE(Friend::comparisonsOutnumberOperators(
+        c, kRelationAnchor
+               + "(>[9,10,11](in3[9,10,11,4])(>[12]!(preorder[1,5,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))"));
+    std::vector<std::string> pool = {kRelationAnchor + kClosureC8 + ")"};
+    int settled = -1, comparisons = -1;
+    ASSERT_EQ(Friend::dropRelationRuleViolations(c, pool, settled, comparisons), 0);
+    ASSERT_EQ(comparisons, 0);
+}
+
+TEST(conjecturer, closure_search_writes_closure_laws_and_no_other_row_over_the_count) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::setExclusionPatterns(c, kFta1ExclusionPatterns);
+    Friend::prepareSearch(c);
+    const auto in3 = Friend::seed(c, "in3");
+    const auto preorder = Friend::seed(c, "preorder");
+    // The path of the search to a closure law: in3 => preorder, then a preorder premise, then a second one.
+    std::vector<conj::GrowingCandidate> grown2, grown3;
+    std::unordered_set<conj::IntConjBuf, conj::IntConjBufHash, conj::IntConjBufEq> seen;
+    const auto keep = [&seen](const conj::WorkerResult& r, std::vector<conj::GrowingCandidate>& into) {
+        for (const conj::GrowingCandidate& g : r.growing_list)
+            if (seen.insert(g.intBuf).second) into.push_back(g);
+    };
+    keep(Friend::singleThreadCalculationInt(c, in3.first, preorder.first, 1, 1, in3.second, preorder.second), grown2);
+    ASSERT_FALSE(grown2.empty());
+    for (const conj::GrowingCandidate& g : grown2)
+        keep(Friend::singleThreadCalculationInt(c, preorder.first, g.intBuf, 1, 2, preorder.second, g.intDefSets),
+             grown3);
+    ASSERT_FALSE(grown3.empty());
+    std::vector<std::string> rows;
+    for (const conj::GrowingCandidate& g : grown3) {
+        const conj::WorkerResult r =
+            Friend::singleThreadCalculationInt(c, preorder.first, g.intBuf, 1, 3, preorder.second, g.intDefSets);
+        rows.insert(rows.end(), r.connected_list2.begin(), r.connected_list2.end());
+    }
+    // Every row with more preorder atoms than its cap of 2 is a positive closure law; C8's statement is among them:
+    // three divisibility atoms with one variable partner beside a sum.
+    int closureLaws = 0;
+    bool c8 = false;
+    for (const std::string& row : rows) {
+        std::size_t count = 0;
+        for (std::size_t at = row.find("(preorder["); at != std::string::npos; at = row.find("(preorder[", at + 1))
+            ++count;
+        if (count <= 2) continue;
+        std::string relation;
+        ASSERT_TRUE(Friend::closureLawRelation(c, row, relation));
+        ASSERT_EQ(relation, std::string("preorder"));
+        ++closureLaws;
+        std::vector<std::string> anchorArgs, atoms;
+        ASSERT_TRUE(Friend::chainOfAtoms(c, row, anchorArgs, atoms));
+        int products = 0;
+        bool sum = false;
+        for (const std::string& atom : atoms) {
+            const std::vector<std::string> args = ce::getArgs(atom);
+            if (ce::extractExpression(atom) == "in3") {
+                sum = args[3] == "4";
+            } else if (args[1] == "5" && std::find(anchorArgs.begin(), anchorArgs.end(), args[2]) == anchorArgs.end()) {
+                ++products;
+            }
+        }
+        if (sum && products == 3) c8 = true;
+    }
+    ASSERT_TRUE(closureLaws > 0);
+    ASSERT_TRUE(c8);
 }
 
 // ---- Equivalent literals: candidates, round and merge (D-763) ----
@@ -5499,8 +8251,9 @@ TEST(conjecturer, literal_classes_pair_equal_tables_under_a_correspondence) {
     int shapes = 0;
     const std::vector<conj::EquivalenceMember> members = Friend::literalClasses(
         c, {kTwinNegated, kTwinPositive, kConstantRow, kAddonRow}, {kAddonRow}, smallFactTable(), shapes);
-    // in3, ¬(x ≤ y), ¬(0 = x), x < y and 1 ≤ x take part; x ∈ ℕ and 1 ∣ x are constant.
-    ASSERT_EQ(shapes, 5);
+    // in3, ¬(x ≤ y), ¬(0 = x), x < y, 1 ≤ x and ¬(1 ≤ x) (negated twin of allow_negation preorder)
+    // take part; x ∈ ℕ and 1 ∣ x are constant.
+    ASSERT_EQ(shapes, 6);
     ASSERT_EQ(members.size(), std::size_t(2));
     ASSERT_EQ(members[0].classIndex, 0);
     ASSERT_EQ(members[0].representative, std::string("(preorder[1,4,6,x0])"));
@@ -5531,6 +8284,47 @@ TEST(conjecturer, literal_classes_choose_positive_then_fewer_constants_then_equa
     ASSERT_EQ(members.size(), std::size_t(1));
     ASSERT_EQ(members[0].representative, std::string("(=[2,x0])"));
     ASSERT_EQ(members[0].member, std::string("(preorder[1,5,2,x0])"));
+}
+
+TEST(conjecturer, literal_classes_include_negated_twins_for_allow_negation) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<std::string> pool = {
+        kFtaAnchor + "(>[9,10](preorder[1,4,9,10])(strictOrder[1,4,9,10])))"};
+    const conj::FactTable table = smallFactTable();
+
+    // Only preorder allows negation: ¬(x ≤ y) is added and pairs with x < y; ¬(x < y) is not added.
+    Friend::setAllowNegation(c, "preorder", true);
+    Friend::setAllowNegation(c, "strictOrder", false);
+    int shapes = 0;
+    const std::vector<conj::EquivalenceMember> preorderNeg =
+        Friend::literalClasses(c, pool, {}, table, shapes);
+    ASSERT_EQ(shapes, 3);
+    ASSERT_EQ(preorderNeg.size(), std::size_t(1));
+    ASSERT_EQ(preorderNeg[0].representative, std::string("(strictOrder[1,4,x0,x1])"));
+    ASSERT_EQ(preorderNeg[0].member, std::string("!(preorder[1,4,x0,x1])"));
+    ASSERT_TRUE((preorderNeg[0].correspondence == std::vector<int>{1, 0}));
+    ASSERT_EQ(preorderNeg[0].forward, kForwardB);
+    ASSERT_EQ(preorderNeg[0].backward, kBackwardB);
+
+    // Neither allows negation: only the two positive shapes take part, forming no class.
+    Friend::setAllowNegation(c, "preorder", false);
+    Friend::setAllowNegation(c, "strictOrder", false);
+    const std::vector<conj::EquivalenceMember> neitherNeg =
+        Friend::literalClasses(c, pool, {}, table, shapes);
+    ASSERT_EQ(shapes, 2);
+    ASSERT_TRUE(neitherNeg.empty());
+
+    // Only strictOrder allows negation: ¬(x < y) is added and pairs with x ≤ y.
+    Friend::setAllowNegation(c, "preorder", false);
+    Friend::setAllowNegation(c, "strictOrder", true);
+    const std::vector<conj::EquivalenceMember> strictNeg =
+        Friend::literalClasses(c, pool, {}, table, shapes);
+    ASSERT_EQ(shapes, 3);
+    ASSERT_EQ(strictNeg.size(), std::size_t(1));
+    ASSERT_EQ(strictNeg[0].representative, std::string("(preorder[1,4,x0,x1])"));
+    ASSERT_EQ(strictNeg[0].member, std::string("!(strictOrder[1,4,x0,x1])"));
+    ASSERT_TRUE((strictNeg[0].correspondence == std::vector<int>{1, 0}));
 }
 
 TEST(conjecturer, lemma_row_types_what_its_premise_does_not) {
@@ -6011,4 +8805,3832 @@ TEST(conjecturer, equivalence_assertion_probe) {
         (void)Friend::bridgeRows(c, twinClasses(c), {{true, true}}, pool, added);
     }
     ASSERT_TRUE(false);
+}
+
+// ============================================================================
+// Integer-native pipeline Rule-18 parity tests
+// ============================================================================
+
+TEST(conjecturer, int_evaluate_operator_exprs2_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    const std::vector<std::string> samples = {
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in2[2,6,7])(>[10](in2[6,7,8])(in2[7,8,9]))))",
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in2[2,6,7])(>[10](in2[7,2,8])(=[8,9]))))",
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in2[2,7,8])(>[10](in2[6,8,9])(in2[2,9,10]))))",
+        "(>[7,8,9](in2[7,8,9])(in2[8,7,9]))",
+    };
+    for (const std::string& expr : samples) {
+        const auto buf = Friend::encodeExpr(peano, expr);
+        const bool anchored = (expr.find("AnchorPeano") != std::string::npos);
+        ASSERT_EQ(Friend::evaluateOperatorExprs2Int(peano, buf, anchored),
+                  Friend::evaluateOperatorExprs2(peano, expr, anchored));
+    }
+
+    conj::Conjecturer fta("FTA");
+    const std::vector<std::string> ftaSamples = {
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in2[2,6,9])(>[12](in2[9,6,10])(preorder[1,4,10,11]))))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](preorder[1,4,9,10])(>[12](in2[10,6,11])(in2[11,2,12]))))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in2[2,6,9])(>[12](in2[9,10,11])(in2[10,11,12]))))",
+    };
+    for (const std::string& expr : ftaSamples) {
+        const auto buf = Friend::encodeExpr(fta, expr);
+        ASSERT_EQ(Friend::evaluateOperatorExprs2Int(fta, buf, true),
+                  Friend::evaluateOperatorExprs2(fta, expr, true));
+    }
+}
+
+TEST(conjecturer, int_post_anchor_filters_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    Friend::precomputeAnchorTables(peano);
+    struct Sample {
+        std::string expr;
+        int nonAnchorCount;
+    };
+    const std::vector<Sample> samples = {
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[2,6,7])(>[9](in2[6,2,8])(=[7,8]))))", 3},
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[6,2,7])(>[9](in2[2,6,8])(=[8,7]))))", 3},
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[2,1])(in[7,1])))", 2},
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in[7,1])(>[9](in2[7,6,8])(in2[8,2,9]))))", 3},
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in2[7,8,9])(in2[8,7,9])))", 2},
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[2,2,7,8])(=[7,8])))", 2},
+        {"(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in2[2,7,7])(=[7,7])))", 2},
+    };
+    for (const auto& s : samples) {
+        const auto buf = Friend::encodeExpr(peano, s.expr);
+        ASSERT_EQ(Friend::controlEqualityInt(peano, buf),
+                  Friend::controlEquality(peano, s.expr));
+        ASSERT_EQ(Friend::checkMinSizeExpressionInt(peano, buf, s.nonAnchorCount),
+                  Friend::checkMinSizeExpression(peano, s.expr));
+        ASSERT_EQ(Friend::passesMaxSizeFinishedInt(peano, buf, s.nonAnchorCount),
+                  Friend::passesMaxSizeFinished(peano, s.expr, s.nonAnchorCount));
+        ASSERT_EQ(Friend::passesMaxDistinctAnchorValuesPerTypeInt(peano, buf),
+                  Friend::passesMaxDistinctAnchorValuesPerType(peano, s.expr));
+        ASSERT_EQ(Friend::passesComplexityFinishedInt(peano, buf),
+                  Friend::passesComplexityFinished(peano, s.expr));
+        ASSERT_EQ(Friend::passesInPremiseFilterInt(peano, buf),
+                  Friend::passesInPremiseFilter(peano, s.expr));
+        ASSERT_EQ(Friend::checkInputVariablesTheoremOperatorHeadInt(peano, buf),
+                  Friend::checkInputVariablesTheoremOperatorHead(peano, s.expr));
+        ASSERT_EQ(Friend::checkInputVariablesOrderInt(peano, buf),
+                  Friend::checkInputVariablesOrder(peano, s.expr));
+    }
+}
+
+TEST(conjecturer, int_reshuffle_branch_and_bound_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::precomputeAnchorTables(fta);
+    const std::vector<std::string> exprs = {
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in2[9,10,11])(>[12](in2[10,9,12])(=[11,12]))))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](in2[9,6,11])(preorder[1,4,10,11]))))",
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10]!(preorder[1,4,9,10])(>[11](in[9,1])!(in[10,1]))))",
+    };
+    for (const std::string& expr : exprs) {
+        const auto sbuf = Friend::encodeSigned(fta, expr);
+        ASSERT_EQ(Friend::decodeSignedExpr(fta, sbuf), expr);
+        const auto [strResh, _m1, _m2] = Friend::reshuffle(fta, expr, true);
+        ASSERT_EQ(Friend::reshuffleSignedInt(fta, sbuf), strResh);
+    }
+
+    conj::Conjecturer peano("Peano");
+    Friend::precomputeAnchorTables(peano);
+    const std::string posExpr =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,9])(>[10](in2[8,7,10])(in3[7,8,9,10]))))";
+    const auto posBuf = Friend::encodeExpr(peano, posExpr);
+    conj::IntReshuffle ir;
+    Friend::reshuffleInt(peano, posBuf, ir);
+    const auto [strPos, strMap, _unused] = Friend::reshuffle(peano, posExpr, true);
+    ASSERT_EQ(std::string(ir.text, (size_t)ir.textLen), strPos);
+    ASSERT_EQ(Friend::decodeDefSetMap(peano, ir.defSets), strMap);
+}
+
+TEST(conjecturer, int_mirrored_signed_parity) {
+    using conj::testing::Friend;
+    {
+        conj::Conjecturer peano("Peano");
+        Friend::precomputeAnchorTables(peano);
+        const std::vector<std::string> exprs = {
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in2[7,8,9])(in2[8,7,9])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9,10](in2[7,8,9])(>[11](in[7,1])(in3[8,7,9,10]))))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in2[7,8,9])!(in2[8,7,9])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8]!(in[7,1])(in2[7,2,8])))",
+        };
+        for (const std::string& expr : exprs) {
+            const auto sbuf = Friend::encodeSigned(peano, expr);
+            ASSERT_EQ(Friend::createReshuffledMirroredSignedInt(peano, sbuf),
+                      Friend::createReshuffledMirrored(peano, expr, false));
+        }
+    }
+    {
+        // Incubator mode: multiple premises outputting the same anchor constant as the head.
+        conj::Conjecturer inc("IncubatorFTA1");
+        Friend::precomputeAnchorTables(inc);
+        const std::string expr =
+            "(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14](AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])"
+            "(>[](in3[2,2,2,4])(>[](in3[2,6,2,5])(in3[2,7,2,5]))))";
+        const auto sbuf = Friend::encodeSigned(inc, expr);
+        const std::string mir = Friend::createReshuffledMirroredSignedInt(inc, sbuf);
+        ASSERT_FALSE(mir.empty());
+        ASSERT_EQ(mir, Friend::createReshuffledMirrored(inc, expr, false));
+    }
+}
+
+TEST(conjecturer, int_mirrored_signed_respects_only_in_head_and_prohibited_heads_parity) {
+    using conj::testing::Friend;
+    const std::string expr =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(in3[7,2,8,4])))";
+    {
+        conj::Conjecturer onlyHead("Peano");
+        Friend::precomputeAnchorTables(onlyHead);
+        Friend::setOnlyInHeadRaw(onlyHead, {"(in3["});
+        const auto sbuf = Friend::encodeSigned(onlyHead, expr);
+        ASSERT_EQ(Friend::createReshuffledMirroredSignedInt(onlyHead, sbuf), "");
+        ASSERT_EQ(Friend::createReshuffledMirrored(onlyHead, expr, false), "");
+    }
+    {
+        conj::Conjecturer prohib("Peano");
+        Friend::precomputeAnchorTables(prohib);
+        Friend::setProhibitedHeads(prohib, {"in2"});
+        const auto sbuf = Friend::encodeSigned(prohib, expr);
+        ASSERT_EQ(Friend::createReshuffledMirroredSignedInt(prohib, sbuf), "");
+        ASSERT_EQ(Friend::createReshuffledMirrored(prohib, expr, false), "");
+    }
+    {
+        // Uninvolved head restriction must leave the mirror intact on both paths.
+        conj::Conjecturer other("Peano");
+        Friend::precomputeAnchorTables(other);
+        Friend::setOnlyInHeadRaw(other, {"(preorder["});
+        Friend::setProhibitedHeads(other, {"in"});
+        const auto sbuf = Friend::encodeSigned(other, expr);
+        const std::string intMir = Friend::createReshuffledMirroredSignedInt(other, sbuf);
+        ASSERT_FALSE(intMir.empty());
+        ASSERT_EQ(intMir, Friend::createReshuffledMirrored(other, expr, false));
+    }
+    {
+        // Negated-head and negated-alternative parity: head/alternative restrictions apply to negated atoms too.
+        const std::string negHeadExpr =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])!(in3[7,2,8,4])))";
+        const std::string negAltExpr =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8]!(in2[7,8,3])(in3[7,2,8,4])))";
+        {
+            conj::Conjecturer onlyHead("Peano");
+            Friend::precomputeAnchorTables(onlyHead);
+            Friend::setOnlyInHeadRaw(onlyHead, {"(in3["});
+            ASSERT_EQ(Friend::createReshuffledMirroredSignedInt(onlyHead, Friend::encodeSigned(onlyHead, negHeadExpr)), "");
+            ASSERT_EQ(Friend::createReshuffledMirrored(onlyHead, negHeadExpr, false), "");
+        }
+        {
+            conj::Conjecturer prohib("Peano");
+            Friend::precomputeAnchorTables(prohib);
+            Friend::setProhibitedHeads(prohib, {"in2"});
+            ASSERT_EQ(Friend::createReshuffledMirroredSignedInt(prohib, Friend::encodeSigned(prohib, negAltExpr)), "");
+            ASSERT_EQ(Friend::createReshuffledMirrored(prohib, negAltExpr, false), "");
+        }
+    }
+}
+
+TEST(conjecturer, int_compiled_patterns_parity) {
+    using conj::testing::Friend;
+    {
+        conj::Conjecturer peano("Peano");
+        Friend::setExclusionPatterns(peano, {
+            R"(\(preorder\[\d+,(?:5,\d+,\d+|\d+,[26],\d+|\d+,\d+,[26])\]\))",
+            R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[).*\((?:in2|preorder)\[)",
+            R"(^[^=]*[^!]\(=\[[^=]*[^!]\(=\[(?!2,)[0-9]+,[0-9]+\]\]\)+$)",
+            R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[)[^=]*\(=\[(?:[26],[0-9]+\]|[0-9]+,[26]\]))",
+            R"(!\(preorder\[\d+,\d+,[26],\d+\]\))",
+        });
+        const std::vector<std::string> probes = {
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[2,6,7])(preorder[1,5,7,2])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[2,6,7])(preorder[1,4,7,2])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8]!(preorder[1,4,2,7])(in2[7,6,8])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[2,6,7])(>[9](=[7,2])(=[2,9]))))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](=[7,8])(=[2,7])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](=[7,8])(=[8,9])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[](=[2,7])(=[2,9]))))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[]!(=[2,7])(=[2,9]))))",
+        };
+        for (const std::string& expr : probes) {
+            const auto sbuf = Friend::encodeSigned(peano, expr);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(peano, sbuf),
+                      Friend::patternInConjecture(peano, expr));
+        }
+    }
+    {
+        conj::Conjecturer peano("Peano");
+        Friend::setExclusionPatterns(peano, {
+            R"(^(?!.*\(in2\[\d+,\d+,\d+\]\)))",
+            R"((?:\(in2\[\d+,\d+,\d+\]\))?\(in3\[\d+,\d+,\d+,\d+\]\))",
+            R"((?:\(in2\[\d+,\d+,\d+\]\)(?:\(in3\[\d+,\d+,\d+,\d+\]\)|\(in\[\d+,\d+\]\))|\(in3\[\d+,\d+,\d+,\d+\]\)))",
+            R"(\(in2\[\d+,\d+,(?!2,)\d+\]\))",
+        });
+        const std::vector<std::string> probes = {
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,4])(in[7,1])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,2])(in[7,1])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,2])(in3[7,8,2,4])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in[7,1])(in2[7,8,2])))",
+        };
+        for (const std::string& expr : probes) {
+            const auto sbuf = Friend::encodeSigned(peano, expr);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(peano, sbuf),
+                      Friend::patternInConjecture(peano, expr));
+        }
+    }
+    {
+        conj::Conjecturer gauss("Gauss");
+        const std::vector<std::string> probes = {
+            "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9](in[9,1])(fXY[9,2,2])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,2,9])(interval[1,4,2,2,10])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9](in3[2,9,2,9])(fold[9,4,4,8,2,2,2,7])))",
+        };
+        for (const std::string& expr : probes) {
+            const auto sbuf = Friend::encodeSigned(gauss, expr);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(gauss, sbuf),
+                      Friend::patternInConjecture(gauss, expr));
+        }
+    }
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setExclusionPatterns(fta, {
+            R"(\(preorder\[\d+,(?:(?!4,)(?!5,)\d+,\d+,\d+|\d+,\d+,[267])\]\))",
+            R"(!\(preorder\[\d+,\d+,[267],\d+\]\))",
+            R"((?:\(preorder\[\d+,\d+,2,\d+\]\)!?\(|\((?:=|in2|in3|preorder|strictOrder)\[[^\]]*\]\).*\(preorder\[\d+,\d+,2,\d+\]\)\)*$))",
+            R"(.*\(preorder\[([^,]+),([^,]+),([^,]+),([^,\]]+)\]\).*\(preorder\[\1,\2,\3,(?!\4\])[^,\]]+\]\)\)*$)",
+            R"((?:\((?:in|preorder)\[[^\]]*\]\).*?){3})",
+            R"(\(in3\[[^,\]]+,[^,\]]+,[^,\]]+,([^,\]]+)\]\).*\(in3\[[^,\]]+,[^,\]]+,[^,\]]+,(?!\1\])[^,\]]+\]\))",
+        });
+        const std::vector<std::string> probes = {
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,2,9])(preorder[1,4,2,10])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9]!(preorder[1,4,2,9])(in2[9,2,3])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](in[10,1])(preorder[1,4,9,10]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in3[9,2,2,4])(in3[9,3,4,5])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in2[9,2,4])(in3[9,3,4,5])))",
+        };
+        for (const std::string& expr : probes) {
+            const auto sbuf = Friend::encodeSigned(fta, expr);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(fta, sbuf),
+                      Friend::patternInConjecture(fta, expr));
+        }
+    }
+    {
+        conj::Conjecturer inc("IncubatorFTA1");
+        const std::vector<std::string> probes = {
+            "(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14](AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])(>[15](preorder[1,5,2,15])(in[15,1])))",
+            "(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14](AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])(>[15](interval[1,4,2,2,15])(EnumerationSet3[15,2,6,7])))",
+        };
+        for (const std::string& expr : probes) {
+            const auto sbuf = Friend::encodeSigned(inc, expr);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(inc, sbuf),
+                      Friend::patternInConjecture(inc, expr));
+        }
+    }
+}
+
+TEST(conjecturer, int_for_each_anchor_map_order_and_pruning) {
+    using conj::testing::Friend;
+    auto checkChainOrder = [](const conj::Conjecturer& c, const std::string& chainStr,
+                              int minExpectedStreamed, bool requireAllMatchedWhenUncapped) {
+        const auto chainBuf = Friend::encodeExpr(c, chainStr);
+        conj::IntReshuffle ir;
+        Friend::reshuffleInt(c, chainBuf, ir);
+
+        Friend::AnchorDomains dom;
+        ASSERT_TRUE(Friend::anchorSlotDomainsInt(c, ir.buf, ir.defSets, dom));
+        ASSERT_TRUE(Friend::tightenAnchorSlotDomainsInt(c, ir.buf, ir.defSets, dom));
+
+        std::vector<Friend::ConnMapInt> refMaps;
+        Friend::makeAllConnectionMapsInt(c, ir.defSets, Friend::anchorDefSets(c), true, refMaps, &dom);
+        std::vector<Friend::ConnMapInt> filteredRef;
+        int16_t shift = 0;
+        const auto& aDefs = Friend::anchorDefSets(c);
+        for (int i = 0; i < aDefs.count; ++i) {
+            if (aDefs.argId[i] > shift) shift = aDefs.argId[i];
+        }
+        for (const auto& m : refMaps) {
+            int nOpen = 0;
+            for (int i = 0; i < ir.defSets.count; ++i) {
+                const int16_t shifted = (int16_t)(ir.defSets.argId[i] + shift);
+                if (m.map[shifted] == shifted) ++nOpen;
+            }
+            if (nOpen <= 1) filteredRef.push_back(m);
+        }
+
+        std::vector<Friend::ConnMapInt> streamed;
+        Friend::forEachAnchorMapInt(c, ir.defSets, dom,
+            [&](const Friend::ConnMapInt& m, int nOpen, int16_t /*openArg*/) {
+                ASSERT_TRUE(nOpen <= 1);
+                streamed.push_back(m);
+            });
+        ASSERT_GE((int)streamed.size(), minExpectedStreamed);
+        ASSERT_TRUE(streamed.size() <= filteredRef.size());
+
+        size_t refIdx = 0;
+        for (const auto& m : streamed) {
+            bool matched = false;
+            while (refIdx < filteredRef.size()) {
+                const auto& r = filteredRef[refIdx++];
+                if (m.maxArg == r.maxArg &&
+                    std::memcmp(m.map, r.map, sizeof(int16_t) * (size_t)(m.maxArg + 1)) == 0) {
+                    matched = true;
+                    break;
+                }
+            }
+            ASSERT_TRUE(matched);
+        }
+        if (requireAllMatchedWhenUncapped) {
+            ASSERT_EQ(streamed.size(), filteredRef.size());
+        }
+    };
+
+    // Case 1: Mixed bound-variable gap + op-type + (1) args on Peano.
+    {
+        conj::Conjecturer peano("Peano");
+        Friend::precomputeAnchorTables(peano);
+        checkChainOrder(peano, "(>[7,8](in2[7,8,9])(in2[8,7,10]))", 1, true);
+    }
+
+    // Case 2: 3 open (1) arguments with mayStayOpen == true on Gauss (multiple defSet groups).
+    {
+        conj::Conjecturer gauss("Gauss");
+        Friend::precomputeAnchorTables(gauss);
+        checkChainOrder(gauss, "(>[7](in3[1,2,7,8])(>[9](in2[3,9,10])(in3[7,9,4,11])))", 2, false);
+    }
+
+    // Case 3: Pure Peano 4 open (1) inputs where all 4 have mayStayOpen == true.
+    {
+        conj::Conjecturer peano("Peano");
+        Friend::precomputeAnchorTables(peano);
+        const std::string chainStr = "(>[7](in3[1,2,7,8])(>[9](in3[3,4,9,10])(in3[7,9,5,11])))";
+        checkChainOrder(peano, chainStr, 2, false);
+        const auto chainBuf = Friend::encodeExpr(peano, chainStr);
+        conj::IntReshuffle ir;
+        Friend::reshuffleInt(peano, chainBuf, ir);
+        Friend::AnchorDomains dom;
+        ASSERT_TRUE(Friend::anchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        ASSERT_TRUE(Friend::tightenAnchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        bool sawOpen = false;
+        Friend::forEachAnchorMapInt(peano, ir.defSets, dom,
+            [&](const Friend::ConnMapInt& /*m*/, int nOpen, int16_t /*openArg*/) {
+                if (nOpen == 1) sawOpen = true;
+            });
+        ASSERT_TRUE(sawOpen);
+    }
+}
+
+TEST(conjecturer, int_count_operator_occurrences_empty_binders) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    const std::vector<std::string> exprs = {
+        "(in[1,2])",
+        "(>[](in2[1,2,3])(in2[2,1,3]))",
+        "(>[4](in2[1,2,4])(>[](in2[2,1,5])(=[4,5])))",
+        "(>[](in[1,2])(>[](in[2,3])(in[1,3])))",
+    };
+    for (const std::string& e : exprs) {
+        const auto buf = Friend::encodeExpr(peano, e);
+        ASSERT_EQ(Friend::countOperatorOccurrencesInt(peano, buf),
+                  Friend::countOperatorOccurrences(peano, e));
+    }
+}
+
+TEST(conjecturer, int_parse_chain_and_qualified_for_equality) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    const std::string qPos =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](remainder[1,4,5,6,7,9])(>[10](remainder[1,4,5,6,7,10])(=[9,10]))))";
+    const auto qBuf = Friend::encodeExpr(fta, qPos);
+    conj::ParsedChainInt chain;
+    Friend::parseChainInt(qBuf, chain);
+    ASSERT_EQ(chain.numBlocks, 4);
+    ASSERT_EQ(chain.blocks[0].boundCount, 8);
+    ASSERT_EQ(chain.blocks[3].boundCount, 0);
+    ASSERT_TRUE(Friend::qualifiedForEqualityInt(fta, chain));
+    ASSERT_EQ(Friend::qualifiedForEqualityInt(fta, chain),
+              Friend::qualifiedForEquality(fta, qPos));
+    ASSERT_EQ(Friend::evaluateOperatorExprs2Parsed(fta, chain, true),
+              Friend::evaluateOperatorExprs2(fta, qPos, true));
+
+    // Negative: non-equality head is not qualified for equality.
+    conj::Conjecturer peano("Peano");
+    const std::string qNeg =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[2,7,3])(>[9](in2[2,8,3])(in2[7,9,3]))))";
+    conj::ParsedChainInt negChain;
+    Friend::parseChainInt(Friend::encodeExpr(peano, qNeg), negChain);
+    ASSERT_FALSE(Friend::qualifiedForEqualityInt(peano, negChain));
+}
+
+TEST(conjecturer, int_pair_precheck_and_prohibited_combos) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    const auto eqBuf = Friend::encodeExpr(fta, "(=[1,2])");
+    const auto inBuf = Friend::encodeExpr(fta, "(in[1,2])");
+    const auto in2Buf = Friend::encodeExpr(fta, "(in2[1,2,3])");
+
+    // Positive: non-prohibited head `=` paired with compatible `in` passes.
+    ASSERT_EQ(Friend::checkProhibitedCombinationsInt(fta, eqBuf),
+              Friend::checkProhibitedCombinations(fta, "(=[1,2])"));
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, inBuf, eqBuf));
+
+    // Negative: `in` + `in2` is in `prohibited_combinations`, and `in` is in `prohibited_heads`.
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, in2Buf, inBuf));
+
+    // Positive/Negative checkProhibitedCombinationsInt vs string parity on multi-block chain.
+    const std::string comboStr = "(>[3](in[1,2])(in2[1,2,3]))";
+    const auto comboBuf = Friend::encodeExpr(fta, comboStr);
+    ASSERT_EQ(Friend::checkProhibitedCombinationsInt(fta, comboBuf),
+              Friend::checkProhibitedCombinations(fta, comboStr));
+    ASSERT_FALSE(Friend::checkProhibitedCombinationsInt(fta, comboBuf));
+
+    // Prohibited head in growing theorem causes passesPairPrecheckInt to reject when applicable.
+    for (const auto& [name, desc] : Friend::config(fta).data) {
+        if (std::find(Friend::config(fta).prohibited_heads.begin(),
+                      Friend::config(fta).prohibited_heads.end(), name) !=
+            Friend::config(fta).prohibited_heads.end()) {
+            const auto prohibBuf = Friend::encodeExpr(fta, desc.short_mpl_normalized);
+            ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, in2Buf, prohibBuf));
+            break;
+        }
+    }
+    for (const auto& rawHandle : Friend::config(fta).only_in_head_raw) {
+        for (const auto& [name, desc] : Friend::config(fta).data) {
+            if (desc.handle == rawHandle) {
+                const auto oihBuf = Friend::encodeExpr(fta, desc.short_mpl_normalized);
+                ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, oihBuf, inBuf));
+                break;
+            }
+        }
+        break;
+    }
+}
+
+TEST(conjecturer, int_flat_mappings_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    Friend::buildFlatMappings(peano, 6);
+    const std::string s1 = "(>[1,2](in2[1,2,3])(in2[2,1,4]))";
+    const std::string s2 = "(in2[1,2,3])";
+    const auto dsm1 = Friend::encodeDefSetMap(peano, Friend::findArgMap(peano, s1));
+    const auto dsm2 = Friend::encodeDefSetMap(peano, Friend::findArgMap(peano, s2));
+
+    std::vector<Friend::ConnMapInt> flatMaps;
+    Friend::makeAllConnectionMapsInt(peano, dsm1, dsm2, false, Friend::mappingsMap(peano), flatMaps);
+    const auto strMaps = Friend::makeAllConnectionMaps(
+        peano, Friend::findArgMap(peano, s1), Friend::findArgMap(peano, s2),
+        false, Friend::mappingsMap(peano));
+    ASSERT_EQ(flatMaps.size(), strMaps.size());
+    ASSERT_FALSE(flatMaps.empty());
+}
+
+TEST(conjecturer, int_tighten_anchor_slot_domains) {
+    using conj::testing::Friend;
+    // Repeated (1) argument in single input-only premise in incubator mode may stay open.
+    conj::Conjecturer peano("Peano");
+    Friend::setIncubatorMode(peano, true);
+    {
+        const auto buf = Friend::encodeExpr(peano, "(>[](in3[1,1,2,3])(in2[2,4,5]))");
+        conj::IntReshuffle ir;
+        Friend::precomputeAnchorTables(peano);
+        Friend::reshuffleInt(peano, buf, ir);
+        Friend::AnchorDomains dom;
+        ASSERT_TRUE(Friend::anchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        ASSERT_TRUE(Friend::tightenAnchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        // Arg 1 repeated only in input slots (0 and 1) of non-head block 0 -> stays true.
+        ASSERT_TRUE(dom.mayStayOpen[1]);
+        // Output slot 2 appears in two blocks -> cannot stay open.
+        ASSERT_FALSE(dom.mayStayOpen[2]);
+    }
+    // Same arg in both input and output slot of same block cannot stay open.
+    {
+        const auto buf = Friend::encodeExpr(peano, "(>[](in2[1,1,2])(in2[3,4,5]))");
+        conj::IntReshuffle ir;
+        Friend::reshuffleInt(peano, buf, ir);
+        Friend::AnchorDomains dom;
+        ASSERT_TRUE(Friend::anchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        ASSERT_TRUE(Friend::tightenAnchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        ASSERT_FALSE(dom.mayStayOpen[1]);
+    }
+    // Two forced-open args (zero anchor values) rejected.
+    {
+        const auto buf = Friend::encodeExpr(peano, "(>[](in3[1,2,3,4])(in2[3,5,6]))");
+        conj::IntReshuffle ir;
+        Friend::reshuffleInt(peano, buf, ir);
+        Friend::AnchorDomains dom;
+        ASSERT_TRUE(Friend::anchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+        dom.anchorValues[1] = 0;
+        dom.anchorValues[2] = 0;
+        ASSERT_FALSE(Friend::tightenAnchorSlotDomainsInt(peano, ir.buf, ir.defSets, dom));
+    }
+}
+
+TEST(conjecturer, int_check_input_vars_order_edge_cases) {
+    using conj::testing::Friend;
+    // 1. Unary operator with repeated output arg in incubator_mode.
+    {
+        conj::Conjecturer inc("IncubatorFTA1");
+        const std::string expr =
+            "(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14](AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])"
+            "(>[](in2[2,2,3])(in2[2,6,3])))";
+        const auto buf = Friend::encodeExpr(inc, expr);
+        ASSERT_EQ(Friend::checkInputVariablesOrderInt(inc, buf),
+                  Friend::checkInputVariablesOrder(inc, expr));
+    }
+    // 2. Non-IO fixed parameter matching IO arg value on FTA primeFactorSeq.
+    {
+        conj::Conjecturer fta("FTA");
+        const std::string expr =
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+            "(>[9](primeFactorSeq[1,3,4,5,2,6,7,2,8,9])(primeFactorSeq[1,3,4,5,2,6,7,9,10,2])))";
+        const auto buf = Friend::encodeExpr(fta, expr);
+        ASSERT_EQ(Friend::checkInputVariablesOrderInt(fta, buf),
+                  Friend::checkInputVariablesOrder(fta, expr));
+    }
+    // 3. Single-block chain checkTautology parity.
+    {
+        conj::Conjecturer peano("Peano");
+        const std::string single = "(in[1,2])";
+        const auto buf = Friend::encodeExpr(peano, single);
+        ASSERT_EQ(Friend::checkInputVariablesOrderInt(peano, buf),
+                  Friend::checkInputVariablesOrder(peano, single));
+    }
+}
+
+TEST(conjecturer, int_emit_anchor_connected_variants) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    Friend::precomputeAnchorTables(peano);
+
+    // checkOperatorHead = false (nse = 1 path): emits positive only.
+    {
+        const std::string expr =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(in[2,1]))";
+        const auto buf = Friend::encodeExpr(peano, expr);
+        conj::WorkerResult res;
+        Friend::emitAnchorConnectedVariantsInt(peano, buf, 1, false, res);
+        ASSERT_EQ(res.connected_list2.size(), std::size_t(1));
+        ASSERT_EQ(res.reshuffled_list.size(), std::size_t(1));
+        ASSERT_EQ(res.reshuffled_mirrored_list.size(), std::size_t(1));
+    }
+
+    // checkOperatorHead = true with allow_negation premises + allow_negated_conclusion head.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::precomputeAnchorTables(fta);
+        const std::string exprTaut =
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(preorder[1,4,9,10])))";
+        const auto bufTaut = Friend::encodeExpr(fta, exprTaut);
+        conj::WorkerResult resTaut;
+        Friend::emitAnchorConnectedVariantsInt(fta, bufTaut, 2, true, resTaut);
+        // Rejects tautology via checkInputVariablesOrderInt -> emits 0.
+        ASSERT_TRUE(resTaut.connected_list2.empty());
+
+        const std::string exprValid =
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,10,9])(=[9,10]))))";
+        const auto bufValid = Friend::encodeExpr(fta, exprValid);
+        conj::WorkerResult resValid;
+        Friend::emitAnchorConnectedVariantsInt(fta, bufValid, 3, true, resValid);
+        ASSERT_GE(resValid.connected_list2.size(), std::size_t(3));
+        bool sawNegPrem = false;
+        bool sawNegConc = false;
+        for (const std::string& s : resValid.connected_list2) {
+            if (s.find("!(preorder[1,4,9,10])") != std::string::npos) sawNegPrem = true;
+            if (s.find("!(=[9,10])") != std::string::npos) sawNegConc = true;
+        }
+        ASSERT_TRUE(sawNegPrem);
+        ASSERT_TRUE(sawNegConc);
+    }
+}
+
+TEST(conjecturer, int_smallest_spelling_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    Friend::declareCommutative(peano, {"+"});
+    std::vector<std::string> anchorArgs;
+    std::vector<conj::ChainLiteral> p1, p2;
+    conj::ChainLiteral h1, h2;
+    const std::string c1 = "(>[a,b,c,x,y](AnchorPeano[N,i0,s,+,*,i1])(>[](in3[a,b,x,+])(>[](in3[b,a,y,+])(in3[x,c,y,+]))))";
+    const std::string c2 = "(>[a,b,c,x,y](AnchorPeano[N,i0,s,+,*,i1])(>[](in3[b,a,y,+])(>[](in3[a,b,x,+])(in3[c,x,y,+]))))";
+    ASSERT_TRUE(Friend::readLiteralChain(peano, c1, anchorArgs, p1, h1));
+    ASSERT_TRUE(Friend::readLiteralChain(peano, c2, anchorArgs, p2, h2));
+    const std::string s1 = Friend::smallestSpelling(peano, p1, h1, anchorArgs);
+    const std::string s2 = Friend::smallestSpelling(peano, p2, h2, anchorArgs);
+    ASSERT_EQ(s1, s2);
+    ASSERT_FALSE(s1.empty());
+}
+
+TEST(conjecturer, int_build_flat_mappings_direct_parity) {
+    using conj::testing::Friend;
+    for (int maxSize : {7, 10}) {
+        conj::Conjecturer ref("Peano");
+        Friend::buildFlatMappings(ref, maxSize);
+
+        conj::Conjecturer direct("Peano");
+        Friend::buildFlatMappingsDirect(direct, maxSize);
+
+        ASSERT_TRUE(Friend::mappingsMap(direct).empty());
+        ASSERT_EQ(Friend::flatMappingMaxN(direct), Friend::flatMappingMaxN(ref));
+        ASSERT_EQ(Friend::flatMappingLookup(direct), Friend::flatMappingLookup(ref));
+        const auto& fmRef = Friend::flatMappings(ref);
+        const auto& fmDir = Friend::flatMappings(direct);
+        ASSERT_EQ(fmDir.size(), fmRef.size());
+        for (std::size_t i = 0; i < fmRef.size(); ++i) {
+            ASSERT_EQ(fmDir[i].numMappings, fmRef[i].numMappings);
+            ASSERT_EQ(fmDir[i].data, fmRef[i].data);
+        }
+    }
+}
+
+TEST(conjecturer, int_compiled_patterns_all_peano_and_fta1) {
+    using conj::testing::Friend;
+    {
+        conj::Conjecturer peano("Peano");
+        ASSERT_EQ(Friend::compiledExcludePatternCount(peano), std::size_t(4));
+        ASSERT_EQ(Friend::firstFallbackRegexExcludePattern(peano), -1);
+
+        const std::vector<std::string> samples = {
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[](in[1,1])(=[2,2])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](preorder[7,5,1,2])(in[7,1])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in3[7,7,1,4])(in[7,1])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](=[7,3])(>[](=[7,4])(in2[7,7,3]))))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](=[7,2])(>[](=[2,7])(in[7,1]))))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(in[7,1])(=[7,2])))",
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](=[7,8])(in[7,1])))"
+        };
+        for (const auto& s : samples) {
+            const auto sb = Friend::encodeSigned(peano, s);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(peano, sb),
+                      Friend::patternInConjecture(peano, s));
+        }
+    }
+    {
+        conj::Conjecturer fta("FTA");
+        ASSERT_EQ(Friend::compiledExcludePatternCount(fta), std::size_t(6));
+        ASSERT_EQ(Friend::firstFallbackRegexExcludePattern(fta), -1);
+
+        const std::vector<std::string> ftaSamples = {
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(in2[9,9,3])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(>[](=[9,2])(in[9,1]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in3[9,2,9,3])(>[](in3[9,2,9,3])(in[9,1]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in3[9,2,9,3])(>[](in3[9,2,9,4])(in[9,1]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[9,1,2,3])(in[9,1])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[](in[9,1])(in[9,1]))))"
+        };
+        for (const auto& s : ftaSamples) {
+            const auto sb = Friend::encodeSigned(fta, s);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(fta, sb),
+                      Friend::patternInConjecture(fta, s));
+        }
+
+        // Also cover all 11 ConfigFTA1 exclusion pattern shapes explicitly.
+        const std::vector<std::string> fta1Patterns = {
+            R"re(\(=\[(?:7,\d+|\d+,[267])\]\))re",
+            R"re(\(in2\[(?:[267],\d+,\d+|\d+,[267],\d+|\d+,\d+,(?!3\])\d+)\]\))re",
+            R"re(\(in3\[(?:[267],\d+,\d+|\d+,[267],\d+|\d+,\d+,[267]),\d+\]\))re",
+            R"re(\(in3\[[^,\]]+,[^,\]]+,[^,\]]+,([^,\]]+)\]\).*\(in3\[[^,\]]+,[^,\]]+,[^,\]]+,(?!\1\])[^,\]]+\]\))re",
+            R"re(\(preorder\[\d+,(?:(?!4,)(?!5,)\d+,\d+,\d+|\d+,\d+,[267])\]\))re",
+            R"re(!\(preorder\[\d+,\d+,[267],\d+\]\))re",
+            R"re((?:\(preorder\[\d+,\d+,2,\d+\]\)!?\(|\((?:=|in2|in3|preorder|strictOrder)\[[^\]]*\]\).*\(preorder\[\d+,\d+,2,\d+\]\)\)*$))re",
+            R"re(\(strictOrder\[\d+,(?:(?!4,)\d+,\d+,\d+|\d+,[267],\d+|\d+,\d+,[267])\]\))re",
+            R"re(.*\(preorder\[([^,]+),([^,]+),([^,]+),([^,\]]+)\]\).*\(preorder\[\1,\2,\3,(?!\4\])[^,\]]+\]\)\)*$)re",
+            R"re((?:\(in3\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(in3\[\1,[^,\]]+,[^,\]]+,[^,\]]+\]\)|\(in3\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(in3\[[^,\]]+,\2,[^,\]]+,[^,\]]+\]\)|\(in3\[([^,\]]+),[^,\]]+,[^,\]]+,[^,\]]+\]\).*\(in3\[[^,\]]+,[^,\]]+,\3,[^,\]]+\]\)|\(in3\[[^,\]]+,([^,\]]+),[^,\]]+,[^,\]]+\]\).*\(in3\[[^,\]]+,[^,\]]+,\4,[^,\]]+\]\)))re",
+            R"re((?:\((?:in|preorder)\[[^\]]*\]\).*?){3})re"
+        };
+        const std::vector<std::string> fta1Samples = {
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(in2[9,9,3])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(>[](=[9,2])(in[9,1]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in3[9,2,9,3])(>[](in3[9,2,9,3])(in[9,1]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in3[9,2,9,3])(>[](in3[9,2,9,4])(in[9,1]))))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[9,4,2,3])(in[9,1])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(preorder[9,4,2,3])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[9,4,2,3])))",
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[](in[9,1])(in[9,1]))))"
+        };
+        Friend::setExclusionPatterns(fta, fta1Patterns);
+        ASSERT_EQ(Friend::compiledExcludePatternCount(fta), std::size_t(11));
+        ASSERT_EQ(Friend::firstFallbackRegexExcludePattern(fta), -1);
+        for (const auto& s : fta1Samples) {
+            const auto sb = Friend::encodeSigned(fta, s);
+            ASSERT_EQ(Friend::patternInConjectureSignedInt(fta, sb),
+                      Friend::patternInConjecture(fta, s));
+        }
+        // Verify NonFinalOrAfterSetAtom tail hit (true after `=`) vs miss (false after `in`).
+        ASSERT_TRUE(Friend::patternInConjectureSignedInt(fta, Friend::encodeSigned(fta, fta1Samples[5])));
+        ASSERT_FALSE(Friend::patternInConjectureSignedInt(fta, Friend::encodeSigned(fta, fta1Samples[6])));
+    }
+}
+
+TEST(conjecturer, int_prepared_connection_and_streaming_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    Friend::buildFlatMappingsDirect(peano, 7);
+    // Use buildFlatMappings on ref so makeAllConnectionMapsIntFromTable reads both mappingsMap_ and flatMappings_.
+    conj::Conjecturer ref("Peano");
+    Friend::buildFlatMappings(ref, 7);
+
+    const std::string e1 = "(in2[1,2,3])";
+    const std::string e2 = "(in3[1,2,3,4])";
+    const auto b1 = Friend::encodeExpr(peano, e1);
+    const auto b2 = Friend::encodeExpr(peano, e2);
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(peano, b1, b2));
+    const auto m1 = Friend::encodeDefSetMap(peano, Friend::config(peano).data.at("in2").definition_sets);
+    const auto m2 = Friend::encodeDefSetMap(peano, Friend::config(peano).data.at("in3").definition_sets);
+
+    std::vector<conj::IntConnMap> expectedMaps;
+    Friend::makeAllConnectionMapsIntFromTable(ref, m2, m1, expectedMaps);
+
+    std::vector<conj::IntConnMap> streamedMaps;
+    Friend::forEachConnectionMapInt(peano, m2, m1, [&](const conj::IntConnMap& cm) {
+        streamedMaps.push_back(cm);
+    });
+
+    ASSERT_EQ(streamedMaps.size(), expectedMaps.size());
+    ASSERT_FALSE(streamedMaps.empty());
+    for (std::size_t i = 0; i < expectedMaps.size(); ++i) {
+        ASSERT_EQ(streamedMaps[i].maxArg, expectedMaps[i].maxArg);
+        for (int a = 0; a <= expectedMaps[i].maxArg; ++a)
+            ASSERT_EQ(streamedMaps[i].map[a], expectedMaps[i].map[a]);
+
+        Friend::PreparedConn prep;
+        const bool prepOk = Friend::prepareConnectionInt(peano, b1, b2, m1, m2, streamedMaps[i], prep);
+
+        const int rem = Friend::getNumberRemovableArgsInt(peano, streamedMaps[i]);
+        const int limit = 1 << std::min(rem, 4);
+        for (int mask = 0; mask < limit; ++mask) {
+            std::vector<int16_t> bl((std::size_t)rem, 0);
+            for (int k = 0; k < rem; ++k) bl[(std::size_t)k] = (int16_t)((mask >> k) & 1);
+
+            conj::IntConjBuf refExpr, fastExpr;
+            conj::IntDefSetMap refMap, fastMap;
+            const bool refOk = Friend::connectExpressionsInt(
+                ref, b1, b2, m1, m2, streamedMaps[i], bl.data(), rem, false, refExpr, refMap);
+            const bool fastOk = prepOk && Friend::finalizeConnectionInt(
+                peano, prep, bl.data(), rem, fastExpr, fastMap);
+
+            ASSERT_EQ(fastOk, refOk);
+            if (refOk) {
+                ASSERT_EQ(fastExpr.len, refExpr.len);
+                for (int w = 0; w < refExpr.len; ++w) ASSERT_EQ(fastExpr.data[w], refExpr.data[w]);
+                ASSERT_EQ(fastMap.count, refMap.count);
+                for (int c = 0; c < refMap.count; ++c) {
+                    ASSERT_EQ(fastMap.argId[c], refMap.argId[c]);
+                    ASSERT_EQ(fastMap.defSetId[c], refMap.defSetId[c]);
+                    ASSERT_EQ(fastMap.combinable[c], refMap.combinable[c]);
+                    ASSERT_EQ(fastMap.connectable[c], refMap.connectable[c]);
+                }
+                const int nse = 2;
+                ASSERT_EQ(Friend::exprGood2Int(peano, fastExpr, nse, fastMap, false),
+                          Friend::exprGood2Int(peano, fastExpr, nse, fastMap, true));
+            }
+        }
+    }
+
+    // Exercise negative prepareConnectionInt (Check 1 def-set mismatch) and Check 2 (uncombinable P-type).
+    {
+        const auto in1 = Friend::encodeExpr(peano, "(in[1,2])");
+        const auto in2 = Friend::encodeExpr(peano, "(in[1,2])");
+        const auto inMap = Friend::encodeDefSetMap(peano, Friend::config(peano).data.at("in").definition_sets);
+        // Map arg 1 (in2/elem) onto shifted 3 (P(1)) -> Check 1 must reject.
+        conj::IntConnMap badType{};
+        badType.maxArg = 4;
+        for (int a = 1; a <= 4; ++a) badType.map[a] = (int16_t)a;
+        badType.map[3] = 2;  // in arg2 = P(1), wait map2 arg1 = (1) shifted=3 -> maps onto arg2=2 P(1)
+        Friend::PreparedConn prepBad;
+        ASSERT_FALSE(Friend::prepareConnectionInt(peano, in1, in2, inMap, inMap, badType, prepBad));
+
+        // P-type arg marked uncombinable on expr1 -> prepare ok, Check 2 rejects when binaryBit == 1.
+        conj::IntDefSetMap pUncomb = inMap;
+        pUncomb.combinable[1] = 0;  // arg 2 is P(1), uncombinable
+        conj::IntConnMap sameP{};
+        sameP.maxArg = 4;
+        for (int a = 1; a <= 4; ++a) sameP.map[a] = (int16_t)a;
+        sameP.map[4] = 2;  // shifted P(1) -> P(1)
+        Friend::PreparedConn prepP;
+        ASSERT_TRUE(Friend::prepareConnectionInt(peano, in1, in2, pUncomb, inMap, sameP, prepP));
+        const int16_t remOne[1] = {1};
+        conj::IntConjBuf dummyBuf;
+        conj::IntDefSetMap dummyMap;
+        ASSERT_FALSE(Friend::finalizeConnectionInt(peano, prepP, remOne, 1, dummyBuf, dummyMap));
+        ASSERT_FALSE(Friend::connectExpressionsInt(peano, in1, in2, pUncomb, inMap, sameP, remOne, 1, false,
+                                                   dummyBuf, dummyMap));
+    }
+}
+
+TEST(conjecturer, int_parallel_post_loop_filters_and_chain_of_atoms) {
+    using conj::testing::Friend;
+    conj::Conjecturer peano("Peano");
+    Friend::declareCommutative(peano, {"+"});
+
+    // chainOfAtoms edge cases: negated atom, compound premise rejection, 0-arg anchor.
+    {
+        std::vector<std::string> anchorArgs, atoms;
+        const std::string cNeg =
+            "(>[a,b,c](AnchorPeano[N,i0,s,+,*,i1])(>[]!(in[a,N])(>[](in[b,N])(in3[a,b,c,+]))))";
+        ASSERT_TRUE(Friend::chainOfAtoms(peano, cNeg, anchorArgs, atoms));
+        ASSERT_EQ(anchorArgs.size(), std::size_t(6));
+        ASSERT_EQ(atoms.size(), std::size_t(3));
+        ASSERT_EQ(atoms[0], "!(in[a,N])");
+        ASSERT_EQ(atoms[1], "(in[b,N])");
+        ASSERT_EQ(atoms[2], "(in3[a,b,c,+])");
+
+        const std::string cCompound =
+            "(>[a](AnchorPeano[N,i0,s,+,*,i1])(>[](&(in[a,N])(in[a,N]))(in[a,N])))";
+        ASSERT_FALSE(Friend::chainOfAtoms(peano, cCompound, anchorArgs, atoms));
+        ASSERT_TRUE(atoms.empty());
+
+        const std::string cZeroAnchor = "(>[](AnchorPeano[])(>[](in[1,2])(in[2,1])))";
+        ASSERT_TRUE(Friend::chainOfAtoms(peano, cZeroAnchor, anchorArgs, atoms));
+        ASSERT_TRUE(anchorArgs.empty());
+        ASSERT_EQ(atoms.size(), std::size_t(2));
+    }
+
+    // Exercise parallel threshold (>= 256) on foldEquivalentConjectures, dropSettledShapes,
+    // and dropRelationRuleViolations.
+    auto pad3 = [](int v) {
+        std::string s = std::to_string(v);
+        while (s.size() < 3) s = "0" + s;
+        return s;
+    };
+    std::vector<std::string> pool;
+    pool.reserve(300);
+    for (int i = 0; i < 75; ++i) {
+        const std::string a = "v" + pad3(i);
+        const std::string b = "w" + pad3(i);
+        pool.push_back("(>[" + a + "," + b + ",z](AnchorPeano[N,i0,s,+,*,i1])(>[](in[" + a + ",N])(>[](in[" + b + ",N])(in3[" + a + "," + b + ",z,+]))))");
+        pool.push_back("(>[" + a + "," + b + ",z](AnchorPeano[N,i0,s,+,*,i1])(>[](in[" + a + ",N])(>[](in[" + b + ",N])(in3[" + b + "," + a + ",z,+]))))");
+        pool.push_back("(>[" + a + "," + b + ",z](AnchorPeano[N,i0,s,+,*,i1])(>[](in[" + a + ",N])(in3[" + a + "," + b + ",z,*])))");
+        pool.push_back("(>[" + a + "," + b + ",z](AnchorPeano[N,i0,s,+,*,i1])(>[](in[" + a + ",N])(in3[" + b + "," + a + ",z,*])))");
+    }
+    const int folded = Friend::foldEquivalentConjectures(peano, pool);
+    ASSERT_EQ(folded, 297);
+    ASSERT_EQ(pool.size(), std::size_t(3));
+    ASSERT_TRUE(std::is_sorted(pool.begin(), pool.end()));
+    for (const std::string& kept : pool) ASSERT_NE(kept.find("v000"), std::string::npos);
+
+    std::vector<std::string> pool2;
+    pool2.reserve(300);
+    for (int rep = 0; rep < 100; ++rep) pool2.insert(pool2.end(), pool.begin(), pool.end());
+    int settled = 0, comparisons = 0, uConc = 0, uPrem = 0, wConc = 0;
+    ASSERT_EQ(Friend::dropRelationRuleViolations(peano, pool2, settled, comparisons), 0);
+    // Also exercise non-zero drops, compaction, and tallies at pool size >= 256 on FTA.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::declareCommutative(fta, {"+", "*"});
+        Friend::declareOperatorConstants(fta, {"+=i0", "*=i1"}, {"*=i0"});
+        const std::string anc = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+        const std::string settled = anc + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,9,11])(=[10,2]))))";
+        const std::string compHeavy = anc + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,9,12])(>[](preorder[1,4,12,11])(preorder[1,4,10,12])))))";
+        const std::string survivor = anc + "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11])))";
+        const std::string uConcConj = anc + "(>[9,10,11](in3[9,10,11,5])(>[12](preorder[1,4,6,12])(preorder[1,5,6,12]))))";
+        const std::string uPremConj = anc + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,5,6,11])(preorder[1,4,9,11]))))";
+        const std::string wConcConj = anc + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,10,9])(preorder[1,5,9,11]))))";
+
+        std::vector<std::string> relPool;
+        relPool.reserve(300);
+        for (int i = 0; i < 100; ++i) {
+            relPool.push_back(settled);
+            relPool.push_back(survivor);
+            relPool.push_back(compHeavy);
+        }
+        int bySettled = -1, byComp = -1;
+        ASSERT_EQ(Friend::dropRelationRuleViolations(fta, relPool, bySettled, byComp), 200);
+        ASSERT_EQ(bySettled, 100);
+        ASSERT_EQ(byComp, 100);
+        ASSERT_EQ(relPool.size(), std::size_t(100));
+        for (const std::string& row : relPool) ASSERT_EQ(row, survivor);
+
+        std::vector<std::string> shapePool;
+        shapePool.reserve(300);
+        for (int i = 0; i < 60; ++i) {
+            shapePool.push_back(uConcConj);
+            shapePool.push_back(survivor);
+            shapePool.push_back(uPremConj);
+            shapePool.push_back(wConcConj);
+            shapePool.push_back(survivor);
+        }
+        int uC = -1, uP = -1, wC = -1, sE = -1;
+        ASSERT_EQ(Friend::dropSettledShapes(fta, shapePool, uC, uP, wC, sE), 180);
+        ASSERT_EQ(uC, 60);
+        ASSERT_EQ(uP, 60);
+        ASSERT_EQ(wC, 60);
+        ASSERT_EQ(sE, 0);
+        ASSERT_EQ(shapePool.size(), std::size_t(120));
+        for (const std::string& row : shapePool) ASSERT_EQ(row, survivor);
+    }
+}
+
+TEST(conjecturer, special_shapes_and_domain_config_flags) {
+    // 1. Default fixture config leaves allow_special_shapes and allow_as_domain false.
+    conj::Conjecturer fta("FTA");
+    const auto& defaultData = conj::testing::Friend::configData(fta).data;
+    ASSERT_TRUE(defaultData.count("remainder") > 0);
+    ASSERT_TRUE(!defaultData.at("remainder").allow_special_shapes);
+    ASSERT_TRUE(!defaultData.at("in").allow_as_domain);
+
+    // 2. Explicit true values in a batch config JSON load cleanly into ExpressionDescription.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_special_flags");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["remainder"]["allow_special_shapes"] = true;
+    cfg["in"]["allow_as_domain"] = true;
+    const auto tempPath = dir.root / "ConfigFTA_flags.json";
+    {
+        std::ofstream out(tempPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, tempPath, "FTA");
+    ASSERT_TRUE(loaded.data.at("remainder").allow_special_shapes);
+    ASSERT_TRUE(!loaded.data.at("remainder").allow_as_domain);
+    ASSERT_TRUE(loaded.data.at("in").allow_as_domain);
+    ASSERT_TRUE(!loaded.data.at("in").allow_special_shapes);
+}
+
+TEST(conjecturer, incubator_operator_existence_special_shape) {
+    // Negative case: real IncubatorFTA1 fixture has allow_special_shapes false by default.
+    conj::Conjecturer inc("IncubatorFTA1");
+    ASSERT_TRUE(conj::testing::Friend::operatorExistenceQualifyingOperators(inc).empty());
+    ASSERT_TRUE(conj::testing::Friend::generateIncubatorOperatorExistenceConjectures(inc).empty());
+
+    // Positive case on fixture FTA (defines remainder, =, in; AnchorFTA has 8 args).
+    conj::Conjecturer fta("FTA");
+    conj::testing::Friend::setIncubatorMode(fta, true);
+    conj::testing::Friend::setAllowSpecialShapes(fta, "remainder", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "remainder", 1, {1});
+    conj::testing::Friend::setSlotOnlyValues(fta, "remainder", 2, {4});
+    conj::testing::Friend::setSlotOnlyValues(fta, "remainder", 3, {5});
+    const auto ops = conj::testing::Friend::operatorExistenceQualifyingOperators(fta);
+    ASSERT_EQ(ops, (std::vector<std::string>{"remainder"}));
+
+    const auto aAdmitted = conj::testing::Friend::slotAdmittedAnchorArgs(fta, "remainder", 4, "(1)");
+    ASSERT_EQ(aAdmitted, (std::vector<int>{2, 6, 7}));
+    const auto dAdmitted = conj::testing::Friend::slotAdmittedAnchorArgs(fta, "remainder", 5, "(1)");
+    ASSERT_EQ(dAdmitted, (std::vector<int>{2, 6, 7}));
+
+    const auto generated = conj::testing::Friend::generateIncubatorOperatorExistenceConjectures(fta);
+    ASSERT_EQ(generated.size(), std::size_t(9));
+
+    const std::string anchorPrefix = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    // Off-diagonal query (i0=2, i1=6): direct anchor args, witness variable 9.
+    const std::string offDiag = anchorPrefix + "!(>[9](in[9,1])!(remainder[1,4,5,2,6,9])))";
+    // Diagonal query (i0=2, i0=2): wrapper var 9 =[9,2], witness var 10.
+    const std::string diag00 = anchorPrefix + "(>[9](=[9,2])!(>[10](in[10,1])!(remainder[1,4,5,2,9,10]))))";
+    ASSERT_TRUE(std::find(generated.begin(), generated.end(), offDiag) != generated.end());
+    ASSERT_TRUE(std::find(generated.begin(), generated.end(), diag00) != generated.end());
+    int wrappedCount = 0;
+    for (const auto& s : generated) {
+        if (s.find("(>[9](=[9,") != std::string::npos) ++wrappedCount;
+    }
+    ASSERT_EQ(wrappedCount, 3);
+
+    // reformulateOperatorHead passes through allow_special_shapes operators, and
+    // still rewrites them when allow_special_shapes is false.
+    const std::string remHead = anchorPrefix + "(remainder[1,4,5,2,2,2]))";
+    ASSERT_EQ(conj::testing::Friend::reformulateOperatorHead(fta, remHead), remHead);
+    conj::testing::Friend::setAllowSpecialShapes(fta, "remainder", false);
+    ASSERT_EQ(conj::testing::Friend::reformulateOperatorHead(fta, remHead),
+              anchorPrefix + "(>[9](remainder[1,4,5,2,2,9])(=[9,2])))");
+}
+
+TEST(conjecturer, main_operator_existence_special_shape) {
+    // 1. Default FTA fixture has neither allow_special_shapes nor allow_as_domain set.
+    conj::Conjecturer fta("FTA");
+    ASSERT_EQ(conj::testing::Friend::anchorNumberSetSlot(fta), 1);
+    ASSERT_TRUE(conj::testing::Friend::generateDomainAtoms(fta, "(1)").empty());
+    ASSERT_TRUE(conj::testing::Friend::generateOperatorExistenceConjectures(fta).empty());
+
+    // 2. Enable remainder.allow_special_shapes only without any domains -> still empty.
+    conj::testing::Friend::setAllowSpecialShapes(fta, "remainder", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "remainder", 1, {1});
+    conj::testing::Friend::setSlotOnlyValues(fta, "remainder", 2, {4});
+    conj::testing::Friend::setSlotOnlyValues(fta, "remainder", 3, {5});
+    ASSERT_TRUE(conj::testing::Friend::generateOperatorExistenceConjectures(fta).empty());
+
+    // 3. Configure FTA1-matching unary domains: in, preorder, prime.
+    conj::testing::Friend::setAllowAsDomain(fta, "in", true);
+    conj::testing::Friend::setAllowAsDomain(fta, "preorder", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "preorder", 2, {4, 5});
+    conj::testing::Friend::setSlotNeverValues(fta, "preorder", 4, {2, 6, 7});
+    conj::testing::Friend::setAllowAsDomain(fta, "prime", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "prime", 1, {1});
+    conj::testing::Friend::setSlotOnlyValues(fta, "prime", 2, {4});
+    conj::testing::Friend::setSlotOnlyValues(fta, "prime", 3, {5});
+    conj::testing::Friend::setSlotOnlyValues(fta, "prime", 4, {6});
+    conj::testing::Friend::setSlotOnlyValues(fta, "prime", 5, {7});
+
+    // Wrong defSet yields empty domain list.
+    ASSERT_TRUE(conj::testing::Friend::generateDomainAtoms(fta, "P(1)").empty());
+
+    const auto domains = conj::testing::Friend::generateDomainAtoms(fta, "(1)");
+    ASSERT_EQ(domains.size(), std::size_t(8));
+    std::vector<std::string> rendered;
+    rendered.reserve(domains.size());
+    for (const auto& d : domains) rendered.push_back(d.instantiate("9"));
+    ASSERT_EQ(rendered, (std::vector<std::string>{
+        "(in[9,1])",
+        "(preorder[1,4,2,9])",
+        "(preorder[1,4,6,9])",
+        "(preorder[1,4,7,9])",
+        "(preorder[1,5,2,9])",
+        "(preorder[1,5,6,9])",
+        "(preorder[1,5,7,9])",
+        "(prime[1,4,5,6,7,9])"
+    }));
+
+    // 4. 8 x 8 = 64 remainder existence candidates including exact FTA2 Row 3.
+    const auto conjectures = conj::testing::Friend::generateOperatorExistenceConjectures(fta);
+    ASSERT_EQ(conjectures.size(), std::size_t(64));
+    const std::string row3 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](preorder[1,4,6,10])"
+        "!(>[11](in[11,1])!(remainder[1,4,5,9,10,11])))))";
+    ASSERT_TRUE(std::find(conjectures.begin(), conjectures.end(), row3) != conjectures.end());
+
+    // 5. Symmetric 2-input relation (=) with equal slot rules avoids duplicate orientation.
+    conj::Conjecturer eqTest("FTA");
+    conj::testing::Friend::setAllowAsDomain(eqTest, "=", true);
+    const auto eqDomains = conj::testing::Friend::generateDomainAtoms(eqTest, "(1)");
+    ASSERT_EQ(eqDomains.size(), std::size_t(3));
+    std::vector<std::string> eqRendered;
+    for (const auto& d : eqDomains) eqRendered.push_back(d.instantiate("9"));
+    ASSERT_EQ(eqRendered, (std::vector<std::string>{
+        "(=[9,2])",
+        "(=[9,6])",
+        "(=[9,7])"
+    }));
+
+    // Asymmetric slot rules on = keep both non-equivalent orientations (2 + 1 = 3).
+    conj::testing::Friend::setSlotOnlyValues(eqTest, "=", 1, {2});
+    conj::testing::Friend::setSlotOnlyValues(eqTest, "=", 2, {6, 7});
+    const auto eqAsym = conj::testing::Friend::generateDomainAtoms(eqTest, "(1)");
+    ASSERT_EQ(eqAsym.size(), std::size_t(3));
+    std::vector<std::string> eqAsymRendered;
+    for (const auto& d : eqAsym) eqAsymRendered.push_back(d.instantiate("9"));
+    ASSERT_EQ(eqAsymRendered, (std::vector<std::string>{
+        "(=[9,6])",
+        "(=[9,7])",
+        "(=[2,9])"
+    }));
+}
+
+TEST(conjecturer, non_numeric_operator_existence_and_uniqueness_special_shapes) {
+    conj::Conjecturer fta("FTA");
+    // Orient sequence as domain property (`input = seq`, fixed `n = i0`, free `m` combinable)
+    // and enable allow_special_shapes on native 10-slot primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n].
+    conj::testing::Friend::setAllowAsDomain(fta, "sequence", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "sequence", 1, {1});
+    conj::testing::Friend::setSlotOnlyValues(fta, "sequence", 2, {4});
+    conj::testing::Friend::setSlotOnlyValues(fta, "sequence", 3, {2});
+
+    conj::testing::Friend::setAllowAsDomain(fta, "preorder", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "preorder", 2, {4});
+    conj::testing::Friend::setSlotOnlyValues(fta, "preorder", 3, {7});
+    conj::testing::Friend::setSlotNeverValues(fta, "preorder", 4, {2, 6, 7});
+
+    // Check generateDomainAtoms("P(x(1)(1))") captures `m` (slot 3 zero-based) in freeParamSlots.
+    const auto seqDomains = conj::testing::Friend::generateDomainAtoms(fta, "P(x(1)(1))");
+    ASSERT_EQ(seqDomains.size(), std::size_t(1));
+    ASSERT_EQ(seqDomains[0].freeSlot, 4);
+    ASSERT_EQ(seqDomains[0].freeParamSlots, (std::vector<int>{ 3 }));
+    ASSERT_EQ(seqDomains[0].instantiate("11", {"10"}), "(sequence[1,4,2,10,11])");
+
+    conj::testing::Friend::setAllowSpecialShapes(fta, "primeFactorSeq", true);
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 1, {1});
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 2, {3});
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 3, {4});
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 4, {5});
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 5, {2});
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 6, {6});
+    conj::testing::Friend::setSlotOnlyValues(fta, "primeFactorSeq", 7, {7});
+
+    const auto ex = conj::testing::Friend::generateOperatorExistenceConjectures(fta);
+    ASSERT_EQ(ex.size(), std::size_t(1));
+    const std::string expectedEx =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9](preorder[1,4,7,9])!(>[10](in[10,1])(>[11](sequence[1,4,2,10,11])"
+        "!(primeFactorSeq[1,3,4,5,2,6,7,10,11,9])))))";
+    ASSERT_EQ(ex[0], expectedEx);
+
+    const auto uniq = conj::testing::Friend::generateOperatorUniquenessConjectures(fta);
+    ASSERT_EQ(uniq.size(), std::size_t(1));
+    const std::string expectedUniq =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9,10,11](primeFactorSeq[1,3,4,5,2,6,7,9,10,11])"
+        "(>[12,13](primeFactorSeq[1,3,4,5,2,6,7,12,13,11])(=[10,13]))))";
+    ASSERT_EQ(uniq[0], expectedUniq);
+
+    // Output-uniqueness else branch: when output n alone is uniquely_definable
+    // (input P is not uniquely_definable), emit uniqueness sharing inputs and differing on n.
+    conj::testing::Friend::mutateExpressionForTest(
+        fta, "primeFactorSeq", {"P"}, {"n"}, {"n"},
+        {{"1", {"P(1)", false, true}}, {"2", {"P(x(1)(1))", false, true}},
+         {"3", {"P(x(1)(x(1)(1)))", false, true}}, {"4", {"P(x(1)(x(1)(1)))", false, true}},
+         {"5", {"(1)", false, true}}, {"6", {"(1)", false, true}}, {"7", {"(1)", false, true}},
+         {"8", {"(1)", true, true}}, {"9", {"P(x(1)(1))", true, true}}, {"10", {"(1)", true, true}}});
+    const auto outUniq = conj::testing::Friend::generateOperatorUniquenessConjectures(fta);
+    ASSERT_EQ(outUniq.size(), std::size_t(1));
+    const std::string expectedOutUniq =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9,10,11](primeFactorSeq[1,3,4,5,2,6,7,9,10,11])"
+        "(>[12,13](primeFactorSeq[1,3,4,5,2,6,7,12,10,13])(=[11,13]))))";
+    ASSERT_EQ(outUniq[0], expectedOutUniq);
+
+    // Negative check: non-uniquely-definable input/output operator emits no uniqueness row.
+    conj::testing::Friend::mutateExpressionForTest(
+        fta, "primeFactorSeq", {"P"}, {"n"}, {},
+        {{"1", {"P(1)", false, true}}, {"2", {"P(x(1)(1))", false, true}},
+         {"3", {"P(x(1)(x(1)(1)))", false, true}}, {"4", {"P(x(1)(x(1)(1)))", false, true}},
+         {"5", {"(1)", false, true}}, {"6", {"(1)", false, true}}, {"7", {"(1)", false, true}},
+         {"8", {"(1)", true, true}}, {"9", {"P(x(1)(1))", true, true}}, {"10", {"(1)", true, true}}});
+    ASSERT_TRUE(conj::testing::Friend::generateOperatorUniquenessConjectures(fta).empty());
+}
+
+TEST(conjecturer, incubator_equality_head_config_and_reformulation) {
+    // 1. Default fixture leaves incubator_equality_head true in both Conjecturer
+    //    and ce::modifyCoreExpressionMap.
+    conj::Conjecturer fta("FTA");
+    const auto& defaultData = conj::testing::Friend::configData(fta).data;
+    ASSERT_TRUE(defaultData.count("appendToSequence") > 0);
+    ASSERT_TRUE(defaultData.at("fold").incubator_equality_head);
+    ASSERT_TRUE(defaultData.at("fold").incubator_back_reformulation);
+    ASSERT_TRUE(defaultData.at("appendToSequence").incubator_equality_head);
+    ASSERT_TRUE(defaultData.at("appendToSequence").incubator_back_reformulation);
+    const auto defaultCore = ce::modifyCoreExpressionMap(std::string("FTA"));
+    ASSERT_TRUE(defaultCore.at("fold").incubatorEqualityHead);
+    ASSERT_TRUE(defaultCore.at("fold").incubatorBackReformulation);
+    ASSERT_TRUE(defaultCore.at("appendToSequence").incubatorEqualityHead);
+    ASSERT_TRUE(defaultCore.at("appendToSequence").incubatorBackReformulation);
+
+    // 2. Explicit false / true in a batch config JSON load cleanly into both
+    //    Conjecturer::ExpressionDescription and ce::CoreExpressionConfig.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_op_eq_head");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["appendToSequence"]["incubator_equality_head"] = false;
+    cfg["appendToSequence"]["incubator_back_reformulation"] = false;
+    cfg["fold"]["incubator_equality_head"] = true;
+    cfg["fold"]["incubator_back_reformulation"] = true;
+    const auto tempPath = dir.root / "ConfigFTA_eq_head.json";
+    {
+        std::ofstream out(tempPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, tempPath, "FTA");
+    ASSERT_TRUE(!loaded.data.at("appendToSequence").incubator_equality_head);
+    ASSERT_TRUE(!loaded.data.at("appendToSequence").incubator_back_reformulation);
+    ASSERT_TRUE(loaded.data.at("fold").incubator_equality_head);
+    ASSERT_TRUE(loaded.data.at("fold").incubator_back_reformulation);
+    const auto loadedCore = ce::modifyCoreExpressionMap(tempPath);
+    ASSERT_TRUE(!loadedCore.at("appendToSequence").incubatorEqualityHead);
+    ASSERT_TRUE(!loadedCore.at("appendToSequence").incubatorBackReformulation);
+    ASSERT_TRUE(loadedCore.at("fold").incubatorEqualityHead);
+    ASSERT_TRUE(loadedCore.at("fold").incubatorBackReformulation);
+
+    // 3. reformulateOperatorHead rewrites when enabled and passes through when disabled.
+    const std::string appendHead =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(appendToSequence[2,2,1,2]))";
+    const std::string expectedRewritten =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](appendToSequence[2,2,1,9])(=[9,2])))";
+    conj::testing::Friend::setIncubatorEqualityHead(fta, "appendToSequence", true);
+    ASSERT_EQ(conj::testing::Friend::reformulateOperatorHead(fta, appendHead), expectedRewritten);
+    conj::testing::Friend::setIncubatorEqualityHead(fta, "appendToSequence", false);
+    ASSERT_EQ(conj::testing::Friend::reformulateOperatorHead(fta, appendHead), appendHead);
+}
+
+TEST(conjecturer, slot_tuples_and_allowed_producer_pairs_filter_correctly) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip loading of slot_tuples and allowed_producer_pairs.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_tuples_pairs");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["slot_tuples"] = {
+        {"EnumerationRelationSet1", {
+            {"slots", {1, 2}},
+            {"tuples", nlohmann::ordered_json::array({{2, 6}, {6, 7}})}
+        }}
+    };
+    cfg["allowed_producer_pairs"] = {
+        {"addToSet", {
+            {"slots", {1, 3}},
+            {"allow_same", true},
+            {"pairs", nlohmann::ordered_json::array({nlohmann::ordered_json::array({"empty", "EnumerationSet1"})})}
+        }}
+    };
+    const auto cfgPath = dir.root / "ConfigFTA_tuples_pairs.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.slot_tuples.count("EnumerationRelationSet1"), 1u);
+    ASSERT_EQ(loaded.slot_tuples.at("EnumerationRelationSet1").tuples.size(), 2u);
+    ASSERT_EQ(loaded.allowed_producer_pairs.count("addToSet"), 1u);
+    ASSERT_TRUE(loaded.allowed_producer_pairs.at("addToSet").allowSame);
+
+    // 2. Direct unit checks for slotTuplesAgreeInt, allowedProducerPairsPrecheckInt,
+    //    and allowedProducerPairsAgreeInt (including allow_same coordinate identity).
+    conj::SlotTupleRule tupleRule;
+    tupleRule.slots = {1, 2};
+    tupleRule.tuples = {{2, 6}, {6, 7}};
+
+    conj::AllowedProducerPairRule pairRule;
+    pairRule.slotA = 1;
+    pairRule.slotB = 3;
+    pairRule.allowSame = true;
+    pairRule.pairs = {{"empty", "EnumerationSet1"}};
+
+    conj::testing::Friend::setTupleAndPairRules(
+        fta,
+        {{"EnumerationRelationSet1", tupleRule}},
+        {{"addToSet", pairRule}});
+
+    // Positive slot_tuples check on EnumerationRelationSet1(1, 2, X).
+    const auto chainErs = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](EnumerationRelationSet1[1,2,3])(in2[4,5,3]))");
+    conj::IntConnMap allowedTupleMap;
+    allowedTupleMap.maxArg = static_cast<int16_t>(shift + 2);
+    allowedTupleMap.map[shift + 1] = 2;
+    allowedTupleMap.map[shift + 2] = 6;
+    ASSERT_TRUE(conj::testing::Friend::slotTuplesAgreeInt(fta, chainErs, allowedTupleMap));
+
+    // Disallowed tuple (2, 2) rejected by slotTuplesAgreeInt.
+    conj::IntConnMap disallowedTupleMap = allowedTupleMap;
+    disallowedTupleMap.map[shift + 2] = 2;
+    ASSERT_FALSE(conj::testing::Friend::slotTuplesAgreeInt(fta, chainErs, disallowedTupleMap));
+
+    // Positive pair: empty(10) -> EnumerationSet1(11) fed to addToSet[10,12,11].
+    const auto chainEmptyToEs1 = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](empty[10])(>[](EnumerationSet1[1,11])(addToSet[10,2,11])))");
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsPrecheckInt(fta, chainEmptyToEs1));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEmptyToEs1, allowedTupleMap));
+
+    // Reverse disallowed pair: EnumerationSet1(10) -> empty(11) rejected at both precheck and agree check.
+    const auto chainEs1ToEmpty = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](EnumerationSet1[1,10])(>[](empty[11])(addToSet[10,2,11])))");
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsPrecheckInt(fta, chainEs1ToEmpty));
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEs1ToEmpty, allowedTupleMap));
+
+    // Same producer (EnumerationSet1, EnumerationSet1): allowed by allow_same iff input coordinates match.
+    const auto chainSame = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](EnumerationSet1[1,10])(>[](EnumerationSet1[3,11])(addToSet[10,2,11])))");
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsPrecheckInt(fta, chainSame));
+
+    conj::IntConnMap sameCoordsMap;
+    sameCoordsMap.maxArg = static_cast<int16_t>(shift + 3);
+    sameCoordsMap.map[shift + 1] = 2;
+    sameCoordsMap.map[shift + 3] = 2;
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainSame, sameCoordsMap));
+
+    conj::IntConnMap diffCoordsMap = sameCoordsMap;
+    diffCoordsMap.map[shift + 3] = 6;
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainSame, diffCoordsMap));
+}
+
+TEST(conjecturer, allowed_producer_pairs_containment_filters_tuples) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip loading of containment and element_arity (and omitted default).
+    // Uses MPLs present in tests/fixtures/native_config/ConfigFTA.json:
+    // empty (arity 1), EnumerationSet1 (arity 2), fXY (arity 3),
+    // EnumerationRelationSet1 (arity 3), interval (arity 5).
+    gl::tests::IsolatedTestDirectory dir("conjecturer_pair_containment");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["allowed_producer_pairs"] = {
+        {"appendToSequence", {
+            {"slots", {3, 4}},
+            {"allow_same", true},
+            {"pairs", nlohmann::ordered_json::array({
+                nlohmann::ordered_json::array({"empty", "EnumerationRelationSet1"}),
+                nlohmann::ordered_json::array({"EnumerationRelationSet1", "interval"})
+            })},
+            {"containment", "sub"},
+            {"element_arity", 2}
+        }},
+        {"limitSequence", {
+            {"slots", {4, 5}},
+            {"allow_same", false},
+            {"pairs", nlohmann::ordered_json::array({
+                nlohmann::ordered_json::array({"interval", "EnumerationRelationSet1"})
+            })},
+            {"containment", "sup"},
+            {"element_arity", 2}
+        }},
+        {"addToSet", {
+            {"slots", {1, 3}},
+            {"allow_same", true},
+            {"pairs", nlohmann::ordered_json::array({
+                nlohmann::ordered_json::array({"empty", "EnumerationSet1"})
+            })}
+        }}
+    };
+    const auto cfgPath = dir.root / "ConfigFTA_pair_containment.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.allowed_producer_pairs.at("appendToSequence").containment, conj::ProducerPairContainment::Subset);
+    ASSERT_EQ(loaded.allowed_producer_pairs.at("appendToSequence").elementArity, 2);
+    ASSERT_EQ(loaded.allowed_producer_pairs.at("limitSequence").containment, conj::ProducerPairContainment::Superset);
+    ASSERT_EQ(loaded.allowed_producer_pairs.at("limitSequence").elementArity, 2);
+    ASSERT_EQ(loaded.allowed_producer_pairs.at("addToSet").containment, conj::ProducerPairContainment::None);
+    ASSERT_EQ(loaded.allowed_producer_pairs.at("addToSet").elementArity, 0);
+
+    // 2. Direct unit checks for element_arity = 1 (sets) and element_arity = 2 (relations).
+    conj::AllowedProducerPairRule addRule;
+    addRule.slotA = 1;
+    addRule.slotB = 3;
+    addRule.allowSame = true;
+    addRule.pairs = {{"empty", "EnumerationSet1"}, {"EnumerationSet1", "fXY"}};
+    addRule.containment = conj::ProducerPairContainment::Subset;
+    addRule.elementArity = 1;
+
+    conj::AllowedProducerPairRule appendRule;
+    appendRule.slotA = 3;
+    appendRule.slotB = 4;
+    appendRule.allowSame = true;
+    appendRule.pairs = {{"empty", "EnumerationRelationSet1"},
+                        {"EnumerationRelationSet1", "interval"}};
+    appendRule.containment = conj::ProducerPairContainment::Subset;
+    appendRule.elementArity = 2;
+
+    conj::AllowedProducerPairRule limitRule;
+    limitRule.slotA = 4;
+    limitRule.slotB = 5;
+    limitRule.allowSame = true;
+    limitRule.pairs = {{"EnumerationRelationSet1", "empty"},
+                       {"interval", "EnumerationRelationSet1"}};
+    limitRule.containment = conj::ProducerPairContainment::Superset;
+    limitRule.elementArity = 2;
+
+    conj::testing::Friend::setTupleAndPairRules(
+        fta,
+        {},
+        {{"addToSet", addRule}, {"appendToSequence", appendRule}, {"limitSequence", limitRule}});
+
+    // Sets: empty <= ES1 is vacuously true.
+    const auto chainEmptyToEs1 = conj::testing::Friend::encodeExpr(
+        fta, "(>[](empty[10])(>[](EnumerationSet1[1,11])(addToSet[10,2,11])))");
+    conj::IntConnMap setMap;
+    setMap.maxArg = static_cast<int16_t>(shift + 3);
+    setMap.map[shift + 1] = 6;
+    ASSERT_TRUE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEmptyToEs1, setMap, 0, 1, 1));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEmptyToEs1, setMap));
+
+    // Sets: {a} <= {b, a} reordered match -> true; {c} <= {a, b} -> false.
+    const auto chainEs1ToSet2 = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationSet1[1,10])(>[](fXY[2,3,11])(addToSet[10,4,11])))");
+    conj::IntConnMap esMatch;
+    esMatch.maxArg = static_cast<int16_t>(shift + 3);
+    esMatch.map[shift + 1] = 6;
+    esMatch.map[shift + 2] = 7;
+    esMatch.map[shift + 3] = 6;
+    ASSERT_TRUE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEs1ToSet2, esMatch, 0, 1, 1));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEs1ToSet2, esMatch));
+
+    conj::IntConnMap esMiss = esMatch;
+    esMiss.map[shift + 1] = 9;
+    ASSERT_FALSE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEs1ToSet2, esMiss, 0, 1, 1));
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEs1ToSet2, esMiss));
+
+    // Sets: allow_same matching vs differing coordinates still enforced.
+    const auto chainEs1Same = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationSet1[1,10])(>[](EnumerationSet1[3,11])(addToSet[10,2,11])))");
+    conj::IntConnMap sameMap;
+    sameMap.maxArg = static_cast<int16_t>(shift + 3);
+    sameMap.map[shift + 1] = 6;
+    sameMap.map[shift + 3] = 6;
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEs1Same, sameMap));
+    sameMap.map[shift + 3] = 7;
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEs1Same, sameMap));
+
+    // Relations (Subset, element_arity = 2): empty <= ER1 is true.
+    const auto chainEmptyRelToEr1 = conj::testing::Friend::encodeExpr(
+        fta, "(>[](empty[10])(>[](EnumerationRelationSet1[1,2,11])(appendToSequence[12,13,10,11])))");
+    conj::IntConnMap relMap;
+    relMap.maxArg = static_cast<int16_t>(shift + 6);
+    relMap.map[shift + 1] = 2;
+    relMap.map[shift + 2] = 6;
+    ASSERT_TRUE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEmptyRelToEr1, relMap, 0, 1, 2));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEmptyRelToEr1, relMap));
+
+    // Relations (Subset, element_arity = 2): {(0,2)} <= {(1,3),(0,2)} -> true;
+    // cross-pair {(0,3)} <= {(0,2),(1,3)} -> false (pair-level, not element-level).
+    const auto chainEr1ToRel2 = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationRelationSet1[1,2,10])(>[](interval[3,4,5,6,11])(appendToSequence[12,13,10,11])))");
+    conj::IntConnMap relMatch;
+    relMatch.maxArg = static_cast<int16_t>(shift + 6);
+    relMatch.map[shift + 1] = 2;
+    relMatch.map[shift + 2] = 7;
+    relMatch.map[shift + 3] = 6;
+    relMatch.map[shift + 4] = 9;
+    relMatch.map[shift + 5] = 2;
+    relMatch.map[shift + 6] = 7;
+    ASSERT_TRUE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEr1ToRel2, relMatch, 0, 1, 2));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEr1ToRel2, relMatch));
+
+    conj::IntConnMap relCross = relMatch;
+    relCross.map[shift + 1] = 2;
+    relCross.map[shift + 2] = 9;
+    relCross.map[shift + 3] = 2;
+    relCross.map[shift + 4] = 7;
+    relCross.map[shift + 5] = 6;
+    relCross.map[shift + 6] = 9;
+    ASSERT_FALSE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEr1ToRel2, relCross, 0, 1, 2));
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEr1ToRel2, relCross));
+
+    // Relations (Superset, element_arity = 2): {(0,2),(1,3)} >= {(1,3)} -> true;
+    // {(0,2),(1,3)} >= {(0,3)} -> false; {(0,2)} >= empty -> true.
+    const auto chainRel2ToEr1 = conj::testing::Friend::encodeExpr(
+        fta, "(>[](interval[1,2,3,4,10])(>[](EnumerationRelationSet1[5,6,11])(limitSequence[12,13,14,10,11])))");
+    conj::IntConnMap supMatch;
+    supMatch.maxArg = static_cast<int16_t>(shift + 6);
+    supMatch.map[shift + 1] = 2;
+    supMatch.map[shift + 2] = 7;
+    supMatch.map[shift + 3] = 6;
+    supMatch.map[shift + 4] = 9;
+    supMatch.map[shift + 5] = 6;
+    supMatch.map[shift + 6] = 9;
+    ASSERT_TRUE(conj::testing::Friend::producerTuplesContainedAt(fta, chainRel2ToEr1, supMatch, 1, 0, 2));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainRel2ToEr1, supMatch));
+
+    conj::IntConnMap supMiss = supMatch;
+    supMiss.map[shift + 5] = 2;
+    supMiss.map[shift + 6] = 9;
+    ASSERT_FALSE(conj::testing::Friend::producerTuplesContainedAt(fta, chainRel2ToEr1, supMiss, 1, 0, 2));
+    ASSERT_FALSE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainRel2ToEr1, supMiss));
+
+    const auto chainEr1ToEmptyRel = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationRelationSet1[1,2,10])(>[](empty[11])(limitSequence[12,13,14,10,11])))");
+    ASSERT_TRUE(conj::testing::Friend::producerTuplesContainedAt(fta, chainEr1ToEmptyRel, relMap, 1, 0, 2));
+    ASSERT_TRUE(conj::testing::Friend::allowedProducerPairsAgreeInt(fta, chainEr1ToEmptyRel, relMap));
+}
+
+TEST(conjecturer, producer_contains_slot_filters_domain_and_range) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip loading of producer_contains_slot.
+    // Uses MPLs present in tests/fixtures/native_config/ConfigFTA.json:
+    // fold (arity 8), empty (arity 1), EnumerationSet1 (arity 2),
+    // EnumerationRelationSet1 (arity 3), interval (arity 5), in2 (arity 3), addToSet (arity 3).
+    gl::tests::IsolatedTestDirectory dir("conjecturer_producer_contains");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["producer_contains_slot"] = {
+        {"fold", {
+            {"producer_slot", 5},
+            {"value_slot", 7},
+            {"producers", nlohmann::ordered_json::array({"empty", "EnumerationRelationSet1", "interval"})},
+            {"element_arity", 2},
+            {"coord_offset", 0}
+        }}
+    };
+    const auto cfgPath = dir.root / "ConfigFTA_producer_contains.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.producer_contains_slot.count("fold"), 1u);
+    const auto& loadedRule = loaded.producer_contains_slot.at("fold");
+    ASSERT_EQ(loadedRule.producerSlot, 5);
+    ASSERT_EQ(loadedRule.valueSlot, 7);
+    ASSERT_EQ(loadedRule.elementArity, 2);
+    ASSERT_EQ(loadedRule.coordOffset, 0);
+    ASSERT_EQ(loadedRule.producers.size(), 3u);
+
+    // 2. Relation domain check (element_arity = 2, coord_offset = 0) on fold(N, s, +, op, f, n, m, p).
+    conj::ProducerContainsSlotRule domRule;
+    domRule.producerSlot = 5;
+    domRule.valueSlot = 7;
+    domRule.elementArity = 2;
+    domRule.coordOffset = 0;
+    domRule.producers = {"empty", "EnumerationRelationSet1", "interval"};
+
+    conj::ProducerContainsSlotRule setRule;
+    setRule.producerSlot = 1;
+    setRule.valueSlot = 2;
+    setRule.elementArity = 1;
+    setRule.coordOffset = 0;
+    setRule.producers = {"EnumerationSet1"};
+
+    conj::testing::Friend::setProducerContainsSlotRules(fta, {{"fold", domRule}, {"addToSet", setRule}});
+
+    // Empty producer contains no coordinate -> false.
+    const auto chainEmpty = conj::testing::Friend::encodeExpr(
+        fta, "(>[](empty[10])(fold[1,2,3,4,10,5,6,7]))");
+    conj::IntConnMap emptyMap{};
+    emptyMap.maxArg = static_cast<int16_t>(shift + 6);
+    emptyMap.map[shift + 6] = 2;
+    ASSERT_FALSE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainEmpty, emptyMap));
+
+    // ER1(2, 7): m=2 matches domain (true); m=7 only matches range (false).
+    const auto chainEr1 = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationRelationSet1[1,2,10])(fold[3,4,5,6,10,7,8,9]))");
+    conj::IntConnMap er1Map{};
+    er1Map.maxArg = static_cast<int16_t>(shift + 8);
+    er1Map.map[shift + 1] = 2;
+    er1Map.map[shift + 2] = 7;
+    er1Map.map[shift + 8] = 2;
+    ASSERT_TRUE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainEr1, er1Map));
+    er1Map.map[shift + 8] = 7;
+    ASSERT_FALSE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainEr1, er1Map));
+
+    // Multi-pair relation interval(2, 7, 6, 9): m=6 matches second pair domain (true); m=9 misses (false).
+    const auto chainTwoPairs = conj::testing::Friend::encodeExpr(
+        fta, "(>[](interval[1,2,3,4,10])(fold[5,6,7,8,10,9,11,12]))");
+    conj::IntConnMap twoMap{};
+    twoMap.maxArg = static_cast<int16_t>(shift + 11);
+    twoMap.map[shift + 1] = 2;
+    twoMap.map[shift + 2] = 7;
+    twoMap.map[shift + 3] = 6;
+    twoMap.map[shift + 4] = 9;
+    twoMap.map[shift + 11] = 6;
+    ASSERT_TRUE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainTwoPairs, twoMap));
+    twoMap.map[shift + 11] = 9;
+    ASSERT_FALSE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainTwoPairs, twoMap));
+
+    // Non-listed producer (in2) stays unconstrained -> true.
+    const auto chainUnlisted = conj::testing::Friend::encodeExpr(
+        fta, "(>[](in2[1,2,10])(fold[3,4,5,6,10,7,8,9]))");
+    ASSERT_TRUE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainUnlisted, er1Map));
+
+    // Unmapped variable m matching unmapped producer domain variable -> true; differing unmapped variable -> false.
+    const auto chainVarMatch = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationRelationSet1[1,2,10])(fold[3,4,5,6,10,7,1,9]))");
+    conj::IntConnMap blankMap{};
+    ASSERT_TRUE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainVarMatch, blankMap));
+    const auto chainVarMiss = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationRelationSet1[1,2,10])(fold[3,4,5,6,10,7,8,9]))");
+    ASSERT_FALSE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainVarMiss, blankMap));
+
+    // 3. Set membership check (element_arity = 1, coord_offset = 0) on addToSet(M, a, L).
+    const auto chainSet = conj::testing::Friend::encodeExpr(
+        fta, "(>[](EnumerationSet1[1,10])(addToSet[10,2,11]))");
+    conj::IntConnMap setMap{};
+    setMap.maxArg = static_cast<int16_t>(shift + 2);
+    setMap.map[shift + 1] = 6;
+    setMap.map[shift + 2] = 6;
+    ASSERT_TRUE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainSet, setMap));
+    setMap.map[shift + 2] = 7;
+    ASSERT_FALSE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainSet, setMap));
+
+    // 4. Relation range check (element_arity = 2, coord_offset = 1).
+    domRule.coordOffset = 1;
+    conj::testing::Friend::setProducerContainsSlotRules(fta, {{"fold", domRule}});
+    er1Map.map[shift + 8] = 7;
+    ASSERT_TRUE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainEr1, er1Map));
+    er1Map.map[shift + 8] = 2;
+    ASSERT_FALSE(conj::testing::Friend::producerContainsSlotAgreeInt(fta, chainEr1, er1Map));
+}
+
+TEST(conjecturer, prohibited_premise_pairs_and_disjoint_slot_groups) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip parsing of prohibited_premise_combinations and disjoint_slot_groups.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_premise_disjoint");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["prohibited_premise_combinations"] = nlohmann::ordered_json::array({
+        nlohmann::ordered_json::array({"appendToSequence", "limitSequence"})
+    });
+    cfg["disjoint_slot_groups"] = nlohmann::ordered_json::array({
+        {
+            {"group_a", nlohmann::ordered_json::array({
+                {{"mpl", "sequence"}, {"slot", 4}},
+                {{"mpl", "in2"}, {"slot", 2}, {"when", nlohmann::ordered_json::array({nlohmann::ordered_json::array({3, 3})})}}
+            })},
+            {"group_b", nlohmann::ordered_json::array({
+                {{"mpl", "appendToSequence"}, {"slot", 2}},
+                {{"mpl", "in2"}, {"slot", 2}, {"when_not", nlohmann::ordered_json::array({nlohmann::ordered_json::array({3, 3})})}}
+            })}
+        }
+    });
+    const auto cfgPath = dir.root / "ConfigFTA_premise_disjoint.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.prohibited_premise_combinations.size(), 1u);
+    ASSERT_EQ(loaded.disjoint_slot_groups.size(), 1u);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].groupA.size(), 2u);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].groupB.size(), 2u);
+
+    // 2. Direct unit checks for prohibitedPremiseCombosGoodInt and disjointSlotGroupsAgreeInt.
+    conj::DisjointSlotGroupRule rule;
+    rule.groupA = {
+        {"sequence", 4, {}, {}},
+        {"in2", 2, {{3, 3}}, {}},
+    };
+    rule.groupB = {
+        {"appendToSequence", 2, {}, {}},
+        {"in2", 2, {}, {{3, 3}}},
+    };
+    conj::testing::Friend::setPremiseComboAndDisjointRules(
+        fta,
+        {{"appendToSequence", "limitSequence"}},
+        {rule});
+
+    // Both appendToSequence and limitSequence as premises -> rejected.
+    const auto bothPremises = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](appendToSequence[1,2,3,4])(>[](limitSequence[5,6,1,4,7])(sequence[5,6,8,1,3])))");
+    ASSERT_FALSE(conj::testing::Friend::prohibitedPremiseCombosGoodInt(fta, bothPremises));
+
+    // limitSequence in premise + appendToSequence in conclusion -> allowed.
+    const auto limPremAppHead = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](limitSequence[5,6,1,4,7])(>[](sequence[5,6,8,1,4])(appendToSequence[1,2,7,4])))");
+    ASSERT_TRUE(conj::testing::Friend::prohibitedPremiseCombosGoodInt(fta, limPremAppHead));
+
+    // Disjoint index (var 1, s output var 2) and value (var 10, relation value var 10): allowed.
+    const auto cleanChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[1,10,11])(>[](in2[1,2,12])(>[](sequence[5,6,8,2,11])(appendToSequence[2,10,11,13]))))");
+    conj::IntConnMap okMap{};
+    okMap.maxArg = static_cast<int16_t>(shift + 13);
+    okMap.map[shift + 12] = 3; // s
+    ASSERT_TRUE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, cleanChain, okMap));
+
+    // Overlapping: s output (var 10) also sits in appendToSequence value slot (var 10) -> rejected.
+    conj::IntConnMap sOnValMap{};
+    sOnValMap.maxArg = static_cast<int16_t>(shift + 13);
+    sOnValMap.map[shift + 11] = 3; // first in2 has slot 3 = s -> var 10 in groupA and groupB!
+    const auto sOnValChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[1,10,11])(appendToSequence[1,10,12,13]))");
+    ASSERT_FALSE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, sOnValChain, sOnValMap));
+}
+
+TEST(conjecturer, disjoint_slot_groups_propagation) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip loading of optional propagate_a and propagate_b edge lists.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_disjoint_prop");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["disjoint_slot_groups"] = nlohmann::ordered_json::array({
+        {
+            {"group_a", nlohmann::ordered_json::array({{{"mpl", "sequence"}, {"slot", 4}}})},
+            {"group_b", nlohmann::ordered_json::array({{{"mpl", "appendToSequence"}, {"slot", 2}}})},
+            {"propagate_a", nlohmann::ordered_json::array({
+                {{"mpl", "in2"}, {"slots", nlohmann::ordered_json::array({1, 2})},
+                 {"when", nlohmann::ordered_json::array({nlohmann::ordered_json::array({3, 3})})}}
+            })},
+            {"propagate_b", nlohmann::ordered_json::array({
+                {{"mpl", "in2"}, {"slots", nlohmann::ordered_json::array({1, 2})},
+                 {"when_not", nlohmann::ordered_json::array({nlohmann::ordered_json::array({3, 3})})}}
+            })}
+        }
+    });
+    const auto cfgPath = dir.root / "ConfigFTA_disjoint_prop.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.disjoint_slot_groups.size(), 1u);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateA.size(), 1u);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateA[0].mpl, "in2");
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateA[0].slotA, 1);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateA[0].slotB, 2);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateA[0].when.size(), 1u);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateB.size(), 1u);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateB[0].slotA, 1);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateB[0].slotB, 2);
+    ASSERT_EQ(loaded.disjoint_slot_groups[0].propagateB[0].whenNot.size(), 1u);
+
+    conj::DisjointSlotGroupRule rule;
+    rule.groupA = {{"sequence", 4, {}, {}}};
+    rule.groupB = {{"appendToSequence", 2, {}, {}}};
+    rule.propagateA = {{"in2", 1, 2, {{3, 3}}, {}}};
+    rule.propagateB = {{"in2", 1, 2, {}, {{3, 3}}}};
+    conj::testing::Friend::setPremiseComboAndDisjointRules(fta, {}, {rule});
+
+    // 2. Single-hop propagate_a rejection: s(10)=11 moves 10 from sequence.m into setA -> hits 11 in groupB.
+    const auto oneHopChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[10,11,12])(>[](sequence[5,6,8,10,13])(appendToSequence[1,11,13,14])))");
+    conj::IntConnMap oneHopMap{};
+    oneHopMap.maxArg = static_cast<int16_t>(shift + 14);
+    oneHopMap.map[shift + 12] = 3; // s
+    ASSERT_FALSE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, oneHopChain, oneHopMap));
+
+    // 3. Two-hop transitive symmetric propagate_a rejection: s(10)=11, s(11)=15 -> 15 -> 11 -> 10 hits groupB.
+    const auto twoHopChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[10,11,12])(>[](in2[11,15,16])(>[](sequence[5,6,8,15,13])(appendToSequence[1,10,13,14]))))");
+    conj::IntConnMap twoHopMap{};
+    twoHopMap.maxArg = static_cast<int16_t>(shift + 16);
+    twoHopMap.map[shift + 12] = 3; // s
+    twoHopMap.map[shift + 16] = 3; // s
+    ASSERT_FALSE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, twoHopChain, twoHopMap));
+
+    // 4. Non-matching guard: relation is P (not s), so propagate_a does not fire.
+    conj::DisjointSlotGroupRule ruleAOnly = rule;
+    ruleAOnly.propagateB.clear();
+    conj::testing::Friend::setPremiseComboAndDisjointRules(fta, {}, {ruleAOnly});
+    conj::IntConnMap nonSMap{};
+    nonSMap.maxArg = static_cast<int16_t>(shift + 14);
+    ASSERT_TRUE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, oneHopChain, nonSMap));
+
+    // 5. Valid Row 21 extension shape: s(10)=11, sequence(...,10,13), appendToSequence(11,15,13,14) -> disjoint.
+    const auto row21Chain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[10,11,12])(>[](sequence[5,6,8,10,13])(appendToSequence[11,15,13,14])))");
+    ASSERT_TRUE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, row21Chain, oneHopMap));
+
+    // 6. Symmetric propagate_b rejection & non-matching acceptance.
+    conj::DisjointSlotGroupRule ruleBOnly = rule;
+    ruleBOnly.propagateA.clear();
+    conj::testing::Friend::setPremiseComboAndDisjointRules(fta, {}, {ruleBOnly});
+    ASSERT_FALSE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, oneHopChain, nonSMap));
+    ASSERT_TRUE(conj::testing::Friend::disjointSlotGroupsAgreeInt(fta, oneHopChain, oneHopMap));
+}
+
+TEST(conjecturer, required_premises_filters_chains_variants_and_mirrors) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip loading of required_premises.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_required_premises");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["required_premises"] = nlohmann::ordered_json::array({
+        {
+            {"premise", "fold"},
+            {"requires", "sequence"},
+            {"shared_slots", nlohmann::ordered_json::array({
+                nlohmann::ordered_json::array({5, 5}),
+                nlohmann::ordered_json::array({6, 3}),
+                nlohmann::ordered_json::array({7, 4}),
+            })},
+        }
+    });
+    const auto cfgPath = dir.root / "ConfigFTA_required_premises.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.required_premises.size(), 1u);
+    ASSERT_EQ(loaded.required_premises[0].premise, "fold");
+    ASSERT_EQ(loaded.required_premises[0].requires, "sequence");
+    ASSERT_EQ(loaded.required_premises[0].sharedSlots.size(), 3u);
+
+    // 2. Direct unit checks for requiredPremisesAgreeInt and requiredPremisesSignedAgreeInt.
+    conj::testing::Friend::setRequiredPremiseRules(
+        fta,
+        {{"fold", "sequence", {{5, 5}, {6, 3}, {7, 4}}}});
+
+    // Matching sequence(0, a, f) + fold(*, f, 0, a, d) premises -> allowed.
+    const auto pairedChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](sequence[1,4,2,10,11])(>[](fold[1,3,4,5,11,2,10,12])(strictOrder[1,4,9,12])))");
+    conj::IntConnMap emptyMap{};
+    emptyMap.maxArg = static_cast<int16_t>(shift + 12);
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesAgreeInt(fta, pairedChain, emptyMap));
+
+    // Anchor-mapped match (var 13 -> i0 = 2 on both n slots) -> allowed.
+    const auto anchorMappedChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](sequence[1,4,2,10,11])(>[](fold[1,3,4,5,11,13,10,12])(strictOrder[1,4,9,12])))");
+    conj::IntConnMap i0Map{};
+    i0Map.maxArg = static_cast<int16_t>(shift + 13);
+    i0Map.map[shift + 13] = 2; // Both pre-anchor variables 2 and 13 map to anchor i0 (slot 2).
+    i0Map.map[shift + 2] = 2;
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesAgreeInt(fta, anchorMappedChain, i0Map));
+
+    // Missing sequence premise -> rejected.
+    const auto missingSeqChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[10,9,11])(>[](fold[1,3,4,5,11,2,10,12])(strictOrder[1,4,9,12])))");
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesAgreeInt(fta, missingSeqChain, emptyMap));
+
+    // Mismatched shared slot (sequence ends at var 13, fold ends at var 10) -> rejected.
+    const auto mismatchChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](sequence[1,4,2,13,11])(>[](fold[1,3,4,5,11,2,10,12])(strictOrder[1,4,9,12])))");
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesAgreeInt(fta, mismatchChain, emptyMap));
+
+    // fold as conclusion (no fold among premises) -> allowed.
+    const auto foldConclusionChain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[10,9,11])(>[](in3[9,10,12,5])(fold[1,3,4,5,11,2,10,12])))");
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesAgreeInt(fta, foldConclusionChain, emptyMap));
+
+    // Signed checks: positive pair passes; negating sequence premise fails; negating fold premise passes.
+    conj::SignedIntConjBuf pairedSigned;
+    pairedSigned.buf = pairedChain;
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesSignedAgreeInt(fta, pairedSigned));
+
+    conj::SignedIntConjBuf negSeqSigned = pairedSigned;
+    negSeqSigned.negated[0] = 1;
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesSignedAgreeInt(fta, negSeqSigned));
+
+    conj::SignedIntConjBuf negFoldSigned = pairedSigned;
+    negFoldSigned.negated[1] = 1;
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesSignedAgreeInt(fta, negFoldSigned));
+
+    // Operator mirror moving fold from conclusion into premises without sequence -> suppressed.
+    conj::SignedIntConjBuf mirrorNeedsSeq;
+    mirrorNeedsSeq.buf = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in3[1,2,3,5])(fold[4,5,6,7,8,9,10,3]))");
+    ASSERT_EQ(conj::testing::Friend::createReshuffledMirroredSignedText(fta, mirrorNeedsSeq), "");
+}
+
+TEST(conjecturer, required_premises_conclusion_requires_enforces_domain) {
+    conj::Conjecturer fta("FTA");
+    const auto shift = static_cast<int16_t>(conj::testing::Friend::anchorDefSets(fta).count);
+
+    // 1. JSON round-trip loading of required_premises with conclusion_requires.
+    gl::tests::IsolatedTestDirectory dir("conjecturer_required_premises_concl");
+    std::ifstream in(gl::batchConfigPath("FTA"));
+    ASSERT_TRUE(in.good());
+    nlohmann::ordered_json cfg;
+    in >> cfg;
+    cfg["required_premises"] = nlohmann::ordered_json::array({
+        {
+            {"premise", "fold"},
+            {"requires", "sequence"},
+            {"shared_slots", nlohmann::ordered_json::array({{5, 5}, {6, 3}, {7, 4}})},
+            {"conclusion_requires", nlohmann::ordered_json::array({
+                {{"requires", "sequence"}, {"shared_slots", nlohmann::ordered_json::array({{5, 5}, {6, 3}, {7, 4}})}},
+                {{"requires", "EnumerationRelationSet1"}, {"shared_slots", nlohmann::ordered_json::array({{5, 3}, {6, 1}, {7, 1}})}},
+                {{"requires", "appendToSequence"}, {"shared_slots", nlohmann::ordered_json::array({{5, 4}, {7, 1}})}},
+            })},
+        }
+    });
+    const auto cfgPath = dir.root / "ConfigFTA_required_premises_concl.json";
+    {
+        std::ofstream out(cfgPath);
+        out << cfg.dump(2);
+    }
+    const auto loaded = conj::testing::Friend::loadConfigurationFromPath(fta, cfgPath, "FTA");
+    ASSERT_EQ(loaded.required_premises.size(), 1u);
+    ASSERT_EQ(loaded.required_premises[0].conclusionRequires.size(), 3u);
+    ASSERT_EQ(loaded.required_premises[0].conclusionRequires[1].requires, "EnumerationRelationSet1");
+
+    // 2. Direct checks for conclusion_requires on both requiredPremisesAgreeInt and Signed.
+    conj::testing::Friend::setRequiredPremiseRules(
+        fta,
+        {{
+            "fold",
+            "sequence",
+            {{5, 5}, {6, 3}, {7, 4}},
+            {
+                {"sequence", {{5, 5}, {6, 3}, {7, 4}}},
+                {"EnumerationRelationSet1", {{5, 3}, {6, 1}, {7, 1}}},
+                {"appendToSequence", {{5, 4}, {7, 1}}},
+            },
+        }});
+
+    conj::IntConnMap i0Map{};
+    i0Map.maxArg = static_cast<int16_t>(shift + 15);
+    i0Map.map[shift + 2] = 2; // Pre-anchor slot 2 -> anchor i0 (2).
+
+    // Positive: Row 6 (EnumerationRelationSet1(0, a, P) => fold(P, 0, 0, a)) passes.
+    const auto row6Chain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in[9,1])(>[](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9])))");
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesAgreeInt(fta, row6Chain, i0Map));
+
+    // Positive: Row 21 (appendToSequence(b, c, P, Q) justifies concluding fold(Q, 0, b, e)) passes.
+    const auto row21Chain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](appendToSequence[10,12,11,13])(>[](sequence[1,4,2,9,11])(>[](fold[1,3,4,5,11,2,9,14])"
+        "(>[](in2[9,10,3])(>[](in3[14,12,15,5])(fold[1,3,4,5,13,2,10,15]))))))");
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesAgreeInt(fta, row21Chain, i0Map));
+
+    // Negative: D5_ONLY[2] (s(a)=b, sequence(0,a,c), fold(c,0,a,d) => fold(c,0,b,d)) rejected (b != a).
+    const auto d5Only2Chain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[9,10,3])(>[](sequence[1,4,2,9,11])(>[](fold[1,3,4,5,11,2,9,12])(fold[1,3,4,5,11,2,10,12]))))");
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesAgreeInt(fta, d5Only2Chain, i0Map));
+
+    // Negative: FILT_ADDED[5] (c(a)=b, s(a)=d, sequence(0,a,c) => fold(c,0,d,b)) rejected (d != a).
+    const auto filtAdded5Chain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](in2[9,10,11])(>[](in2[9,12,3])(>[](sequence[1,4,2,9,11])(fold[1,3,4,5,11,2,12,10]))))");
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesAgreeInt(fta, filtAdded5Chain, i0Map));
+
+    // Negative: FILT_ADDED[3] (appendToSequence(a,b,c,d), d(a)=e, fold(d,0,a,b), sequence(0,a,d) => fold(c,0,a,e)) rejected.
+    const auto filtAdded3Chain = conj::testing::Friend::encodeExpr(
+        fta,
+        "(>[](appendToSequence[9,10,11,12])(>[](in2[9,13,12])(>[](fold[1,3,4,5,12,2,9,10])"
+        "(>[](sequence[1,4,2,9,12])(fold[1,3,4,5,11,2,9,13])))))");
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesAgreeInt(fta, filtAdded3Chain, i0Map));
+
+    // Negative (signed): negating appendToSequence premise rejects Row 21 under conclusion_requires.
+    conj::SignedIntConjBuf row21Signed;
+    row21Signed.buf = row21Chain;
+    ASSERT_TRUE(conj::testing::Friend::requiredPremisesSignedAgreeInt(fta, row21Signed));
+    row21Signed.negated[0] = 1;
+    ASSERT_FALSE(conj::testing::Friend::requiredPremisesSignedAgreeInt(fta, row21Signed));
+}
+
+// ============================================================================
+// memory_*  — conjecturer memory control and wave chunking
+// ============================================================================
+
+TEST(conjecturer, memory_process_bytes_takes_max_of_working_set_and_private) {
+    ASSERT_EQ(conj::testing::Friend::processMemoryBytes(0, 0), int64_t(0));
+    ASSERT_EQ(conj::testing::Friend::processMemoryBytes(1024, 512), int64_t(1024));
+    ASSERT_EQ(conj::testing::Friend::processMemoryBytes(512, 4096), int64_t(4096));
+    ASSERT_EQ(conj::testing::Friend::processMemoryBytes(2048, 2048), int64_t(2048));
+}
+
+TEST(conjecturer, memory_within_limit_accepts_below_and_equal_rejects_above) {
+    int64_t used = -1;
+    ASSERT_TRUE(conj::testing::Friend::memoryWithinLimit(500, 999, 1000, used));
+    ASSERT_EQ(used, int64_t(999));
+
+    used = -1;
+    ASSERT_TRUE(conj::testing::Friend::memoryWithinLimit(1000, 200, 1000, used));
+    ASSERT_EQ(used, int64_t(1000));
+
+    used = -1;
+    ASSERT_FALSE(conj::testing::Friend::memoryWithinLimit(200, 1001, 1000, used));
+    ASSERT_EQ(used, int64_t(1001));
+}
+
+TEST(conjecturer, memory_wave_chunk_end_bounds_full_and_partial_chunks) {
+    ASSERT_EQ(conj::testing::Friend::waveChunkEnd(0, 600, 256), 256);
+    ASSERT_EQ(conj::testing::Friend::waveChunkEnd(256, 600, 256), 512);
+    ASSERT_EQ(conj::testing::Friend::waveChunkEnd(512, 600, 256), 600);
+    ASSERT_EQ(conj::testing::Friend::waveChunkEnd(0, 1, 256), 1);
+    ASSERT_EQ(conj::testing::Friend::waveChunkEnd(10, 100, std::numeric_limits<int>::max()), 100);
+    ASSERT_EQ(conj::testing::Friend::waveChunkEnd(
+                  std::numeric_limits<int>::max() - 5, std::numeric_limits<int>::max(), 256),
+              std::numeric_limits<int>::max());
+}
+
+TEST(conjecturer, memory_live_check_respects_configured_and_overridden_limit) {
+    conj::Conjecturer peano("Peano");
+    ASSERT_TRUE(conj::testing::Friend::memoryLimitBytes(peano) > 0);
+
+    int64_t used = 0;
+    int64_t ws = 0;
+    int64_t priv = 0;
+    conj::testing::Friend::enforceMemoryLimit(peano, "unit_test", 1, 0, 0, "in");
+    ASSERT_TRUE(conj::testing::Friend::checkMemoryWithinLimit(peano, used, ws, priv));
+    ASSERT_TRUE(used > 0);
+    ASSERT_EQ(used, std::max(ws, priv));
+
+    conj::testing::Friend::setMemoryLimitBytes(peano, 1);
+    ASSERT_FALSE(conj::testing::Friend::checkMemoryWithinLimit(peano, used, ws, priv));
+
+    conj::testing::Friend::setMemoryLimitBytes(peano, used + (int64_t(1) << 30));
+    ASSERT_TRUE(conj::testing::Friend::checkMemoryWithinLimit(peano, used, ws, priv));
+    conj::testing::Friend::enforceMemoryLimit(peano, "unit_test", 1, 0, 0, "in");
+}
+
+// ============================================================================
+// prune_*  — exact, lossless early conjecturer pruning
+// ============================================================================
+
+TEST(conjecturer, prune_check_def_sets_prior_uncombinable_caps) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::setMaxUncombDefSet(fta, "P(1)", 2);
+
+    // Combinable caps stay slack; uncombinable "P(1)" cap is 2.
+    conj::DefSetMap oneUncomb{{"1", {"P(1)", false, true}}, {"2", {"(1)", true, true}}};
+    conj::DefSetMap twoUncomb{{"1", {"P(1)", false, true}}, {"2", {"P(1)", false, true}}};
+    const auto iOne = Friend::encodeDefSetMap(fta, oneUncomb);
+    const auto iTwo = Friend::encodeDefSetMap(fta, twoUncomb);
+
+    // 1 + 1 = 2 <= 2: accepted on both string and integer lanes.
+    ASSERT_TRUE(Friend::checkDefSetsPriorToConnection(fta, oneUncomb, oneUncomb));
+    ASSERT_TRUE(Friend::checkDefSetsPriorInt(fta, iOne, iOne));
+
+    // 1 + 2 = 3 > 2: rejected on both string and integer lanes before mapping enumeration.
+    ASSERT_FALSE(Friend::checkDefSetsPriorToConnection(fta, oneUncomb, twoUncomb));
+    ASSERT_FALSE(Friend::checkDefSetsPriorInt(fta, iOne, iTwo));
+
+    // Combinable "P(1)" arguments do not count against `max_values_for_uncomb_def_sets`.
+    conj::DefSetMap oneCombOneUncomb{{"1", {"P(1)", true, true}}, {"2", {"P(1)", false, true}}};
+    const auto iCombUncomb = Friend::encodeDefSetMap(fta, oneCombOneUncomb);
+    ASSERT_TRUE(Friend::checkDefSetsPriorToConnection(fta, oneCombOneUncomb, oneCombOneUncomb));
+    ASSERT_TRUE(Friend::checkDefSetsPriorInt(fta, iCombUncomb, iCombUncomb));
+
+    // Zero cap boundary (`max_values_for_uncomb_def_sets["P(1)"] == 0`).
+    Friend::setMaxUncombDefSet(fta, "P(1)", 0);
+    conj::DefSetMap zeroUncomb{{"1", {"(1)", true, true}}, {"2", {"P(1)", true, true}}};
+    const auto iZero = Friend::encodeDefSetMap(fta, zeroUncomb);
+    ASSERT_TRUE(Friend::checkDefSetsPriorToConnection(fta, zeroUncomb, zeroUncomb));
+    ASSERT_TRUE(Friend::checkDefSetsPriorInt(fta, iZero, iZero));
+    ASSERT_FALSE(Friend::checkDefSetsPriorToConnection(fta, oneUncomb, zeroUncomb));
+    ASSERT_FALSE(Friend::checkDefSetsPriorInt(fta, iOne, iZero));
+}
+
+TEST(conjecturer, prune_passes_pair_precheck_prohibited_premise_combinations) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::setPremiseComboAndDisjointRules(fta, {{"appendToSequence", "limitSequence"}}, {});
+
+    const auto appStmt = Friend::encodeExpr(fta, "(appendToSequence[1,2,3,4])");
+    const auto limStmt = Friend::encodeExpr(fta, "(limitSequence[5,6,1,4,7])");
+    const auto seqToAppHead = Friend::encodeExpr(fta, "(>[](sequence[5,6,8,1,4])(appendToSequence[1,2,7,4]))");
+    const auto limAndSeqToSeqHead = Friend::encodeExpr(
+        fta, "(>[](limitSequence[5,6,1,4,7])(sequence[5,6,8,1,3]))");
+
+    // appendToSequence in premise + limitSequence in premise -> forbidden co-premises.
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, appStmt, limAndSeqToSeqHead));
+
+    // limitSequence in premise + appendToSequence in head -> allowed (head is exempt).
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, limStmt, seqToAppHead));
+}
+
+TEST(conjecturer, prune_can_grow_into_closure_law_direct_cases) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    const int16_t preId = Friend::nameId(fta, "preorder");
+    const int16_t inId = Friend::nameId(fta, "in");
+    const int16_t eqId = Friend::nameId(fta, "=");
+    const int16_t in3Id = Friend::nameId(fta, "in3");
+    ASSERT_TRUE(preId > 0 && inId > 0 && eqId > 0 && in3Id > 0);
+
+    // Allow building up to 4 and max_nse = 4 on FTA fixture.
+    Friend::setMaxNseAndBuilding(fta, "preorder", 4, 4);
+    Friend::setMaxNseAndBuilding(fta, "in3", 4, 4);
+
+    // 1. operatorAtoms == 1, partial (2 preorder + 1 in3 = 3, head = preorder) -> can complete to 4.
+    {
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        counts[preId] = 2;
+        counts[in3Id] = 1;
+        ASSERT_TRUE(Friend::canGrowIntoClosureLawInt(fta, counts, 3, preId, 1, in3Id));
+    }
+
+    // 2. operatorAtoms == 1, complete (3 preorder + 1 in3 = 4, head = preorder) -> valid closure law.
+    {
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        counts[preId] = 3;
+        counts[in3Id] = 1;
+        ASSERT_TRUE(Friend::canGrowIntoClosureLawInt(fta, counts, 4, preId, 1, in3Id));
+    }
+
+    // 3. operatorAtoms == 0 with usable non-head-only operator in batch -> can grow into closure law.
+    {
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        counts[preId] = 2;
+        ASSERT_TRUE(Friend::canGrowIntoClosureLawInt(fta, counts, 2, preId, 0, 0));
+    }
+
+    // 4. Symmetric relation (`=`) cannot form a closure law.
+    {
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        counts[eqId] = 2;
+        counts[in3Id] = 1;
+        ASSERT_FALSE(Friend::canGrowIntoClosureLawInt(fta, counts, 3, eqId, 1, in3Id));
+    }
+
+    // 5. Extra non-R non-operator atom (`in`) prevents any descendant closure law.
+    {
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        counts[preId] = 2;
+        counts[inId] = 1;
+        ASSERT_FALSE(Friend::canGrowIntoClosureLawInt(fta, counts, 3, preId, 0, 0));
+    }
+
+    // 6. Head-only relation needing more R premises (`counts[preId] < terms`) cannot grow,
+    //    whereas already holding all `terms` R atoms stays valid.
+    {
+        Friend::setOnlyInHead(fta, "preorder", true);
+        int16_t counts2[conj::MAX_NAME_IDS] = {};
+        counts2[preId] = 2;
+        counts2[in3Id] = 1;
+        ASSERT_FALSE(Friend::canGrowIntoClosureLawInt(fta, counts2, 3, preId, 1, in3Id));
+        int16_t counts3[conj::MAX_NAME_IDS] = {};
+        counts3[preId] = 3;
+        counts3[in3Id] = 1;
+        ASSERT_TRUE(Friend::canGrowIntoClosureLawInt(fta, counts3, 4, preId, 1, in3Id));
+        Friend::setOnlyInHead(fta, "preorder", false);
+    }
+
+    // 7. max_number_simple_expressions or maxSizeExprBuilding below `1 + terms` rejects.
+    {
+        Friend::setMaxNseAndBuilding(fta, "preorder", 3, 4);
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        counts[preId] = 2;
+        counts[in3Id] = 1;
+        ASSERT_FALSE(Friend::canGrowIntoClosureLawInt(fta, counts, 3, preId, 1, in3Id));
+
+        Friend::setMaxNseAndBuilding(fta, "preorder", 4, 3);
+        ASSERT_FALSE(Friend::canGrowIntoClosureLawInt(fta, counts, 3, preId, 1, in3Id));
+    }
+}
+
+TEST(conjecturer, prune_passes_pair_precheck_min_name_set_count_and_two_pos_eq) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::setMaxNseAndBuilding(fta, "preorder", 4, 4);
+    Friend::setMaxNseAndBuilding(fta, "in3", 4, 4);
+    Friend::setMaxCountInt(fta, "preorder", 3);
+    Friend::setMaxCountInt(fta, "in", 2);
+    Friend::setMaxCountInt(fta, "=", 2);
+    Friend::setExclusionPatterns(fta, {
+        R"((?:\((?:in|in3|preorder)\[[^\]]*\]\).*?){3})",
+        R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[).*\(in\[)"
+    });
+
+    const auto inStmt = Friend::encodeExpr(fta, "(in[1,2])");
+    const auto preStmt = Friend::encodeExpr(fta, "(preorder[1,2,3,4])");
+    const auto eqStmt = Friend::encodeExpr(fta, "(=[1,2])");
+
+    const auto inPlusPreChain = Friend::encodeExpr(fta, "(>[](in[1,2])(preorder[3,4,5,6]))");
+    const auto twoPreChain = Friend::encodeExpr(fta, "(>[](preorder[1,2,3,4])(preorder[5,6,7,8]))");
+    const auto preIn3Chain = Friend::encodeExpr(fta, "(>[](in3[1,2,3,4])(preorder[5,6,7,8]))");
+    const auto inToEqChain = Friend::encodeExpr(fta, "(>[](in[1,2])(=[3,4]))");
+    const auto preToEqChain = Friend::encodeExpr(fta, "(>[](preorder[1,2,3,4])(=[5,6]))");
+
+    // 1. Non-closure triple (`in` + `in` + `preorder` under `{in,in3,preorder}{3}`): rejected early.
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, inStmt, inPlusPreChain));
+
+    // 2. Partial closure law without operator yet (3 `preorder` atoms, head `preorder`): preserved.
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, preStmt, twoPreChain));
+
+    // 3. Partial closure law with operator (2 `preorder` + 1 `in3`, head `preorder`): preserved.
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, preStmt, preIn3Chain));
+
+    // 4. Two positive `=` with `in` rejected by TwoPosEqWithAnyName; two `=` with `preorder`
+    //    (outside the listed predicate names) or one `=` with `in` or `preorder` allowed.
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, eqStmt, inToEqChain));
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, eqStmt, preToEqChain));
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, preStmt, preToEqChain));
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, preStmt, inToEqChain));
+}
+
+TEST(conjecturer, prune_can_grow_precheck_slot_values_and_uncombinable_domains) {
+    using conj::testing::Friend;
+
+    // 1. Regression guard on `FTA` fixture matching `ConfigFTA1`: `sequence` slot 5 is
+    //    combinable `P(x(1)(1))` with `never: [3, 8]` leaving zero AnchorFTA candidates,
+    //    yet it may still be bound at a later growth step.
+    {
+        conj::Conjecturer ftaSeq("FTA");
+        Friend::setSlotRules(ftaSeq, {{"sequence", {{5, {false, {3, 8}}}}}}, {});
+        const auto [seqBuf, seqMap] = Friend::seed(ftaSeq, "sequence");
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(ftaSeq, seqBuf, seqMap));
+    }
+
+    conj::Conjecturer fta("FTA");
+    const auto in3SeedMap = Friend::encodeDefSetMap(fta, Friend::config(fta).data.at("in3").definition_sets);
+
+    // 2. Bound variable in an `only` slot -> rejected immediately.
+    {
+        Friend::setSlotRules(fta, {{"in3", {{4, {true, {4, 5}}}}}}, {});
+        const auto boundOpChain = Friend::encodeExpr(fta, "(>[4](in3[1,2,3,4])(in3[5,6,7,4]))");
+        const int16_t elemDs = Friend::nameId(fta, "(1)");
+        conj::IntDefSetMap openOnly;
+        openOnly.count = 0;
+        for (int i = 0; i < in3SeedMap.count; ++i) {
+            if (in3SeedMap.argId[i] != 4) {
+                const int idx = openOnly.count++;
+                openOnly.argId[idx] = in3SeedMap.argId[i];
+                openOnly.defSetId[idx] = in3SeedMap.defSetId[i];
+                openOnly.combinable[idx] = in3SeedMap.combinable[i];
+                openOnly.connectable[idx] = in3SeedMap.connectable[i];
+            }
+        }
+        for (int16_t extra : {5, 6, 7}) {
+            const int idx = openOnly.count++;
+            openOnly.argId[idx] = extra;
+            openOnly.defSetId[idx] = elemDs;
+            openOnly.combinable[idx] = 1;
+            openOnly.connectable[idx] = 1;
+        }
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, boundOpChain, openOnly));
+    }
+
+    // 3. Open variable shared across two `only` slots with disjoint values -> empty dom -> rejected.
+    {
+        Friend::setSlotRules(fta, {{"in3", {{1, {true, {2}}}, {2, {true, {6}}}}}}, {});
+        const auto conflictOpen = Friend::encodeExpr(fta, "(in3[1,1,3,4])");
+        conj::IntDefSetMap map3;
+        map3.count = 3;
+        map3.argId[0] = 1; map3.defSetId[0] = Friend::nameId(fta, "(1)"); map3.combinable[0] = 1; map3.connectable[0] = 1;
+        map3.argId[1] = 3; map3.defSetId[1] = Friend::nameId(fta, "(1)"); map3.combinable[1] = 1; map3.connectable[1] = 1;
+        map3.argId[2] = 4; map3.defSetId[2] = Friend::nameId(fta, "P(x(1)(x(1)(1)))"); map3.combinable[2] = 0; map3.connectable[2] = 1;
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, conflictOpen, map3));
+    }
+
+    // 4. Uncombinable non-element (`P(1)`) whose anchor domain is emptied by `never` -> rejected.
+    {
+        // AnchorFTA slot 1 is P(1); never: [1] leaves zero anchor constants, and uncombinable P(1) cannot stay open.
+        Friend::setSlotRules(fta, {{"in", {{2, {false, {1}}}}}}, {});
+        const auto inChain = Friend::encodeExpr(fta, "(in[1,2])");
+        conj::IntDefSetMap mapIn;
+        mapIn.count = 2;
+        mapIn.argId[0] = 1; mapIn.defSetId[0] = Friend::nameId(fta, "(1)"); mapIn.combinable[0] = 1; mapIn.connectable[0] = 1;
+        mapIn.argId[1] = 2; mapIn.defSetId[1] = Friend::nameId(fta, "P(1)"); mapIn.combinable[1] = 0; mapIn.connectable[1] = 1;
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, inChain, mapIn));
+    }
+}
+
+TEST(conjecturer, prune_can_grow_precheck_uniform_slots_and_slot_tuples) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+
+    const int16_t elemDs = Friend::nameId(fta, "(1)");
+    const int16_t p1Ds = Friend::nameId(fta, "P(1)");
+    const int16_t binOpDs = Friend::nameId(fta, "P(x(1)(x(1)(1)))");
+
+    // 1. uniform_slots: two distinct open variables on `preorder` slot 2 (`P(x(1)(x(1)(1)))`)
+    //    accepted when unconstrained or when their anchor domains overlap (`{4, 5}`),
+    //    rejected when their anchor domains are disjoint (`only {4}` vs `only {5}`),
+    //    and rejected when one of two distinct variables is bound.
+    {
+        Friend::setSlotRules(fta, {}, {{"preorder", {2}}});
+        const auto twoPre = Friend::encodeExpr(fta, "(>[](preorder[1,4,2,3])(preorder[1,5,6,7]))");
+        conj::IntDefSetMap openAll;
+        openAll.count = 7;
+        for (int i = 0; i < 7; ++i) openAll.argId[i] = (int16_t)(i + 1);
+        openAll.defSetId[0] = p1Ds;    openAll.combinable[0] = 0; openAll.connectable[0] = 1;
+        openAll.defSetId[1] = elemDs;  openAll.combinable[1] = 1; openAll.connectable[1] = 1;
+        openAll.defSetId[2] = elemDs;  openAll.combinable[2] = 1; openAll.connectable[2] = 1;
+        openAll.defSetId[3] = binOpDs; openAll.combinable[3] = 0; openAll.connectable[3] = 1;
+        openAll.defSetId[4] = binOpDs; openAll.combinable[4] = 0; openAll.connectable[4] = 1;
+        openAll.defSetId[5] = elemDs;  openAll.combinable[5] = 1; openAll.connectable[5] = 1;
+        openAll.defSetId[6] = elemDs;  openAll.combinable[6] = 1; openAll.connectable[6] = 1;
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, twoPre, openAll));
+
+        // Disjoint anchor domains on distinct variables in `uniform_slots` (`only {4}` vs `only {5}`)
+        // reject without `slot_tuples`; relaxing `fXYZ` slot 1 to `{4, 5}` restores feasibility.
+        const auto disjointUniform = Friend::encodeExpr(
+            fta, "(>[](in3[2,3,6,4])(>[](fXYZ[5,1,1,1])(>[](preorder[1,4,2,3])(preorder[1,5,6,7]))))");
+        Friend::setSlotRules(fta, {{"in3", {{4, {true, {4}}}}}, {"fXYZ", {{1, {true, {5}}}}}}, {{"preorder", {2}}});
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, disjointUniform, openAll));
+        Friend::setSlotRules(fta, {{"in3", {{4, {true, {4}}}}}, {"fXYZ", {{1, {true, {4, 5}}}}}}, {{"preorder", {2}}});
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, disjointUniform, openAll));
+        Friend::setSlotRules(fta, {}, {{"preorder", {2}}});
+
+        // Bound arg 4 against open arg 5 -> rejected by uniform_slots.
+        conj::IntDefSetMap bound4 = openAll;
+        bound4.count = 6;
+        for (int i = 3; i < 6; ++i) {
+            bound4.argId[i] = openAll.argId[i + 1];
+            bound4.defSetId[i] = openAll.defSetId[i + 1];
+            bound4.combinable[i] = openAll.combinable[i + 1];
+            bound4.connectable[i] = openAll.connectable[i + 1];
+        }
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, twoPre, bound4));
+
+        // Feasible single-atom tuple check passes.
+        conj::SlotTupleRule tuplePre;
+        tuplePre.slots = {2, 3};
+        tuplePre.tuples = {{4, 2}};
+        Friend::setTupleAndPairRules(fta, {{"preorder", tuplePre}}, {});
+        // Single preorder atom with `slot_tuples` allowing `(4, 2)` on `(slot 2, slot 3)` is feasible.
+        const auto goodTupleChain = Friend::encodeExpr(fta, "(preorder[1,4,2,3])");
+        conj::IntDefSetMap singlePre;
+        singlePre.count = 4;
+        singlePre.argId[0] = 1; singlePre.defSetId[0] = p1Ds;    singlePre.combinable[0] = 0; singlePre.connectable[0] = 1;
+        singlePre.argId[1] = 4; singlePre.defSetId[1] = binOpDs; singlePre.combinable[1] = 0; singlePre.connectable[1] = 1;
+        singlePre.argId[2] = 2; singlePre.defSetId[2] = elemDs;  singlePre.combinable[2] = 1; singlePre.connectable[2] = 1;
+        singlePre.argId[3] = 3; singlePre.defSetId[3] = elemDs;  singlePre.combinable[3] = 1; singlePre.connectable[3] = 1;
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, goodTupleChain, singlePre));
+
+        // Same variable at both tuple slots (2 == 3) off-diagonal `(4, 2)` -> infeasible!
+        const auto sameVarTuple = Friend::encodeExpr(fta, "(in3[1,1,2,3])");
+        conj::SlotTupleRule offDiagIn3;
+        offDiagIn3.slots = {1, 2};
+        offDiagIn3.tuples = {{2, 6}};
+        Friend::setTupleAndPairRules(fta, {{"in3", offDiagIn3}}, {});
+        conj::IntDefSetMap mSameVar;
+        mSameVar.count = 3;
+        mSameVar.argId[0] = 1; mSameVar.defSetId[0] = elemDs;  mSameVar.combinable[0] = 1; mSameVar.connectable[0] = 1;
+        mSameVar.argId[1] = 2; mSameVar.defSetId[1] = elemDs;  mSameVar.combinable[1] = 1; mSameVar.connectable[1] = 1;
+        mSameVar.argId[2] = 3; mSameVar.defSetId[2] = binOpDs; mSameVar.combinable[2] = 0; mSameVar.connectable[2] = 1;
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, sameVarTuple, mSameVar));
+
+        // Fixed-point propagation between `slot_tuples` and `uniform_slots`:
+        // `preorder` has `slot_tuples` `{(4, 2), (5, 6)}` on `(slot 2, slot 3)` and `uniform_slots` on `slot 2`.
+        // Variable `2` is forced to `{2}` (via `in[2,1]`, selecting tuple `(4, 2)` and forcing variable `4 -> {4}`),
+        // while variable `6` is forced to `{6}` (via `in3[6,7,8,9]`, selecting tuple `(5, 6)` and forcing variable `5 -> {5}`),
+        // so `uniform_slots` collides `{4}` against `{5}` -> rejected.
+        conj::SlotTupleRule fixTuple;
+        fixTuple.slots = {2, 3};
+        fixTuple.tuples = {{4, 2}, {5, 6}};
+        Friend::setTupleAndPairRules(fta, {}, {});
+        Friend::setSlotRules(fta, {{"in", {{1, {true, {2}}}}}, {"in3", {{1, {true, {6}}}}}}, {{"preorder", {2}}});
+        Friend::setTupleAndPairRules(fta, {{"preorder", fixTuple}}, {});
+        const auto propBad = Friend::encodeExpr(
+            fta, "(>[](in[2,1])(>[](in3[6,7,8,9])(>[](preorder[1,4,2,10])(preorder[1,5,6,11]))))");
+        conj::IntDefSetMap mProp;
+        int16_t argsList[] = {1, 2, 4, 5, 6, 7, 8, 9, 10, 11};
+        int16_t dsList[]   = {p1Ds, elemDs, binOpDs, binOpDs, elemDs, elemDs, elemDs, binOpDs, elemDs, elemDs};
+        mProp.count = 10;
+        for (int i = 0; i < 10; ++i) {
+            mProp.argId[i] = argsList[i];
+            mProp.defSetId[i] = dsList[i];
+            mProp.combinable[i] = (dsList[i] == elemDs) ? 1 : 0;
+            mProp.connectable[i] = 1;
+        }
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, propBad, mProp));
+
+        // Positive counterpart: forcing both atoms into tuple `(4, 2)` agrees across uniform_slots.
+        Friend::setSlotRules(fta, {{"in", {{1, {true, {2}}}}}, {"in3", {{1, {true, {2}}}}}}, {{"preorder", {2}}});
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, propBad, mProp));
+    }
+}
+
+TEST(conjecturer, prune_can_grow_precheck_disjoint_slot_groups_and_exclude_patterns) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    const int16_t elemDs = Friend::nameId(fta, "(1)");
+    const int16_t p1Ds = Friend::nameId(fta, "P(1)");
+    const int16_t binOpDs = Friend::nameId(fta, "P(x(1)(x(1)(1)))");
+
+    // 1. disjoint_slot_groups with `when` and `when_not` on open/bound/domain-narrowed selectors.
+    {
+        conj::DisjointSlotGroupRule rule;
+        rule.groupA = {{"in2", 2, {{3, 3}}, {}}};
+        rule.groupB = {{"in2", 2, {}, {{3, 3}}}, {"preorder", 3, {}, {}}};
+        Friend::setPremiseComboAndDisjointRules(fta, {}, {rule});
+
+        // Both selectors active simultaneously via singleton `only` domains for s (arg 3) and preorder unconstrained:
+        // in2[9, 10, 3] with op = s (singleton 3) puts var 10 in groupA; preorder[1, 4, 10, 11] puts var 10 in groupB!
+        Friend::setSlotRules(fta, {{"in2", {{3, {true, {3}}}}}}, {});
+        const auto whenMatch = Friend::encodeExpr(fta, "(>[](in2[9,10,3])(preorder[1,4,10,11]))");
+        conj::IntDefSetMap mWhen;
+        mWhen.count = 6;
+        mWhen.argId[0] = 1;  mWhen.defSetId[0] = p1Ds;
+        mWhen.argId[1] = 3;  mWhen.defSetId[1] = Friend::nameId(fta, "P(x(1)(1))");
+        mWhen.argId[2] = 4;  mWhen.defSetId[2] = binOpDs;
+        mWhen.argId[3] = 9;  mWhen.defSetId[3] = elemDs;
+        mWhen.argId[4] = 10; mWhen.defSetId[4] = elemDs;
+        mWhen.argId[5] = 11; mWhen.defSetId[5] = elemDs;
+        for (int i = 0; i < 6; ++i) {
+            mWhen.combinable[i] = (mWhen.defSetId[i] == elemDs) ? 1 : 0;
+            mWhen.connectable[i] = 1;
+        }
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, whenMatch, mWhen));
+
+        // Ambiguous `when` vs forced `when` + `when_not` colliding on variable 9:
+        conj::DisjointSlotGroupRule ruleNum;
+        ruleNum.groupA = {{"in3", 1, {{2, 2}}, {}}};
+        ruleNum.groupB = {{"preorder", 4, {}, {{3, 2}}}};
+        Friend::setPremiseComboAndDisjointRules(fta, {}, {ruleNum});
+        Friend::setSlotRules(fta, {{"in3", {{2, {true, {2, 6}}}}}}, {});
+        const auto unresolvedWhen = Friend::encodeExpr(fta, "(>[](in3[9,10,11,4])(preorder[1,4,12,9]))");
+        conj::IntDefSetMap mUnres;
+        mUnres.count = 6;
+        mUnres.argId[0] = 1;  mUnres.defSetId[0] = p1Ds;    mUnres.combinable[0] = 0; mUnres.connectable[0] = 1;
+        mUnres.argId[1] = 4;  mUnres.defSetId[1] = binOpDs; mUnres.combinable[1] = 0; mUnres.connectable[1] = 1;
+        mUnres.argId[2] = 9;  mUnres.defSetId[2] = elemDs;  mUnres.combinable[2] = 1; mUnres.connectable[2] = 1;
+        mUnres.argId[3] = 10; mUnres.defSetId[3] = elemDs;  mUnres.combinable[3] = 1; mUnres.connectable[3] = 1;
+        mUnres.argId[4] = 11; mUnres.defSetId[4] = elemDs;  mUnres.combinable[4] = 1; mUnres.connectable[4] = 1;
+        mUnres.argId[5] = 12; mUnres.defSetId[5] = elemDs;  mUnres.combinable[5] = 1; mUnres.connectable[5] = 1;
+        // Ambiguous when `{2, 6}`: groupA selector is not guaranteed -> accepted.
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, unresolvedWhen, mUnres));
+
+        // Ambiguous when_not: force in3 slot 2 to `only {2}` (`when` definitely matches), while leaving
+        // preorder slot 3 unconstrained so anchor `2` remains in `dom[12]` -> groupB selector is ambiguous -> accepted.
+        Friend::setSlotRules(fta, {{"in3", {{2, {true, {2}}}}}}, {});
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, unresolvedWhen, mUnres));
+
+        // Now force in3 slot 2 to `only {2}` and preorder slot 3 to `never {2}` -> both `when` and `when_not` definitely match,
+        // putting variable 9 in both groupA (`in3` slot 1) and groupB (`preorder` slot 4) -> rejected.
+        Friend::setSlotRules(fta, {{"in3", {{2, {true, {2}}}}}, {"preorder", {{3, {false, {2}}}}}}, {});
+        const auto whenNotAndWhenMatch = Friend::encodeExpr(fta, "(>[](in3[9,10,11,4])(preorder[1,4,12,9]))");
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, whenNotAndWhenMatch, mUnres));
+
+        // Bound arg in `when_not` condition of groupB -> bit `2` never resolved to anchor 2, so selector definitely matches -> collision rejected.
+        conj::DisjointSlotGroupRule boundWhenNotRule;
+        boundWhenNotRule.groupA = {{"preorder", 3, {}, {}}};
+        boundWhenNotRule.groupB = {{"in3", 1, {}, {{2, 2}}}};
+        Friend::setPremiseComboAndDisjointRules(fta, {}, {boundWhenNotRule});
+        Friend::setSlotRules(fta, {}, {});
+        const auto boundCondChain = Friend::encodeExpr(fta, "(>[10](in3[9,10,11,4])(preorder[1,4,9,12]))");
+        conj::IntDefSetMap mBoundCond;
+        mBoundCond.count = 5;
+        mBoundCond.argId[0] = 1;  mBoundCond.defSetId[0] = p1Ds;    mBoundCond.combinable[0] = 0; mBoundCond.connectable[0] = 1;
+        mBoundCond.argId[1] = 4;  mBoundCond.defSetId[1] = binOpDs; mBoundCond.combinable[1] = 0; mBoundCond.connectable[1] = 1;
+        mBoundCond.argId[2] = 9;  mBoundCond.defSetId[2] = elemDs;  mBoundCond.combinable[2] = 1; mBoundCond.connectable[2] = 1;
+        mBoundCond.argId[3] = 11; mBoundCond.defSetId[3] = elemDs;  mBoundCond.combinable[3] = 1; mBoundCond.connectable[3] = 1;
+        mBoundCond.argId[4] = 12; mBoundCond.defSetId[4] = elemDs;  mBoundCond.combinable[4] = 1; mBoundCond.connectable[4] = 1;
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, boundCondChain, mBoundCond));
+
+        // Distinct variables forced to the same singleton anchor value collide via `guaranteedKey`,
+        // whereas distinct singletons (`{2}` versus `{6}`) stay disjoint.
+        conj::DisjointSlotGroupRule distinctKeyRule;
+        distinctKeyRule.groupA = {{"in", 1, {}, {}}};
+        distinctKeyRule.groupB = {{"in3", 1, {}, {}}};
+        Friend::setPremiseComboAndDisjointRules(fta, {}, {distinctKeyRule});
+        const auto distinctKeyChain = Friend::encodeExpr(fta, "(>[](in[9,1])(in3[10,11,12,4]))");
+        conj::IntDefSetMap mDistinct;
+        mDistinct.count = 6;
+        mDistinct.argId[0] = 1;  mDistinct.defSetId[0] = p1Ds;    mDistinct.combinable[0] = 0; mDistinct.connectable[0] = 1;
+        mDistinct.argId[1] = 4;  mDistinct.defSetId[1] = binOpDs; mDistinct.combinable[1] = 0; mDistinct.connectable[1] = 1;
+        mDistinct.argId[2] = 9;  mDistinct.defSetId[2] = elemDs;  mDistinct.combinable[2] = 1; mDistinct.connectable[2] = 1;
+        mDistinct.argId[3] = 10; mDistinct.defSetId[3] = elemDs;  mDistinct.combinable[3] = 1; mDistinct.connectable[3] = 1;
+        mDistinct.argId[4] = 11; mDistinct.defSetId[4] = elemDs;  mDistinct.combinable[4] = 1; mDistinct.connectable[4] = 1;
+        mDistinct.argId[5] = 12; mDistinct.defSetId[5] = elemDs;  mDistinct.combinable[5] = 1; mDistinct.connectable[5] = 1;
+        Friend::setSlotRules(fta, {{"in", {{1, {true, {2}}}}}, {"in3", {{1, {true, {2}}}}}}, {});
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, distinctKeyChain, mDistinct));
+        Friend::setSlotRules(fta, {{"in", {{1, {true, {2}}}}}, {"in3", {{1, {true, {6}}}}}}, {});
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, distinctKeyChain, mDistinct));
+
+        Friend::setSlotRules(fta, {}, {});
+        Friend::setPremiseComboAndDisjointRules(fta, {}, {});
+    }
+
+    // 2. SameArgTwoSlots: two distinct variables both forced to anchor 2 -> rejected;
+    //    distinct singletons (`only {2}` vs `only {6}`) -> preserved.
+    {
+        Friend::setExclusionPatterns(fta, {R"(\(in3\[([^,\]]+),\1,[^,\]]+,[^,\]]+\]\))"});
+        Friend::setSlotRules(fta, {{"in3", {{1, {true, {2}}}, {2, {true, {2}}}}}}, {});
+        const auto forcedSame = Friend::encodeExpr(fta, "(in3[9,10,11,4])");
+        conj::IntDefSetMap mForced;
+        mForced.count = 4;
+        mForced.argId[0] = 9;  mForced.defSetId[0] = elemDs;  mForced.combinable[0] = 1; mForced.connectable[0] = 1;
+        mForced.argId[1] = 10; mForced.defSetId[1] = elemDs;  mForced.combinable[1] = 1; mForced.connectable[1] = 1;
+        mForced.argId[2] = 11; mForced.defSetId[2] = elemDs;  mForced.combinable[2] = 1; mForced.connectable[2] = 1;
+        mForced.argId[3] = 4;  mForced.defSetId[3] = binOpDs; mForced.combinable[3] = 0; mForced.connectable[3] = 1;
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, forcedSame, mForced));
+
+        Friend::setSlotRules(fta, {{"in3", {{1, {true, {2}}}, {2, {true, {6}}}}}}, {});
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, forcedSame, mForced));
+    }
+
+    // 3. AtomPairCrossEq: symmetric premise pair, reverse-pair multi-alternative, and asymmetric premise-vs-head
+    //    rejected, while single-direction asymmetric premise-vs-premise order stays allowed.
+    {
+        conj::IntDefSetMap mTwoPre;
+        mTwoPre.count = 6;
+        mTwoPre.argId[0] = 1;  mTwoPre.defSetId[0] = p1Ds;    mTwoPre.combinable[0] = 0; mTwoPre.connectable[0] = 1;
+        mTwoPre.argId[1] = 4;  mTwoPre.defSetId[1] = binOpDs; mTwoPre.combinable[1] = 0; mTwoPre.connectable[1] = 1;
+        mTwoPre.argId[2] = 9;  mTwoPre.defSetId[2] = elemDs;  mTwoPre.combinable[2] = 1; mTwoPre.connectable[2] = 1;
+        mTwoPre.argId[3] = 10; mTwoPre.defSetId[3] = elemDs;  mTwoPre.combinable[3] = 1; mTwoPre.connectable[3] = 1;
+        mTwoPre.argId[4] = 11; mTwoPre.defSetId[4] = elemDs;  mTwoPre.combinable[4] = 1; mTwoPre.connectable[4] = 1;
+        mTwoPre.argId[5] = 12; mTwoPre.defSetId[5] = elemDs;  mTwoPre.combinable[5] = 1; mTwoPre.connectable[5] = 1;
+
+        // Asymmetric rule: atom i slot 3 == atom j slot 4 (0-based 2 vs 3).
+        Friend::setSlotRules(fta, {}, {});
+        Friend::setExclusionPatterns(
+            fta, {R"(\(preorder\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(preorder\[[^,\]]+,[^,\]]+,[^,\]]+,\1\]\))"});
+
+        // Premise(0) vs premise(1) followed by head: `reshuffleInt` can swap premise(0) and premise(1) -> must allow.
+        const auto asymPremPrem = Friend::encodeExpr(
+            fta, "(>[](preorder[1,4,9,10])(>[](preorder[1,4,11,9])(in[12,1])))");
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, asymPremPrem, mTwoPre));
+
+        // Premise(0) vs head(1) cannot be swapped by `reshuffleInt` -> must reject.
+        const auto asymPremHead = Friend::encodeExpr(
+            fta, "(>[](preorder[1,4,9,10])(preorder[1,4,11,9]))");
+        conj::IntDefSetMap mHead = mTwoPre;
+        mHead.count = 5;
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, asymPremHead, mHead));
+
+        // Two-alternative cross-slot pair covering both `(slot 3, slot 4)` and reverse `(slot 4, slot 3)`
+        // is premise-permutation-invariant (`hasReversePair`) -> rejects `asymPremPrem`, preserves disjoint pair.
+        Friend::setExclusionPatterns(
+            fta, {R"((?:\(preorder\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(preorder\[[^,\]]+,[^,\]]+,[^,\]]+,\1\]\)|\(preorder\[[^,\]]+,[^,\]]+,[^,\]]+,([^,\]]+)\]\).*\(preorder\[[^,\]]+,[^,\]]+,\2,[^,\]]+\]\)))"});
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, asymPremPrem, mTwoPre));
+        const auto disjointPremPrem = Friend::encodeExpr(
+            fta, "(>[](preorder[1,4,9,10])(>[](preorder[1,4,11,12])(in[12,1])))");
+        ASSERT_TRUE(Friend::canGrowPrecheckInt(fta, disjointPremPrem, mTwoPre));
+
+        // Symmetric slot pair (slot 3 == slot 3) between two premises is order-invariant -> must reject.
+        Friend::setExclusionPatterns(
+            fta, {R"(\(preorder\[[^,\]]+,[^,\]]+,([^,\]]+),[^,\]]+\]\).*\(preorder\[[^,\]]+,[^,\]]+,\1,[^,\]]+\]\))"});
+        const auto symPremPrem = Friend::encodeExpr(
+            fta, "(>[](preorder[1,4,9,10])(>[](preorder[1,4,9,11])(in[12,1])))");
+        ASSERT_FALSE(Friend::canGrowPrecheckInt(fta, symPremPrem, mTwoPre));
+    }
+}
+
+TEST(conjecturer, passes_composition_precheck_int_rules) {
+    using conj::testing::Friend;
+    auto evalComp = [](const conj::Conjecturer& cfg,
+                       std::initializer_list<const char*> premises,
+                       const char* head,
+                       bool& closureCandidate) -> bool {
+        int16_t counts[conj::MAX_NAME_IDS] = {};
+        bool present[conj::MAX_NAME_IDS] = {};
+        bool premisePresent[conj::MAX_NAME_IDS] = {};
+        uint64_t presentMask = 0;
+        uint64_t premisePresentMask = 0;
+        int chainLen = 0;
+        for (const char* p : premises) {
+            const int16_t nid = Friend::nameId(cfg, p);
+            assert(nid > 0 && "passes_composition_precheck_int_rules: unknown premise name");
+            ++chainLen;
+            ++counts[nid];
+            present[nid] = true;
+            premisePresent[nid] = true;
+            if (nid < 64) {
+                presentMask |= (1ULL << nid);
+                premisePresentMask |= (1ULL << nid);
+            }
+        }
+        const int16_t headNid = Friend::nameId(cfg, head);
+        assert(headNid > 0 && "passes_composition_precheck_int_rules: unknown head name");
+        ++chainLen;
+        ++counts[headNid];
+        present[headNid] = true;
+        if (headNid < 64) presentMask |= (1ULL << headNid);
+        return Friend::passesCompositionPrecheckInt(
+            cfg, counts, present, presentMask, premisePresent, premisePresentMask,
+            chainLen, headNid, closureCandidate);
+    };
+
+    // 1. Valid baseline composition -> true, closureCandidate == false.
+    {
+        conj::Conjecturer fta("FTA");
+        bool cc = true;
+        ASSERT_TRUE(evalComp(fta, {"in3"}, "preorder", cc));
+        ASSERT_FALSE(cc);
+    }
+
+    // 2. max_count_per_conjecture overflow without closure law (2x in3, cap=1) -> false.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setMaxCountInt(fta, "in3", 1);
+        bool cc = false;
+        ASSERT_FALSE(evalComp(fta, {"in3", "in3"}, "preorder", cc));
+    }
+
+    // 3. max_size_expression_building overflow -> false.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setMaxNseAndBuilding(fta, "preorder", 5, 2);
+        bool cc = false;
+        ASSERT_FALSE(evalComp(fta, {"in3", "in2"}, "preorder", cc));
+    }
+
+    // 4. Closure-law candidate detection (in3 + 3x preorder, cap=2, head=preorder -> true + cc=true;
+    //    head=in3 or symmetric preorder -> false).
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setMaxCountInt(fta, "preorder", 2);
+        bool cc = false;
+        ASSERT_TRUE(evalComp(fta, {"in3", "preorder", "preorder"}, "preorder", cc));
+        ASSERT_TRUE(cc);
+        ASSERT_FALSE(evalComp(fta, {"preorder", "preorder", "preorder"}, "in3", cc));
+        Friend::setSymmetricInt(fta, "preorder", true);
+        ASSERT_FALSE(evalComp(fta, {"in3", "preorder", "preorder"}, "preorder", cc));
+    }
+
+    // 5. prohibited_combinations (`=` + `in3` in ConfigFTA fixture) -> false.
+    {
+        conj::Conjecturer fta("FTA");
+        bool cc = false;
+        ASSERT_FALSE(evalComp(fta, {"="}, "in3", cc));
+    }
+
+    // 6. prohibited_premise_combinations (both in premises -> false; second only in head -> true).
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setPremiseComboAndDisjointRules(fta, {{"in3", "preorder"}}, {});
+        bool cc = false;
+        ASSERT_FALSE(evalComp(fta, {"in3", "preorder"}, "in2", cc));
+        ASSERT_TRUE(evalComp(fta, {"in3"}, "preorder", cc));
+    }
+
+    // 7. MinNameSetCount: non-closure sum >= cap rejected; closure-law sum reduced to < cap passes.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setMaxCountInt(fta, "preorder", 2);
+        Friend::setMaxCountInt(fta, "in3", 2);
+        Friend::setExclusionPatterns(fta, {R"((?:\((?:in3|preorder)\[[^\]]*\]\).*?){3})"});
+        bool cc = false;
+        ASSERT_FALSE(evalComp(fta, {"in3", "in3"}, "preorder", cc));
+        ASSERT_TRUE(evalComp(fta, {"in3", "preorder"}, "preorder", cc));
+        ASSERT_FALSE(cc);
+    }
+
+    // 8. TwoPosEqWithAnyName: 2x positive `=` + `in` rejected when `=` cap is 2.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::setMaxCountInt(fta, "=", 2);
+        Friend::setMaxCountInt(fta, "in", 2);
+        Friend::setExclusionPatterns(fta, {R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[).*\(in\[)"});
+        bool cc = false;
+        ASSERT_FALSE(evalComp(fta, {"in", "="}, "=", cc));
+        ASSERT_TRUE(evalComp(fta, {"preorder", "="}, "=", cc));
+    }
+}
+
+TEST(conjecturer, can_composition_grow_further_prunes_dead_zombies) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::prepareSearch(fta);
+
+    const auto in3 = Friend::seed(fta, "in3");
+    const auto preorder = Friend::seed(fta, "preorder");
+    const auto eq = Friend::seed(fta, "=");
+
+    // 1. Positive: in3 + preorder at nse=2 can still attach another premise up to max_nse.
+    ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(fta, in3.first, preorder.first, false));
+
+    // 2. Positive (non-vacuous): disable every seed except `preorder` (cap 2), so
+    // `in3 + 2x preorder` at nse=3 stays growable ONLY via closure-law relief for `preorder`;
+    // making `preorder` symmetric collapses the same composition to un-growable (`false`).
+    {
+        conj::Conjecturer ftaClosure("FTA");
+        Friend::prepareSearch(ftaClosure);
+        for (const auto& [name, desc] : Friend::config(ftaClosure).data) {
+            if (desc.max_count_per_conjecture > 0 && name != "preorder") {
+                Friend::setMaxCountInt(ftaClosure, name, 0);
+            }
+        }
+        Friend::setMaxCountInt(ftaClosure, "preorder", 2);
+        const auto sIn3 = Friend::seed(ftaClosure, "in3");
+        const auto gtTwoPre = Friend::encodeExpr(
+            ftaClosure, "(>[](preorder[1,4,9,10])(preorder[1,4,10,11]))");
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaClosure, sIn3.first, gtTwoPre, false));
+        Friend::setSymmetricInt(ftaClosure, "preorder", true);
+        ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(ftaClosure, sIn3.first, gtTwoPre, false));
+    }
+
+    // 3. Negative: closureCandidate == true cannot grow further.
+    ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(fta, in3.first, preorder.first, true));
+
+    // 4. Negative: chainLen >= max_number_simple_expressions cannot grow further.
+    const int maxNse = Friend::config(fta).parameters.max_number_simple_expressions;
+    std::string maxChain = "(preorder[1,4,9,10])";
+    for (int k = 1; k < maxNse; ++k) {
+        maxChain = "(>[](preorder[1,4," + std::to_string(10 + k) + "," + std::to_string(11 + k) + "])" + maxChain + ")";
+    }
+    const auto gtMax = Friend::encodeExpr(fta, maxChain);
+    const auto oneBlock = Friend::encodeExpr(fta, "(preorder[1,4,20,21])");
+    ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(fta, oneBlock, gtMax, false));
+
+    // 5. Negative: maxSizeExprBuilding <= chainLen prunes growing_list while emitting
+    // identical anchor-connected variants through the deferred-reshuffleInt fast path.
+    {
+        conj::Conjecturer ftaCap("FTA");
+        Friend::prepareSearch(ftaCap);
+        const auto sIn3 = Friend::seed(ftaCap, "in3");
+        const auto sPre = Friend::seed(ftaCap, "preorder");
+        Friend::setMaxNseAndBuilding(ftaCap, "preorder", 5, 3);
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaCap, sIn3.first, sPre.first, false));
+        const auto calcGrow = Friend::singleThreadCalculationInt(
+            ftaCap, sIn3.first, sPre.first, 1, 1, sIn3.second, sPre.second);
+        ASSERT_FALSE(calcGrow.growing_list.empty());
+        ASSERT_FALSE(calcGrow.connected_list2.empty());
+
+        Friend::setMaxNseAndBuilding(ftaCap, "preorder", 5, 2);
+        ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(ftaCap, sIn3.first, sPre.first, false));
+        const auto calcLeaf = Friend::singleThreadCalculationInt(
+            ftaCap, sIn3.first, sPre.first, 1, 1, sIn3.second, sPre.second);
+        ASSERT_TRUE(calcLeaf.growing_list.empty());
+        ASSERT_EQ(calcLeaf.connected_list2, calcGrow.connected_list2);
+    }
+
+    // 6. Negative: saturated composition where every active non-head-only seed is at its
+    // per-expression cap returns false.
+    for (const auto& [name, desc] : Friend::config(fta).data) {
+        if (desc.max_count_per_conjecture > 0 && name != "=") {
+            Friend::setMaxCountInt(fta, name, 0);
+        }
+    }
+    Friend::setMaxCountInt(fta, "=", 1);
+    ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(fta, in3.first, eq.first, false));
+
+    // 7. Negative: sole remaining seed is `onlyInHead` -> false.
+    {
+        conj::Conjecturer ftaOnlyHead("FTA");
+        Friend::prepareSearch(ftaOnlyHead);
+        for (const auto& [name, desc] : Friend::config(ftaOnlyHead).data) {
+            if (desc.max_count_per_conjecture > 0 && name != "in") {
+                Friend::setMaxCountInt(ftaOnlyHead, name, 0);
+            }
+        }
+        Friend::setMaxCountInt(ftaOnlyHead, "in", 2);
+        const auto sEq = Friend::seed(ftaOnlyHead, "=");
+        const auto sPre = Friend::seed(ftaOnlyHead, "preorder");
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaOnlyHead, sEq.first, sPre.first, false));
+        Friend::setOnlyInHead(ftaOnlyHead, "in", true);
+        ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(ftaOnlyHead, sEq.first, sPre.first, false));
+    }
+
+    // 8. Negative: sole remaining seed blocked by `prohibited_premise_combinations` -> false.
+    {
+        conj::Conjecturer ftaCombo("FTA");
+        Friend::prepareSearch(ftaCombo);
+        for (const auto& [name, desc] : Friend::config(ftaCombo).data) {
+            if (desc.max_count_per_conjecture > 0 && name != "in") {
+                Friend::setMaxCountInt(ftaCombo, name, 0);
+            }
+        }
+        Friend::setMaxCountInt(ftaCombo, "in", 2);
+        const auto sEq = Friend::seed(ftaCombo, "=");
+        const auto sPre = Friend::seed(ftaCombo, "preorder");
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaCombo, sEq.first, sPre.first, false));
+        Friend::setPremiseComboAndDisjointRules(ftaCombo, {{"in", "preorder"}}, {});
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaCombo, sEq.first, sPre.first, false));
+        Friend::setPremiseComboAndDisjointRules(ftaCombo, {{"in", "="}}, {});
+        ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(ftaCombo, sEq.first, sPre.first, false));
+    }
+
+    // 9. Negative: sole remaining seed blocked by `MinNameSetCount` or `TwoPosEqWithAnyName` -> false.
+    {
+        conj::Conjecturer ftaGroup("FTA");
+        Friend::prepareSearch(ftaGroup);
+        for (const auto& [name, desc] : Friend::config(ftaGroup).data) {
+            if (desc.max_count_per_conjecture > 0 && name != "in") {
+                Friend::setMaxCountInt(ftaGroup, name, 0);
+            }
+        }
+        Friend::setMaxCountInt(ftaGroup, "in", 2);
+        const auto sEq = Friend::seed(ftaGroup, "=");
+        const auto sPre = Friend::seed(ftaGroup, "preorder");
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaGroup, sEq.first, sPre.first, false));
+        Friend::setExclusionPatterns(ftaGroup, {R"((?:\((?:in|=|preorder)\[[^\]]*\]\).*?){3})"});
+        ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(ftaGroup, sEq.first, sPre.first, false));
+
+        conj::Conjecturer ftaTwoEq("FTA");
+        Friend::prepareSearch(ftaTwoEq);
+        for (const auto& [name, desc] : Friend::config(ftaTwoEq).data) {
+            if (desc.max_count_per_conjecture > 0 && name != "in") {
+                Friend::setMaxCountInt(ftaTwoEq, name, 0);
+            }
+        }
+        Friend::setMaxCountInt(ftaTwoEq, "=", 2);
+        Friend::setMaxCountInt(ftaTwoEq, "in", 2);
+        const auto sEqTwo = Friend::seed(ftaTwoEq, "=");
+        ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(ftaTwoEq, sEqTwo.first, sEqTwo.first, false));
+        Friend::setExclusionPatterns(ftaTwoEq, {R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[).*\(in\[)"});
+        ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(ftaTwoEq, sEqTwo.first, sEqTwo.first, false));
+    }
+}
+
+TEST(conjecturer, prepared_connection_hoisted_invariant_and_subset_split_parity) {
+    using conj::testing::Friend;
+
+    // 1. Direct checks for parsePreparedBodyInt, buildSubsetOutMapInt, and
+    // materializeConnectionExprInt against finalizeConnectionInt, plus checkPreparedConnectionInvariantInt
+    // positive and negative branches.
+    {
+        conj::Conjecturer fta("FTA");
+        Friend::prepareSearch(fta);
+
+        const auto sIn3 = Friend::seed(fta, "in3");
+        const auto sPre = Friend::seed(fta, "preorder");
+        std::vector<conj::IntConnMap> maps;
+        Friend::forEachConnectionMapInt(fta, sIn3.second, sPre.second,
+                                        [&](const conj::IntConnMap& m) { maps.push_back(m); });
+        ASSERT_FALSE(maps.empty());
+
+        bool sawAccepted = false;
+        bool sawBlockedSubset = false;
+        for (const auto& m : maps) {
+            Friend::PreparedConn prep;
+            if (!Friend::prepareConnectionInt(fta, sIn3.first, sPre.first, sIn3.second, sPre.second, m, prep))
+                continue;
+
+            conj::ParsedChainInt baseChain;
+            Friend::parsePreparedBodyInt(prep, baseChain);
+            ASSERT_EQ(baseChain.numBlocks, 2);
+            ASSERT_EQ(baseChain.blocks[0].boundCount, 0);
+
+            bool needZeroSizeArgs = true;
+            const bool invOk = Friend::checkPreparedConnectionInvariantInt(fta, baseChain, false, needZeroSizeArgs);
+
+            const int rem = prep.numRemovable;
+            const int limit = 1 << std::min(rem, 4);
+            for (int mask = 0; mask < limit; ++mask) {
+                std::vector<int16_t> bl(static_cast<std::size_t>(rem), 0);
+                for (int k = 0; k < rem; ++k) bl[static_cast<std::size_t>(k)] = static_cast<int16_t>((mask >> k) & 1);
+
+                conj::IntDefSetMap splitMap;
+                int16_t argsToRemove[conj::MAX_CONJ_ARGS];
+                int numToRemove = 0;
+                const bool subsetOk = Friend::buildSubsetOutMapInt(
+                    fta, prep, bl.data(), rem, splitMap, argsToRemove, numToRemove);
+
+                conj::IntConjBuf finExpr;
+                conj::IntDefSetMap finMap;
+                const bool finOk = Friend::finalizeConnectionInt(
+                    fta, prep, bl.data(), rem, finExpr, finMap);
+                ASSERT_EQ(subsetOk, finOk);
+
+                if (!subsetOk) {
+                    sawBlockedSubset = true;
+                    continue;
+                }
+
+                conj::IntConjBuf splitExpr;
+                Friend::materializeConnectionExprInt(fta, prep, argsToRemove, numToRemove, splitExpr, splitMap);
+                ASSERT_EQ(splitExpr.len, finExpr.len);
+                for (int w = 0; w < finExpr.len; ++w) ASSERT_EQ(splitExpr.data[w], finExpr.data[w]);
+                ASSERT_EQ(splitMap.count, finMap.count);
+                for (int c = 0; c < finMap.count; ++c) {
+                    ASSERT_EQ(splitMap.argId[c], finMap.argId[c]);
+                    ASSERT_EQ(splitMap.defSetId[c], finMap.defSetId[c]);
+                    ASSERT_EQ(splitMap.combinable[c], finMap.combinable[c]);
+                    ASSERT_EQ(splitMap.connectable[c], finMap.connectable[c]);
+                }
+
+                conj::ParsedChainInt finChain;
+                Friend::parseChainInt(finExpr, finChain);
+                ASSERT_EQ(finChain.numBlocks, baseChain.numBlocks);
+                for (int b = 0; b < finChain.numBlocks; ++b) {
+                    ASSERT_EQ(finChain.blocks[b].nameId, baseChain.blocks[b].nameId);
+                    ASSERT_EQ(finChain.blocks[b].arity, baseChain.blocks[b].arity);
+                }
+
+                const bool egOk = Friend::exprGood2Int(fta, finExpr, 2, finMap, true);
+                if (invOk && !needZeroSizeArgs) {
+                    sawAccepted = true;
+                    ASSERT_TRUE(egOk);
+                } else if (!invOk) {
+                    ASSERT_FALSE(egOk);
+                }
+            }
+        }
+        ASSERT_TRUE(sawAccepted);
+        (void)sawBlockedSubset;
+
+        // Negative P-type blocked bit through buildSubsetOutMapInt directly.
+        const auto in1 = Friend::encodeExpr(fta, "(in[1,2])");
+        const auto in2 = Friend::encodeExpr(fta, "(in[1,2])");
+        auto pUncomb = Friend::encodeDefSetMap(fta, Friend::config(fta).data.at("in").definition_sets);
+        const auto inMap = pUncomb;
+        pUncomb.combinable[1] = 0;
+        conj::IntConnMap sameP{};
+        sameP.maxArg = 4;
+        for (int a = 1; a <= 4; ++a) sameP.map[a] = static_cast<int16_t>(a);
+        sameP.map[4] = 2;
+        Friend::PreparedConn prepP;
+        ASSERT_TRUE(Friend::prepareConnectionInt(fta, in1, in2, pUncomb, inMap, sameP, prepP));
+        conj::IntDefSetMap tmpMap;
+        int16_t tmpRem[conj::MAX_CONJ_ARGS];
+        int tmpNumRem = 0;
+        const int16_t remOne[1] = {1};
+        ASSERT_FALSE(Friend::buildSubsetOutMapInt(fta, prepP, remOne, 1, tmpMap, tmpRem, tmpNumRem));
+    }
+
+    // 2. Direct negative coverage of checkPreparedConnectionInvariantInt:
+    //    duplicate leaves, closureCandidate rejection vs acceptance, lastOut consumed earlier,
+    //    needZeroSizeArgs fanout gating at operator_threshold - 1, and evaluateOperatorExprs2Parsed rejection.
+    {
+        conj::Conjecturer peano("Peano");
+        Friend::prepareSearch(peano);
+
+        bool needZero = false;
+        // Duplicate leaf -> false.
+        const auto dupBuf = Friend::encodeExpr(peano, "(>[](in[1,2])(in[1,2]))");
+        conj::ParsedChainInt dupChain;
+        Friend::parseChainInt(dupBuf, dupChain);
+        ASSERT_FALSE(Friend::checkPreparedConnectionInvariantInt(peano, dupChain, false, needZero));
+
+        // Closure candidate: non-closure rejects when closureCandidate=true; valid closure accepts.
+        const auto nonClosureBuf = Friend::encodeExpr(peano, "(>[](in[1,2])(in[3,4]))");
+        conj::ParsedChainInt nonClosureChain;
+        Friend::parseChainInt(nonClosureBuf, nonClosureChain);
+        ASSERT_TRUE(Friend::checkPreparedConnectionInvariantInt(peano, nonClosureChain, false, needZero));
+        ASSERT_FALSE(Friend::checkPreparedConnectionInvariantInt(peano, nonClosureChain, true, needZero));
+
+        // Operator output of last operator consumed as input of earlier operator -> false.
+        const auto badLastOutBuf = Friend::encodeExpr(peano, "(>[](in3[3,1,4,2])(in3[1,2,3,4]))");
+        conj::ParsedChainInt badLastOutChain;
+        Friend::parseChainInt(badLastOutBuf, badLastOutChain);
+        ASSERT_FALSE(Friend::checkPreparedConnectionInvariantInt(peano, badLastOutChain, false, needZero));
+
+        // Disconnected operator outputs (two outputs never joined by relation) -> evaluateOperatorExprs2Parsed false.
+        const auto disconnOpBuf = Friend::encodeExpr(peano, "(>[](in3[1,2,3,4])(in3[5,6,7,8]))");
+        conj::ParsedChainInt disconnOpChain;
+        Friend::parseChainInt(disconnOpBuf, disconnOpChain);
+        ASSERT_FALSE(Friend::checkPreparedConnectionInvariantInt(peano, disconnOpChain, false, needZero));
+
+        // Operator threshold - 1 with fanout violation (op2 reuses input 1 of op1, so consCounter=1, prodCounter=0):
+        // sets needZeroSizeArgs=true and only passes when operator_threshold == 3 (numOps == 2 == threshold - 1),
+        // rejecting outright when operator_threshold <= 2.
+        conj::Conjecturer ftaThresh("FTA");
+        Friend::prepareSearch(ftaThresh);
+        Friend::setOperatorThreshold(ftaThresh, 3);
+        const auto fanoutBuf = Friend::encodeExpr(ftaThresh, "(>[](in3[1,2,3,4])(in3[1,3,5,4]))");
+        conj::ParsedChainInt fanoutChain;
+        Friend::parseChainInt(fanoutBuf, fanoutChain);
+        needZero = false;
+        ASSERT_TRUE(Friend::checkPreparedConnectionInvariantInt(ftaThresh, fanoutChain, false, needZero));
+        ASSERT_TRUE(needZero);
+        Friend::setOperatorThreshold(ftaThresh, 2);
+        ASSERT_FALSE(Friend::checkPreparedConnectionInvariantInt(ftaThresh, fanoutChain, false, needZero));
+    }
+
+    // 3. End-to-end unhoisted int-path reference parity for singleThreadCalculationInt:
+    //    verify growing_list matches unhoisted finalizeConnectionInt+exprGood2Int+canGrowPrecheckInt,
+    //    and verify !mayGrow fast-skip emits identical connected_list2/reshuffled_list/mirrors.
+    {
+        auto verifyPair = [](const std::string& batch, const std::string& stmtName,
+                             const std::string& gtName, int nseStmt, int nseGt) {
+            conj::Conjecturer c(batch);
+            Friend::prepareSearch(c);
+
+            const auto int1 = Friend::seed(c, stmtName);
+            const auto int2 = Friend::seed(c, gtName);
+            const int totalNse = nseStmt + nseGt;
+
+            const auto intRes = Friend::singleThreadCalculationInt(
+                c, int1.first, int2.first, nseStmt, nseGt, int1.second, int2.second);
+
+            std::vector<std::string> refGrowing;
+            Friend::forEachConnectionMapInt(c, int2.second, int1.second, [&](const conj::IntConnMap& connMap) {
+                const int numRem = Friend::getNumberRemovableArgsInt(c, connMap);
+                const auto* bSeqs = Friend::findBinarySeqs(c, numRem);
+                if (!bSeqs) return;
+                Friend::PreparedConn prep;
+                if (!Friend::prepareConnectionInt(c, int1.first, int2.first, int1.second, int2.second, connMap, prep))
+                    return;
+                for (const auto& binaryList : *bSeqs) {
+                    std::vector<int16_t> bl(binaryList.size(), 0);
+                    for (std::size_t b = 0; b < binaryList.size(); ++b) bl[b] = static_cast<int16_t>(binaryList[b]);
+                    conj::IntConjBuf outExpr;
+                    conj::IntDefSetMap outMap;
+                    if (!Friend::finalizeConnectionInt(c, prep, bl.data(), static_cast<int>(bl.size()), outExpr, outMap))
+                        continue;
+                    if (!Friend::exprGood2Int(c, outExpr, totalNse, outMap, true)) continue;
+                    if (!Friend::canGrowPrecheckInt(c, outExpr, outMap)) continue;
+                    if (outMap.count > 0 && totalNse < Friend::config(c).parameters.max_number_simple_expressions) {
+                        conj::IntReshuffle resh;
+                        Friend::reshuffleInt(c, outExpr, resh);
+                        if (Friend::qualifiesAsGrowingTheorem(c, totalNse, resh.defSets)) {
+                            refGrowing.push_back(Friend::decodeExpr(c, resh.buf));
+                        }
+                    }
+                }
+            });
+
+            if (totalNse < Friend::config(c).parameters.max_number_simple_expressions) {
+                ASSERT_EQ(intRes.growing_list.size(), refGrowing.size());
+                for (std::size_t i = 0; i < refGrowing.size(); ++i) {
+                    ASSERT_EQ(Friend::decodeExpr(c, intRes.growing_list[i].intBuf), refGrowing[i]);
+                }
+            } else {
+                ASSERT_TRUE(intRes.growing_list.empty());
+            }
+            ASSERT_EQ(intRes.connected_list2.size(), intRes.reshuffled_list.size());
+            ASSERT_EQ(intRes.connected_list2.size(), intRes.reshuffled_mirrored_list.size());
+
+            // Force mayGrow=false via max_size_expression_building = totalNse (keeping totalNse constant)
+            // and verify the !mayGrow pre-materialize skip gate emits identical anchor-attached survivors.
+            Friend::setMaxNseAndBuilding(c, gtName, Friend::config(c).parameters.max_number_simple_expressions, totalNse);
+            const auto leafRes = Friend::singleThreadCalculationInt(
+                c, int1.first, int2.first, nseStmt, nseGt, int1.second, int2.second);
+            ASSERT_TRUE(leafRes.growing_list.empty());
+            ASSERT_EQ(leafRes.connected_list2, intRes.connected_list2);
+            ASSERT_EQ(leafRes.reshuffled_list, intRes.reshuffled_list);
+            ASSERT_EQ(leafRes.reshuffled_mirrored_list, intRes.reshuffled_mirrored_list);
+        };
+
+        verifyPair("Peano", "in", "in3", 1, 1);
+        verifyPair("FTA", "in3", "preorder", 1, 1);
+    }
+}
+
+// Verify bitmask subset planning (`buildSubsetFilterPlanInt` + `buildSubsetOutMapMaskInt`),
+// pre-materialization `canGrowPrecheckParsedInt`, and compact stack-array counters
+// (`checkDefSetsInt`, `checkDefSetsPriorInt`, `passesMaxDistinctAnchorValuesPerTypeInt`,
+// `passesComplexityFinishedInt`) match the unpruned reference on both mayGrow modes.
+TEST(conjecturer, subset_filter_plan_bitmask_parsed_precheck_and_compact_counters_match) {
+    using conj::testing::Friend;
+    const auto checkBatchPair = [](const std::string& batch, const std::string& stmtName,
+                                       const std::string& gtName, bool mayGrow) {
+            conj::Conjecturer c(batch);
+            Friend::prepareSearch(c);
+            const auto s1 = Friend::seed(c, stmtName);
+            const auto s2 = Friend::seed(c, gtName);
+            ASSERT_EQ(Friend::checkDefSetsInt(c, s1.second),
+                      Friend::checkDefSets(c, Friend::decodeDefSetMap(c, s1.second)));
+            ASSERT_EQ(Friend::checkDefSetsInt(c, s2.second),
+                      Friend::checkDefSets(c, Friend::decodeDefSetMap(c, s2.second)));
+            ASSERT_EQ(Friend::checkDefSetsPriorInt(c, s1.second, s2.second),
+                      Friend::checkDefSetsPriorToConnection(c, Friend::decodeDefSetMap(c, s1.second),
+                                                            Friend::decodeDefSetMap(c, s2.second)));
+
+            Friend::forEachConnectionMapInt(c, s2.second, s1.second, [&](const conj::IntConnMap& connMap) {
+                const int numRem = Friend::getNumberRemovableArgsInt(c, connMap);
+                const auto* bSeqs = Friend::findBinarySeqs(c, numRem);
+                if (!bSeqs) return;
+                Friend::PreparedConn prep;
+                if (!Friend::prepareConnectionInt(c, s1.first, s2.first, s1.second, s2.second, connMap, prep))
+                    return;
+                conj::ParsedChainInt baseChain;
+                Friend::parsePreparedBodyInt(prep, baseChain);
+                bool needZero = false;
+                if (!Friend::checkPreparedConnectionInvariantInt(c, baseChain, false, needZero))
+                    return;
+
+                std::vector<std::pair<std::string, uint32_t>> refSurvivors;
+                for (const auto& binaryList : *bSeqs) {
+                    std::vector<int16_t> bl(binaryList.size(), 0);
+                    uint32_t mask = 0u;
+                    for (std::size_t b = 0; b < binaryList.size(); ++b) {
+                        bl[b] = static_cast<int16_t>(binaryList[b]);
+                        if (bl[b] != 0) mask |= (1u << (static_cast<int>(binaryList.size()) - 1 - b));
+                    }
+                    conj::IntConjBuf outExpr;
+                    conj::IntDefSetMap outMap;
+                    if (!Friend::finalizeConnectionInt(c, prep, bl.data(), static_cast<int>(bl.size()),
+                                                       outExpr, outMap))
+                        continue;
+                    const bool okBuf = Friend::canGrowPrecheckInt(c, outExpr, outMap);
+                    int sizeArgs = 0;
+                    int numComb = 0;
+                    for (int i = 0; i < outMap.count; ++i) {
+                        if (!outMap.combinable[i]) continue;
+                        ++numComb;
+                        const int16_t dsId = outMap.defSetId[i];
+                        if (dsId > 0 && dsId < static_cast<int16_t>(Friend::defSetIsPTypeSize(c))
+                            && !Friend::isPTypeDefSet(c, dsId)) {
+                            ++sizeArgs;
+                        }
+                    }
+                    if (needZero && sizeArgs > 0) continue;
+                    if (!mayGrow) {
+                        if (numComb > Friend::config(c).parameters.max_number_args_expr) continue;
+                        if (!Friend::checkDefSetsInt(c, outMap)) continue;
+                        if (!Friend::checkComplexityLevelInt(c, outMap, baseChain.numBlocks)) continue;
+                    }
+                    if (!okBuf) continue;
+                    refSurvivors.emplace_back(Friend::decodeExpr(c, outExpr), mask);
+                }
+
+                Friend::SubsetFilterPlan plan;
+                const bool planOk = Friend::buildSubsetFilterPlanInt(
+                    c, prep, baseChain, needZero, mayGrow, baseChain.numBlocks, plan);
+                std::vector<std::pair<std::string, uint32_t>> planSurvivors;
+                if (planOk) {
+                    uint32_t sub = 0u;
+                    do {
+                        const uint32_t mask = plan.mustBeOneMask | sub;
+                        sub = (sub - plan.freeMask) & plan.freeMask;
+                        conj::IntDefSetMap preMap;
+                        int16_t argsToRemove[conj::MAX_CONJ_ARGS];
+                        int numToRemove = 0;
+                        ASSERT_TRUE(Friend::buildSubsetOutMapMaskInt(c, prep, mask, preMap, argsToRemove, numToRemove));
+                        if (!mayGrow) {
+                            int comb = 0;
+                            for (int i = 0; i < preMap.count; ++i) if (preMap.combinable[i]) ++comb;
+                            if (comb > Friend::config(c).parameters.max_number_args_expr) continue;
+                            if (!Friend::checkDefSetsInt(c, preMap)) continue;
+                        }
+                        ASSERT_EQ(Friend::canGrowPrecheckParsedInt(c, baseChain, preMap),
+                                  [&]() {
+                                      conj::IntConjBuf tmpExpr = conj::IntConjBuf{};
+                                      conj::IntDefSetMap tmpMap = preMap;
+                                      Friend::materializeConnectionExprInt(c, prep, argsToRemove, numToRemove,
+                                                                           tmpExpr, tmpMap);
+                                      return Friend::canGrowPrecheckInt(c, tmpExpr, tmpMap);
+                                  }());
+                        if (!Friend::canGrowPrecheckParsedInt(c, baseChain, preMap)) continue;
+                        conj::IntConjBuf outExpr;
+                        Friend::materializeConnectionExprInt(c, prep, argsToRemove, numToRemove, outExpr, preMap);
+                        planSurvivors.emplace_back(Friend::decodeExpr(c, outExpr), mask);
+                    } while (sub != 0u);
+                }
+                ASSERT_EQ(planSurvivors, refSurvivors);
+            });
+
+            const auto res = Friend::singleThreadCalculationInt(c, s1.first, s2.first, 1, 1, s1.second, s2.second);
+            for (const auto& anchorStr : res.connected_list2) {
+                const auto encoded = Friend::encodeExpr(c, anchorStr);
+                ASSERT_EQ(Friend::passesMaxDistinctAnchorValuesPerTypeInt(c, encoded),
+                          Friend::passesMaxDistinctAnchorValuesPerType(c, anchorStr));
+                ASSERT_EQ(Friend::passesComplexityFinishedInt(c, encoded),
+                          Friend::passesComplexityFinished(c, anchorStr));
+            }
+        };
+
+        checkBatchPair("Peano", "in", "in3", true);
+        checkBatchPair("Peano", "in", "in3", false);
+        checkBatchPair("FTA", "in3", "preorder", true);
+        checkBatchPair("FTA", "in3", "preorder", false);
+
+        // Direct checks for Friend::popcount32 and buildSubsetFilterPlanInt guarded branches.
+        ASSERT_EQ(Friend::popcount32(0u), 0);
+        ASSERT_EQ(Friend::popcount32(1u << 0), 1);
+        ASSERT_EQ(Friend::popcount32(1u << 15), 1);
+        ASSERT_EQ(Friend::popcount32(1u << 31), 1);
+        ASSERT_EQ(Friend::popcount32(0x55555555u), 16);
+        ASSERT_EQ(Friend::popcount32(0xAAAAAAAAu), 16);
+        ASSERT_EQ(Friend::popcount32(0xFFFFFFFFu), 32);
+
+        // numRemovable == 0 enumerates only mask 0u, and needZeroSizeArgs=true / slotUniform guards work.
+        conj::Conjecturer peano("Peano");
+        Friend::setSlotRules(peano, {}, {{"in3", {1}}});
+        Friend::prepareSearch(peano);
+        const auto pIn3 = Friend::seed(peano, "in3");
+        bool checkedZeroRem = false;
+        bool checkedNeedZeroForcing = false;
+        bool checkedSlotUniform = false;
+        Friend::forEachConnectionMapInt(peano, pIn3.second, pIn3.second, [&](const conj::IntConnMap& connMap) {
+            Friend::PreparedConn prep;
+            if (!Friend::prepareConnectionInt(peano, pIn3.first, pIn3.first,
+                                              pIn3.second, pIn3.second, connMap, prep))
+                return;
+            conj::ParsedChainInt baseChain;
+            Friend::parsePreparedBodyInt(prep, baseChain);
+            bool needZero = false;
+            if (!Friend::checkPreparedConnectionInvariantInt(peano, baseChain, false, needZero))
+                return;
+
+            // 1) numRemovable == 0 case: zero-mask enumeration succeeds cleanly.
+            if (!checkedZeroRem) {
+                Friend::PreparedConn zeroPrep = prep;
+                zeroPrep.numRemovable = 0;
+                Friend::SubsetFilterPlan zeroPlan;
+                if (Friend::buildSubsetFilterPlanInt(
+                        peano, zeroPrep, baseChain, false, true, baseChain.numBlocks, zeroPlan)) {
+                    ASSERT_EQ(zeroPlan.mustBeZeroMask, 0u);
+                    ASSERT_EQ(zeroPlan.mustBeOneMask, 0u);
+                    ASSERT_EQ(zeroPlan.freeMask, 0u);
+                    ASSERT_EQ(zeroPlan.numRemovable, 0);
+                    conj::IntDefSetMap outMap;
+                    int16_t argsToRemove[conj::MAX_CONJ_ARGS];
+                    int numToRemove = -1;
+                    ASSERT_TRUE(Friend::buildSubsetOutMapMaskInt(peano, zeroPrep, 0u, outMap, argsToRemove, numToRemove));
+                    ASSERT_EQ(numToRemove, 0);
+                    checkedZeroRem = true;
+                }
+            }
+
+            // 2) needZeroSizeArgs = true forcing and mustBeZeroMask conflict rejection.
+            if (!checkedNeedZeroForcing && prep.numRemovable > 0) {
+                for (int b = 0; b < prep.numRemovable; ++b) {
+                    if (prep.removableBlocked[b]) continue;
+                    const int16_t remArg = prep.sortedRemovable[b];
+                    bool remIsCombNonP = false;
+                    for (int i = 0; i < prep.baseOutMap.count; ++i) {
+                        if (prep.baseOutMap.argId[i] == remArg && prep.baseOutMap.combinable[i]) {
+                            const int16_t dsId = prep.baseOutMap.defSetId[i];
+                            if (dsId > 0 && dsId < static_cast<int16_t>(Friend::defSetIsPTypeSize(peano))
+                                && !Friend::isPTypeDefSet(peano, dsId)) {
+                                remIsCombNonP = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!remIsCombNonP) continue;
+                    bool allOtherCombNonPRemovable = true;
+                    for (int i = 0; i < prep.baseOutMap.count; ++i) {
+                        if (!prep.baseOutMap.combinable[i]) continue;
+                        const int16_t dsId = prep.baseOutMap.defSetId[i];
+                        if (dsId > 0 && dsId < static_cast<int16_t>(Friend::defSetIsPTypeSize(peano))
+                            && !Friend::isPTypeDefSet(peano, dsId)) {
+                            const int16_t a = prep.baseOutMap.argId[i];
+                            bool inRem = false;
+                            for (int rb = 0; rb < prep.numRemovable; ++rb) {
+                                if (prep.sortedRemovable[rb] == a) { inRem = true; break; }
+                            }
+                            if (!inRem) { allOtherCombNonPRemovable = false; break; }
+                        }
+                    }
+                    if (!allOtherCombNonPRemovable) continue;
+                    Friend::SubsetFilterPlan nzPlan;
+                    if (Friend::buildSubsetFilterPlanInt(
+                            peano, prep, baseChain, true, true, baseChain.numBlocks, nzPlan)) {
+                        const uint32_t expectedBit = 1u << (prep.numRemovable - 1 - b);
+                        ASSERT_TRUE((nzPlan.mustBeOneMask & expectedBit) != 0u);
+                        ASSERT_EQ(nzPlan.freeMask & expectedBit, 0u);
+                        Friend::PreparedConn conflictPrep = prep;
+                        conflictPrep.removableBlocked[b] = true;
+                        Friend::SubsetFilterPlan conflictPlan;
+                        ASSERT_FALSE(Friend::buildSubsetFilterPlanInt(
+                            peano, conflictPrep, baseChain, true, true, baseChain.numBlocks, conflictPlan));
+                        checkedNeedZeroForcing = true;
+                        break;
+                    }
+                }
+            }
+
+            // 3) Multi-block slotUniform ("in3" slot 1, 0-based index 0): distinct slot-0 args
+            //    set mustBeZeroMask when present in prep.baseOutMap, and reject if absent.
+            if (!checkedSlotUniform && baseChain.numBlocks == 2
+                && baseChain.blocks[0].args[0] != baseChain.blocks[1].args[0]) {
+                Friend::SubsetFilterPlan uPlan;
+                if (Friend::buildSubsetFilterPlanInt(
+                        peano, prep, baseChain, false, true, baseChain.numBlocks, uPlan)) {
+                    for (int rb = 0; rb < prep.numRemovable; ++rb) {
+                        const int16_t ra = prep.sortedRemovable[rb];
+                        if (ra == baseChain.blocks[0].args[0] || ra == baseChain.blocks[1].args[0]) {
+                            const uint32_t uBit = 1u << (prep.numRemovable - 1 - rb);
+                            ASSERT_TRUE((uPlan.mustBeZeroMask & uBit) != 0u);
+                            checkedSlotUniform = true;
+                        }
+                    }
+                    if (checkedSlotUniform) {
+                        Friend::PreparedConn missingBase = prep;
+                        const int16_t uArg = baseChain.blocks[0].args[0];
+                        int writeIdx = 0;
+                        for (int i = 0; i < missingBase.baseOutMap.count; ++i) {
+                            if (missingBase.baseOutMap.argId[i] == uArg) continue;
+                            missingBase.baseOutMap.argId[writeIdx] = missingBase.baseOutMap.argId[i];
+                            missingBase.baseOutMap.defSetId[writeIdx] = missingBase.baseOutMap.defSetId[i];
+                            missingBase.baseOutMap.combinable[writeIdx] = missingBase.baseOutMap.combinable[i];
+                            missingBase.baseOutMap.connectable[writeIdx] = missingBase.baseOutMap.connectable[i];
+                            ++writeIdx;
+                        }
+                        missingBase.baseOutMap.count = writeIdx;
+                        Friend::SubsetFilterPlan rejectPlan;
+                        ASSERT_FALSE(Friend::buildSubsetFilterPlanInt(
+                            peano, missingBase, baseChain, false, true, baseChain.numBlocks, rejectPlan));
+                    }
+                }
+            }
+        });
+        ASSERT_TRUE(checkedZeroRem);
+        ASSERT_TRUE(checkedNeedZeroForcing);
+        ASSERT_TRUE(checkedSlotUniform);
+}
+
+TEST(conjecturer, packed_growing_pool_roundtrip_dedup_and_rehash) {
+    conj::PackedGrowingPool pool;
+    ASSERT_EQ(pool.size(), std::size_t(0));
+
+    auto makeBuf = [](int len, int16_t baseVal) {
+        conj::IntConjBuf b{};
+        b.len = static_cast<int16_t>(len);
+        for (int i = 0; i < len; ++i) {
+            b.data[i] = static_cast<int16_t>(baseVal + i);
+        }
+        return b;
+    };
+    auto makeDefSets = [](int count, int16_t baseArg, int16_t baseDs) {
+        conj::IntDefSetMap d{};
+        d.count = static_cast<int16_t>(count);
+        for (int i = 0; i < count; ++i) {
+            d.argId[i] = static_cast<int16_t>(baseArg + i);
+            d.defSetId[i] = static_cast<int16_t>(baseDs + i);
+            d.combinable[i] = static_cast<int16_t>(i % 2);
+            d.connectable[i] = static_cast<int16_t>((i + 1) % 2);
+        }
+        return d;
+    };
+
+    pool.reserve(0);
+    pool.reserve(4);
+    const auto emptyBuf = makeBuf(0, 0);
+    const auto seed0Buf = makeBuf(10, 100);
+    const auto seed0Def = makeDefSets(3, 1, 5);
+    const auto seed1Buf = makeBuf(12, 200);
+    const auto seed1Def = makeDefSets(4, 2, 7);
+    pool.appendSeed(1, seed0Buf, seed0Def);
+    pool.appendSeed(1, seed0Buf, seed0Def);
+    pool.appendSeed(1, seed1Buf, seed1Def);
+    ASSERT_TRUE(pool.tryInsert(1, emptyBuf, seed0Def));
+    ASSERT_FALSE(pool.tryInsert(1, emptyBuf, seed0Def));
+    ASSERT_EQ(pool.size(), std::size_t(4));
+
+    // Duplicate of seed returns false; novel candidates return true and trigger rehashes past initial capacity.
+    ASSERT_FALSE(pool.tryInsert(2, seed0Buf, seed0Def));
+    ASSERT_EQ(pool.size(), std::size_t(4));
+
+    std::vector<int> expectedNses = {1, 1, 1, 1};
+    std::vector<conj::IntConjBuf> expectedBufs = {seed0Buf, seed0Buf, seed1Buf, emptyBuf};
+    std::vector<conj::IntDefSetMap> expectedDefs = {seed0Def, seed0Def, seed1Def, seed0Def};
+
+    for (int i = 0; i < 140; ++i) {
+        const int nse = 2 + (i % 5);
+        const auto b = makeBuf(8 + (i % 17), static_cast<int16_t>(1000 + i * 37));
+        const auto d = makeDefSets(1 + (i % 6), static_cast<int16_t>(3 + (i % 10)), static_cast<int16_t>(2 + i));
+        ASSERT_TRUE(pool.tryInsert(nse, b, d));
+        ASSERT_FALSE(pool.tryInsert(nse, b, d));
+        expectedNses.push_back(nse);
+        expectedBufs.push_back(b);
+        expectedDefs.push_back(d);
+    }
+    ASSERT_EQ(pool.size(), std::size_t(144));
+
+    // Verify exact round-trip unpacking for every stored entry after multiple rehashes.
+    for (std::size_t idx = 0; idx < pool.size(); ++idx) {
+        ASSERT_EQ(pool.entryNse(idx), expectedNses[idx]);
+        int nseOut = -1;
+        conj::IntConjBuf bufOut{};
+        conj::IntDefSetMap defOut{};
+        pool.unpack(idx, nseOut, bufOut, defOut);
+        ASSERT_EQ(nseOut, expectedNses[idx]);
+        ASSERT_EQ(bufOut.len, expectedBufs[idx].len);
+        for (int k = 0; k < bufOut.len; ++k) {
+            ASSERT_EQ(bufOut.data[k], expectedBufs[idx].data[k]);
+        }
+        ASSERT_EQ(defOut.count, expectedDefs[idx].count);
+        for (int k = 0; k < defOut.count; ++k) {
+            ASSERT_EQ(defOut.argId[k], expectedDefs[idx].argId[k]);
+            ASSERT_EQ(defOut.defSetId[k], expectedDefs[idx].defSetId[k]);
+            ASSERT_EQ(defOut.combinable[k], expectedDefs[idx].combinable[k]);
+            ASSERT_EQ(defOut.connectable[k], expectedDefs[idx].connectable[k]);
+        }
+    }
+
+    pool.clearAndRelease();
+    ASSERT_EQ(pool.size(), std::size_t(0));
+}
+
+TEST(conjecturer, packed_growing_pool_contains_matches_inserted_and_empty_pool) {
+    conj::PackedGrowingPool pool;
+    auto makeBuf = [](int len, int16_t baseVal) {
+        conj::IntConjBuf b{};
+        b.len = static_cast<int16_t>(len);
+        for (int i = 0; i < len; ++i) {
+            b.data[i] = static_cast<int16_t>(baseVal + i);
+        }
+        return b;
+    };
+    auto makeDefSets = [](int count, int16_t baseArg, int16_t baseDs) {
+        conj::IntDefSetMap d{};
+        d.count = static_cast<int16_t>(count);
+        for (int i = 0; i < count; ++i) {
+            d.argId[i] = static_cast<int16_t>(baseArg + i);
+            d.defSetId[i] = static_cast<int16_t>(baseDs + i);
+            d.combinable[i] = static_cast<int16_t>(i % 2);
+            d.connectable[i] = static_cast<int16_t>((i + 1) % 2);
+        }
+        return d;
+    };
+
+    const auto emptyBuf = makeBuf(0, 0);
+    const auto seed0Buf = makeBuf(10, 100);
+    const auto seed0Alt = makeBuf(10, 101);
+    const auto seed0Short = makeBuf(9, 100);
+    const auto seed0Def = makeDefSets(2, 1, 5);
+    ASSERT_FALSE(pool.contains(emptyBuf));
+    ASSERT_FALSE(pool.contains(seed0Buf));
+
+    pool.appendSeed(1, seed0Buf, seed0Def);
+    pool.appendSeed(1, seed0Buf, seed0Def);
+    ASSERT_TRUE(pool.contains(seed0Buf));
+    ASSERT_FALSE(pool.contains(seed0Alt));
+    ASSERT_FALSE(pool.contains(seed0Short));
+    ASSERT_FALSE(pool.contains(emptyBuf));
+
+    ASSERT_TRUE(pool.tryInsert(1, emptyBuf, seed0Def));
+    ASSERT_TRUE(pool.contains(emptyBuf));
+
+    std::vector<conj::IntConjBuf> inserted = {seed0Buf, emptyBuf};
+    for (int i = 0; i < 140; ++i) {
+        const auto b = makeBuf(8 + (i % 15), static_cast<int16_t>(2000 + i * 29));
+        const auto d = makeDefSets(1 + (i % 4), static_cast<int16_t>(1 + (i % 8)), static_cast<int16_t>(3 + i));
+        ASSERT_TRUE(pool.tryInsert(2 + (i % 4), b, d));
+        inserted.push_back(b);
+    }
+    for (const auto& b : inserted) {
+        ASSERT_TRUE(pool.contains(b));
+    }
+    ASSERT_FALSE(pool.contains(makeBuf(12, 9999)));
+
+    pool.clearAndRelease();
+    ASSERT_FALSE(pool.contains(seed0Buf));
+    ASSERT_FALSE(pool.contains(emptyBuf));
+}
+
+TEST(conjecturer, worker_result_clear_keeping_small_capacity_bounds_retained_capacity) {
+    conj::WorkerResult res;
+    res.growing_list.reserve(conj::WorkerResult::kMaxRetainedGrowingCap);
+    res.growing_list.push_back({});
+    const std::size_t smallGrowingCap = res.growing_list.capacity();
+    ASSERT_TRUE(smallGrowingCap > 0 && smallGrowingCap <= conj::WorkerResult::kMaxRetainedGrowingCap);
+
+    res.connected_list2.reserve(conj::WorkerResult::kMaxRetainedConnectedCap);
+    res.connected_list2.push_back("a");
+    res.reshuffled_list.reserve(conj::WorkerResult::kMaxRetainedConnectedCap);
+    res.reshuffled_list.push_back("b");
+    res.reshuffled_mirrored_list.reserve(conj::WorkerResult::kMaxRetainedConnectedCap);
+    res.reshuffled_mirrored_list.push_back("c");
+    const std::size_t smallConnCap = res.connected_list2.capacity();
+    const std::size_t smallReshCap = res.reshuffled_list.capacity();
+    const std::size_t smallMirCap = res.reshuffled_mirrored_list.capacity();
+    ASSERT_TRUE(smallConnCap > 0 && smallConnCap <= conj::WorkerResult::kMaxRetainedConnectedCap);
+    ASSERT_TRUE(smallReshCap > 0 && smallReshCap <= conj::WorkerResult::kMaxRetainedConnectedCap);
+    ASSERT_TRUE(smallMirCap > 0 && smallMirCap <= conj::WorkerResult::kMaxRetainedConnectedCap);
+
+    res.clearKeepingSmallCapacity();
+    ASSERT_TRUE(res.growing_list.empty());
+    ASSERT_EQ(res.growing_list.capacity(), smallGrowingCap);
+    ASSERT_TRUE(res.connected_list2.empty());
+    ASSERT_EQ(res.connected_list2.capacity(), smallConnCap);
+    ASSERT_TRUE(res.reshuffled_list.empty());
+    ASSERT_EQ(res.reshuffled_list.capacity(), smallReshCap);
+    ASSERT_TRUE(res.reshuffled_mirrored_list.empty());
+    ASSERT_EQ(res.reshuffled_mirrored_list.capacity(), smallMirCap);
+
+    res.growing_list.reserve(conj::WorkerResult::kMaxRetainedGrowingCap + 1);
+    res.growing_list.push_back({});
+    res.connected_list2.reserve(conj::WorkerResult::kMaxRetainedConnectedCap + 1);
+    res.connected_list2.push_back("x");
+    res.reshuffled_list.reserve(conj::WorkerResult::kMaxRetainedConnectedCap + 1);
+    res.reshuffled_list.push_back("y");
+    res.reshuffled_mirrored_list.reserve(conj::WorkerResult::kMaxRetainedConnectedCap + 1);
+    res.reshuffled_mirrored_list.push_back("z");
+    res.clearKeepingSmallCapacity();
+    ASSERT_TRUE(res.growing_list.empty());
+    ASSERT_EQ(res.growing_list.capacity(), std::size_t(0));
+    ASSERT_TRUE(res.connected_list2.empty());
+    ASSERT_EQ(res.connected_list2.capacity(), std::size_t(0));
+    ASSERT_TRUE(res.reshuffled_list.empty());
+    ASSERT_EQ(res.reshuffled_list.capacity(), std::size_t(0));
+    ASSERT_TRUE(res.reshuffled_mirrored_list.empty());
+    ASSERT_EQ(res.reshuffled_mirrored_list.capacity(), std::size_t(0));
+}
+
+TEST(conjecturer, single_thread_calculation_int_into_parity_and_existing_pool_prefilter) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::prepareSearch(c);
+    const auto in3 = Friend::seed(c, "in3");
+    const auto preorder = Friend::seed(c, "preorder");
+
+    const conj::WorkerResult baseline = Friend::singleThreadCalculationInt(
+        c, in3.first, preorder.first, 1, 1, in3.second, preorder.second);
+    ASSERT_FALSE(baseline.growing_list.empty());
+
+    auto assertGrowingEq = [](const conj::GrowingCandidate& a, const conj::GrowingCandidate& b) {
+        ASSERT_EQ(a.intBuf.len, b.intBuf.len);
+        for (int i = 0; i < a.intBuf.len; ++i) {
+            ASSERT_EQ(a.intBuf.data[i], b.intBuf.data[i]);
+        }
+        ASSERT_EQ(a.intDefSets.count, b.intDefSets.count);
+        for (int i = 0; i < a.intDefSets.count; ++i) {
+            ASSERT_EQ(a.intDefSets.argId[i], b.intDefSets.argId[i]);
+            ASSERT_EQ(a.intDefSets.defSetId[i], b.intDefSets.defSetId[i]);
+            ASSERT_EQ(a.intDefSets.combinable[i], b.intDefSets.combinable[i]);
+            ASSERT_EQ(a.intDefSets.connectable[i], b.intDefSets.connectable[i]);
+        }
+    };
+
+    conj::WorkerResult intoNull;
+    Friend::singleThreadCalculationIntInto(
+        c, in3.first, preorder.first, 1, 1, in3.second, preorder.second, intoNull, nullptr);
+    ASSERT_EQ(intoNull.growing_list.size(), baseline.growing_list.size());
+    for (std::size_t i = 0; i < baseline.growing_list.size(); ++i) {
+        assertGrowingEq(intoNull.growing_list[i], baseline.growing_list[i]);
+    }
+    ASSERT_EQ(intoNull.connected_list2, baseline.connected_list2);
+    ASSERT_EQ(intoNull.reshuffled_list, baseline.reshuffled_list);
+    ASSERT_EQ(intoNull.reshuffled_mirrored_list, baseline.reshuffled_mirrored_list);
+
+    conj::PackedGrowingPool emptyPool;
+    conj::WorkerResult intoEmptyPool;
+    Friend::singleThreadCalculationIntInto(
+        c, in3.first, preorder.first, 1, 1, in3.second, preorder.second, intoEmptyPool, &emptyPool);
+    ASSERT_EQ(intoEmptyPool.growing_list.size(), baseline.growing_list.size());
+    ASSERT_EQ(intoEmptyPool.connected_list2, baseline.connected_list2);
+    ASSERT_EQ(intoEmptyPool.reshuffled_list, baseline.reshuffled_list);
+    ASSERT_EQ(intoEmptyPool.reshuffled_mirrored_list, baseline.reshuffled_mirrored_list);
+
+    conj::PackedGrowingPool partialPool;
+    ASSERT_TRUE(partialPool.tryInsert(2, baseline.growing_list[0].intBuf, baseline.growing_list[0].intDefSets));
+    std::vector<conj::GrowingCandidate> expectedRemaining;
+    for (const auto& cand : baseline.growing_list) {
+        if (!partialPool.contains(cand.intBuf)) {
+            expectedRemaining.push_back(cand);
+        }
+    }
+    conj::WorkerResult intoPartial;
+    Friend::singleThreadCalculationIntInto(
+        c, in3.first, preorder.first, 1, 1, in3.second, preorder.second, intoPartial, &partialPool);
+    ASSERT_EQ(intoPartial.growing_list.size(), expectedRemaining.size());
+    for (std::size_t i = 0; i < expectedRemaining.size(); ++i) {
+        assertGrowingEq(intoPartial.growing_list[i], expectedRemaining[i]);
+    }
+    ASSERT_EQ(intoPartial.connected_list2, baseline.connected_list2);
+    ASSERT_EQ(intoPartial.reshuffled_list, baseline.reshuffled_list);
+    ASSERT_EQ(intoPartial.reshuffled_mirrored_list, baseline.reshuffled_mirrored_list);
+
+    conj::PackedGrowingPool fullPool;
+    for (const auto& cand : baseline.growing_list) {
+        fullPool.tryInsert(2, cand.intBuf, cand.intDefSets);
+    }
+    conj::WorkerResult intoFull;
+    Friend::singleThreadCalculationIntInto(
+        c, in3.first, preorder.first, 1, 1, in3.second, preorder.second, intoFull, &fullPool);
+    ASSERT_TRUE(intoFull.growing_list.empty());
+    ASSERT_EQ(intoFull.connected_list2, baseline.connected_list2);
+    ASSERT_EQ(intoFull.reshuffled_list, baseline.reshuffled_list);
+    ASSERT_EQ(intoFull.reshuffled_mirrored_list, baseline.reshuffled_mirrored_list);
+}
+
+TEST(conjecturer, required_premises_composition_precheck_and_growth) {
+    using conj::testing::Friend;
+    conj::Conjecturer fta("FTA");
+    Friend::setRequiredPremiseRules(
+        fta,
+        {{
+            "fold",
+            "sequence",
+            {{5, 5}, {6, 3}, {7, 4}},
+            {
+                {"sequence", {{5, 5}, {6, 3}, {7, 4}}},
+                {"EnumerationRelationSet1", {{5, 3}, {6, 1}, {7, 1}}},
+                {"appendToSequence", {{5, 4}, {7, 1}}},
+            },
+        }});
+
+    const int16_t foldId = Friend::nameIdOf(fta, "fold");
+    const int16_t seqId = Friend::nameIdOf(fta, "sequence");
+    const int16_t enumRelId = Friend::nameIdOf(fta, "EnumerationRelationSet1");
+    const int16_t preorderId = Friend::nameIdOf(fta, "preorder");
+    const int16_t in3Id = Friend::nameIdOf(fta, "in3");
+    ASSERT_TRUE(foldId > 0);
+    ASSERT_TRUE(seqId > 0);
+    ASSERT_TRUE(enumRelId > 0);
+    ASSERT_TRUE(preorderId > 0);
+    ASSERT_TRUE(in3Id > 0);
+
+    // 1. Direct multiset checks on requiredPremisesCompositionSatisfiedInt.
+    int16_t counts[conj::MAX_NAME_IDS] = {};
+    bool premisePresent[conj::MAX_NAME_IDS] = {};
+    counts[foldId] = 1;
+    counts[preorderId] = 1;
+    premisePresent[foldId] = true;
+    ASSERT_FALSE(Friend::requiredPremisesCompositionSatisfiedInt(fta, counts, premisePresent, preorderId));
+
+    counts[seqId] = 1;
+    premisePresent[seqId] = true;
+    ASSERT_TRUE(Friend::requiredPremisesCompositionSatisfiedInt(fta, counts, premisePresent, preorderId));
+
+    // Concluding fold requires one of sequence / EnumerationRelationSet1 / appendToSequence in premises.
+    int16_t conclCounts[conj::MAX_NAME_IDS] = {};
+    bool conclPremPresent[conj::MAX_NAME_IDS] = {};
+    conclCounts[foldId] = 1;
+    conclCounts[in3Id] = 1;
+    conclPremPresent[in3Id] = true;
+    ASSERT_FALSE(Friend::requiredPremisesCompositionSatisfiedInt(fta, conclCounts, conclPremPresent, foldId));
+
+    conclCounts[enumRelId] = 1;
+    conclPremPresent[enumRelId] = true;
+    ASSERT_TRUE(Friend::requiredPremisesCompositionSatisfiedInt(fta, conclCounts, conclPremPresent, foldId));
+
+    // 2. Pair precheck + growth horizon behavior with max_number_simple_expressions = 3.
+    Friend::setMaxNumberSimpleExpressions(fta, 3);
+    Friend::setMaxCountInt(fta, "fold", 2);
+    Friend::setMaxCountInt(fta, "sequence", 2);
+    Friend::setMaxCountInt(fta, "preorder", 2);
+    Friend::setMaxCountInt(fta, "in3", 2);
+    Friend::setMaxCountInt(fta, "EnumerationRelationSet1", 1);
+    Friend::setMaxCountInt(fta, "appendToSequence", 1);
+    const auto stmtFold = Friend::encodeExpr(fta, "(fold[1,2,3,4,5,6,7,8])");
+    const auto stmtSeq = Friend::encodeExpr(fta, "(sequence[1,2,3,4,5])");
+    const auto stmtIn3 = Friend::encodeExpr(fta, "(in3[1,2,3,4])");
+    const auto chainPreorder2 = Friend::encodeExpr(fta, "(>[](in3[1,2,3,4])(preorder[5,6,7,8]))");
+    const auto chainPreorder1 = Friend::encodeExpr(fta, "(preorder[1,2,3,4])");
+    const auto chainFoldConcl2 = Friend::encodeExpr(fta, "(>[](in3[1,2,3,4])(fold[5,6,7,8,9,10,11,12]))");
+    const auto chainSeqFold2 = Friend::encodeExpr(fta, "(>[](sequence[1,2,3,4,5])(preorder[6,7,8,9]))");
+
+    bool closure = false;
+    bool reqPremSat = true;
+    // At terminal length (nse = 3): fold premise without sequence is rejected immediately.
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, stmtFold, chainPreorder2, closure, &reqPremSat));
+    ASSERT_FALSE(reqPremSat);
+    // At terminal length (nse = 3): concluding fold without conclusion_requires alternative is rejected.
+    ASSERT_FALSE(Friend::passesPairPrecheckInt(fta, stmtIn3, chainFoldConcl2, closure, &reqPremSat));
+    ASSERT_FALSE(reqPremSat);
+    // Adding sequence alongside concluding fold at terminal length passes both precheck and reqPremSat.
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, stmtSeq, chainFoldConcl2, closure, &reqPremSat));
+    ASSERT_TRUE(reqPremSat);
+    // Adding sequence alongside fold premise at terminal length passes both precheck and reqPremSat.
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, stmtFold, chainSeqFold2, closure, &reqPremSat));
+    ASSERT_TRUE(reqPremSat);
+
+    // At nse = 2 (< 3): fold + preorder enters growth when sequence can still be added at nse = 3,
+    // even though anchor attachment is suppressed right now (reqPremSat == false).
+    ASSERT_TRUE(Friend::passesPairPrecheckInt(fta, stmtFold, chainPreorder1, closure, &reqPremSat));
+    ASSERT_FALSE(reqPremSat);
+    ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(fta, stmtFold, chainPreorder1, closure));
+
+    // Once sequence cannot be added at nse = 3 (max_count = 0), nse = 2 fold+preorder stops growing.
+    Friend::setMaxCountInt(fta, "sequence", 0);
+    ASSERT_FALSE(Friend::canCompositionGrowFurtherInt(fta, stmtFold, chainPreorder1, closure));
+    // Re-enabling sequence allows growth at nse = 3 again.
+    Friend::setMaxCountInt(fta, "sequence", 2);
+    ASSERT_TRUE(Friend::canCompositionGrowFurtherInt(fta, stmtFold, chainPreorder1, closure));
+}
+
+TEST(conjecturer, parallel_pool_indexed_and_prune_mirror_pair_rows_sorted) {
+    // 1. Small pool stays single-threaded (workerCount == 1).
+    ASSERT_EQ(conj::parallelPoolWorkerCount(0), std::size_t(1));
+    ASSERT_EQ(conj::parallelPoolWorkerCount(10), std::size_t(1));
+    std::vector<int> smallHits(10, 0);
+    const std::size_t smallSlices = conj::parallelForPoolIndexed(
+        smallHits.size(), [&](std::size_t w, std::size_t s, std::size_t e) {
+            ASSERT_EQ(w, std::size_t(0));
+            for (std::size_t i = s; i < e; ++i) smallHits[i] += 1;
+        });
+    ASSERT_EQ(smallSlices, std::size_t(1));
+    for (int v : smallHits) ASSERT_EQ(v, 1);
+
+    // 2. Large pool (>= 256) covers every index exactly once in disjoint ascending slices.
+    constexpr std::size_t kLarge = 1024;
+    const std::size_t expectedWorkers = conj::parallelPoolWorkerCount(kLarge);
+    if (std::thread::hardware_concurrency() > 1) {
+        ASSERT_GE(expectedWorkers, std::size_t(2));
+    }
+    std::vector<int> largeHits(kLarge, 0);
+    std::vector<std::pair<std::size_t, std::size_t>> ranges(expectedWorkers, {0, 0});
+    const std::size_t largeSlices = conj::parallelForPoolIndexed(
+        kLarge, [&](std::size_t w, std::size_t s, std::size_t e) {
+            ASSERT_TRUE(w < expectedWorkers);
+            ranges[w] = {s, e};
+            for (std::size_t i = s; i < e; ++i) largeHits[i] += 1;
+        });
+    ASSERT_GE(largeSlices, std::size_t(1));
+    ASSERT_TRUE(largeSlices <= expectedWorkers);
+    for (int v : largeHits) ASSERT_EQ(v, 1);
+    std::size_t cursor = 0;
+    for (std::size_t w = 0; w < largeSlices; ++w) {
+        ASSERT_EQ(ranges[w].first, cursor);
+        ASSERT_TRUE(ranges[w].second >= ranges[w].first);
+        cursor = ranges[w].second;
+    }
+    ASSERT_EQ(cursor, kLarge);
+
+    // 3. pruneMirrorPairRowsSorted exact parity with pruneMirrorPairRows.
+    const std::vector<std::string> rows = {
+        "A\tB",
+        "B\tC",
+        "D\tB",
+        "C\tA",
+        "A\tE",
+    };
+    const std::vector<std::string> sortedPool = {"A", "B", "D"};
+    const std::set<std::string> poolSet(sortedPool.begin(), sortedPool.end());
+    ASSERT_EQ(conj::pruneMirrorPairRowsSorted(rows, sortedPool),
+              conj::pruneMirrorPairRows(rows, poolSet));
+    ASSERT_EQ(conj::pruneMirrorPairRowsSorted(rows, sortedPool),
+              (std::vector<std::string>{"A\tB", "D\tB"}));
+    ASSERT_TRUE(conj::pruneMirrorPairRowsSorted(rows, {}).empty());
+    ASSERT_TRUE(conj::pruneMirrorPairRowsSorted({}, sortedPool).empty());
+}
+
+TEST(conjecturer, worker_prefilter_existing_results_and_control_parity) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::prepareSearch(c);
+    const auto lhs = Friend::seed(c, "in3");
+    const auto rhs = Friend::seed(c, "preorder");
+    conj::WorkerResult baseline;
+    Friend::singleThreadCalculationIntInto(
+        c, lhs.first, rhs.first, 1, 1, lhs.second, rhs.second, baseline, nullptr, nullptr, nullptr);
+    ASSERT_FALSE(baseline.connected_list2.empty());
+
+    // Populate existingResults with the first row, existingControl with a later reshuffled row,
+    // and (if present) a non-empty mirror row; verify worker skips exactly those candidates
+    // and matches post-dedup filtering identically.
+    std::unordered_set<std::string> existingResults;
+    std::unordered_set<std::string> existingControl;
+    existingResults.insert(baseline.connected_list2[0]);
+    if (baseline.connected_list2.size() >= 2) {
+        existingControl.insert(baseline.reshuffled_list[1]);
+    }
+    for (std::size_t i = 2; i < baseline.connected_list2.size(); ++i) {
+        if (!baseline.reshuffled_mirrored_list[i].empty()) {
+            existingControl.insert(baseline.reshuffled_mirrored_list[i]);
+            break;
+        }
+    }
+
+    conj::WorkerResult filtered;
+    Friend::singleThreadCalculationIntInto(
+        c, lhs.first, rhs.first, 1, 1, lhs.second, rhs.second, filtered, nullptr,
+        &existingResults, &existingControl);
+
+    std::vector<std::string> expConn, expResh, expMirr;
+    for (std::size_t i = 0; i < baseline.connected_list2.size(); ++i) {
+        const auto& conn = baseline.connected_list2[i];
+        const auto& resh = baseline.reshuffled_list[i];
+        const auto& mirr = baseline.reshuffled_mirrored_list[i];
+        if (!Friend::exprGood(c, conn)) continue;
+        if (existingResults.find(conn) != existingResults.end()) continue;
+        if (existingControl.find(resh) != existingControl.end()) continue;
+        if (!mirr.empty() && existingControl.find(mirr) != existingControl.end()) continue;
+        expConn.push_back(conn);
+        expResh.push_back(resh);
+        expMirr.push_back(mirr);
+    }
+    ASSERT_EQ(filtered.connected_list2, expConn);
+    ASSERT_EQ(filtered.reshuffled_list, expResh);
+    ASSERT_EQ(filtered.reshuffled_mirrored_list, expMirr);
+    ASSERT_TRUE(filtered.connected_list2.size() < baseline.connected_list2.size());
+
+    // Every emitted row from singleThreadCalculationIntInto satisfies exprGood.
+    for (const std::string& row : baseline.connected_list2) {
+        ASSERT_TRUE(Friend::exprGood(c, row));
+    }
+}
+
+TEST(conjecturer, parallel_post_filters_and_literal_classes_parity) {
+    using conj::testing::Friend;
+    // 1. dropBarredPositivePremises on >= 512 elements (exercises multi-worker slices).
+    {
+        conj::Conjecturer c("FTA");
+        Friend::setAllowPositivePremise(c, "=", false);
+        const std::string pos =
+            kRelationAnchor + "(>[9,10](=[9,10])(>[11](preorder[1,4,9,11])(preorder[1,4,10,11]))))";
+        const std::string neg =
+            kRelationAnchor + "(>[9,10]!(=[9,10])(>[11](preorder[1,4,9,11])(preorder[1,4,10,11]))))";
+        const std::string keep =
+            kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11])))";
+        std::vector<std::string> pool;
+        pool.reserve(512);
+        std::vector<std::string> expected;
+        for (int i = 0; i < 512; ++i) {
+            if (i % 4 == 0) {
+                pool.push_back(pos);
+            } else if (i % 2 == 0) {
+                pool.push_back(neg);
+                expected.push_back(neg);
+            } else {
+                pool.push_back(keep);
+                expected.push_back(keep);
+            }
+        }
+        ASSERT_EQ(Friend::dropBarredPositivePremises(c, pool), 128);
+        ASSERT_EQ(pool, expected);
+    }
+
+    // 2. dropUntypedConclusions on >= 512 elements.
+    {
+        conj::Conjecturer c("Peano");
+        const std::string typed =
+            "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(preorder[1,4,7,8])))";
+        std::vector<std::string> pool;
+        pool.reserve(512);
+        std::vector<std::string> expected;
+        for (int i = 0; i < 512; ++i) {
+            if (i % 3 == 0) {
+                pool.push_back(kUntypedSuccessorBound);
+            } else {
+                pool.push_back(typed);
+                expected.push_back(typed);
+            }
+        }
+        ASSERT_EQ(Friend::dropUntypedConclusions(c, pool), 171);
+        ASSERT_EQ(pool, expected);
+    }
+
+    // 3. generateSymmetricRelationLemmas and mergeMirrorConjecturesIntoPool on >= 512 elements.
+    {
+        conj::Conjecturer c("FTA");
+        Friend::declareCommutative(c, {"+", "*"});
+        const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+        const std::string bezUsage = anchor + "(>[9,10](bez1[1,4,5,6,9,10])(in[9,1])))";
+        const std::string copUsage = anchor + "(>[9,10](coprime[1,2,3,5,9,10])(in[9,1])))";
+        std::vector<std::string> pool;
+        pool.reserve(512);
+        for (int i = 0; i < 512; ++i) pool.push_back((i % 2 == 0) ? bezUsage : copUsage);
+        const std::vector<std::string> lemmas = Friend::generateSymmetricRelationLemmas(c, pool);
+        ASSERT_EQ(lemmas.size(), std::size_t(2));
+        ASSERT_EQ(lemmas[0], anchor + "(>[9,10](bez1[1,4,5,6,9,10])(bez1[1,4,5,6,10,9])))");
+        ASSERT_EQ(lemmas[1], anchor + "(>[9,10](coprime[1,2,3,5,9,10])(coprime[1,2,3,5,10,9])))");
+
+        std::vector<std::string> mergePool = pool;
+        std::vector<std::string> mirrors = {lemmas[0], "", bezUsage, lemmas[1], lemmas[0]};
+        ASSERT_EQ(conj::mergeMirrorConjecturesIntoPool(mergePool, mirrors), 2);
+        ASSERT_EQ(mergePool.size(), std::size_t(514));
+    }
+
+    // 4. literalClasses on >= 512 elements matches single-copy deterministic output.
+    {
+        conj::Conjecturer c("FTA");
+        std::vector<std::string> pool;
+        pool.reserve(512);
+        for (int i = 0; i < 512; ++i) {
+            if (i % 4 == 0) pool.push_back(kTwinNegated);
+            else if (i % 4 == 1) pool.push_back(kTwinPositive);
+            else if (i % 4 == 2) pool.push_back(kConstantRow);
+            else pool.push_back(kAddonRow);
+        }
+        int shapes = 0;
+        const std::vector<conj::EquivalenceMember> members =
+            Friend::literalClasses(c, pool, {kAddonRow}, smallFactTable(), shapes);
+        ASSERT_EQ(shapes, 6);
+        ASSERT_EQ(members.size(), std::size_t(2));
+        ASSERT_EQ(members[0].representative, std::string("(preorder[1,4,6,x0])"));
+        ASSERT_EQ(members[0].member, std::string("!(=[2,x0])"));
+        ASSERT_EQ(members[1].representative, std::string("(strictOrder[1,4,x0,x1])"));
+        ASSERT_EQ(members[1].member, std::string("!(preorder[1,4,x0,x1])"));
+    }
 }

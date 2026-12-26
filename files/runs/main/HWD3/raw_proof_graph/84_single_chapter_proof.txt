@@ -1,0 +1,13 @@
+(carrySpan[1,4,5,2,9,15,13,14,12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](carrySpan[1,4,5,2,9,10,11,12,13])(>[](exclPair[5,2,11,12])(>[14,15](prefixLevel[1,4,2,6,9,10,11,12,14,15])(>[16](in3[10,10,16,4])(carrySpan[1,4,5,2,9,16,14,15,13]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(carrySpan[1,4,5,2,9,6_copy,10,11,12])	main	(exclPair[5,2,10,11])	main	(in3[6_copy,6_copy,15,4])	main	(prefixLevel[1,4,2,6,9,6_copy,10,11,13,14])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](carrySpan[1,4,5,2,9,10,11,12,13])(>[](exclPair[5,2,11,12])(>[14,15](prefixLevel[1,4,2,6,9,10,11,12,14,15])(>[16](in3[10,10,16,4])(carrySpan[1,4,5,2,9,16,14,15,13]))))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(carrySpan[1,4,5,2,9,6_copy,10,11,12])	main	equality1	(carrySpan[1,4,5,2,9,6,10,11,12])	main	(=[6,6_copy])	main
+(carrySpan[1,4,5,2,9,6,10,11,12])	main	task formulation
+(=[6,6_copy])	main	variable copy
+(exclPair[5,2,10,11])	main	task formulation
+(in3[6_copy,6_copy,15,4])	main	equality1	(in3[6,6,15,4])	main	(=[6,6_copy])	main
+(in3[6,6,15,4])	main	disintegration	(&(prefixLevel[1,4,2,6,9,6,10,11,13,14])(in3[6,6,15,4]))	main
+(&(prefixLevel[1,4,2,6,9,6,10,11,13,14])(in3[6,6,15,4]))	main	expansion	(ks1[1,4,2,6,9,10,11,13,14,15])	main
+(ks1[1,4,2,6,9,10,11,13,14,15])	main	task formulation
+(prefixLevel[1,4,2,6,9,6_copy,10,11,13,14])	main	equality1	(prefixLevel[1,4,2,6,9,6,10,11,13,14])	main	(=[6,6_copy])	main
+(prefixLevel[1,4,2,6,9,6,10,11,13,14])	main	disintegration	(&(prefixLevel[1,4,2,6,9,6,10,11,13,14])(in3[6,6,15,4]))	main

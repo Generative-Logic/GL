@@ -159,6 +159,62 @@ moveNegatedPremisesLast(
     return {result, rename(head)};
 }
 
+namespace {
+
+/// @brief Reassemble a disintegrated implication chain and its head into
+///        a nested implication string.
+///
+/// @details Builds `(>[v1,...]premise head)` from the last link back to
+/// the anchor link, matching the exact format emitted by `headSwitchOne`.
+/// @param chain Disintegrated implication links (premise, bound variables,
+///        free variables).
+/// @param head Implication head text.
+/// @return Reassembled implication string; returns @p head when @p chain
+///         is empty.
+/// @invariant Pure; preserves every binder list and premise text verbatim.
+/// @see moveNegatedPremisesLast — produces reshuffled chains.
+std::string rebuildImplicationChain(
+    const std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>& chain,
+    const std::string& head) {
+    std::string rebuilt = head;
+    for (std::size_t i = chain.size(); i-- > 0; ) {
+        const auto& link = chain[i];
+        const std::vector<std::string>& vars = std::get<1>(link);
+        std::string vStr;
+        for (std::size_t v = 0; v < vars.size(); ++v) {
+            if (v > 0) vStr += ",";
+            vStr += vars[v];
+        }
+        rebuilt = "(>[" + vStr + "]" + std::get<0>(link) + rebuilt + ")";
+    }
+    return rebuilt;
+}
+
+/// @brief Return an implication with its negated premises moved behind its
+///        other premises in first-appearance variable numbering.
+///
+/// @details Disintegrates @p theorem, reshuffles its chain with
+/// `moveNegatedPremisesLast`, and reassembles it with `rebuildImplicationChain`
+/// so canonical pair keys compare both directions of a head switch in the same
+/// premise order (`D-1195`).
+/// @param theorem Implication theorem text to straighten.
+/// @param configurations Read-only compiled core-expression configurations.
+/// @return Straightened implication text.
+/// @invariant Pure; an implication whose negated premises are already last
+///            keeps its exact text.
+/// @see OrTheoremBuilder::constructOrTheoremsFromPairs,
+///      OrTheoremBuilder::constructOrTheoremsInRun.
+std::string straightenImplication(
+    const std::string& theorem,
+    const ce::CoreExpressionMap& configurations) {
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> written;
+    const std::string writtenHead = ce::disintegrateImplication(theorem, written, configurations);
+    const auto reshuffled = moveNegatedPremisesLast(written, writtenHead);
+    return rebuildImplicationChain(reshuffled.first, reshuffled.second);
+}
+
+}  // namespace
+
 std::string OrTheoremBuilder::headSwitchOne(const std::string& theorem) const {
     // Stateless head-switch (contrapositive) construction. The negated
     // premises first move behind the other premises; the chain then licenses
@@ -194,20 +250,9 @@ std::string OrTheoremBuilder::headSwitchOne(const std::string& theorem) const {
         ? head.substr(1)
         : "!" + head;
 
-    std::string rebuilt = newHead;
-    for (int i = (int)chain.size() - 1; i >= 0; --i) {
-        const auto& link = chain[i];
-        const std::string& premise = (i == negIdx) ? newPrem : std::get<0>(link);
-        const std::vector<std::string>& vars = std::get<1>(link);
-
-        std::string vStr;
-        for (size_t v = 0; v < vars.size(); ++v) {
-            if (v > 0) vStr += ",";
-            vStr += vars[v];
-        }
-        rebuilt = "(>[" + vStr + "]" + premise + rebuilt + ")";
-    }
-    return rebuilt;
+    auto switched = chain;
+    std::get<0>(switched[negIdx]) = newPrem;
+    return rebuildImplicationChain(switched, newHead);
 }
 
 /// @brief Fold a proved hypothesis-chain theorem into a compiled
@@ -411,11 +456,16 @@ std::vector<std::string> OrTheoremBuilder::constructOrTheoremsFromPairs(
         if (!provedSet.count(exist)) continue;
 
         // (exist, comp) and (comp, exist) describe the same OR (mirror
-        // reformulations of one another). Canonicalize by lexicographically
-        // sorting the pair; a pair this walk already emitted is skipped
-        // outright (its first sighting consumed both parents).
+        // reformulations of one another). Straighten both sides because
+        // headSwitchOne leaves comp unstraightened when the old head was
+        // negated and another negated premise precedes it; then canonicalize
+        // by lexicographically sorting the pair.
+        const std::string straightExist =
+            straightenImplication(exist, this->definitions.configurations());
+        const std::string straightComp =
+            straightenImplication(comp, this->definitions.configurations());
         const std::pair<std::string, std::string> pairKey(
-            std::min(exist, comp), std::max(exist, comp));
+            std::min(straightExist, straightComp), std::max(straightExist, straightComp));
         if (!walkEmitted.insert(pairKey).second) {
             std::cout << "OR variant skipped (duplicate disjunct-set already constructed)"
                       << std::endl;
@@ -464,6 +514,43 @@ std::vector<std::string> OrTheoremBuilder::constructOrTheoremsFromPairs(
     return orTheorems;
 }
 
+/// @brief Filter post-compression OR theorems to those not already written by
+///        `saveProvedTheoremsFiltered` and deduplicate repeated entries.
+///
+/// @details
+/// An OR theorem constructed in-run (`constructOrTheoremsInRun`) enters
+/// `globalTheoremList`, survives compression as a non-external entry in
+/// @p survivingTheorems, and is written to `theorems.txt` and
+/// `compiled_theorems.txt` by `TheoremPublisher::saveProvedTheoremsFiltered`.
+/// Because `constructOrTheoremsFromPairs` still returns every surviving OR
+/// theorem so its parents are consumed, appending its return vector verbatim
+/// would write in-run OR theorems twice. This helper seeds an already-saved
+/// set from the non-external entries of @p survivingTheorems and returns only
+/// the unseen entries of @p orTheorems in input order.
+///
+/// @param orTheorems Compiled OR theorems returned by `constructOrTheoremsFromPairs`.
+/// @param survivingTheorems Post-compression survivors passed to `saveProvedTheoremsFiltered`.
+/// @param survivingExternalSet Surviving external theorems skipped by `saveProvedTheoremsFiltered`.
+/// @return Subset of @p orTheorems not yet written, deduplicated in input order.
+/// @invariant Pure; preserves the relative order of @p orTheorems.
+/// @see `constructOrTheoremsFromPairs`, `TheoremPublisher::saveProvedTheoremsFiltered`.
+std::vector<std::string> OrTheoremBuilder::filterUnsavedOrTheorems(
+    const std::vector<std::string>& orTheorems,
+    const std::vector<std::string>& survivingTheorems,
+    const std::unordered_set<std::string>& survivingExternalSet) {
+    std::unordered_set<std::string> alreadySaved;
+    alreadySaved.reserve(survivingTheorems.size() + orTheorems.size());
+    for (const std::string& thm : survivingTheorems) {
+        if (survivingExternalSet.count(thm) == 0) alreadySaved.insert(thm);
+    }
+    std::vector<std::string> unsaved;
+    unsaved.reserve(orTheorems.size());
+    for (const std::string& ot : orTheorems) {
+        if (alreadySaved.insert(ot).second) unsaved.push_back(ot);
+    }
+    return unsaved;
+}
+
 /// @brief In-run OR-theorem construction and broadcast — the A16
 /// Phase 2 seam.
 ///
@@ -507,9 +594,12 @@ std::vector<std::string> OrTheoremBuilder::constructOrTheoremsFromPairs(
 ///
 /// Every or theorem the seam registers records its companion in
 /// `orInRunCompanions` and retires the companion's logic blocks
-/// (`retireSubsumedCompanion`). The seam runs after the theorem
-/// drains' deactivation sweep, so it settles the prune those walks
-/// owe itself and leaves `deactivationSweepOwed` false (D-451).
+/// (`retireSubsumedCompanion`), setting `deactivationSweepOwed`. Only when
+/// this seam retired at least one companion does it settle its own
+/// `ScopeLifecycle::deactivateRecursively()` prune before exit; any unrelated
+/// `deactivationSweepOwed` left from earlier theorem drains remains for
+/// `ProofBarrier::finish`'s post-quiesce sweep before discharge (D-451,
+/// `D-1133`).
 ///
 /// @return Nothing.
 /// @invariant Single-threaded seam — phase-4 barrier only; registry
@@ -530,7 +620,13 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
     std::vector<std::string> newRows;
     {
         std::lock_guard<std::mutex> lock(theoremListMutex);
-        for (const auto& tpl : globalTheoremList) {
+        const uint64_t epoch = theoremPublisher.nonAppendMutationEpoch();
+        if (epoch != scannedEpoch_ || globalTheoremList.size() < scannedWatermark_) {
+            scannedWatermark_ = 0;
+            scannedEpoch_ = epoch;
+        }
+        for (std::size_t i = scannedWatermark_; i < globalTheoremList.size(); ++i) {
+            const auto& tpl = globalTheoremList[i];
             const std::string& thm = std::get<0>(tpl);
             // Proved-not-broadcast rows never feed the or construction —
             // the tier's contract is zero circulation; mark scanned so the
@@ -541,6 +637,13 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
             }
             if (orInRunScannedRows.insert(thm).second) newRows.push_back(thm);
         }
+        scannedWatermark_ = globalTheoremList.size();
+    }
+
+    if (newRows.empty()) {
+        orRuleCompiler.preMintReducedOrs();
+        definitions.syncStaticImage();
+        return;
     }
 
     // Documentation mail for this seam's broadcasts: the ("theorem", []) origin
@@ -550,6 +653,7 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
     // two-node cycle the chapter walker cannot ground.
     Mail theoremOriginMail;
 
+    bool retiredCompanion = false;
     for (const std::string& thm : newRows) {
         const std::string companion = headSwitchOne(thm);
         if (companion.empty()) continue;
@@ -557,10 +661,15 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
         // Canonical pair gate: a mirror row scanned later describes the
         // SAME disjunction with mirrored element order — constructing it
         // would double-mint or<N> (mirrored orders are distinct registry
-        // identities). The shared ledger makes the first-scanned side the
-        // one that builds.
+        // identities). Straighten both sides because headSwitchOne leaves
+        // companion unstraightened when the old head was negated and another
+        // negated premise precedes it.
+        const std::string straightThm =
+            straightenImplication(thm, this->definitions.configurations());
+        const std::string straightCompanion =
+            straightenImplication(companion, this->definitions.configurations());
         const std::pair<std::string, std::string> pairKey(
-            std::min(thm, companion), std::max(thm, companion));
+            std::min(straightThm, straightCompanion), std::max(straightThm, straightCompanion));
         if (orBuiltByPair.count(pairKey)) continue;
 
         const std::string orThm = constructOrTheorem(thm, companion);
@@ -578,13 +687,24 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
         // blocks have no work left and retire now.
         orInRunCompanions.insert(companion);
         theoremPublisher.retireSubsumedCompanion(companion);
+        retiredCompanion = true;
 
         // Broadcast like any proved implication: the deferred-compaction
         // drain that follows this seam compiles the or theorem to its
         // implication compact and merges it into the root's mailOut (empty
         // level set; status-3 rule door at every receiver). A premise-free
         // or theorem has no implication-compact shape — registry+list only.
-        if (startsWith(orThm, "(>[", 3)) {
+        // Respects per-MPL incubator_broadcast = false.
+        bool incubatorBroadcastAllowed = true;
+        if (parameters.incubator_mode) {
+            std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> thmChain;
+            const std::string thmHead = ce::disintegrateImplication(thm, thmChain, this->definitions.configurations());
+            std::vector<std::string> thmKy;
+            thmKy.reserve(thmChain.size());
+            for (const auto& link : thmChain) thmKy.push_back(std::get<0>(link));
+            incubatorBroadcastAllowed = this->definitions.allowsIncubatorBroadcast(thmKy, thmHead);
+        }
+        if (startsWith(orThm, "(>[", 3) && incubatorBroadcastAllowed) {
             theoremPublisher.recordPendingCompaction(orThm, /*kySize=*/0, /*coreId=*/-1);
             if (parameters.trackHistory) {
                 proofHistory.addOrigin(theoremOriginMail.exprOriginMap,
@@ -598,10 +718,11 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
 
     theoremPublisher.mergeTheoremOriginMailIntoRoot(theoremOriginMail);
 
-    // A retired companion's walk owes the tree-wide prune. This seam runs
-    // after the theorem drains' sweep, so it settles its own before the
-    // barrier discharge reads isActive (D-451).
-    if (deactivationSweepOwed) {
+    // Only a retired companion's walk within this seam settles a
+    // tree-wide prune here; any unrelated deactivationSweepOwed from earlier
+    // theorem drains waits for ProofBarrier::finish's post-quiesce sweep
+    // before the discharge loop (D-451, D-1133).
+    if (retiredCompanion && deactivationSweepOwed) {
         deactivationSweepOwed = false;
         scopeLifecycle.deactivateRecursively();
     }
@@ -611,6 +732,7 @@ void OrTheoremBuilder::constructOrTheoremsInRun() {
     // single-exclusion emission's registry lookup can hard-assert on a
     // miss (D-268). Idempotent.
     orRuleCompiler.preMintReducedOrs();
+    definitions.syncStaticImage();
 }
 
 

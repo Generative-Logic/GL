@@ -41,8 +41,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -58,7 +56,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -67,8 +64,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -254,6 +249,31 @@ public:
 std::vector<std::string> constructOrTheoremsFromPairs(
             std::set<std::string>& consumedParents);
 
+/// @brief Filter post-compression OR theorems to those not already written by
+///        `saveProvedTheoremsFiltered` and deduplicate repeated entries.
+///
+/// @details
+/// An OR theorem constructed in-run (`constructOrTheoremsInRun`) enters
+/// `globalTheoremList`, survives compression as a non-external entry in
+/// @p survivingTheorems, and is written to `theorems.txt` and
+/// `compiled_theorems.txt` by `TheoremPublisher::saveProvedTheoremsFiltered`.
+/// Because `constructOrTheoremsFromPairs` still returns every surviving OR
+/// theorem so its parents are consumed, appending its return vector verbatim
+/// would write in-run OR theorems twice. This helper seeds an already-saved
+/// set from the non-external entries of @p survivingTheorems and returns only
+/// the unseen entries of @p orTheorems in input order.
+///
+/// @param orTheorems Compiled OR theorems returned by `constructOrTheoremsFromPairs`.
+/// @param survivingTheorems Post-compression survivors passed to `saveProvedTheoremsFiltered`.
+/// @param survivingExternalSet Surviving external theorems skipped by `saveProvedTheoremsFiltered`.
+/// @return Subset of @p orTheorems not yet written, deduplicated in input order.
+/// @invariant Pure; preserves the relative order of @p orTheorems.
+/// @see `constructOrTheoremsFromPairs`, `TheoremPublisher::saveProvedTheoremsFiltered`.
+static std::vector<std::string> filterUnsavedOrTheorems(
+            const std::vector<std::string>& orTheorems,
+            const std::vector<std::string>& survivingTheorems,
+            const std::unordered_set<std::string>& survivingExternalSet);
+
 public:
 /// @brief In-run OR-theorem construction and broadcast — the A16
 /// Phase 2 seam.
@@ -298,9 +318,12 @@ public:
 ///
 /// Every or theorem the seam registers records its companion in
 /// `orInRunCompanions` and retires the companion's logic blocks
-/// (`retireSubsumedCompanion`). The seam runs after the theorem
-/// drains' deactivation sweep, so it settles the prune those walks
-/// owe itself and leaves `deactivationSweepOwed` false (D-451).
+/// (`retireSubsumedCompanion`), setting `deactivationSweepOwed`. Only when
+/// this seam retired at least one companion does it settle its own
+/// `ScopeLifecycle::deactivateRecursively()` prune before exit; any unrelated
+/// `deactivationSweepOwed` left from earlier theorem drains remains for
+/// `ProofBarrier::finish`'s post-quiesce sweep before discharge (D-451,
+/// `D-1133`).
 ///
 /// @return Nothing.
 /// @invariant Single-threaded seam — phase-4 barrier only; registry
@@ -333,6 +356,8 @@ const ProverParameters& parameters;
 ProofHistory& proofHistory;
 std::mutex& theoremListMutex;
 TheoremPublisher& theoremPublisher;
+std::size_t scannedWatermark_ = 0;
+uint64_t scannedEpoch_ = 0;
 };
 }
 #include "../proof/theorem_publisher.hpp"

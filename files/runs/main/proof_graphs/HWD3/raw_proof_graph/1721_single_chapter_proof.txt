@@ -1,0 +1,15 @@
+(in2[13,14,11])	main	implication	(>[]!(and23[u_13,u_9,u_14,u_10])(in2[u_13,u_14,u_11]))	main	!(and23[13,9,14,10])	main
+(>[]!(and23[u_13,u_9,u_14,u_10])(in2[u_13,u_14,u_11]))	main	expansion	(implication6544[13,9,14,10,11])	main
+(implication6544[13,9,14,10,11])	main	disintegration	!(&!(in2[13,14,11])!(and23[13,9,14,10]))	main
+!(&!(in2[13,14,11])!(and23[13,9,14,10]))	main	expansion	(or13[13,14,11,9,10])	main
+(or13[13,14,11,9,10])	main	implication	(>[1,2](in2[1,2,u_12])(or13[1,2,u_11,u_9,u_10]))	main	(in2[13,14,12])	main
+(>[1,2](in2[1,2,u_12])(or13[1,2,u_11,u_9,u_10]))	main	expansion	(implication6546[12,11,9,10])	main
+(implication6546[12,11,9,10])	main	disintegration	(&(implication6546[12,11,9,10])(implication6547[11,9,10,12]))	main
+(&(implication6546[12,11,9,10])(implication6547[11,9,10,12]))	main	expansion	(appendToSequence[9,10,11,12])	main
+(appendToSequence[9,10,11,12])	main	task formulation
+(in2[13,14,12])	main	task formulation
+!(and23[13,9,14,10])	main	implication	(>[]!(=[13,9])!(and23[13,9,14,10]))	main	!(=[13,9])	main
+(>[]!(=[13,9])!(and23[13,9,14,10]))	main	expansion	(or13[13,14,11,9,10])	main
+!(=[13,9])	main	disintegration	(&(preorder[1,4,13,9])!(=[13,9]))	main
+(&(preorder[1,4,13,9])!(=[13,9]))	main	expansion	(strictOrder[1,4,13,9])	main
+(strictOrder[1,4,13,9])	main	task formulation

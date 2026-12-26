@@ -7,7 +7,8 @@
 
 import unittest
 
-from process_proof_graphs import (_chapter_scope_cells, _has_citation_cycle, _reachable_rows,
+from process_proof_graphs import (_chapter_scope_cells, _find_citation_cycle, _has_citation_cycle,
+                                  _postorder_citation_ranks, _reachable_rows,
                                   strip_induction_scope_segments, strip_induction_scopes)
 
 LEAF = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_7"
@@ -59,6 +60,33 @@ class HasCitationCycle(unittest.TestCase):
             ["(F)", "main", "implication", "(G)", "main"],
         ]))
         self.assertTrue(_has_citation_cycle([["(G)", "main", "induction scope", "(G)", "main"]]))
+
+
+class PostorderCitationRanks(unittest.TestCase):
+    def test_dependencies_rank_strictly_below_dependents(self):
+        rows = [
+            ["(G)", "main", "implication", "(A)", "main", "(B)", "main"],
+            ["(A)", "main", "implication", "(C)", "main"],
+            ["(B)", "main", "task formulation"],
+            ["(C)", "main", "task formulation"],
+        ]
+        keys = [(row[0], row[1]) for row in rows]
+        ranks = _postorder_citation_ranks(rows, keys)
+        self.assertEqual(set(ranks.keys()), {0, 1, 2, 3})
+        self.assertLess(ranks[3], ranks[1])
+        self.assertLess(ranks[1], ranks[0])
+        self.assertLess(ranks[2], ranks[0])
+        self.assertLess(ranks[1], ranks[2])
+
+    def test_cyclic_input_terminates_and_ranks_every_canonical_row(self):
+        rows = [
+            ["(G)", "main", "implication", "(F)", "main"],
+            ["(F)", "main", "implication", "(G)", "main"],
+            ["(G)", "main", "task formulation"],
+        ]
+        keys = [(row[0], row[1]) for row in rows]
+        ranks = _postorder_citation_ranks(rows, keys)
+        self.assertEqual(set(ranks.keys()), {0, 1})
 
 
 class StripInductionScopeSegments(unittest.TestCase):
@@ -127,6 +155,152 @@ class StripInductionScopes(unittest.TestCase):
     def test_identity_without_its_source_asserts(self):
         with self.assertRaises(AssertionError):
             strip_induction_scopes([["(G)", "main", "induction scope", "(G)", LEAF]])
+
+    def test_inner_copy_citing_outer_copy_keeps_outer_without_cycle(self):
+        chapter = [
+            ["(G)", "main", "induction scope", "(G)", LEAF],
+            ["(G)", LEAF, "implication", "(E)", LEAF],
+            ["(E)", LEAF, "expansion", "(P)", LEAF],
+            ["(P)", LEAF, "implication", "(S)", LEAF],
+            ["(S)", LEAF, "implication", "(P)", "main"],
+            ["(P)", "main", "task formulation"],
+        ]
+        self.assertEqual(strip_induction_scopes(chapter), [
+            ["(G)", "main", "implication", "(E)", "main"],
+            ["(E)", "main", "expansion", "(P)", "main"],
+            ["(P)", "main", "task formulation"],
+        ])
+
+    def test_outer_copy_citing_inner_via_goal_exit_keeps_inner_without_cycle(self):
+        chapter = [
+            ["(G)", "main", "induction scope", "(G)", LEAF],
+            ["(X)", "main", "implication", "(G)", "main"],
+            ["(G)", LEAF, "implication", "(X)", LEAF],
+            ["(X)", LEAF, "task formulation"],
+        ]
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [
+            ["(G)", "main", "implication", "(X)", "main"],
+            ["(X)", "main", "task formulation"],
+        ])
+
+    def test_goal_row_stays_first_when_colliding_with_earlier_finished_duplicate(self):
+        chapter = [
+            ["(G)", LEAF, "implication", "(G)", "main"],
+            ["(G)", "main", "task formulation"],
+        ]
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [["(G)", "main", "task formulation"]])
+
+    def test_chained_identity_collapse_keeps_canonical_source_rank(self):
+        leaf1 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_1"
+        leaf2 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_2"
+        leaf3 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_3"
+        chapter = [
+            ["(G)", "main", "implication", "(A)", leaf3, "(A)", leaf2],
+            ["(A)", leaf1, "zoom in", "(A)", "main"],
+            ["(A)", leaf2, "zoom in", "(A)", leaf1],
+            ["(A)", leaf3, "implication", "(B)", "main"],
+            ["(B)", "main", "implication", "(A)", "main"],
+            ["(A)", "main", "task formulation"],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [
+            ["(G)", "main", "implication", "(A)", "main", "(A)", "main"],
+            ["(A)", "main", "task formulation"],
+        ])
+
+    def test_chained_int_scope_and_zoom_in_avoids_self_loop(self):
+        leaf1 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_1"
+        leaf2 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_2"
+        leaf3 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_3"
+        chapter = [
+            ["(A)", leaf2, "task formulation"],
+            ["(A)", leaf1, "implication", "(A)", leaf2],
+            ["(A)", leaf3, "int scope", "(A)", leaf2],
+            ["(A)", INT_P, "zoom in", "(A)", leaf3],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [["(A)", "main", "task formulation"]])
+
+    def test_duplicate_raw_row_cannot_alias_canonical_rank_after_identity_collapse(self):
+        leaf1 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_1"
+        chapter = [
+            ["(G)", "main", "implication", "(A)", "main"],
+            ["(A)", leaf1, "task formulation"],
+            ["(A)", leaf1, "implication", "(B)", "main"],
+            ["(B)", "main", "implication", "(A)", "main"],
+            ["(A)", "main", "induction scope", "(A)", leaf1],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [
+            ["(G)", "main", "implication", "(A)", "main"],
+            ["(A)", "main", "task formulation"],
+            ["(B)", "main", "implication", "(A)", "main"],
+        ])
+
+    def test_later_identity_row_citing_goal_preserves_goal_slot_and_deps(self):
+        leaf1 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_1"
+        leaf2 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_2"
+        chapter = [
+            ["(G)", "main", "induction scope", "(G)", leaf1],
+            ["(X)", "main", "task formulation"],
+            ["(G)", leaf2, "zoom in", "(G)", "main"],
+            ["(G)", leaf1, "implication", "(Y)", "main"],
+            ["(Y)", "main", "task formulation"],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [
+            ["(G)", "main", "implication", "(Y)", "main"],
+            ["(X)", "main", "task formulation"],
+            ["(Y)", "main", "task formulation"],
+        ])
+
+    def test_two_identity_chains_sharing_source_keep_source_at_earliest_slot(self):
+        leaf1 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_1"
+        leaf2 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_2"
+        leaf3 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_3"
+        chapter = [
+            ["(G)", "main", "implication", "(A)", "main", "(A)", leaf1],
+            ["(A)", "main", "induction scope", "(A)", leaf2],
+            ["(A)", leaf1, "zoom in", "(A)", leaf2],
+            ["(A)", leaf2, "zoom in", "(A)", leaf3],
+            ["(A)", leaf3, "task formulation"],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [
+            ["(G)", "main", "implication", "(A)", "main", "(A)", "main"],
+            ["(A)", "main", "task formulation"],
+        ])
+
+    def test_three_way_goal_collision_with_leading_empty_row(self):
+        leaf1 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_1"
+        leaf2 = "main_boundary_is_(in3[2,3,marker,4])_it_0_lev_2_2"
+        chapter = [
+            [],
+            ["(G)", "main", "implication", "(G)", leaf1],
+            ["(G)", leaf1, "implication", "(G)", leaf2],
+            ["(G)", leaf2, "task formulation"],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        result = strip_induction_scopes(chapter)
+        self.assertFalse(_has_citation_cycle(result))
+        self.assertEqual(result, [
+            [],
+            ["(G)", "main", "task formulation"],
+        ])
 
 
 # Int scopes of premise-bound integrations (D-578).
@@ -257,6 +431,53 @@ class StripIfScopes(unittest.TestCase):
     def test_lone_exit_row_from_an_if_scope_asserts(self):
         with self.assertRaises(AssertionError):
             strip_induction_scopes([["(G)", "main", "induction scope", "(G)", IF_A]])
+
+    def test_find_citation_cycle_reports_closed_path(self):
+        acyclic = [
+            ["(A)", "main", "implication", "(B)", "main"],
+            ["(B)", "main", "task formulation"],
+        ]
+        self.assertIsNone(_find_citation_cycle(acyclic))
+        cyclic = [
+            ["(G)", "main", "implication", "(A)", "main"],
+            ["(A)", "main", "implication", "(B)", "main"],
+            ["(B)", "main", "expansion", "(A)", "main"],
+        ]
+        self.assertEqual(_find_citation_cycle(cyclic), [1, 2, 1])
+        self_loop = [["(G)", "main", "implication", "(G)", "main"]]
+        self.assertEqual(_find_citation_cycle(self_loop), [0, 0])
+
+    def test_row_zero_stripped_duplicate_is_preserved(self):
+        chapter = [
+            ["(G)", LEAF, "implication", "(B)", "main"],
+            ["(G)", "main", "task formulation"],
+            ["(B)", "main", "task formulation"],
+        ]
+        self.assertEqual(strip_induction_scopes(chapter), [
+            ["(G)", "main", "implication", "(B)", "main"],
+            ["(B)", "main", "task formulation"],
+        ])
+
+    def test_unstripped_row_wins_over_stripped_duplicate_and_breaks_cycle(self):
+        # Mirrors ENT2's (hasMinimum[1,4,9]) chapter: inside _is_..., S cites
+        # P@main while P@_is_... disintegrates from S@_is_...; main has an
+        # acyclic derivation of P@main. Keeping P@main over the stripped
+        # P@_is_... copy breaks the cycle and drops the dead local bridge.
+        chapter = [
+            ["(G)", "main", "implication", "(S)", LEAF, "(P)", LEAF],
+            ["(S)", LEAF, "implication", "(P)", "main"],
+            ["(P)", LEAF, "disintegration", "(C)", LEAF],
+            ["(C)", LEAF, "expansion", "(S)", LEAF],
+            ["(P)", "main", "implication", "(B)", "main"],
+            ["(B)", "main", "task formulation"],
+        ]
+        self.assertFalse(_has_citation_cycle(chapter))
+        self.assertEqual(strip_induction_scopes(chapter), [
+            ["(G)", "main", "implication", "(S)", "main", "(P)", "main"],
+            ["(S)", "main", "implication", "(P)", "main"],
+            ["(P)", "main", "implication", "(B)", "main"],
+            ["(B)", "main", "task formulation"],
+        ])
 
 
 if __name__ == "__main__":

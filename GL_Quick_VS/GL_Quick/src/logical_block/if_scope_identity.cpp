@@ -9,9 +9,9 @@
 #include "../memory.hpp"
 #include "../compiler.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
-#include "../memory_infra/scratch_arena.hpp"
-#include "../proof/worker_context.hpp"
+#include "../memory_infra/witness_names.hpp"
 #include "canonicalizer.hpp"
+#include "canonical_template_matcher.hpp"
 #include "cancellative_operation.hpp"
 #include "scope_syntax.hpp"
 
@@ -19,8 +19,8 @@ namespace gl {
 
 namespace {
 
-// Premises of one firing (at most the producers' staging bound) plus its head.
-constexpr int32_t kMaxIfElements = ExecutionParameters::MAX_EXPRESSIONS + 3;
+// Premises of one firing (at most the storage cap of a rule) plus its head.
+constexpr int32_t kMaxIfElements = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 3;
 // Argument tokens of two instances.
 constexpr int32_t kMaxIfTokens = 2 * kMaxIfElements * ExecutionParameters::MAX_ARITY;
 
@@ -112,18 +112,6 @@ bool premisesCovered(const IfInstance& a, const IfInstance& b, TokenUnion& token
     return true;
 }
 
-unsigned currentSlot(const ScratchArenaRegistry& registry) {
-    return (WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(WorkerContext::coreId()) : registry.slotCount() - 1;
-}
-
-// Whether a scope or one of its ancestors is wiped or queued for the wipe.
-bool closedOrQueued(const Memory& mb, NameId scope) {
-    for (NameId s = scope; s != 0; s = mb.nameMap.parentOf(s))
-        if (mb.intValidityNamesToFilter.contains(s) || mb.pendingWipeScopes.contains(s)) return true;
-    return false;
-}
-
 } // namespace
 
 IfScopeIdentity::IfScopeIdentity(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions,
@@ -134,7 +122,7 @@ bool IfScopeIdentity::sameInstance(Memory& mb, NameId firingScope, StrSpan paylo
                                    StrSpan payloadB) const {
     assert(firingScope > 0 && "sameInstance: a minted firing scope");
     if (equalSpans(payloadA, payloadB)) return true;
-    ScratchArena& strings = scratchArenas().forSlot(currentSlot(scratchArenas()));
+    ScratchArena& strings = workerStringScratch();
     ScratchScope frame(strings);
     // The scope's name aliases the NameMap; nothing below mints (I-3).
     const StrSpan scopeName = mb.nameMap.decodeView(firingScope);
@@ -159,7 +147,7 @@ bool IfScopeIdentity::sameInstance(Memory& mb, NameId firingScope, StrSpan paylo
     TokenUnion tokens;
     if (parameters.cancellativeAnchorPositionCount > 0) {
         StrSpan anchorArgs[ExecutionParameters::MAX_ARITY];
-        const int32_t anchorN = ScopeSyntax::anchorArgumentSpans(mb, StrSpan(anchorInfo.name),
+        const int32_t anchorN = ScopeSyntax::anchorArgumentSpans(mb, anchorInfo.nameSpan(),
             anchorArgs, ExecutionParameters::MAX_ARITY);
         // The cancellative premises of both instances; every premise is a
         // fact at the firing scope, so any two of them close the union.
@@ -171,7 +159,7 @@ bool IfScopeIdentity::sameInstance(Memory& mb, NameId firingScope, StrSpan paylo
                 if (e.negated) continue;
                 // A compiled compact (`implication<N>`, `or<N>`) has no
                 // operator configuration: a defined miss, never an operation.
-                const ce::CoreExpressionConfig* cfg = definitions.coreConfig(e.core);
+                const StaticCoreConfig* cfg = definitions.staticImage().coreConfig(e.core);
                 if (cfg == nullptr) continue;
                 if (cancellativeOperationSlots(*cfg, e.args, e.argN, anchorArgs, anchorN, parameters,
                         e.firstInput, e.secondInput, e.output))
@@ -211,7 +199,7 @@ void IfScopeIdentity::collectOpenIfScopes(const Memory& mb, PagedVector<NameId>&
     const int32_t nameHighWater = mb.nameMap.nameCount();
     for (NameId id = 1; id <= nameHighWater; ++id) {
         if (mb.nameMap.parentOf(id) == 0 || !ScopeSyntax::isIfScope(mb.nameMap, id)) continue;
-        if (closedOrQueued(mb, id)) continue;
+        if (scopeClosedOrQueued(mb, id)) continue;
         out.push_back(id);
     }
 }
@@ -229,7 +217,7 @@ bool IfScopeIdentity::hasIdenticalOpenIfScope(Memory& mb, NameId firingScope, St
 
 void IfScopeIdentity::retireDuplicateIfScopes(Memory& body) const {
     if (body.recursionAuxyImplId == 0 && body.recursionProductImplId == 0) return;
-    ScratchArena& gen = genScratchArenas().forSlot(currentSlot(genScratchArenas()));
+    ScratchArena& gen = workerGenScratch();
     ScratchScope genFrame(gen);
     DirtyState dirty = DirtyState::Clean;
     PagedVector<NameId> open(&gen, &dirty);
@@ -237,13 +225,9 @@ void IfScopeIdentity::retireDuplicateIfScopes(Memory& body) const {
     const int32_t openN = open.size();
     if (openN < 2) return;
 
-    const auto allocInts = [&](int32_t n) {
-        return reinterpret_cast<int32_t*>(gen.resolve(gen.alloc(
-            n * static_cast<int32_t>(sizeof(int32_t)), static_cast<int32_t>(alignof(int32_t)))));
-    };
     // Scopes sorted by (firing scope, id): a run of one firing scope is a
     // candidate family.
-    int32_t* order = allocInts(openN);
+    int32_t* order = allocScratchArray<int32_t>(gen, openN);
     for (int32_t i = 0; i < openN; ++i) order[i] = i;
     std::sort(order, order + openN, [&](int32_t x, int32_t y) {
         const NameId px = body.nameMap.parentOf(open[x]);
@@ -254,7 +238,7 @@ void IfScopeIdentity::retireDuplicateIfScopes(Memory& body) const {
     // group[i]: the position (in `order`) of the first scope of i's identity
     // group; a scope leads its own group when no earlier scope of its firing
     // scope names the same instance.
-    int32_t* group = allocInts(openN);
+    int32_t* group = allocScratchArray<int32_t>(gen, openN);
     bool anyRepeat = false;
     for (int32_t start = 0; start < openN;) {
         const NameId parent = body.nameMap.parentOf(open[order[start]]);
@@ -281,8 +265,7 @@ void IfScopeIdentity::retireDuplicateIfScopes(Memory& body) const {
     // counts for the `_if_` scope on its chain (the hypothesis opens no
     // `_if_` scope at or below one, so a chain holds at most one). `open` is
     // ascending, so a binary search finds the scope's position.
-    int32_t* count = allocInts(openN);
-    for (int32_t i = 0; i < openN; ++i) count[i] = 0;
+    int32_t* count = allocScratchArray<int32_t>(gen, openN, true);
     for (int32_t s = 0; s < body.intEncodedStatements.size(); ++s) {
         for (NameId scope = body.intEncodedStatements[s].validityId; scope != 0;
              scope = body.nameMap.parentOf(scope)) {

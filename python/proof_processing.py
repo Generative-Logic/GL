@@ -11,7 +11,7 @@ from proof_export.citation_policy import is_reflexive_equality_text, resolve_cit
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 import json
 import heapq
@@ -19,16 +19,36 @@ import heapq
 from proof_layout_search import search_layout
 from proof_layout import improve_private_helpers, improve_frontier
 
-from proof_export.certificate import theorem_citations_with_tags
 from proof_export.definition_projection import find_definition_projection
-from proof_export.graph import Chapter, Dependency, ProofRow, TheoremRecord
 
-from proof_export.graph import INTEGRATION_GOAL_SCOPE, parse_scoped_expression
+from proof_export.graph import INTEGRATION_GOAL_SCOPE, ORDINARY_SCOPE, parse_scoped_expression
 from proof_export.mpl import Atom, Implication, Negation, alpha_key, parse_mpl, to_mpl
 from proof_reader import DISINTEGRATION_TAGS, HYPOTHESIS_TAG, disintegration_chain_source
 
+_INTEGRATION_GOAL_SUFFIX = "_integration_goal"
+
 
 _SCOPE_ORDER_CACHE = ContextVar("proof_main_scope_order_cache", default=None)
+_FINALIZATION_CACHE = ContextVar("proof_finalization_chapter_cache", default=None)
+
+
+@contextmanager
+def finalization_chapter_cache():
+    """
+    @brief Bound pure cross-branch chapter caching to one tree finalization.
+
+    @details Allows sequential branches in a run finalization (`_finalize_tips`)
+    to reuse immutable scope-ordering and reader-hierarchy results for shared
+    upstream chapters, keyed by the chapter's exact rows, options, and relevant
+    theorem keys. Released on context exit.
+
+    @return Context manager owning an isolated finalization cache dictionary.
+    """
+    token = _FINALIZATION_CACHE.set({})
+    try:
+        yield
+    finally:
+        _FINALIZATION_CACHE.reset(token)
 
 
 @contextmanager
@@ -49,6 +69,25 @@ def main_scope_order_cache():
         _SCOPE_ORDER_CACHE.reset(token)
 
 
+@contextmanager
+def _ensure_main_scope_order_cache():
+    """
+    @brief Reuse an active scope-order cache if present, else open a fresh one.
+
+    @details Avoids discarding outer `_SCOPE_ORDER_CACHE` reuse when nested inside
+    another scope-ordering context, while preserving clean teardown on exit when
+    no outer cache is active.
+
+    @return Context manager guaranteeing an active `_SCOPE_ORDER_CACHE` dict.
+    """
+    if _SCOPE_ORDER_CACHE.get() is not None:
+        yield
+        return
+    with main_scope_order_cache():
+        yield
+
+
+@lru_cache(maxsize=65536)
 def citation_key(text):
     """
     @brief Identify a citation without confusing its binders or proof scope.
@@ -63,6 +102,7 @@ def citation_key(text):
     return alpha_key(scoped.expression), scoped.proof_scope
 
 
+@lru_cache(maxsize=65536)
 def theorem_givens(theorem):
     """
     @brief Read the statements a theorem's proof may state as given at main.
@@ -121,10 +161,19 @@ def given_prefix(rows, positions, ordered, givens):
     anchor_key = (premises[0], "main")
     anchor = by_key.get(anchor_key)
     assert anchor != 0, "the chapter goal is the anchor"
+    chain_sources = {}
+
+    def _chain_source(idx):
+        res = chain_sources.get(idx)
+        if res is None:
+            res = disintegration_chain_source(rows, idx, by_key)
+            chain_sources[idx] = res
+        return res
+
     chain = [] if anchor is None else [
         i for i in ordered
         if rows[i][2] in DISINTEGRATION_TAGS and len(rows[i]) == 5
-        and disintegration_chain_source(rows, i, by_key) == anchor_key
+        and _chain_source(i) == anchor_key
     ]
     if 0 in chain:
         chain = []
@@ -137,6 +186,187 @@ def given_prefix(rows, positions, ordered, givens):
     assumptions = [i for i in ordered if rows[i][2] == HYPOTHESIS_TAG and i != 0]
     contradiction = [i for i in stated if rows[i][0] not in rank]
     return ([] if anchor is None else [anchor]) + chain + premise_rows + assumptions + contradiction
+
+
+def _scope_dag_and_prefix(
+    rows,
+    positions,
+    known_theorems,
+    key_for,
+    givens=None,
+):
+    """
+    @brief Compute initial topological scope order, edges, precedences, and terminal.
+
+    @details Separates invariant dependency resolution and prefix pinning from
+    the downstream layout passes (`group_private`, `group_frontier`, `group_search`)
+    so consecutive passes over unchanged chapter rows reuse the base result.
+
+    @param rows Complete chapter rows.
+    @param positions Physical row indices in one namespace.
+    @param known_theorems Alpha/proof-scope keys of registered theorem imports.
+    @param key_for Citation-key callable.
+    @param givens Theorem givens for `main`, or None.
+    @return Tuple `(ordered, edges, precedence, terminal)`.
+    """
+    assert positions and all(0 <= i < len(rows) for i in positions)
+    namespace = rows[positions[0]][1]
+    assert all(rows[i][1] == namespace for i in positions)
+    produced = {rows[i][0] for i in positions}
+    theorem_aliases = {
+        key_for(rows[i][0]) for i in positions if rows[i][2] == "theorem"
+    }
+    exact_sources = {expression: ("exact", expression) for expression in produced}
+    alias_sources = {key: ("theorem", key) for key in theorem_aliases}
+    requirements = {}
+    for index in positions:
+        row = rows[index]
+        row_len = len(row)
+        assert row_len >= 3 and (row_len - 3) % 2 == 0
+        tag = row[2]
+        required = set()
+        for field in range(3, row_len, 2):
+            expression = row[field]
+            source_namespace = row[field + 1]
+            if source_namespace != namespace:
+                continue
+            if tag != "compilation" and expression in produced:
+                required.add(("exact", expression))
+                continue
+            key = key_for(expression)
+            kind, source = resolve_citation_source(
+                tag,
+                expression,
+                key,
+                exact_sources,
+                alias_sources,
+                produced,
+                key in known_theorems,
+                key[1] == INTEGRATION_GOAL_SCOPE,
+                optional_companion=tag == "or theorem" and field == 5,
+                reflexive=is_reflexive_equality_text(expression),
+            )
+            assert (
+                kind != "pending"
+            ), f"unresolved citation at physical row {index+1}: {expression} ({namespace})"
+            if kind == "local":
+                required.add(source)
+        requirements[index] = required
+
+    token_consumers = defaultdict(list)
+    rem = {}
+    for index in positions:
+        reqs = requirements[index]
+        rem[index] = len(reqs)
+        for token in reqs:
+            token_consumers[token].append(index)
+    init_rank = {index: rank for rank, index in enumerate(reversed(positions))}
+    ready_heap = [
+        (1 if index == 0 else 0, init_rank[index], index)
+        for index in positions
+        if rem[index] == 0
+    ]
+    heapq.heapify(ready_heap)
+    available = set()
+    sources = {}
+    edges = set()
+    ordered = []
+    pos_count = len(positions)
+    while ready_heap:
+        _, _, chosen = heapq.heappop(ready_heap)
+        if chosen == 0 and len(ordered) + 1 < pos_count:
+            done = set(ordered)
+            remaining_rows = [i + 1 for i in reversed(positions) if i not in done]
+            assert False, (
+                f"scope cannot be ordered with the chapter goal last: {namespace}; "
+                f"remaining physical rows {remaining_rows}"
+            )
+        ordered.append(chosen)
+        edges.update((sources[token], chosen) for token in requirements[chosen])
+        row = rows[chosen]
+        tok_exact = ("exact", row[0])
+        if tok_exact not in available:
+            available.add(tok_exact)
+            sources[tok_exact] = chosen
+            for consumer in token_consumers.get(tok_exact, ()):
+                rem[consumer] -= 1
+                if rem[consumer] == 0:
+                    heapq.heappush(
+                        ready_heap,
+                        (1 if consumer == 0 else 0, init_rank[consumer], consumer),
+                    )
+        if row[2] == "theorem":
+            tok_theorem = ("theorem", key_for(row[0]))
+            if tok_theorem not in available:
+                available.add(tok_theorem)
+                sources[tok_theorem] = chosen
+                for consumer in token_consumers.get(tok_theorem, ()):
+                    rem[consumer] -= 1
+                    if rem[consumer] == 0:
+                        heapq.heappush(
+                            ready_heap,
+                            (1 if consumer == 0 else 0, init_rank[consumer], consumer),
+                        )
+    if len(ordered) != pos_count:
+        done = set(ordered)
+        remaining_rows = [i + 1 for i in reversed(positions) if i not in done]
+        assert False, (
+            f"scope cannot be ordered with the chapter goal last: {namespace}; "
+            f"remaining physical rows {remaining_rows}"
+        )
+    terminal = 0 if 0 in positions else None
+    precedence = set()
+    if givens is not None:
+        assert namespace == "main", "only the main scope opens with given rows"
+        prefix = given_prefix(rows, positions, ordered, givens)
+        assert terminal not in prefix, "the chapter goal is a given row"
+        opening = set(prefix)
+        ordered = prefix + [i for i in ordered if i not in opening]
+        place = {index: k for k, index in enumerate(ordered)}
+        assert all(place[a] < place[b] for a, b in edges), "a given row depends on a later row"
+        precedence = set(zip(prefix, prefix[1:]))
+        if prefix:
+            precedence.update((prefix[-1], i) for i in ordered[len(prefix):])
+    return ordered, edges, precedence, terminal
+
+
+def _apply_scope_layout(
+    ordered,
+    edges,
+    precedence,
+    terminal,
+    group_private=False,
+    group_frontier=False,
+    group_search=False,
+):
+    """
+    @brief Apply optional layout passes to a precomputed scope ordering.
+
+    @details Runs only the requested layout stages (`improve_private_helpers`,
+    `improve_frontier`, and two-stage `search_layout`) on top of an already
+    verified topological order, preserving edges, hard precedences, and terminal.
+
+    @param ordered Dependency-first row index list from `_scope_dag_and_prefix`.
+    @param edges Local producer-to-consumer edges inside this scope.
+    @param precedence Hard ordering pairs (prefix pinning).
+    @param terminal Optional goal index required last.
+    @param group_private Whether to run private-helper grouping.
+    @param group_frontier Whether to run frontier scheduling.
+    @param group_search Whether to run bounded insertion search.
+    @return Laid-out row index list in dependency-first reader order.
+    @invariant Edges, precedences, and terminal placement remain valid.
+    """
+    if group_private:
+        ordered = improve_private_helpers(ordered, edges, precedence, terminal=terminal)
+    if group_frontier:
+        ordered = improve_frontier(ordered, edges, precedence, terminal=terminal)
+    if group_search:
+        ordered = search_layout(ordered, edges, precedence, terminal=terminal)
+        if len(ordered) > 8:
+            ordered = search_layout(
+                ordered, edges, precedence, terminal=terminal, window=len(ordered) - 1
+            )
+    return ordered
 
 
 def ordered_scope_indices(
@@ -174,96 +404,27 @@ def ordered_scope_indices(
     @invariant No row is dropped and no namespace or dependency is rewritten.
     @see proof_export.certificate._chapter_certificate
     """
-    assert positions and all(0 <= i < len(rows) for i in positions)
-    namespace = rows[positions[0]][1]
-    assert all(rows[i][1] == namespace for i in positions)
-    produced = {rows[i][0] for i in positions}
-    theorem_aliases = {
-        key_for(rows[i][0]) for i in positions if rows[i][2] == "theorem"
-    }
-    exact_sources = {expression: ("exact", expression) for expression in produced}
-    alias_sources = {key: ("theorem", key) for key in theorem_aliases}
-    requirements = {}
-    for index in positions:
-        row = rows[index]
-        assert len(row) >= 3 and (len(row) - 3) % 2 == 0
-        required = set()
-        for field in range(3, len(row), 2):
-            expression, source_namespace = row[field : field + 2]
-            if source_namespace != namespace:
-                continue
-            key = key_for(expression)
-            kind, source = resolve_citation_source(
-                row[2],
-                expression,
-                key,
-                exact_sources,
-                alias_sources,
-                produced,
-                key in known_theorems,
-                key[1] == INTEGRATION_GOAL_SCOPE,
-                optional_companion=row[2] == "or theorem" and field == 5,
-                reflexive=is_reflexive_equality_text(expression),
-            )
-            assert (
-                kind != "pending"
-            ), f"unresolved citation at physical row {index+1}: {expression} ({namespace})"
-            if kind == "local":
-                required.add(source)
-        requirements[index] = required
+    ordered, edges, precedence, terminal = _scope_dag_and_prefix(
+        rows, positions, known_theorems, key_for, givens
+    )
+    return _apply_scope_layout(
+        ordered, edges, precedence, terminal, group_private, group_frontier, group_search
+    )
 
-    pending = list(reversed(positions))
-    available = set()
-    sources = {}
-    edges = set()
-    ordered = []
-    while pending:
-        ready = next(
-            (
-                index
-                for index in pending
-                if requirements[index] <= available
-                and (index != 0 or len(pending) == 1)
-            ),
-            None,
-        )
-        assert ready is not None, (
-            f"scope cannot be ordered with the chapter goal last: {namespace}; "
-            f"remaining physical rows {[i+1 for i in pending]}"
-        )
-        pending.remove(ready)
-        ordered.append(ready)
-        edges.update((sources[token], ready) for token in requirements[ready])
-        row = rows[ready]
-        available.add(("exact", row[0]))
-        sources.setdefault(("exact", row[0]), ready)
-        if row[2] == "theorem":
-            available.add(("theorem", key_for(row[0])))
-            sources.setdefault(("theorem", key_for(row[0])), ready)
-    terminal = 0 if 0 in positions else None
-    precedence = set()
-    if givens is not None:
-        assert namespace == "main", "only the main scope opens with given rows"
-        prefix = given_prefix(rows, positions, ordered, givens)
-        assert terminal not in prefix, "the chapter goal is a given row"
-        opening = set(prefix)
-        ordered = prefix + [i for i in ordered if i not in opening]
-        place = {index: k for k, index in enumerate(ordered)}
-        assert all(place[a] < place[b] for a, b in edges), "a given row depends on a later row"
-        precedence = set(zip(prefix, prefix[1:]))
-        if prefix:
-            precedence.update((prefix[-1], i) for i in ordered[len(prefix):])
-    if group_private:
-        ordered = improve_private_helpers(ordered, edges, precedence, terminal=terminal)
-    if group_frontier:
-        ordered = improve_frontier(ordered, edges, precedence, terminal=terminal)
-    if group_search:
-        ordered = search_layout(ordered, edges, precedence, terminal=terminal)
-        if len(ordered) > 8:
-            ordered = search_layout(
-                ordered, edges, precedence, terminal=terminal, window=len(ordered) - 1
-            )
-    return ordered
+
+def _scope_positions(rows):
+    """
+    @brief Group physical row indices by exact scope namespace after shape checks.
+
+    @param rows Nonempty chapter rows with main goal first.
+    @return Mapping from namespace string to ordered physical row index list.
+    """
+    positions_by_scope = defaultdict(list)
+    for index, row in enumerate(rows):
+        if row:
+            assert len(row) >= 3 and (len(row) - 3) % 2 == 0
+            positions_by_scope[row[1]].append(index)
+    return positions_by_scope
 
 
 def order_scope_rows(
@@ -274,6 +435,8 @@ def order_scope_rows(
     group_frontier=False,
     group_search=False,
     givens=None,
+    _base_cache=None,
+    _base_key=None,
 ):
     """
     @brief Permute rows inside their original namespace positions.
@@ -296,29 +459,96 @@ def order_scope_rows(
     @see ordered_scope_indices
     """
     assert rows and len(rows[0]) >= 3 and rows[0][1] == "main"
-    positions_by_scope = defaultdict(list)
-    for index, row in enumerate(rows):
-        if row:
-            assert len(row) >= 3 and (len(row) - 3) % 2 == 0
-            positions_by_scope[row[1]].append(index)
     result = [list(row) for row in rows]
-    for namespace, positions in positions_by_scope.items():
-        ordered = ordered_scope_indices(
-            rows,
-            positions,
-            known_theorems,
-            key_for,
-            group_private,
-            group_frontier,
-            group_search,
-            givens if namespace == "main" else None,
-        )
-        for target, source in zip(positions, reversed(ordered)):
-            result[target] = list(rows[source])
+    if _base_cache is not None and _base_key is not None:
+        base_scopes = _base_cache.get(_base_key)
+        if base_scopes is None:
+            positions_by_scope = _scope_positions(rows)
+            built_base = []
+            for namespace, positions in positions_by_scope.items():
+                b_ord, b_edges, b_prec, b_term = _scope_dag_and_prefix(
+                    rows,
+                    positions,
+                    known_theorems,
+                    key_for,
+                    givens if namespace == "main" else None,
+                )
+                built_base.append(
+                    (
+                        tuple(positions),
+                        tuple(b_ord),
+                        frozenset(b_edges),
+                        frozenset(b_prec),
+                        b_term,
+                    )
+                )
+            base_scopes = tuple(built_base)
+            _base_cache[_base_key] = base_scopes
+        for positions, base_ordered, edges, precedence, terminal in base_scopes:
+            ordered = _apply_scope_layout(
+                list(base_ordered),
+                edges,
+                precedence,
+                terminal,
+                group_private,
+                group_frontier,
+                group_search,
+            )
+            for target, source in zip(positions, reversed(ordered)):
+                result[target] = list(rows[source])
+    else:
+        for namespace, positions in _scope_positions(rows).items():
+            ordered = ordered_scope_indices(
+                rows,
+                positions,
+                known_theorems,
+                key_for,
+                group_private,
+                group_frontier,
+                group_search,
+                givens if namespace == "main" else None,
+            )
+            for target, source in zip(positions, reversed(ordered)):
+                result[target] = list(rows[source])
     assert result[0] == rows[0]
     assert [r[1] if r else None for r in result] == [r[1] if r else None for r in rows]
     assert sorted(map(tuple, result)) == sorted(map(tuple, rows))
     return result
+
+
+def _relevant_scope_known(rows, known_theorems, key_for):
+    """
+    @brief Extract the subset of `known_theorems` keys relevant to one chapter.
+
+    @details `order_scope_rows` queries `known_theorems` only for citations in a
+    scope whose expression is not locally produced in that scope (or for
+    `compilation` rows). Including only those matching keys keeps cross-branch
+    cache keys exact across branches with disjoint tip theorems.
+
+    @param rows Nonempty chapter rows.
+    @param known_theorems Frozenset of all registered theorem citation keys.
+    @param key_for Citation-key callable.
+    @return Frozenset of relevant keys in `known_theorems`, or None if malformed.
+    """
+    produced_by_ns = defaultdict(set)
+    for r in rows:
+        if r:
+            if len(r) < 3 or (len(r) - 3) % 2 != 0:
+                return None
+            produced_by_ns[r[1]].add(r[0])
+    rel = set()
+    for r in rows:
+        if not r:
+            continue
+        ns = r[1]
+        prod = produced_by_ns[ns]
+        is_comp = r[2] == "compilation"
+        for j in range(3, len(r), 2):
+            if r[j + 1] == ns and (is_comp or r[j] not in prod):
+                k = key_for(r[j])
+                if k in known_theorems:
+                    rel.add(k)
+    return frozenset(rel)
 
 
 def order_main_scope_rows(
@@ -329,6 +559,7 @@ def order_main_scope_rows(
     group_private=False,
     group_frontier=False,
     group_search=False,
+    active_files=None,
 ):
     """
     @brief Order every scope of the main or incubator proof book.
@@ -346,16 +577,18 @@ def order_main_scope_rows(
     @param group_private Whether to optimize each already separated scope layout.
     @param group_search Whether to run exact tiny or bounded insertion search.
     @param group_frontier Whether to optimize each scope with frontier scheduling.
+    @param active_files Optional set of chapter filenames requiring transformation.
     @return Chapter mapping with supported scopes ordered for the reader.
     @invariant No theorem, proof row, scope or dependency is added or removed.
     @see process_proof_graphs.create_processed_proof_graph
     """
     assert len(theorems) == len(filename_groups)
-    key_for = cache(citation_key)
+    key_for = citation_key
     known_theorems = {key_for(row[0]) for row in theorems}
     known_theorems.update(key_for(text) for text in external_theorems)
     known_theorems = frozenset(known_theorems)
     cached = _SCOPE_ORDER_CACHE.get()
+    fin_cache = _FINALIZATION_CACHE.get()
     result = dict(stacks)
     for theorem, filenames in zip(theorems, filename_groups):
         expression = parse_mpl(theorem[0])
@@ -364,11 +597,15 @@ def order_main_scope_rows(
         )
         if expression.premise.head not in ORDERED_BOOK_ANCHORS:
             continue
+        if active_files is not None and not any(f in active_files for f in filenames):
+            continue
         givens = theorem_givens(theorem[0])
         for filename in filenames:
             assert filename in stacks, f"missing processed chapter {filename}"
+            if active_files is not None and filename not in active_files:
+                continue
             rows = stacks[filename]
-            if cached is None:
+            if cached is None and fin_cache is None:
                 result[filename] = order_scope_rows(
                     rows,
                     known_theorems,
@@ -379,26 +616,60 @@ def order_main_scope_rows(
                     givens,
                 )
             else:
+                rows_key = tuple(map(tuple, rows))
                 key = (
-                    tuple(map(tuple, rows)),
+                    rows_key,
                     known_theorems,
                     group_private,
                     group_frontier,
                     group_search,
                     givens,
                 )
-                if key not in cached:
-                    ordered = order_scope_rows(
-                        rows,
-                        known_theorems,
-                        key_for,
-                        group_private,
-                        group_frontier,
-                        group_search,
-                        givens,
-                    )
-                    cached[key] = tuple(map(tuple, ordered))
-                result[filename] = [list(row) for row in cached[key]]
+                hit = cached.get(key) if cached is not None else None
+                if hit is not None:
+                    result[filename] = [list(row) for row in hit]
+                    continue
+                fin_key = None
+                if fin_cache is not None:
+                    rel_known = _relevant_scope_known(rows, known_theorems, key_for)
+                    if rel_known is not None:
+                        fin_key = (
+                            "scope_order",
+                            rows_key,
+                            rel_known,
+                            group_private,
+                            group_frontier,
+                            group_search,
+                            givens,
+                        )
+                        fin_hit = fin_cache.get(fin_key)
+                        if fin_hit is not None:
+                            if cached is not None:
+                                cached[key] = fin_hit
+                            result[filename] = [list(row) for row in fin_hit]
+                            continue
+                base_key = (
+                    ("_scope_base", rows_key, known_theorems, givens)
+                    if cached is not None
+                    else None
+                )
+                ordered = order_scope_rows(
+                    rows,
+                    known_theorems,
+                    key_for,
+                    group_private,
+                    group_frontier,
+                    group_search,
+                    givens,
+                    _base_cache=cached,
+                    _base_key=base_key,
+                )
+                immutable = tuple(map(tuple, ordered))
+                if cached is not None:
+                    cached[key] = immutable
+                if fin_key is not None:
+                    fin_cache[fin_key] = immutable
+                result[filename] = ordered
     return result
 
 
@@ -493,6 +764,85 @@ def arrange_stretches(order, keys, texts, proof_edges, precedence, search_window
     return result
 
 
+@lru_cache(maxsize=65536)
+def _implication_alpha_key(text: str) -> str:
+    """
+    @brief Compute and cache the alpha-equivalence key of an implication string.
+
+    @details Bounded LRU cache avoids rebuilding `parse_scoped_expression` and
+    `ProofRow`/`Dependency` containers across fixed-point book ordering rounds.
+
+    @param text Canonical un-suffixed implication MPL text.
+    @return Alpha-normalized canonical MPL string.
+    """
+    return alpha_key(parse_mpl(text))
+
+
+def _chapter_theorem_citations(rows, canonical):
+    """
+    @brief Collect canonical theorem indices cited by one chapter's rows.
+
+    @details Mirrors `proof_export.certificate.theorem_citations_with_tags` for
+    implication citations resolving into `canonical` without constructing
+    intermediate `ProofRow`, `Dependency`, `Chapter`, or `TheoremRecord` trees.
+
+    @param rows Chapter rows (expression, namespace, tag, dependency pairs...).
+    @param canonical Mapping from theorem alpha-key string to canonical index.
+    @return Set of cited canonical theorem indices in `canonical`.
+    @invariant Enforces row arity (`len >= 3`, odd length) and compilation
+               single-dependency contract (`len == 5`).
+    """
+    produced = set()
+    for fields in rows:
+        n_fields = len(fields)
+        assert n_fields >= 3 and (n_fields - 3) % 2 == 0
+        if fields[2] == "compilation":
+            assert n_fields == 5
+        head = fields[0]
+        if head.startswith("(>["):
+            if head.endswith(_INTEGRATION_GOAL_SUFFIX):
+                raw = head[: -len(_INTEGRATION_GOAL_SUFFIX)]
+                scope = INTEGRATION_GOAL_SCOPE
+            else:
+                raw = head
+                scope = ORDINARY_SCOPE
+            produced.add((_implication_alpha_key(raw), fields[1], scope))
+
+    cited = set()
+    for fields in rows:
+        tag = fields[2]
+        if tag == "theorem":
+            head = fields[0]
+            if head.startswith("(>["):
+                raw = (
+                    head[: -len(_INTEGRATION_GOAL_SUFFIX)]
+                    if head.endswith(_INTEGRATION_GOAL_SUFFIX)
+                    else head
+                )
+                ak = _implication_alpha_key(raw)
+                if ak in canonical:
+                    cited.add(canonical[ak])
+        elif tag == "compilation":
+            dep = fields[3]
+            if dep.startswith("(>["):
+                raw = (
+                    dep[: -len(_INTEGRATION_GOAL_SUFFIX)]
+                    if dep.endswith(_INTEGRATION_GOAL_SUFFIX)
+                    else dep
+                )
+                ak = _implication_alpha_key(raw)
+                if ak in canonical:
+                    cited.add(canonical[ak])
+        if tag != "compilation":
+            for j in range(3, len(fields), 2):
+                dep = fields[j]
+                if dep.startswith("(>[") and not dep.endswith(_INTEGRATION_GOAL_SUFFIX):
+                    ak = _implication_alpha_key(dep)
+                    if ak in canonical and (ak, fields[j + 1], ORDINARY_SCOPE) not in produced:
+                        cited.add(canonical[ak])
+    return cited
+
+
 def order_main_book(theorems, stacks, filename_groups, search_window=None, sections=None):
     """
     @brief Order main or incubator chapters: citation sort, then compaction inside batch stretches.
@@ -546,35 +896,10 @@ def order_main_book(theorems, stacks, filename_groups, search_window=None, secti
     proof_edges = set()
     precedence = set()
     for index, (theorem, filenames) in enumerate(zip(theorems, filename_groups)):
-        chapters = []
         for filename in filenames:
-            rows = []
-            for line, fields in enumerate(stacks[filename], 1):
-                assert len(fields) >= 3 and (len(fields) - 3) % 2 == 0
-                rows.append(
-                    ProofRow(
-                        line,
-                        parse_scoped_expression(fields[0]),
-                        fields[1],
-                        fields[2],
-                        tuple(
-                            Dependency(
-                                parse_scoped_expression(fields[j]), fields[j + 1]
-                            )
-                            for j in range(3, len(fields), 2)
-                        ),
-                    )
-                )
-            number, role = filename[:-4].split("_", 1)
-            chapters.append(Chapter(Path(filename), int(number), role, tuple(rows)))
-        record = TheoremRecord(
-            index, expressions[index], theorem[1], theorem[2], tuple(chapters)
-        )
-        for tag, cited in theorem_citations_with_tags(record):
-            key = alpha_key(cited)
-            if key in canonical:
-                dependencies[index].add(canonical[key])
-                proof_edges.add((canonical[key], index))
+            for source_idx in _chapter_theorem_citations(stacks[filename], canonical):
+                dependencies[index].add(source_idx)
+                proof_edges.add((source_idx, index))
         preferred = canonical[alpha_key(expressions[index])]
         if preferred != index:
             dependencies[index].add(preferred)
@@ -640,7 +965,11 @@ def fuse_equality_chains(rows):
     @invariant No assumption, definition, witness or scope-boundary row is removed.
     @see verifier.check_equality1
     """
+    assert rows and all(len(row) >= 3 and (len(row) - 3) % 2 == 0 for row in rows)
     result = [list(row) for row in rows]
+    if sum(1 for r in result if r[2] == "equality1") < 2:
+        assert len({(r[0], r[1]) for r in result}) == len(result), "ambiguous exact scoped row identity"
+        return result
     while True:
         by_key = {(row[0], row[1]): index for index, row in enumerate(result)}
         assert len(by_key) == len(result), "ambiguous exact scoped row identity"
@@ -717,7 +1046,7 @@ def fuse_equality_chains(rows):
             return result
 
 
-def compact_main_equalities(theorems, stacks, filename_groups):
+def compact_main_equalities(theorems, stacks, filename_groups, active_files=None):
     """
     @brief Apply equality-chain fusion only to chapters in the main proof book.
 
@@ -729,6 +1058,7 @@ def compact_main_equalities(theorems, stacks, filename_groups):
     @param theorems Processed theorem registry.
     @param stacks Complete filename-to-row mapping.
     @param filename_groups Chapter filename bundles parallel to the registry.
+    @param active_files Optional set of chapter filenames requiring transformation.
     @return Chapter mapping with only validated local equality-chain moves.
     @invariant The theorem registry and chapter bundle structure are unchanged.
     @see fuse_equality_chains
@@ -742,6 +1072,8 @@ def compact_main_equalities(theorems, stacks, filename_groups):
         )
         if expression.premise.head in MAIN_ANCHORS:
             for name in names:
+                if active_files is not None and name not in active_files:
+                    continue
                 result[name] = fuse_equality_chains(stacks[name])
     return result
 

@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](in[x,N])(or26[N,*,i2,x,s])))	main	or theorem	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃](in[x̃,N])(>[]!(even[N,*,i2,x̃])(odd[N,s,*,i2,x̃]))))	main	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃](in[x̃,N])(>[]!(odd[N,s,*,i2,x̃])(even[N,*,i2,x̃]))))	main

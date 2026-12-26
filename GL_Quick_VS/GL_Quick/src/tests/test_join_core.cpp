@@ -727,3 +727,509 @@ TEST(join_core, the_candidates_do_not_depend_on_which_orders_are_already_sorted)
     ASSERT_TRUE(afterReads.bindings == fresh.bindings);
     ASSERT_TRUE(afterReads.rowsOf == fresh.rowsOf);
 }
+
+// Stopping mid-walk (visitor.complete returning false) unwinds every ancestor
+// frame cleanly: matched[] and binding[] return to zero across chained tables
+// and reflexive premises.
+TEST(join_core, iterative_early_stop_unwinds_matched_and_bindings) {
+    std::vector<gl::JoinRow> primaryRows = {
+        row(kP, 0, { kA, kB }, 1),
+        row(kP, 0, { kB, kC }, 2),
+        row(kQ, 0, { kA, kC }, 3)
+    };
+    std::vector<gl::JoinRow> sharedRows = {
+        row(kQ, 0, { kB, kC }, 4)
+    };
+    gl::JoinRowTable shared = tableOf(sharedRows);
+    shared.base = 100;
+    gl::JoinRowTable first = tableOf(primaryRows);
+    first.reflexiveNameId = kE;
+    first.next = &shared;
+
+    // Three premises: P(x, y), Q(x, z), E(z, w) (binds w = z reflexively).
+    const std::vector<gl::JoinAtom> premises = {
+        atom(kP, 0, { 0, 1 }),
+        atom(kQ, 0, { 0, 2 }),
+        atom(kE, 0, { 2, 3 })
+    };
+    Collect stopped;
+    stopped.stopAfter = 1;
+    stopped.variableCount = 4;
+    stopped.premiseCount = 3;
+    gl::NameId binding[4] = {};
+    bool matched[3] = {};
+    int32_t rowOf[3] = {};
+    const bool completed = gl::joinDescend(first, premises.data(), 3, 0, matched, binding, rowOf, stopped);
+    ASSERT_FALSE(completed);
+    ASSERT_EQ(static_cast<int32_t>(stopped.bindings.size()), 1);
+    for (int32_t k = 0; k < 3; ++k) ASSERT_FALSE(matched[k]);
+    for (int32_t v = 0; v < 4; ++v) ASSERT_EQ(binding[v], 0);
+}
+
+TEST(join_core, ctz32_finds_lowest_set_bit) {
+    ASSERT_EQ(gl::joinCtz32(uint32_t{ 1 }), 0);
+    ASSERT_EQ(gl::joinCtz32(uint32_t{ 2 }), 1);
+    ASSERT_EQ(gl::joinCtz32(uint32_t{ 1 } << 15), 15);
+    ASSERT_EQ(gl::joinCtz32(uint32_t{ 1 } << 31), 31);
+    ASSERT_EQ(gl::joinCtz32(uint32_t{ 0b1011000 }), 3);
+}
+
+TEST(join_core, compare_args_candidates_with_slice_and_best_candidates_with_slice) {
+    constexpr gl::NameId kR = 20;
+    constexpr gl::NameId kS = 21;
+    std::vector<gl::JoinRow> rows = {
+        row(kR, 0, { 1, 10, 100 }, 0),
+        row(kR, 0, { 1, 10, 101 }, 1),
+        row(kR, 0, { 1, 20, 102 }, 2),
+        row(kR, 0, { 1, 30, 103 }, 3),
+        row(kR, 0, { 2, 10, 104 }, 4),
+        row(kR, 0, { 2, 10, 105 }, 5),
+        row(kS, 0, { 1, 10, 200 }, 6),
+    };
+    gl::JoinRowTable table = tableOf(rows);
+
+    const gl::NameId pArgs[2] = { 1, 20 };
+    ASSERT_EQ(gl::JoinRowTable::compareArgs(table.rows[2], pArgs, 0, 2), 0);
+    ASSERT_TRUE(gl::JoinRowTable::compareArgs(table.rows[0], pArgs, 0, 2) < 0);
+    ASSERT_TRUE(gl::JoinRowTable::compareArgs(table.rows[3], pArgs, 0, 2) > 0);
+    ASSERT_EQ(gl::JoinRowTable::compareArgs(table.rows[2], pArgs, 1, 2), 0);
+
+    // Slice table covering kR [0, 6) and kS [6, 7), plus arg0Index for kR arg[0]=1 -> [0,4), 2 -> [4,6).
+    gl::JoinPredSliceSlot sliceSlots[16]{};
+    const int32_t sMask = 15;
+    const uint64_t kRKey = gl::JoinPredSliceTable::packKey(kR, 0, 3);
+    sliceSlots[gl::JoinPredSliceTable::mixKey(kRKey) & sMask] = gl::JoinPredSliceSlot{ kRKey, 0, 6, 0 };
+    const uint64_t kSKey = gl::JoinPredSliceTable::packKey(kS, 0, 3);
+    int32_t sPos = static_cast<int32_t>(gl::JoinPredSliceTable::mixKey(kSKey) & sMask);
+    while (sliceSlots[sPos].key != 0) sPos = (sPos + 1) & sMask;
+    sliceSlots[sPos] = gl::JoinPredSliceSlot{ kSKey, 6, 7, 1 };
+    const gl::JoinPredSliceTable predSlices{ sliceSlots, sMask, 2 };
+
+    gl::JoinArgRangeSlot arg0Slots[16]{};
+    const int32_t aMask = 15;
+    const auto putArg0 = [&](int32_t sid, gl::NameId val, int32_t first, int32_t last) {
+        const uint64_t k = gl::JoinArgRangeTable::packKey(sid, val);
+        int32_t p = static_cast<int32_t>(gl::JoinPredSliceTable::mixKey(k) & aMask);
+        while (arg0Slots[p].key != 0) p = (p + 1) & aMask;
+        arg0Slots[p] = gl::JoinArgRangeSlot{ k, first, last };
+    };
+    putArg0(0, 1, 0, 4);
+    putArg0(0, 2, 4, 6);
+    putArg0(1, 1, 6, 7);
+    const gl::JoinArgRangeTable arg0Index{ arg0Slots, aMask };
+
+    std::vector<int32_t> byArg2(rows.size());
+    gl::JoinArgRangeSlot ord2Slots[32]{};
+    gl::buildJoinRowOrder(table.rows, table.rowCount, 2, byArg2.data(), &predSlices, ord2Slots, 31);
+    const gl::JoinRowOrder orders[1] = { { 2, byArg2.data(), true, ord2Slots, 31 } };
+
+    gl::JoinRowTable indexed = table;
+    indexed.predSlices = &predSlices;
+    indexed.arg0Index = &arg0Index;
+    indexed.orders = orders;
+    indexed.orderCount = 1;
+    indexed.orderSkipRange = 1;
+
+    const gl::JoinPredSliceSlot* rSlot = predSlices.find(kR, 0, 3);
+    ASSERT_TRUE(rSlot != nullptr);
+    gl::NameId b[4] = {};
+
+    // nullptr slice -> empty range.
+    const auto emptyNull = indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, nullptr);
+    ASSERT_EQ(emptyNull.first, emptyNull.second);
+    // prefix == 0 -> whole slice.
+    const auto full = indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot);
+    ASSERT_EQ(full.first, 0);
+    ASSERT_EQ(full.second, 6);
+    // prefix == 1 with arg0Index.
+    b[0] = 1;
+    const auto p1 = indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot);
+    ASSERT_EQ(p1.first, 0);
+    ASSERT_EQ(p1.second, 4);
+    // prefix == 2 all-matching endpoints (arg[0]=2, arg[1]=10 -> [4,6)).
+    b[0] = 2; b[1] = 10;
+    const auto allEq = indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot);
+    ASSERT_EQ(allEq.first, 4);
+    ASSERT_EQ(allEq.second, 6);
+    // prefix == 2 unique hit (arg[0]=1, arg[1]=20 -> [2,3)).
+    b[0] = 1; b[1] = 20;
+    const auto uniqHit = indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot);
+    ASSERT_EQ(uniqHit.first, 2);
+    ASSERT_EQ(uniqHit.second, 3);
+    // prefix == 2 multi-hit (arg[0]=1, arg[1]=10 -> [0,2)).
+    b[0] = 1; b[1] = 10;
+    const auto multiHit = indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot);
+    ASSERT_EQ(multiHit.first, 0);
+    ASSERT_EQ(multiHit.second, 2);
+    // prefix == 2 misses: below low, above high, and interior gap.
+    b[0] = 1; b[1] = 5;
+    ASSERT_EQ(indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot).first,
+              indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot).second);
+    b[0] = 1; b[1] = 99;
+    ASSERT_EQ(indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot).first,
+              indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot).second);
+    b[0] = 1; b[1] = 15;
+    ASSERT_EQ(indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot).first,
+              indexed.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot).second);
+
+    // Without arg0Index, prefix >= 1 hits the same endpoint/binary-search path.
+    gl::JoinRowTable noArg0 = indexed;
+    noArg0.arg0Index = nullptr;
+    b[0] = 2; b[1] = 10;
+    const auto noA0Range = noArg0.candidatesWithSlice(atom(kR, 0, { 0, 1, 2 }), b, rSlot);
+    ASSERT_EQ(noA0Range.first, 4);
+    ASSERT_EQ(noA0Range.second, 6);
+
+    // bestCandidatesWithSlice matches unindexed bestCandidates including order narrowing.
+    gl::JoinRowTable plain = table;
+    plain.orders = orders;
+    plain.orderCount = 1;
+    plain.orderSkipRange = 1;
+    gl::NameId qb[4] = {};
+    qb[2] = 103;
+    const gl::JoinAtom qAtom = atom(kR, 0, { 0, 1, 2 });
+    const gl::JoinCandidates cIdx = indexed.bestCandidatesWithSlice(qAtom, qb, rSlot, true);
+    const gl::JoinCandidates cRef = plain.bestCandidates(qAtom, qb);
+    ASSERT_EQ(cIdx.size(), 1);
+    ASSERT_TRUE(candidateRows(cIdx) == candidateRows(cRef));
+    const gl::JoinCandidates cNull = indexed.bestCandidatesWithSlice(qAtom, qb, nullptr, true);
+    ASSERT_EQ(cNull.size(), 0);
+}
+
+TEST(join_core, distinct_bloom_bit_prefilters_and_handles_collisions) {
+    ASSERT_EQ(gl::JoinDistinct::bloomBit(1), gl::JoinDistinct::bloomBit(65));
+    ASSERT_TRUE(gl::JoinDistinct::bloomBit(1) != gl::JoinDistinct::bloomBit(2));
+
+    const gl::NameId fixed[2] = { 1, 10 };
+    const uint64_t bloom = gl::JoinDistinct::bloomBit(1) | gl::JoinDistinct::bloomBit(10);
+    const gl::JoinDistinct dBloom{ fixed, 2, 2, bloom };
+    gl::NameId binding[2] = { 20, 0 };
+    ASSERT_FALSE(gl::joinValueIsNew(dBloom, binding, 1));   // exact fixed hit
+    ASSERT_FALSE(gl::joinValueIsNew(dBloom, binding, 10));  // exact fixed hit
+    ASSERT_TRUE(gl::joinValueIsNew(dBloom, binding, 65));   // mod-64 collision, still allowed
+    ASSERT_TRUE(gl::joinValueIsNew(dBloom, binding, 2));    // Bloom bit clear
+    ASSERT_FALSE(gl::joinValueIsNew(dBloom, binding, 20));  // already bound
+
+    // 3-arg initializer keeps default ~0ULL mask and scans fixedNames directly.
+    const gl::JoinDistinct dDefault{ fixed, 2, 2 };
+    ASSERT_EQ(dDefault.fixedBloom, ~uint64_t{ 0 });
+    ASSERT_FALSE(gl::joinValueIsNew(dDefault, binding, 1));
+    ASSERT_TRUE(gl::joinValueIsNew(dDefault, binding, 65));
+}
+
+TEST(join_core, eval_cache_two_premises_and_workspace_match_general_including_reflexive_and_stop) {
+    std::vector<gl::JoinRow> rows = {
+        row(kP, 0, { kA, kB }, 0),
+        row(kP, 0, { kB, kC }, 1),
+        row(kQ, 0, { kA, kB }, 2),
+        row(kQ, 0, { kB, kC }, 3),
+        row(kQ, 0, { kC, kA }, 4),
+    };
+    gl::JoinRowTable table = tableOf(rows);
+    table.reflexiveNameId = kE;
+
+    // Direct test of joinEvalPremiseCache on an open equality premise.
+    gl::NameId emptyB[5] = {};
+    gl::JoinPremiseCandCache openCache{};
+    gl::joinEvalPremiseCache(table, atom(kE, 0, { 0, 1 }), emptyB, nullptr, false, openCache);
+    ASSERT_EQ(openCache.open, 1);
+    ASSERT_EQ(openCache.reflexive, 0);
+    ASSERT_EQ(openCache.range.size(), 0);
+
+    // 3-premise rule testing workspace path, inline leaf path, baseCache reuse, and open equality.
+    const std::vector<gl::JoinAtom> prems3 = {
+        atom(kP, 0, { 0, 1 }),
+        atom(kQ, 0, { 2, 3 }),
+        atom(kE, 0, { 1, 3 }),
+    };
+    uint64_t masks[3]{};
+    bool high[3]{};
+    gl::joinBuildPremiseVarMasks(prems3.data(), 3, masks, high);
+    gl::JoinPremiseCandCache baseCache[3]{};
+    for (int32_t k = 0; k < 3; ++k) {
+        gl::joinEvalPremiseCache(table, prems3[k], emptyB, nullptr, false, baseCache[k]);
+    }
+
+    Collect ref3;
+    ref3.variableCount = 4;
+    ref3.premiseCount = 3;
+    {
+        gl::NameId b[4] = {};
+        bool m[3] = {};
+        int32_t r[3] = {};
+        gl::joinDescendGeneral(table, prems3.data(), 3, 0, m, b, r, ref3);
+    }
+
+    Collect ws3;
+    ws3.variableCount = 4;
+    ws3.premiseCount = 3;
+    {
+        gl::JoinSingleWorkspace ws;
+        gl::NameId b[4] = {};
+        bool m[3] = {};
+        int32_t r[3] = {};
+        gl::joinDescendSingleTableWithWorkspace(table, prems3.data(), 3, 0, m, b, r, ws3, ws,
+                                                nullptr, masks, high, baseCache, 0, false, nullptr);
+        for (int32_t k = 0; k < 3; ++k) ASSERT_FALSE(m[k]);
+        for (int32_t v = 0; v < 4; ++v) ASSERT_EQ(b[v], 0);
+    }
+    ASSERT_TRUE(ws3.bindings == ref3.bindings);
+    ASSERT_TRUE(ws3.rowsOf == ref3.rowsOf);
+
+    // Direct test of joinDescendTwoPremises with one premise already matched (done = 1)
+    // and early stop restoring matched[] and binding[].
+    Collect twoRef;
+    twoRef.variableCount = 4;
+    twoRef.premiseCount = 3;
+    {
+        gl::NameId b[4] = { kA, kB, 0, 0 };
+        bool m[3] = { true, false, false };
+        int32_t r[3] = { 0, 0, 0 };
+        gl::joinDescendGeneral(table, prems3.data(), 3, 1, m, b, r, twoRef);
+    }
+    Collect twoFast;
+    twoFast.variableCount = 4;
+    twoFast.premiseCount = 3;
+    {
+        gl::NameId b[4] = { kA, kB, 0, 0 };
+        bool m[3] = { true, false, false };
+        int32_t r[3] = { 0, 0, 0 };
+        const uint64_t seedDelta = (uint64_t{ 1 } << 0) | (uint64_t{ 1 } << 1);
+        gl::joinDescendTwoPremises(table, prems3.data(), 3, 1, m, b, r, twoFast, nullptr,
+                                   baseCache, seedDelta, false, nullptr, masks, high);
+        ASSERT_TRUE(m[0] && !m[1] && !m[2]);
+        ASSERT_EQ(b[0], kA);
+        ASSERT_EQ(b[1], kB);
+        ASSERT_EQ(b[2], 0);
+        ASSERT_EQ(b[3], 0);
+    }
+    ASSERT_TRUE(twoFast.bindings == twoRef.bindings);
+    ASSERT_TRUE(twoFast.rowsOf == twoRef.rowsOf);
+
+    // Early stop inside workspace inline leaf path restores state cleanly.
+    Collect stopWs;
+    stopWs.stopAfter = 1;
+    stopWs.variableCount = 4;
+    stopWs.premiseCount = 3;
+    {
+        gl::JoinSingleWorkspace ws;
+        gl::NameId b[4] = {};
+        bool m[3] = {};
+        int32_t r[3] = {};
+        const bool ok = gl::joinDescendSingleTableWithWorkspace(
+            table, prems3.data(), 3, 0, m, b, r, stopWs, ws,
+            nullptr, masks, high, baseCache, 0, false, nullptr);
+        ASSERT_FALSE(ok);
+        ASSERT_EQ(static_cast<int32_t>(stopWs.bindings.size()), 1);
+        for (int32_t k = 0; k < 3; ++k) ASSERT_FALSE(m[k]);
+        for (int32_t v = 0; v < 4; ++v) ASSERT_EQ(b[v], 0);
+    }
+
+    // Distinct constraint prevents reusing one row across two matching premises.
+    std::vector<gl::JoinRow> twinRows = { row(kQ, 0, { kA, kB }, 0), row(kQ, 0, { kA, kB }, 1) };
+    gl::JoinRowTable twinTable = tableOf(twinRows);
+    const std::vector<gl::JoinAtom> twinPrems = { atom(kQ, 0, { 0, 1 }), atom(kQ, 0, { 0, 1 }) };
+    const gl::JoinDistinct distTwo{ nullptr, 0, 2, 0 };
+    Collect distRes;
+    distRes.variableCount = 2;
+    distRes.premiseCount = 2;
+    {
+        gl::NameId b[2] = {};
+        bool m[2] = {};
+        int32_t r[2] = {};
+        gl::joinDescendTwoPremises(twinTable, twinPrems.data(), 2, 0, m, b, r, distRes, &distTwo);
+        ASSERT_FALSE(m[0] || m[1]);
+        ASSERT_EQ(b[0], 0);
+        ASSERT_EQ(b[1], 0);
+    }
+    ASSERT_EQ(static_cast<int32_t>(distRes.bindings.size()), 2);
+    for (std::size_t i = 0; i < distRes.rowsOf.size(); ++i) {
+        ASSERT_TRUE(distRes.rowsOf[i][0] != distRes.rowsOf[i][1]);
+    }
+}
+
+TEST(join_core, cluster6b_slice_range_probe_and_binding_helpers) {
+    // 1. `joinEqualRange` over empty, single, repeated, and missing targets.
+    const int32_t sortedValues[6] = { 2, 5, 5, 5, 9, 12 };
+    auto cmpValue = [&](int32_t target) {
+        return [&sortedValues, target](int32_t index) -> int {
+            return sortedValues[index] < target ? -1 : (sortedValues[index] > target ? 1 : 0);
+        };
+    };
+    ASSERT_TRUE((gl::joinEqualRange(0, 0, cmpValue(5)) == std::pair<int32_t, int32_t>{ 0, 0 }));
+    ASSERT_TRUE((gl::joinEqualRange(0, 6, cmpValue(5)) == std::pair<int32_t, int32_t>{ 1, 4 }));
+    ASSERT_TRUE((gl::joinEqualRange(0, 6, cmpValue(12)) == std::pair<int32_t, int32_t>{ 5, 6 }));
+    ASSERT_TRUE((gl::joinEqualRange(0, 6, cmpValue(7)) == std::pair<int32_t, int32_t>{ 4, 4 }));
+
+    // 2. `scanJoinArgRangeRuns` (unindexed count/write and indexed write, skipping arity-0 and arg-0==0).
+    std::vector<gl::JoinRow> sliceRows = {
+        row(kP, 0, {}, 0),
+        row(kP, 0, { 0, kB }, 1),
+        row(kP, 0, { kA, kB }, 2),
+        row(kP, 0, { kA, kC }, 3),
+        row(kP, 0, { kB, kA }, 4),
+        row(kQ, 0, { kC, kA }, 5)
+    };
+    std::sort(sliceRows.begin(), sliceRows.end(), gl::JoinRowTable::rowLess);
+    gl::JoinPredSliceSlot sliceSlots[16]{};
+    const int32_t sliceMask = 15;
+    int32_t sliceId = 0;
+    for (int32_t start = 0; start < static_cast<int32_t>(sliceRows.size()); ) {
+        const gl::JoinRow& rep = sliceRows[static_cast<std::size_t>(start)];
+        int32_t end = start + 1;
+        while (end < static_cast<int32_t>(sliceRows.size())
+               && sliceRows[static_cast<std::size_t>(end)].nameId == rep.nameId
+               && sliceRows[static_cast<std::size_t>(end)].negation == rep.negation
+               && sliceRows[static_cast<std::size_t>(end)].arity == rep.arity) {
+            ++end;
+        }
+        const uint64_t key = gl::JoinPredSliceTable::packKey(rep.nameId, rep.negation, rep.arity);
+        int32_t pos = static_cast<int32_t>(gl::JoinPredSliceTable::mixKey(key) & static_cast<uint64_t>(sliceMask));
+        while (sliceSlots[pos].key != 0) pos = (pos + 1) & sliceMask;
+        sliceSlots[pos] = gl::JoinPredSliceSlot{ key, start, end, sliceId++ };
+        start = end;
+    }
+    const gl::JoinPredSliceTable predSlices{ sliceSlots, sliceMask, sliceId };
+    ASSERT_EQ((gl::scanJoinArgRangeRuns<false, false>(nullptr, nullptr, 0, 0, predSlices, nullptr, 0)), 0);
+    ASSERT_EQ((gl::scanJoinArgRangeRuns<false, false>(
+                   sliceRows.data(), nullptr, static_cast<int32_t>(sliceRows.size()), 0, predSlices, nullptr, 0)),
+              3);
+    gl::JoinArgRangeSlot arg0Slots[16]{};
+    ASSERT_EQ((gl::scanJoinArgRangeRuns<false, true>(
+                   sliceRows.data(), nullptr, static_cast<int32_t>(sliceRows.size()), 0, predSlices, arg0Slots, 15)),
+              3);
+    const gl::JoinArgRangeTable arg0Table{ arg0Slots, 15 };
+    const gl::JoinPredSliceSlot* p2Slice = predSlices.find(kP, 0, 2);
+    ASSERT_TRUE(p2Slice != nullptr);
+    ASSERT_TRUE((arg0Table.find(p2Slice->sliceId, 0) == std::pair<int32_t, int32_t>{ 0, 0 }));
+    const std::pair<int32_t, int32_t> p2A = arg0Table.find(p2Slice->sliceId, kA);
+    ASSERT_EQ(p2A.second - p2A.first, 2);
+
+    std::vector<int32_t> byArg1(sliceRows.size());
+    gl::JoinArgRangeSlot arg1Slots[16]{};
+    gl::buildJoinRowOrder(sliceRows.data(), static_cast<int32_t>(sliceRows.size()), 1, byArg1.data(),
+                          &predSlices, arg1Slots, 15);
+    const gl::JoinArgRangeTable arg1Table{ arg1Slots, 15 };
+    const std::pair<int32_t, int32_t> p2Arg1B = arg1Table.find(p2Slice->sliceId, kB);
+    ASSERT_EQ(p2Arg1B.second - p2Arg1B.first, 2);
+
+    // 3. `buildAtomPrefixProbe`, `rowsLikeInRange`, `rowsLikeInSlice`, and `compareOrderRow`.
+    gl::JoinRowTable indexedTable;
+    indexedTable.rows = sliceRows.data();
+    indexedTable.rowCount = static_cast<int32_t>(sliceRows.size());
+    indexedTable.predSlices = &predSlices;
+    indexedTable.arg0Index = &arg0Table;
+    gl::NameId probeBinding[3] = { kA, 0, kC };
+    gl::JoinRow probe;
+    ASSERT_EQ(gl::JoinRowTable::buildAtomPrefixProbe(atom(kP, 0, { 0, 1 }), probeBinding, probe), 1);
+    ASSERT_EQ(probe.arg[0], kA);
+    gl::JoinAtom zeroFixed = atom(kP, 0, { -kA, 2 });
+    zeroFixed.fixedId[0] = 0;
+    ASSERT_EQ(gl::JoinRowTable::buildAtomPrefixProbe(zeroFixed, probeBinding, probe), 2);
+    ASSERT_EQ(probe.arg[0], 0);
+    ASSERT_EQ(probe.arg[1], kC);
+    const gl::JoinRow p2ProbeA = row(kP, 0, { kA, kC }, 0);
+    ASSERT_TRUE((indexedTable.rowsLikeInSlice(p2ProbeA, 0, p2Slice, p2Slice->first, p2Slice->last)
+                 == std::pair<int32_t, int32_t>{ p2Slice->first, p2Slice->last }));
+    ASSERT_TRUE((indexedTable.rowsLikeInSlice(p2ProbeA, 1, p2Slice, p2Slice->first, p2Slice->last) == p2A));
+    ASSERT_EQ(indexedTable.rowsLikeInSlice(row(kP, 0, { 99, 0 }, 0), 1, p2Slice, p2Slice->first, p2Slice->last).first,
+              indexedTable.rowsLikeInSlice(row(kP, 0, { 99, 0 }, 0), 1, p2Slice, p2Slice->first, p2Slice->last).second);
+    const std::pair<int32_t, int32_t> exactAC =
+        indexedTable.rowsLikeInSlice(p2ProbeA, 2, p2Slice, p2Slice->first, p2Slice->last);
+    ASSERT_EQ(exactAC.second - exactAC.first, 1);
+    const std::pair<int32_t, int32_t> unindexedAC =
+        indexedTable.rowsLikeInSlice(p2ProbeA, 2, nullptr, 0, indexedTable.rowCount);
+    ASSERT_TRUE(unindexedAC == exactAC);
+    gl::JoinRowTable sliceOnlyTable = indexedTable;
+    sliceOnlyTable.arg0Index = nullptr;
+    ASSERT_TRUE((sliceOnlyTable.rowsLikeInSlice(p2ProbeA, 1, p2Slice, p2Slice->first, p2Slice->last) == p2A));
+    ASSERT_TRUE((sliceOnlyTable.rowsLikeInSlice(p2ProbeA, 2, p2Slice, p2Slice->first, p2Slice->last) == exactAC));
+    ASSERT_EQ(indexedTable.rowsLikeInRange(row(kP, 0, { 99, 0 }, 0), 1, 0, indexedTable.rowCount).first,
+              indexedTable.rowsLikeInRange(row(kP, 0, { 99, 0 }, 0), 1, 0, indexedTable.rowCount).second);
+    ASSERT_TRUE(gl::JoinRowTable::compareOrderRow(row(kP, 0, { kA, kB }, 0), atom(kQ, 0, { 0, 1 }), 1, kB) < 0);
+    ASSERT_TRUE(gl::JoinRowTable::compareOrderRow(row(kP, 1, { kA, kB }, 0), atom(kP, 0, { 0, 1 }), 1, kB) > 0);
+    ASSERT_TRUE(gl::JoinRowTable::compareOrderRow(row(kP, 0, { kA }, 0), atom(kP, 0, { 0, 1 }), 0, kA) < 0);
+    ASSERT_TRUE(gl::JoinRowTable::compareOrderRow(row(kP, 0, { kA, kB }, 0), atom(kP, 0, { 0, 1 }), 1, kC) < 0);
+    ASSERT_EQ(gl::JoinRowTable::compareOrderRow(row(kP, 0, { kA, kB }, 0), atom(kP, 0, { 0, 1 }), 1, kB), 0);
+
+    // 4. `joinUnbindVariables`, `joinIsReflexiveEqualityAtom`, `joinBindReflexiveSides`, `joinIsBetterPremiseChoice`.
+    gl::NameId bindState[4] = { kA, kB, kC, 0 };
+    const int32_t boundIds[2] = { 0, 2 };
+    int32_t boundCount = 2;
+    gl::joinUnbindVariables(bindState, boundIds, boundCount);
+    ASSERT_EQ(boundCount, 0);
+    ASSERT_EQ(bindState[0], 0);
+    ASSERT_EQ(bindState[1], kB);
+    ASSERT_EQ(bindState[2], 0);
+
+    gl::JoinRowTable reflexiveTable;
+    ASSERT_FALSE(gl::joinIsReflexiveEqualityAtom(reflexiveTable, atom(kE, 0, { 0, 1 })));
+    reflexiveTable.reflexiveNameId = kE;
+    ASSERT_TRUE(gl::joinIsReflexiveEqualityAtom(reflexiveTable, atom(kE, 0, { 0, 1 })));
+    ASSERT_FALSE(gl::joinIsReflexiveEqualityAtom(reflexiveTable, atom(kE, 1, { 0, 1 })));
+    ASSERT_FALSE(gl::joinIsReflexiveEqualityAtom(reflexiveTable, atom(kP, 0, { 0, 1 })));
+    ASSERT_FALSE(gl::joinIsReflexiveEqualityAtom(reflexiveTable, atom(kE, 0, { 0 })));
+
+    int32_t refBound[2] = {};
+    int32_t refBoundCount = 0;
+    gl::joinBindReflexiveSides(atom(kE, 0, { 0, 0 }), kA, bindState, refBound, refBoundCount);
+    ASSERT_EQ(refBoundCount, 1);
+    ASSERT_EQ(bindState[0], kA);
+    gl::joinUnbindVariables(bindState, refBound, refBoundCount);
+    gl::joinBindReflexiveSides(atom(kE, 0, { 0, 1 }), kC, bindState, refBound, refBoundCount);
+    ASSERT_EQ(refBoundCount, 1);
+    ASSERT_EQ(bindState[0], kC);
+    ASSERT_EQ(bindState[1], kB);
+    gl::joinUnbindVariables(bindState, refBound, refBoundCount);
+    gl::joinBindReflexiveSides(atom(kE, 0, { -kA, 2 }), kA, bindState, refBound, refBoundCount);
+    ASSERT_EQ(refBoundCount, 1);
+    ASSERT_EQ(bindState[2], kA);
+    gl::joinUnbindVariables(bindState, refBound, refBoundCount);
+    bindState[1] = kB;
+    gl::joinBindReflexiveSides(atom(kE, 0, { 0, 2 }), kA, bindState, refBound, refBoundCount);
+    ASSERT_EQ(refBoundCount, 2);
+    ASSERT_EQ(bindState[0], kA);
+    ASSERT_EQ(bindState[2], kA);
+    gl::joinUnbindVariables(bindState, refBound, refBoundCount);
+    ASSERT_EQ(bindState[0], 0);
+    ASSERT_EQ(bindState[2], 0);
+
+    ASSERT_TRUE(gl::joinIsBetterPremiseChoice(-1, false, 0, true, 10));
+    ASSERT_TRUE(gl::joinIsBetterPremiseChoice(0, true, 1, false, 50));
+    ASSERT_FALSE(gl::joinIsBetterPremiseChoice(0, false, 50, true, 1));
+    ASSERT_TRUE(gl::joinIsBetterPremiseChoice(0, false, 10, false, 9));
+    ASSERT_FALSE(gl::joinIsBetterPremiseChoice(0, false, 10, false, 10));
+
+    // 5. `joinTryLastPremiseRow` covers distinct skip, mismatch, rejected accept, and stopping complete.
+    std::vector<gl::JoinRow> tryRows = { row(kP, 0, { kA, kB }, 0), row(kP, 0, { kB, kC }, 1) };
+    gl::JoinRowTable tryTable = tableOf(tryRows);
+    tryTable.base = 10;
+    const gl::JoinAtom lastAtom = atom(kP, 0, { 0, 1 });
+    gl::NameId tryBinding[2] = { 0, 0 };
+    bool tryMatched[2] = { true, true };
+    int32_t tryRowOf[2] = { 10, -1 };
+    const gl::JoinDistinct distinctRule{ nullptr, 0, 2 };
+    Collect tryVisitor;
+    tryVisitor.variableCount = 2;
+    tryVisitor.premiseCount = 2;
+    ASSERT_TRUE(gl::joinTryLastPremiseRow(lastAtom, &tryTable, 0, 2, 1, 1, tryMatched,
+                                          tryBinding, tryRowOf, tryVisitor, &distinctRule));
+    ASSERT_EQ(tryVisitor.bindings.size(), static_cast<std::size_t>(0));
+    tryBinding[0] = kC;
+    ASSERT_TRUE(gl::joinTryLastPremiseRow(lastAtom, &tryTable, 0, 2, 1, 1, tryMatched,
+                                          tryBinding, tryRowOf, tryVisitor, nullptr));
+    ASSERT_EQ(tryBinding[1], 0);
+    tryBinding[0] = 0;
+    tryVisitor.rejectRow = 10;
+    ASSERT_TRUE(gl::joinTryLastPremiseRow(lastAtom, &tryTable, 0, 2, 1, 1, tryMatched,
+                                          tryBinding, tryRowOf, tryVisitor, nullptr));
+    ASSERT_EQ(tryBinding[0], 0);
+    ASSERT_EQ(tryBinding[1], 0);
+    tryVisitor.rejectRow = -1;
+    tryVisitor.stopAfter = 1;
+    ASSERT_FALSE(gl::joinTryLastPremiseRow(lastAtom, &tryTable, 1, 2, 1, 1, tryMatched,
+                                           tryBinding, tryRowOf, tryVisitor, nullptr));
+    ASSERT_EQ(tryVisitor.bindings.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(tryBinding[0], 0);
+    ASSERT_EQ(tryBinding[1], 0);
+}

@@ -5,6 +5,7 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "theorem_publisher.hpp"
+#include "../infra/diagnostics_log.hpp"
 #include <algorithm>
 namespace gl {
 /// @brief Bind the theorem publisher operation inputs.
@@ -70,28 +71,34 @@ Memory* TheoremPublisher::accessMemory(const std::vector<std::string>& theoremKe
 /// form into a higher-level operator head.
 ///
 /// @details
-/// One of the three back-paths gated by `!parameters.ban_disintegration`
-/// per I-7. The other two are Pass B disintegration and
-/// hypo-disintegration. Back-reformulation looks at the head of a theorem
-/// and asks whether it could be re-expressed using a configured operator
-/// from `coreExpressionMap` — converting, for instance, the disintegrated
-/// `(p[a]) ∧ (q[a])` form back into a single-operator equivalent.
+/// Back-reformulation inspects an incubator theorem of the shape
+/// `anchor -> ... -> (op[..., X] -> [!]=[X, target])` and rewrites it to the
+/// direct operator conclusion `anchor -> ... -> [!][op[..., target]]` when
+/// `op` is a positive configured single-output operator premise with both
+/// `cfg->incubatorEqualityHead` and `cfg->incubatorBackReformulation` enabled,
+/// `X != target`, `X` is freshly bound in the `op` premise (absent from outer
+/// premises and other argument positions of `op`), and every surviving
+/// argument of `op[..., target]` already occurs in the outer premises (I-4).
 ///
 /// Returns `true` iff the back-reformulation succeeded (i.e. the theorem
-/// has a viable higher-level head); `backReformulated` is populated with
-/// the rewritten form. Returns `false` if no operator matches, in which
-/// case `backReformulated` stays unchanged. The function additionally
-/// gates on `parameters.incubator_mode` — non-incubator runs early-exit
-/// false because the back-reformulation product is unsound for the
-/// real-math output set; incubator artefacts are tagged separately as
-/// `incubator back reformulation` and never promoted to the main
-/// theorem list.
+/// matches an eligible positive equality-head operator premise);
+/// `backReformulated` is populated with the rewritten form. Returns `false` if
+/// no operator matches (including when `cfg->incubatorEqualityHead` or
+/// `cfg->incubatorBackReformulation` is `false`, the operator premise is
+/// negated, or a surviving argument would become unbound), in which case
+/// `backReformulated` stays unchanged. The function gates on
+/// `parameters.incubator_mode`, per-operator `cfg->incubatorEqualityHead`, and
+/// `cfg->incubatorBackReformulation` — non-incubator runs early-exit `false`
+/// because back-reformulation is for incubator ground tables only; incubator
+/// artefacts are tagged separately as `incubator back reformulation` and
+/// never promoted to the main theorem list.
 ///
 /// @param theorem           Source theorem text.
 /// @param backReformulated  Reformulated form on success; untouched on
 ///                          failure.
 /// @return True iff back-reformulation succeeded.
-/// @invariant I-7 — guarded by `!parameters.ban_disintegration`.
+/// @invariant Gated by `parameters.incubator_mode`, `cfg->incubatorEqualityHead`,
+///            and `cfg->incubatorBackReformulation`.
 bool TheoremPublisher::tryBackReformulateOperatorHead(
     const std::string& theorem,
     std::string& backReformulated) {
@@ -100,8 +107,8 @@ bool TheoremPublisher::tryBackReformulateOperatorHead(
     std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> tempChain;
     std::string head = ce::disintegrateImplication(theorem, tempChain, this->definitions.configurations());
 
-    // Must have exactly 2 chain elements (anchor + operator)
-    if (tempChain.size() != 2) return false;
+    // Must have anchor (+ optional outer premises) + operator premise
+    if (tempChain.size() < 2) return false;
 
     // First chain element must be an Anchor
     {
@@ -123,20 +130,22 @@ bool TheoremPublisher::tryBackReformulateOperatorHead(
     std::vector<std::string> eqArgs = ce::getArgs(eqExpr);
     if (eqArgs.size() != 2) return false;
 
-    // Last chain element must be an operator
+    // Last chain element must be a positive operator premise with equality-head + back-reformulation enabled
     const std::string& lastPremise = std::get<0>(tempChain.back());
+    if (!lastPremise.empty() && lastPremise[0] == '!') return false;
     std::string opName = ce::extractExpression(lastPremise);
     const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(StrSpan(opName));
     if (cfg == nullptr) return false;
-    if (cfg->outputIndices.empty()) return false;  // not an operator
+    if (cfg->outputIndices.empty() || !cfg->incubatorEqualityHead || !cfg->incubatorBackReformulation) return false;
 
     int outIdx = cfg->outputIndices[0];  // 0-based
     std::vector<std::string> opArgs = ce::getArgs(lastPremise);
-    if (outIdx >= static_cast<int>(opArgs.size())) return false;
+    assert(outIdx >= 0 && outIdx < static_cast<int>(opArgs.size())
+        && "tryBackReformulateOperatorHead: output index out of range");
 
     std::string x = opArgs[outIdx];  // the fresh variable in operator
 
-    // Verify: one of the equality args must be x
+    // Verify: one of the equality args must be x, distinct from target
     std::string a_out;
     if (eqArgs[0] == x) {
         a_out = eqArgs[1];
@@ -144,6 +153,25 @@ bool TheoremPublisher::tryBackReformulateOperatorHead(
         a_out = eqArgs[0];
     } else {
         return false;  // x doesn't appear in equality — not our pattern
+    }
+    if (x == a_out) return false;
+
+    // Soundness check (I-4): x must be freshly bound at lastPremise, while every
+    // surviving argument of cleanHead (a_out and every non-output opArgs[i])
+    // must already occur in the outer chain tempChain[0..n-2] so dropping
+    // lastPremise leaves no unbound variable.
+    std::set<std::string> outerArgs;
+    for (size_t i = 0; i + 1 < tempChain.size(); ++i) {
+        for (const std::string& outerArg : ce::getArgs(std::get<0>(tempChain[i]))) {
+            if (outerArg == x) return false;
+            outerArgs.insert(outerArg);
+        }
+    }
+    if (outerArgs.find(a_out) == outerArgs.end()) return false;
+    for (size_t i = 0; i < opArgs.size(); ++i) {
+        if (static_cast<int>(i) == outIdx) continue;
+        if (opArgs[i] == x) return false;
+        if (outerArgs.find(opArgs[i]) == outerArgs.end()) return false;
     }
 
     // Back-reformulate: replace x with a_out in the operator, drop the equality + inner >
@@ -237,6 +265,7 @@ bool TheoremPublisher::appendGlobalTheorem(const std::string& theorem,
             std::get<2>(tpl) = aux2;
             std::get<3>(tpl) = aux3;
             this->globalTheoremProducers[i] = producer;
+            ++this->globalTheoremNonAppendEpoch_;
             // The upgraded row becomes available to later proofs now.
             this->publicationOrder[theorem] = this->nextPublication++;
             // The in-run or-construction scan marks a tier row scanned when
@@ -302,6 +331,69 @@ bool TheoremPublisher::publishDirectProof(const std::string& theorem, const Memo
         std::cout << "Proved, not broadcast (bridge only): " << theorem << std::endl;
     }
     return false;
+}
+
+/// @brief Refresh proof verdicts for the checkers of waiting weak steps.
+///
+/// @details Consider current first-class publications with attributed,
+/// consistent producers. A contradictory pair anywhere in a checker's
+/// complete premise multiset also vetoes that checker. Run the existing
+/// classification in preview mode once for this barrier, outside the
+/// publication lock held by the membership and proof-row reads.
+///
+/// @param proofBurstNumber Completed proof burst, or zero during setup.
+/// @return Nothing.
+/// @invariant Runs single-threaded after ordinary publication and retraction.
+///            Updates checker verdicts without mutating theorem publication.
+/// @see classifyVacuousPremisePairs, ScopeLifecycle::settleWeakTransfers.
+void TheoremPublisher::refreshTransferProofs(int proofBurstNumber) {
+    auto& checkers = globalDependencies.weakTransferCheckers;
+    const auto forEachRequired = [&](const auto& visit) {
+        for (const WeakTransferWait& wait : globalDependencies.weakTransferWaits) {
+            if (wait.state != WeakTransferStep::Waiting) continue;
+            for (const WeakTransferGuard& guard : wait.guards) {
+                for (const std::size_t id : guard.checkers) visit(id, checkers.at(id));
+            }
+        }
+    };
+    const auto recordVerdict = [&](std::size_t id, WeakTransferChecker& checker, bool proved) {
+        if (proved == checker.proved) return;
+        diagnosticsLog() << "[weak transfer] " << (proved ? "proved" : "proof withdrawn")
+            << " checker=" << id << " burst=" << proofBurstNumber << '\n';
+        checker.proved = proved;
+    };
+    bool hasPublished = false;
+    {
+        std::lock_guard<std::mutex> lock(theoremListMutex);
+        forEachRequired([&](std::size_t, const WeakTransferChecker& checker) {
+            hasPublished = hasPublished || globalTheoremStrings.count(checker.conjecture) != 0;
+        });
+    }
+    if (!hasPublished) {
+        forEachRequired([&](std::size_t id, WeakTransferChecker& checker) { recordVerdict(id, checker, false); });
+        return;
+    }
+
+    const auto vacuous = classifyVacuousPremisePairs(false);
+    std::lock_guard<std::mutex> lock(theoremListMutex);
+    assert(globalTheoremList.size() == globalTheoremProducers.size());
+    forEachRequired([&](std::size_t id, WeakTransferChecker& checker) {
+        bool proved = false;
+        if (globalTheoremStrings.count(checker.conjecture) != 0 &&
+                std::none_of(vacuous.begin(), vacuous.end(), [&](const auto& row) {
+                    return std::get<0>(row) == checker.conjecture;
+                })) {
+            for (std::size_t i = 0; i < globalTheoremList.size(); ++i) {
+                const auto& row = globalTheoremList[i];
+                if (std::get<0>(row) != checker.conjecture) continue;
+                const Memory* producer = globalTheoremProducers[i];
+                proved = std::get<1>(row) != "proved not broadcast" && producer != nullptr &&
+                    !StatementKnowledge::hasContradictedAncestor(producer);
+                break;
+            }
+        }
+        recordVerdict(id, checker, proved);
+    });
 }
 
 /// @brief Give the spelling that blocks cite for a broadcast theorem its
@@ -380,6 +472,7 @@ void TheoremPublisher::revertVacuousGlobalTheorems() {
         this->globalTheoremStrings.erase(theorem);
         this->globalTheoremList.erase(this->globalTheoremList.begin()
             + static_cast<std::ptrdiff_t>(i));
+        ++this->globalTheoremNonAppendEpoch_;
         this->globalTheoremProducers.erase(this->globalTheoremProducers.begin()
             + static_cast<std::ptrdiff_t>(i));
         for (std::size_t j = this->fullTheoremList.size(); j-- > 0; ) {
@@ -419,8 +512,8 @@ void TheoremPublisher::revertVacuousGlobalTheorems() {
 /// their chapters for every proof that cites them
 /// (D-668).
 ///
-/// @param removeRows Whether to retire the classified rows; false previews the
-/// same certificate for a compression snapshot without mutating published history.
+/// @param removeRows Whether to retire the classified rows. False previews the
+/// certificate for a compression snapshot or checker verdict without mutating history.
 /// @return The classified rows (theorem, method, both auxiliary
 ///         columns), in pool order.
 /// @invariant Deterministic: grouping keys are sorted premise chains;
@@ -480,6 +573,7 @@ std::vector<std::tuple<std::string, std::string, std::string, std::string>> Theo
         this->globalTheoremStrings.erase(theorem);
         this->globalTheoremList.erase(this->globalTheoremList.begin()
             + static_cast<std::ptrdiff_t>(i));
+        ++this->globalTheoremNonAppendEpoch_;
         this->globalTheoremProducers.erase(this->globalTheoremProducers.begin()
             + static_cast<std::ptrdiff_t>(i));
         for (std::size_t f = this->fullTheoremList.size(); f-- > 0; ) {
@@ -848,13 +942,15 @@ void TheoremPublisher::updateGlobalSingleChapter(const std::string& theorem, int
     // Save original decomposition before sections 3/4 overwrite ky/value
     const std::vector<std::string> origKy = ky;
     const std::string origValue = value;
+    const bool incubatorBroadcastAllowed = !parameters.incubator_mode
+        || this->definitions.allowsIncubatorBroadcast(origKy, origValue);
 
     // 2) Original implication broadcast deferred until after back-reformulation check (section 5)
     //    If back-reformulation succeeds, only the back-reformulated version is broadcast.
     bool willBackReformulate = false;
 
     std::vector<std::pair<std::string, std::string>> outTheorems;
-    if (reformulateTheorem(theorem, outTheorems)) {
+    if (incubatorBroadcastAllowed && reformulateTheorem(theorem, outTheorems)) {
         for (const auto& pair : outTheorems) {
             const std::string& refTheoremRaw = pair.first;
             const std::string& refTheoremCompiled = pair.second;
@@ -910,10 +1006,12 @@ void TheoremPublisher::updateGlobalSingleChapter(const std::string& theorem, int
         // No back-reformulation: record original theorem. ASIC 0.1
         // reshuffle: it travels SOLELY as the D-76 compact statement
         // (legacy Mail::implications removed); deferred compile+deposit.
-        recordPendingCompaction(theorem, static_cast<int>(origKy.size()), coreId);
-        if (parameters.trackHistory) {
-            ExpressionWithValidity ev(theorem, "main");
-            proofHistory.addOrigin(mailOut.exprOriginMap, ev, std::make_pair("theorem", std::vector<ExpressionWithValidity>()), (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+        if (incubatorBroadcastAllowed) {
+            recordPendingCompaction(theorem, static_cast<int>(origKy.size()), coreId);
+            if (parameters.trackHistory) {
+                ExpressionWithValidity ev(theorem, "main");
+                proofHistory.addOrigin(mailOut.exprOriginMap, ev, std::make_pair("theorem", std::vector<ExpressionWithValidity>()), (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+            }
         }
         if (appendGlobalTheorem(theorem, "single chapter proof", "-1", "-1", producer)) {
             std::cout << theorem << std::endl;
@@ -924,10 +1022,12 @@ void TheoremPublisher::updateGlobalSingleChapter(const std::string& theorem, int
         // Register the original for one complete proof chapter.
         // ASIC 0.1 reshuffle: it travels SOLELY as the D-76 compact
         // statement (legacy Mail::implications removed); deferred deposit.
-        recordPendingCompaction(theorem, static_cast<int>(origKy.size()), coreId);
-        if (parameters.trackHistory) {
-            ExpressionWithValidity ev(theorem, "main");
-            proofHistory.addOrigin(mailOut.exprOriginMap, ev, std::make_pair("theorem", std::vector<ExpressionWithValidity>()), (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+        if (incubatorBroadcastAllowed) {
+            recordPendingCompaction(theorem, static_cast<int>(origKy.size()), coreId);
+            if (parameters.trackHistory) {
+                ExpressionWithValidity ev(theorem, "main");
+                proofHistory.addOrigin(mailOut.exprOriginMap, ev, std::make_pair("theorem", std::vector<ExpressionWithValidity>()), (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+            }
         }
         if (appendGlobalTheorem(theorem, "single chapter proof", "-1", "-1", producer)) {
             std::cout << theorem << std::endl;
@@ -939,27 +1039,29 @@ void TheoremPublisher::updateGlobalSingleChapter(const std::string& theorem, int
             std::cout << backReformulated << std::endl;
         }
 
-        if (parameters.trackHistory) {
-            ExpressionWithValidity ev(backReformulated, "main");
-            proofHistory.addOrigin(mailOut.exprOriginMap, ev,
-                std::make_pair("theorem", std::vector<ExpressionWithValidity>()),
-                (parameters.compressor_mode
-                    ? parameters.compressor_max_origins_per_expr
-                    : parameters.max_origin_per_expr));
+        if (incubatorBroadcastAllowed) {
+            if (parameters.trackHistory) {
+                ExpressionWithValidity ev(backReformulated, "main");
+                proofHistory.addOrigin(mailOut.exprOriginMap, ev,
+                    std::make_pair("theorem", std::vector<ExpressionWithValidity>()),
+                    (parameters.compressor_mode
+                        ? parameters.compressor_max_origins_per_expr
+                        : parameters.max_origin_per_expr));
+            }
+
+            std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> brChain;
+            std::string brHead = ce::disintegrateImplication(backReformulated, brChain, definitions.configurations());
+
+            std::vector<std::string> brKey;
+            brKey.reserve(brChain.size());
+            for (std::size_t i = 0; i < brChain.size(); ++i)
+                brKey.push_back(std::get<0>(brChain[i]));
+
+            // ASIC 0.1 reshuffle: back-reformulated implication travels SOLELY
+            // as the D-76 compact statement (legacy Mail::implications
+            // removed); deferred compile+deposit, single-threaded post-join.
+            recordPendingCompaction(backReformulated, static_cast<int>(brKey.size()), coreId);
         }
-
-        std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> brChain;
-        std::string brHead = ce::disintegrateImplication(backReformulated, brChain, definitions.configurations());
-
-        std::vector<std::string> brKey;
-        brKey.reserve(brChain.size());
-        for (std::size_t i = 0; i < brChain.size(); ++i)
-            brKey.push_back(std::get<0>(brChain[i]));
-
-        // ASIC 0.1 reshuffle: back-reformulated implication travels SOLELY
-        // as the D-76 compact statement (legacy Mail::implications
-        // removed); deferred compile+deposit, single-threaded post-join.
-        recordPendingCompaction(backReformulated, static_cast<int>(brKey.size()), coreId);
     }
 
     // 6) Flush mail. New mail system (D-137): this local mailOut
@@ -1211,18 +1313,23 @@ void TheoremPublisher::updateGlobal(int auxyIndex, uint64_t levelsMask, int core
                 return;
             }
 
-            // ASIC 0.1 reshuffle: the legacy Mail::implications channel is
-            // removed; this implication travels SOLELY as the D-76 compact
-            // (implication<N>[...]) statement, linked to the original by a
-            // `compilation` origin (also the receiver's mandatory
-            // paired-origin; I-44: exprOriginMap is documentation, not a
-            // proof input). Deferred compile+deposit (parallel worker path
-            // -> I-28); drained single-threaded post-pool.join.
-            recordPendingCompaction(exprFullBind, static_cast<int>(ky.size()), coreId);
+            const bool incubatorBroadcastAllowed = !parameters.incubator_mode
+                || this->definitions.allowsIncubatorBroadcast(ky, value);
 
-            if (parameters.trackHistory) {
-                ExpressionWithValidity ev(exprFullBind, "main");
-                proofHistory.addOrigin(mailOut.exprOriginMap, ev, std::make_pair("theorem", std::vector<ExpressionWithValidity>()), (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+            if (incubatorBroadcastAllowed) {
+                // ASIC 0.1 reshuffle: the legacy Mail::implications channel is
+                // removed; this implication travels SOLELY as the D-76 compact
+                // (implication<N>[...]) statement, linked to the original by a
+                // `compilation` origin (also the receiver's mandatory
+                // paired-origin; I-44: exprOriginMap is documentation, not a
+                // proof input). Deferred compile+deposit (parallel worker path
+                // -> I-28); drained single-threaded post-pool.join.
+                recordPendingCompaction(exprFullBind, static_cast<int>(ky.size()), coreId);
+
+                if (parameters.trackHistory) {
+                    ExpressionWithValidity ev(exprFullBind, "main");
+                    proofHistory.addOrigin(mailOut.exprOriginMap, ev, std::make_pair("theorem", std::vector<ExpressionWithValidity>()), (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+                }
             }
 
             // ---- record in globalTheoremList (short critical section) ----
@@ -1239,7 +1346,7 @@ void TheoremPublisher::updateGlobal(int auxyIndex, uint64_t levelsMask, int core
             }
 
             std::vector<std::pair<std::string, std::string>> outTheorems;
-            if (reformulateTheorem(expr, outTheorems)) {
+            if (incubatorBroadcastAllowed && reformulateTheorem(expr, outTheorems)) {
                 for (const auto& pair : outTheorems) {
                     const std::string& refTheoremRaw = pair.first;
                     const std::string& refTheoremCompiled = pair.second;
@@ -1696,7 +1803,7 @@ bool TheoremPublisher::reformulateTheorem(const std::string& theorem, std::vecto
             foundAny = true;
         }
     }
-
+    if (foundAny) definitions.syncStaticImage();
     return foundAny;
 }
 
@@ -1825,6 +1932,7 @@ void TheoremPublisher::saveProvedTheoremsFiltered(const std::vector<std::string>
             compactToExpanded[compact] = expanded;
         }
     }
+    definitions.syncStaticImage();
 
     std::ofstream ofs(filePath, std::ios::trunc);
     assert(ofs.is_open() && "saveProvedTheoremsFiltered: theorems.txt opens for writing");
@@ -1948,7 +2056,7 @@ void TheoremPublisher::retireSubsumedCompanion(const std::string& companion) {
     // block's own end-of-burst drain closes the goal with success semantics
     // and closes the opposite-head goal as disproved (D-279). An inactive
     // goal block has no goal left to settle.
-    if (goalBlock->isActive) {
+    if (goalBlock->isActive || goalBlock->pendingStratumActivation) {
         goalBlock->pendingDisprovedGoals.mint(StrSpan(gl::DefinitionExpansion::negate(head)));
         goalBlock->hasWork = true;
     }
@@ -1987,7 +2095,7 @@ bool TheoremPublisher::conjectureOpen(const std::string& conjecture) {
     Memory* goalBlock = accessMemory(ky, this->body);
     assert(goalBlock != nullptr
         && "conjectureOpen: the grid created every block of a registered conjecture's chain");
-    if (!goalBlock->isActive) return false;
+    if (!goalBlock->isActive && !goalBlock->pendingStratumActivation) return false;
 
     // A settlement waiting in the inbox closes the goal at the block's next
     // drain: the negated head closes it as proved, the head itself as
@@ -2038,8 +2146,8 @@ void TheoremPublisher::retireUselessConjecture(const std::string& conjecture) {
     for (const auto& link : chain) ky.push_back(std::get<0>(link));
 
     Memory* goalBlock = accessMemory(ky, this->body);
-    assert(goalBlock != nullptr && goalBlock->isActive
-        && "retireUselessConjecture: an open conjecture has an active goal block");
+    assert(goalBlock != nullptr && (goalBlock->isActive || goalBlock->pendingStratumActivation)
+        && "retireUselessConjecture: an open conjecture has an active or stratum-parked goal block");
 
     const bool fresh = retiredConjectures.insert(conjecture).second;
     assert(fresh && "retireUselessConjecture: a conjecture is retired once");

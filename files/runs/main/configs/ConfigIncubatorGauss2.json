@@ -1,5 +1,5 @@
 {
-  "anchor_name": "AnchorIncubator3",
+  "anchor_name": "AnchorIncubator8",
   "definitions_dir": "files/definitions",
   "theorems_folder": "incubator/theorems",
   "raw_proof_graph_folder": "incubator/raw_proof_graph",
@@ -480,7 +480,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": []
@@ -591,53 +591,6 @@
     },
     "full_mpl": "AnchorGauss.mpl",
     "short_mpl": "(AnchorGauss[N,i0,s,+,*,i1,i2,id])",
-    "max_count_per_conjecture": 0,
-    "input_args": [],
-    "output_args": [],
-    "uniquely_definable": []
-  },
-  "AnchorIncubator3": {
-    "arity": 9,
-    "definition_sets": {
-      "1": [
-        "P(1)",
-        true
-      ],
-      "2": [
-        "(1)",
-        true
-      ],
-      "3": [
-        "P(x(1)(1))",
-        true
-      ],
-      "4": [
-        "P(x(1)(x(1)(1)))",
-        true
-      ],
-      "5": [
-        "P(x(1)(x(1)(1)))",
-        true
-      ],
-      "6": [
-        "(1)",
-        true
-      ],
-      "7": [
-        "(1)",
-        true
-      ],
-      "8": [
-        "P(x(1)(1))",
-        true
-      ],
-      "9": [
-        "(1)",
-        true
-      ]
-    },
-    "full_mpl": "AnchorIncubator3.mpl",
-    "short_mpl": "(AnchorIncubator3[N,i0,s,+,*,i1,i2,id,i3])",
     "max_count_per_conjecture": 0,
     "input_args": [],
     "output_args": [],
@@ -799,13 +752,96 @@
     "output_args": [],
     "uniquely_definable": []
   },
+  "AnchorIncubator8": {
+    "arity": 14,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "(1)",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ],
+      "14": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorIncubator8.mpl",
+    "short_mpl": "(AnchorIncubator8[N,i0,s,+,*,i1,i2,id,i3,i4,i5,i6,i7,i8])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
   "patterns_to_exclude": [
-    "\\(in2\\[\\d+,\\d+,3\\]\\)",
-    "\\(fold\\[\\d+,(?:8,\\d+,\\d+,\\d+,\\d+|\\d+,(?!4,)\\d+,\\d+,\\d+,\\d+|\\d+,\\d+,(?!4,)\\d+,\\d+,\\d+|\\d+,\\d+,\\d+,(?!8,)\\d+,\\d+|\\d+,\\d+,\\d+,\\d+,(?!2,)\\d+),\\d+,\\d+\\]\\)",
-    "\\(preorder\\[\\d+,5,\\d+,\\d+\\]\\)"
+    "\\(in2\\[(?:(?!2,)(?!6,)(?!7,)(?!9,)\\d+,\\d+,\\d+|\\d+,(?!2,)(?!6,)(?!7,)(?!9,)\\d+,\\d+|\\d+,\\d+,3)\\]\\)",
+    "\\(fold\\[\\d+,(?:8,\\d+,\\d+,\\d+,\\d+,\\d+,\\d+|\\d+,(?!4,)\\d+,\\d+,\\d+,\\d+,\\d+,\\d+|\\d+,\\d+,(?!4,)\\d+,\\d+,\\d+,\\d+,\\d+|\\d+,\\d+,\\d+,(?!8,)\\d+,\\d+,\\d+,\\d+|\\d+,\\d+,\\d+,\\d+,(?!2,)\\d+,\\d+,\\d+|\\d+,\\d+,\\d+,\\d+,\\d+,(?!2,)(?!6,)(?!7,)(?!9,)\\d+,\\d+|\\d+,\\d+,\\d+,\\d+,\\d+,\\d+,(?!2\\])(?!6\\])(?!7\\])(?!9\\])\\d+)\\]\\)",
+    "\\(preorder\\[\\d+,\\d+,(?:(?!2,)(?!6,)(?!7,)(?!9,)(?!10,)\\d+,\\d+|\\d+,(?!2\\])(?!6\\])(?!7\\])(?!9\\])(?!10\\])\\d+)\\]\\)"
   ],
   "slot_values": {
     "in2": {
+      "1": {
+        "only": [
+          2,
+          6,
+          7,
+          9
+        ]
+      },
+      "2": {
+        "only": [
+          2,
+          6,
+          7,
+          9
+        ]
+      },
       "3": {
         "never": [
           3
@@ -837,12 +873,41 @@
         "only": [
           2
         ]
+      },
+      "7": {
+        "only": [
+          2,
+          6,
+          7,
+          9
+        ]
+      },
+      "8": {
+        "only": [
+          2,
+          6,
+          7,
+          9
+        ]
       }
     },
     "preorder": {
-      "2": {
-        "never": [
-          5
+      "3": {
+        "only": [
+          2,
+          6,
+          7,
+          9,
+          10
+        ]
+      },
+      "4": {
+        "only": [
+          2,
+          6,
+          7,
+          9,
+          10
         ]
       }
     }
@@ -908,7 +973,6 @@
     }
   },
   "prover_parameters": {
-    "allow_multiplication": false,
     "ban_disintegration": true,
     "incubator_mode": true,
     "maxIterationNumberProof": 50,
@@ -927,10 +991,8 @@
     "maxNumberSecondaryVariables": 2,
     "maxSizeDefSetMapping": 5,
     "max_or_depth": 1,
-    "max_partition_size": 5,
     "minLenLongKey": 5,
     "minNumOperatorsKey": 2,
-    "sizeAllPermutationsAna": 7,
     "skip_eq_classes": false,
     "standardMaxSecondaryNumber": 1,
     "trackHistory": false,

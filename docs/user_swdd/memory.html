@@ -240,9 +240,9 @@ for the main pool, and the pager starts writing logic blocks to SSD earlier. The
 backs the never-deloaded goal registry — keeping it always resident, so the
 deactivation logic can read it even when an LB's main storage has been written out
 to disk (removing a source of run-to-run nondeterminism). The <b>mail pool</b>
-backs the cross-block mail log, global blob ids, and transient <code>mailIn</code>
-staging. Outgoing <code>mailOut</code> staging and its per-block interner live in
-the main deloadable pool instead. The mail pool is never written to disk; through
+backs the cross-block mail log, global blob ids, transient <code>mailIn</code>
+staging, and per-burst phase-3 off-arena <code>StagedMailOutStore</code> buffers. Outgoing <code>mailOut</code> building and its per-block interner live in
+the main deloadable pool while a block is active, then serialize into the mail pool before the block releases its claim. The mail pool is never written to disk; through
 the shared RAM budget its size still moves the pager's free count. If every block
 was active when the grid completed, delivered blob/reference pages and the
 matching global mail-id table are reset after each cycle; if any block started
@@ -261,7 +261,9 @@ that claim checkable.</li>
 <li><b>Two legal memory failures, both asserts, never a fallback.</b> A run may stop
 on memory in exactly two ways. <b>RAM exhausted</b>: a pool asks for a block, the
 RAM limit has no room left, and the pager can move nothing more to SSD — the
-always-resident memory plus the working set need more than the limit.
+always-resident memory plus the working set need more than the limit (and in
+conjecture generation, process memory reaching the same RAM limit stops with the
+same <b>RAM exhausted</b> assert).
 <b>SSD exhausted</b>: the files on SSD would pass the SSD deload limit, the second
 plain run setting (50&nbsp;GiB by default).
 Each stops the run at the request with a line that names the numbers. There is no emergency heap allocation — a
@@ -865,8 +867,7 @@ The raw images share <b>one file, held open for the whole batch</b>. Opening,
 truncating, and closing a fresh file per eviction cost a fixed <b>~50&nbsp;milliseconds</b>
 — nearly independent of the image size, and dominated by filesystem metadata and
 the virus scanner's scan-on-close of each new file — times thousands of tiny-LB
-evictions a phase. So instead GL <b>keeps a single data file open</b> — it starts at
-256&nbsp;MiB and grows in 256&nbsp;MiB steps — and gives each LB a fixed <b>slab</b> inside it (the smallest power-of-two multiple of a
+evictions a phase. So instead GL <b>keeps a single data file open</b> — it starts empty and grows lazily in 256&nbsp;MiB steps on first slab demand — and gives each LB a fixed <b>slab</b> inside it (the smallest power-of-two multiple of a
 pool block that fits the image). A re-dump of the same LB <b>overwrites its slab
 in place</b> — a single positioned write into the already-open file, at
 memory-copy speed with no per-eviction open or close; only an LB that outgrows
@@ -976,13 +977,13 @@ inspectable record of every LB's final statified state.
 <!-- ===================== 6.6 SCOPE ===================== -->
 <h2 id="scope">6.6 &nbsp;Scope — what is static (the campaign is complete)</h2>
 <p>
-Honesty about residency. The prover runs <b>barriered sweeps</b>
-(<a href="parallel.html#barrier">§5.2</a>): every active LB is touched in every
-phase of every iteration, so active LBs stay <b>resident for the whole
-iteration</b> — the deload/reload win applies to LBs that sit <i>idle across
-iterations</i>, not to the working set inside one sweep. A background custodian
-(the steward) pages idle LBs continuously, holding the resident set to the working
-set. The statification campaign is <b>closed</b>: every per-LB container family is
+Honesty about residency. The prover runs a <b>single-claim fused sweep</b>
+(<a href="parallel.html#pool">§5.1</a>): each active unsplit LB is claimed, runs phases&nbsp;1, 2,
+and&nbsp;3 back to back while resident, stages its outgoing mail off-arena onto the mail pool,
+and releases its claim — so active LBs can evict after one pass once processed, and stay evicted
+through barrier mail commit. A background custodian
+(the steward) pages processed behind-cursor LBs and idle LBs continuously, holding the resident
+set to the working set. The statification campaign is <b>closed</b>: every per-LB container family is
 static, and what remains is the accepted boundary below.
 </p>
 
@@ -1018,6 +1019,12 @@ static, and what remains is the accepted boundary below.
       those private ids into the process-wide global id table on the mail pool;
       committed blobs and <code>mailIn</code> use the global ids. Internal same-LB
       mail keeps its existing local ids.</li>
+      <li><b>Static compute-core read snapshots.</b> Compiled definitions, anchor
+      names, argument mappings, post-join collector vectors, and the shared theorem
+      store's read side are served to Phases 1, 2, and 3 from pool-backed static
+      snapshots (<code>StaticDefinitionImage</code> synchronized at single-threaded
+      seams and <code>AnchorInfo::nameSpan()</code>); host compiler and persistence
+      writers stay outside the parallel compute phases.</li>
       <li>Per-phase deload / per-LB pipelining — active LBs stay resident for
       the whole iteration.</li>
     </ul>
@@ -1136,7 +1143,10 @@ blob/reference pages and the global id table roll only for a grid that began ful
 active; dormant grids keep full history and the matching id table. The
 <b>LB identity skeleton</b> — the tree key, the
 routing map, the deload chain and file list — stays on the heap because it must
-remain readable while the LB itself is deloaded.
+remain readable while the LB itself is deloaded. During Phase 1, 2, and 3 compute
+work, compiled-definition and anchor-name lookups read pool-backed
+<code>StaticDefinitionImage</code> and <code>AnchorInfo::nameSpan()</code> snapshots
+synchronized at single-threaded seams rather than host compiler containers.
 </p>
 
 <div class="note">
@@ -1225,7 +1235,7 @@ published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 
-<section id="conjunction-refutation-state"><h2>Supporting rules use ordinary memory</h2><p>Prepared templates live in the compiled registry. Unary owners install direct composed helpers; their intermediate rules remain proof documentation only. Other owners install their guarded helpers. Installed rules use the existing compact, rule and mail storage. Equality rewriting, reload, copying and scope cleanup follow the ordinary compact lifecycle.</p><p>No dedicated OR/contrapositive occurrence store, matching receipts, descendant replay queue or equality wakeup index is needed. Direct support for actual OR alternatives also travels through ordinary mail.</p><svg viewBox="0 0 920 155" role="img" aria-label="Supporting rules use ordinary memory"><rect x="10" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="150" y="52" text-anchor="middle" fill="#172635">Compiled registry</text><text x="150" y="77" text-anchor="middle" fill="#172635">Prepared helper templates</text><rect x="320" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="460" y="52" text-anchor="middle" fill="#172635">Ordinary compact storage</text><text x="460" y="77" text-anchor="middle" fill="#172635">Installed rules and proof history</text><rect x="630" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="770" y="52" text-anchor="middle" fill="#172635">Ordinary lifecycle</text><text x="770" y="77" text-anchor="middle" fill="#172635">Rewrite, reload and scope cleanup</text><path d="M290 57 H320 M600 57 H630" stroke="#678" stroke-width="2"/><text x="460" y="135" text-anchor="middle" fill="currentColor">Supporting-rule preparation adds no separate per-block matching store.</text></svg></section>
+<section id="conjunction-refutation-state"><h2>Supporting rules use ordinary memory</h2><p>Prepared templates live in the compiled registry. Unary owners install direct composed helpers; their intermediate rules remain proof documentation only. Other owners install their guarded helpers. Installed rules use the existing compact, rule and mail storage. Equality rewriting, reload, copying and scope cleanup follow the ordinary compact lifecycle.</p><p>No dedicated OR/contrapositive occurrence store, matching receipts, descendant replay queue or equality wakeup index is needed. Direct conjunction refutations of actual OR alternatives evaluate on demand inside the OR matching index without publishing eager compact statements.</p><svg viewBox="0 0 920 155" role="img" aria-label="Supporting rules use ordinary memory"><rect x="10" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="150" y="52" text-anchor="middle" fill="#172635">Compiled registry</text><text x="150" y="77" text-anchor="middle" fill="#172635">Prepared helper templates</text><rect x="320" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="460" y="52" text-anchor="middle" fill="#172635">Ordinary compact storage</text><text x="460" y="77" text-anchor="middle" fill="#172635">Installed rules and proof history</text><rect x="630" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="770" y="52" text-anchor="middle" fill="#172635">Ordinary lifecycle</text><text x="770" y="77" text-anchor="middle" fill="#172635">Rewrite, reload and scope cleanup</text><path d="M290 57 H320 M600 57 H630" stroke="#678" stroke-width="2"/><text x="460" y="135" text-anchor="middle" fill="currentColor">Supporting-rule preparation adds no separate per-block matching store.</text></svg></section>
 
 <section id="shared-theorem-image"><h2>Shared theorem store and reader ownership</h2>
 <p>Rebuilding local deductions keeps shared inputs in the shared source. Local
@@ -1241,15 +1251,14 @@ Each shared rule record also names its installing original: when two theorems
 produce identical records, excluding one removes only its own occurrences.
 Native annotations use the source block's existing memory pool.</p>
 
-<p>A copy's owners live on its rule records: its head record, its admission-marker
-records, and, for a copy with more premises than a head record takes, an owner-only
-record. The compressor's shared source keeps them once, so each node can exclude its
+<p>A copy's owners live on its rule records: its head record and its admission-marker
+records. Every copy has its head record, whatever its number of premises. The compressor's shared source keeps them once, so each node can exclude its
 own theorem. The readers apply the same exclusion wherever they
 match the shared rules. A shared copy with another original owner remains usable.</p>
 <svg viewBox="0 0 800 90" role="img" aria-label="Compressor source keeps copy owners once on its rule records; each reader excludes its own theorem">
 <rect x="15" y="15" width="330" height="58" rx="8" fill="#e7f0fa" stroke="#345"/>
 <text x="30" y="40" fill="#123">Shared rule records + copy owners</text>
-<text x="30" y="61" fill="#123">Head, marker and owner-only records</text>
+<text x="30" y="61" fill="#123">Head and marker records</text>
 <path d="M345 44 H410" stroke="#345" stroke-width="2"/>
 <rect x="410" y="15" width="375" height="58" rx="8" fill="#eef7ee" stroke="#345"/>
 <text x="425" y="40" fill="#123">Reader: exclude only its own theorem</text>
@@ -1308,26 +1317,29 @@ the batch's published rows or proof-export history. Threshold scheduling uses th
 <h3>Discovery followed by supplied goals</h3>
 <p>An incubator family can feed a numbered first batch. Fact conversion reads
 that first batch's actual anchor configuration and keeps the family's fact files.</p>
-<svg viewBox="0 0 1220 95" role="img" aria-label="Incubator facts feed FTA1 discovery; its compressed lemmas feed FTA2 supplied goals; ENT1 proves its supplied goals on the pool FTA2 leaves">
-<rect x="5" y="10" width="235" height="75" rx="8" fill="#17324d"/>
-<text x="122" y="52" text-anchor="middle" fill="white">IncubatorFTA1 facts</text>
-<path d="M245 48 H285" stroke="#68b8df" stroke-width="3"/>
-<rect x="290" y="10" width="285" height="75" rx="8" fill="#245840"/>
-<text x="432" y="40" text-anchor="middle" fill="white">FTA1: generated conjectures</text>
-<text x="432" y="64" text-anchor="middle" fill="white">Intermittent + final compression</text>
-<path d="M580 48 H620" stroke="#68b8df" stroke-width="3"/>
-<rect x="625" y="10" width="270" height="75" rx="8" fill="#17324d"/>
-<text x="760" y="40" text-anchor="middle" fill="white">FTA2: supplied conjectures</text>
-<text x="760" y="64" text-anchor="middle" fill="white">Compression disabled</text>
-<path d="M900 48 H940" stroke="#68b8df" stroke-width="3"/>
-<rect x="945" y="10" width="270" height="75" rx="8" fill="#17324d"/>
-<text x="1080" y="40" text-anchor="middle" fill="white">ENT1: supplied conjectures</text>
-<text x="1080" y="64" text-anchor="middle" fill="white">Compression disabled</text>
+<svg viewBox="0 0 1220 95" role="img" aria-label="Minimal FTA1 and FTA2 trunk feeds ENT1 supplied goals, while parallel IncubatorFTA1 and IncubatorFTA2 facts feed autonomous FTAD discovery">
+<rect x="5" y="10" width="265" height="75" rx="8" fill="#17324d"/>
+<text x="137" y="40" text-anchor="middle" fill="white">FTA1: minimal supplied (45)</text>
+<text x="137" y="64" text-anchor="middle" fill="white">Intermittent + final compression</text>
+<path d="M275 48 H315" stroke="#68b8df" stroke-width="3"/>
+<rect x="320" y="10" width="270" height="75" rx="8" fill="#17324d"/>
+<text x="455" y="40" text-anchor="middle" fill="white">FTA2: supplied goals (51)</text>
+<text x="455" y="64" text-anchor="middle" fill="white">Compression disabled</text>
+<path d="M595 48 H635" stroke="#68b8df" stroke-width="3"/>
+<rect x="640" y="10" width="265" height="75" rx="8" fill="#17324d"/>
+<text x="772" y="40" text-anchor="middle" fill="white">ENT1: supplied conjectures</text>
+<text x="772" y="64" text-anchor="middle" fill="white">Compression disabled</text>
+<path d="M910 48 H945" stroke="#68b8df" stroke-width="3"/>
+<rect x="950" y="10" width="265" height="75" rx="8" fill="#245840"/>
+<text x="1082" y="40" text-anchor="middle" fill="white">Parallel: IncubatorFTA1/2 &rarr; FTAD</text>
+<text x="1082" y="64" text-anchor="middle" fill="white">Autonomous FTA discovery</text>
 </svg>
-<p>All three batches retain the automatic commutativity proof obligations. FTA2 reads
-the compressed pool produced by FTA1; ENT1, the first batch of elementary number
-theory, reads the pool FTA2 leaves. The compression threshold and final-pool
-policy are unchanged. Proof processing and Lean certification use the final batch's configuration and compiled registry for that anchor, so the combined book of the anchor reads ENT1's registry, and ENT1 keeps every definition FTA2 uses.</p>
+<p>All FTA batches retain the automatic commutativity proof obligations. On the fast
+supplied trunk, FTA2 reads the compressed pool produced by FTA1; ENT1 and
+HWD1 read the pool FTA2 leaves (HWD2 follows HWD1, HWD3 follows HWD2). Proof processing and Lean certification compile each
+branch tip's own registry for its anchor, so ENT2's self-contained book reads ENT2's
+registry (keeping every definition FTA1 and FTA2 use), HWD3's book reads HWD3's, and
+the parallel discovery branch FTAD produces its own book and Lean check independently.</p>
 
 <p>Shared theorem storage is the default. Ordinary runs need no environment switch; the private and shadow implementations are retained only for unit-test comparisons.</p>
 
@@ -1355,7 +1367,7 @@ fewer than three quarters survive, the threshold stays; otherwise it doubles.</p
 <p>Arrival segments and proof history remain unchanged. Published rows stay intact
 until the normal export stage, and batch-end compression still runs. Logs show each pool,
 survivor count and threshold, with intermediate compression time reported separately
-as part of the total prover wall time. In the standard FTA run, FTA1 generates conjectures with intermittent and final compression; FTA2 receives that compressed pool and proves supplied goals with compression off.</p>
+as part of the total prover wall time. In run main, FTA1 proves its 45 supplied minimal supporting lemmas with intermittent and final compression and FTA2 proves 51 additional supplied lemmas with compression off, while the parallel FTAD branch runs autonomous FTA discovery fed by IncubatorFTA1 and IncubatorFTA2.</p>
 </section>
 
 </main>

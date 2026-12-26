@@ -11,6 +11,7 @@ namespace gl::tests {
 struct HashRequestGeneratorFixture {
 static void setGrowthMatchCount(int64_t value) { HashRequestGenerator::g_growthMatchCount = value; }
 template<class... Args> static decltype(auto) foldExprIntoRequestGates(Args&&... args) { return HashRequestGenerator::foldExprIntoRequestGates(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) secondaryValueOf(Args&&... args) { return HashRequestGenerator::secondaryValueOf(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) requestGateStateAccepts(HashRequestGenerator& target, Args&&... args) { return target.requestGateStateAccepts(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) requestGatesPass(HashRequestGenerator& target, Args&&... args) { return target.requestGatesPass(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) resetRequestGateState(Args&&... args) { return HashRequestGenerator::resetRequestGateState(std::forward<Args>(args)...); }

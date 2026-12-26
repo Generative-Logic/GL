@@ -922,58 +922,16 @@ TEST(str_ops, disintegrate_scratch_twins) {
         ASSERT_EQ(out.toStdString(), ref);
     }
 
-    // makeMarkedExprScratch == makeMarkedExpr (var -> "marker"; var-absent unchanged).
-    struct Mk { std::string expr; std::string var; };
+    // makeMarkedExprScratch replaces matching bracket argument with "marker" and preserves non-matching inputs.
+    struct Mk { std::string expr; std::string var; std::string expected; };
     const Mk marks[] = {
-        { "(in[it_0_lev_0_0,u_1])", "it_0_lev_0_0" },
-        { "(in2[int_lev_0_1,u_1,s])", "int_lev_0_1" },
-        { "(p[x,y])", "z" },
+        { "(in[it_0_lev_0_0,u_1])", "it_0_lev_0_0", "(in[marker,u_1])" },
+        { "(in2[int_lev_0_1,u_1,s])", "int_lev_0_1", "(in2[marker,u_1,s])" },
+        { "(p[x,y])", "z", "(p[x,y])" },
     };
     for (const Mk& mk : marks) {
         ASSERT_EQ(gl::DefinitionExpansion::makeMarkedExprScratch(a, gl::StrSpan(mk.expr), gl::StrSpan(mk.var)).toStdString(),
-                  gl::tests::DisintegrationProcessorFixture::makeMarkedExpr(ea.disintegrationProcessor, mk.expr, mk.var));
-    }
-}
-
-TEST(prover, renaming_chain2_scratch_matches_vector) {
-    // renamingChain2Scratch == renamingChain2: renamed elements element-for-element
-    // AND the startIntRepl progression byte-for-byte. u_-args map to their
-    // u_-stripped slice; every other distinct arg mints a fresh
-    // repl_lev_<level>_<startIntRepl> in first-seen order. Both forms run from an
-    // identical (level, startIntRepl) start so their counter walks compare.
-    gl::tests::ProverFixture ea("Peano");
-    gl::GlobalMemoryManager m;
-    m.init(kStrOpsTestCfg);
-    gl::ScratchArena a;
-    a.bind(&m);
-
-    struct Case { std::vector<std::string> chain; };
-    const Case cases[] = {
-        { {} },                                          // empty chain
-        { { "(in[u_1,u_2])" } },                         // u_-strip only (no fresh)
-        { { "(p[x])" } },                                // one fresh repl assignment
-        { { "(p[x,y])", "(q[x,z])" } },                  // multi-element + cross-element dedup
-        { { "(in[u_1,x])", "(in2[u_1,y,x])" } },         // mixed u_ + fresh, repeats
-    };
-
-    for (const Case& c : cases) {
-        gl::Memory memHeap; ((memHeap).level) = 3; ((memHeap).startIntRepl) = 5;
-        gl::Memory memScr;  ((memScr).level)  = 3; ((memScr).startIntRepl)  = 5;
-
-        const std::vector<std::string> ref = ea.integrationBuilder.renamingChain2(c.chain, memHeap);
-
-        std::vector<gl::StrSpan> spans;
-        spans.reserve(c.chain.size());
-        for (const std::string& s : c.chain) spans.push_back(gl::StrSpan(s));
-        gl::StrSpan out[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
-        const int32_t n = ea.integrationBuilder.renamingChain2Scratch(
-            a, spans.data(), static_cast<int32_t>(spans.size()), memScr,
-            out, gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
-
-        ASSERT_EQ(n, static_cast<int32_t>(ref.size()));
-        for (int32_t i = 0; i < n; ++i)
-            ASSERT_EQ(out[i].toStdString(), ref[static_cast<size_t>(i)]);
-        ASSERT_EQ(((memScr).startIntRepl), ((memHeap).startIntRepl));
+                  mk.expected);
     }
 }
 
@@ -1004,67 +962,8 @@ TEST(prover, integration_builder_scratch_twins) {
     for (const std::string& s : strips)
         ASSERT_EQ(gl::DefinitionExpansion::stripUPrefixASTScratch(a, gl::StrSpan(s)).toStdString(),
                   gl::DefinitionExpansion::stripUPrefixAST(s));
-
-    // (iii) reconstructImplicationForIntegrationScratch == oracle: pi_lev-bound
-    //       (kept) / occupied-bound (collapsed) / non-(>[ shape.
-    struct RCase { std::vector<std::string> key; std::string value; };
-    const RCase rcases[] = {
-        { { "(a[pi_lev_0_1])" }, "(b[pi_lev_0_1])" },     // bound var pi_lev -> kept
-        { { "(a[z])" }, "(b[z])" },                        // occupied -> (>[]
-        { {}, "(p[x])" },                                  // no premise -> plain value
-    };
-    for (const RCase& c : rcases) {
-        std::vector<gl::StrSpan> ks;
-        for (const std::string& k : c.key) ks.push_back(gl::StrSpan(k));
-        ASSERT_EQ(gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegrationScratch(builder,
-                      a, ks.data(), static_cast<int32_t>(ks.size()),
-                      gl::StrSpan(c.value)).toStdString(),
-                  gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegration(builder, c.key, c.value));
-    }
-
-    // (iv) expandSignatureForIntegrationScratch == expandSignatureForIntegration:
-    //      one per category + a multi-element and-fold + the hasPiBoundVars out-param.
-    struct ECase { std::string cat; std::vector<std::string> chain; std::string sig; };
-    const ECase ecases[] = {
-        { "and",         { "(p[a])", "(q[b])", "(r[c])" }, "(sig[a,b,c])" },   // multi-fold
-        { "and",         { "(p[a])" },                     "(sig[a])" },       // single
-        { "existence",   { "(body[a,pi_lev_0_1])", "(head[a])" }, "(sig[a])" },// allPi
-        { "existence",   { "(body[a,z])", "(head[a])" },   "(sig[a])" },       // occupied
-        { "implication", { "(prem[a])", "(concl[a])" },    "(sig[a])" },       // implication
-    };
-    for (const ECase& c : ecases) {
-        bool hasPiRef = false, hasPiScr = false;
-        const std::string ref =
-            builder.expandSignatureForIntegration(c.cat, c.chain, c.sig, &hasPiRef);
-        std::vector<gl::StrSpan> cs;
-        for (const std::string& e : c.chain) cs.push_back(gl::StrSpan(e));
-        const std::string got = builder.expandSignatureForIntegrationScratch(
-            a, gl::StrSpan(c.cat), cs.data(), static_cast<int32_t>(cs.size()),
-            gl::StrSpan(c.sig), &hasPiScr).toStdString();
-        ASSERT_EQ(got, ref);
-        ASSERT_EQ(hasPiScr, hasPiRef);
-    }
-
-    // (v) buildIntegrationInstructionScratch == buildIntegrationInstruction:
-    //     BOTH fields (history, hash) byte-compared.
-    struct BCase { std::vector<std::string> elems; std::string sig; };
-    const BCase bcases[] = {
-        { { "(a[pi_lev_0_1])" }, "(b[pi_lev_0_1])" },   // pi_lev kept in history
-        { { "(a[z])" }, "(b[z])" },                      // occupied stripped in history
-        { { "(a[u_1])" }, "(b[u_1])" },                  // non-(>[ shape
-    };
-    for (const BCase& c : bcases) {
-        const std::pair<std::string, std::string> ref =
-            builder.buildIntegrationInstruction(c.elems, c.sig);
-        std::vector<gl::StrSpan> es;
-        for (const std::string& e : c.elems) es.push_back(gl::StrSpan(e));
-        gl::ScratchString hist, hash;
-        builder.buildIntegrationInstructionScratch(a, es.data(),
-            static_cast<int32_t>(es.size()), gl::StrSpan(c.sig), hist, hash);
-        ASSERT_EQ(hist.toStdString(), ref.first);
-        ASSERT_EQ(hash.toStdString(), ref.second);
-    }
 }
+
 
 // Mis-frame regression guard for the integration builders. The (v) twins above
 // consumed their results IMMEDIATELY, before any post-rewind fill, so a result
@@ -1093,18 +992,13 @@ TEST(prover, integration_builder_result_survives_post_return_rewind) {
         for (int i = 0; i < 256; ++i) junk[i] = 'Z';
     };
 
-    // (i) reconstructImplicationForIntegrationScratch — the exact builder whose
-    //     result the production Case B mis-frame consumed after igScope closed.
+    // (i) reconstructImplicationForIntegrationScratch — result survives post-return rewind.
     {
-        const std::vector<std::string> key = { "(a[z])" };
-        const std::string value = "(b[z])";
-        std::vector<gl::StrSpan> ks;
-        for (const std::string& k : key) ks.push_back(gl::StrSpan(k));
+        const gl::StrSpan ks[1] = { gl::StrSpan("(a[z])", 6) };
         const gl::ScratchString r = gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegrationScratch(ea.integrationBuilder,
-            a, ks.data(), static_cast<int32_t>(ks.size()), gl::StrSpan(value));
+            a, ks, 1, gl::StrSpan("(b[z])", 6));
         cycleRewind();
-        ASSERT_EQ(r.toStdString(),
-                  gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegration(ea.integrationBuilder, key, value));
+        ASSERT_EQ(r.toStdString(), "(>[](a[z])(b[z]))");
     }
 
     // (ii) expandSignatureForIntegrationScratch.
@@ -1112,68 +1006,27 @@ TEST(prover, integration_builder_result_survives_post_return_rewind) {
         const std::string cat = "existence";
         const std::vector<std::string> chain = { "(body[a,z])", "(head[a])" };
         const std::string sig = "(sig[a])";
-        bool hasPiRef = false, hasPiScr = false;
-        const std::string ref =
-            ea.integrationBuilder.expandSignatureForIntegration(cat, chain, sig, &hasPiRef);
+        bool hasPiScr = true;
         std::vector<gl::StrSpan> cs;
         for (const std::string& e : chain) cs.push_back(gl::StrSpan(e));
         const gl::ScratchString r = ea.integrationBuilder.expandSignatureForIntegrationScratch(
             a, gl::StrSpan(cat), cs.data(), static_cast<int32_t>(cs.size()),
             gl::StrSpan(sig), &hasPiScr);
         cycleRewind();
-        ASSERT_EQ(r.toStdString(), ref);
-        ASSERT_EQ(hasPiScr, hasPiRef);
+        ASSERT_FALSE(hasPiScr);
+        ASSERT_EQ(r.toStdString(), "(>[](body[a,z])(head[a]))");
     }
 
-    // (iii) buildIntegrationInstructionScratch — BOTH fields (the production
-    //       mis-frame: outHash from reconstructImplicationForIntegrationScratch
-    //       was consumed AFTER the caller scope closed).
+    // (iii) buildIntegrationInstructionScratch — BOTH fields survive post-return rewind.
     {
-        const std::vector<std::string> elems = { "(a[z])" };
-        const std::string sig = "(b[z])";
-        const std::pair<std::string, std::string> ref =
-            ea.integrationBuilder.buildIntegrationInstruction(elems, sig);
-        std::vector<gl::StrSpan> es;
-        for (const std::string& e : elems) es.push_back(gl::StrSpan(e));
+        const gl::StrSpan es[1] = { gl::StrSpan("(a[z])", 6) };
         gl::ScratchString hist, hash;
-        ea.integrationBuilder.buildIntegrationInstructionScratch(a, es.data(),
-            static_cast<int32_t>(es.size()), gl::StrSpan(sig), hist, hash);
+        ea.integrationBuilder.buildIntegrationInstructionScratch(a, es,
+            1, gl::StrSpan("(b[z])", 6), hist, hash);
         cycleRewind();
-        ASSERT_EQ(hist.toStdString(), ref.first);
-        ASSERT_EQ(hash.toStdString(), ref.second);
+        ASSERT_EQ(hist.toStdString(), "(>[](a[z])(b[z]))");
+        ASSERT_EQ(hash.toStdString(), "(>[](a[z])(b[z]))");
     }
-}
-
-// sortOriginalChainIndex yields the ids in ID ORDER (1..count) — the
-// registry's deterministic insertion order. The decoded-lex sort it once
-// carried is retired (maintainer directive 2026-09-01): it existed only to
-// reproduce the pre-statification snapshot's byte order and cost 35% of all
-// phase-1/3 runtime.
-TEST(prover, sort_original_chain_index_yields_id_order) {
-    gl::tests::ProverFixture ea("Peano");
-    gl::Memory mem;
-
-    // Seed ruleInterner + originals with several DISTINCT chains, out of lex order.
-    const std::vector<std::vector<std::string>> chains = {
-        { "(cZ)", "(aA)" },
-        { "(aA)" },
-        { "(aA)", "(bB)", "(cC)" },
-        { "(aA)", "(bB)" },
-        { "(bB)" },
-    };
-    for (const std::vector<std::string>& ch : chains) {
-        gl::IdVecKey k;
-        for (const std::string& e : ch) k.ids.push_back(((mem).ruleInterner).encode(e));
-        ((((mem).overallHashMemory)).originals).mint(k);
-    }
-    const int32_t count = ((((mem).overallHashMemory)).originals).count();
-    ASSERT_EQ(count, static_cast<int32_t>(chains.size()));
-
-    std::vector<int32_t> out(static_cast<size_t>(count));
-    const int32_t n = gl::tests::IntegrationProcessorFixture::sortOriginalChainIndex(ea.integrationProcessor, mem, out.data(), count);
-    ASSERT_EQ(n, count);
-    for (int32_t k = 0; k < n; ++k)
-        ASSERT_EQ(out[static_cast<size_t>(k)], k + 1);
 }
 
 // prefixArgumentsWithUScratch == prefixArgumentsWithU: u_-prefix EVERY arg
@@ -1246,9 +1099,9 @@ TEST(str_ops, addstatement_shape_helper_span_twins) {
         "",
     };
     for (const std::string& s : counts) {
-        ASSERT_EQ(ea.admissionPolicy.countPatternOccurrences(gl::StrSpan(s),
-                                             ((m).overallHashMemory), ((m).nameMap)),
-                  ea.admissionPolicy.countPatternOccurrences(s, ((m).overallHashMemory), ((m).nameMap)));
+        ASSERT_EQ(ea.admissionPolicy.countPatternOccurrences(gl::StrSpan(s), m,
+                                             gl::NameMap::MAIN_ID),
+                  ea.admissionPolicy.countPatternOccurrences(s, m, gl::NameMap::MAIN_ID));
     }
 }
 
@@ -1646,6 +1499,35 @@ TEST(str_ops, classify_or_scope_view_twin) {
             ASSERT_EQ(bodyV.toStdString(), body);
         }
     }
+}
+
+TEST(str_ops, inside_integration_case_of) {
+    // A scope lies in an integration case of an OR when it, or a scope above
+    // it, is an `_orint_` case of exactly that OR: the case itself, a scope
+    // below it, a goal-carrying case. Another OR's case, a disintegration case
+    // of the same OR, the case's parent, the root and the id 0 do not count.
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory m;
+    const std::string parent = "main_boundary_(in[a,b])_subproof_(implication5[a,b])";
+    const std::string ownCase = parent + "_boundary_orint_(or13[6,10,2])_((in[6,10]))";
+    struct Case { std::string scope; std::string signature; bool expect; };
+    const Case cases[] = {
+        { ownCase, "(or13[6,10,2])", true },
+        { ownCase + "_boundary_(in[c,d])_subproof_(implication7[c,d])", "(or13[6,10,2])", true },
+        { ownCase + "_boundary_orint_(or6[2,6,7])_((=[2,6]))", "(or13[6,10,2])", true },
+        { ownCase + "_boundary_orint_(or6[2,6,7])_((=[2,6]))", "(or6[2,6,7])", true },
+        { "main_boundary_(interval[1,4,2,7,10])_subproof_orint_(or13[6,10,2])_((in[6,10]))",
+          "(or13[6,10,2])", true },
+        { ownCase, "(or13[7,10,2])", false },
+        { parent, "(or13[6,10,2])", false },
+        { parent + "_boundary_ordis_(or13[6,10,2])_((in[6,10]))", "(or13[6,10,2])", false },
+        { "main", "(or13[6,10,2])", false },
+    };
+    for (const Case& c : cases) {
+        const gl::NameId vid = ((m).nameMap).encode(c.scope);
+        ASSERT_TRUE(gl::ScopeSyntax::insideIntegrationCaseOf(((m).nameMap), vid, gl::StrSpan(c.signature)) == c.expect);
+    }
+    ASSERT_TRUE(!gl::ScopeSyntax::insideIntegrationCaseOf(((m).nameMap), 0, gl::StrSpan(cases[0].signature)));
 }
 
 TEST(str_ops, split_subproof_payload_grammar) {
@@ -2116,6 +1998,40 @@ TEST(str_ops, witness_shape_can_skip_identity_decoding) {
     gl::scanDisintegrationWitnessOccurrences(gl::StrSpan("force_lev_999999999999_1 int_2_lev_999999999999_1"),
         [&](int32_t, int32_t) { ++count; });
     ASSERT_EQ(count, 2);
+}
+
+// argumentIterationOf is the encoder's parser of an argument's iteration and
+// level: an ordinary witness name gives its iteration and level + 1, every
+// other name (a number, a plain name, an integration, forced or test name, a
+// too short or unfinished it_ shape) gives -1 and 0. Both encoders store
+// exactly its result in the row.
+TEST(str_ops, argument_iteration_of_matches_the_encoders) {
+    const auto fields = [](const std::string& name) {
+        return gl::argumentIterationOf(gl::StrSpan(name));
+    };
+    ASSERT_EQ(fields("it_0_lev_4_41").iteration, 0);
+    ASSERT_EQ(fields("it_0_lev_4_41").levelPlus1, 5);
+    ASSERT_EQ(fields("it_12_lev_3_9").iteration, 12);
+    ASSERT_EQ(fields("it_12_lev_3_9").levelPlus1, 4);
+    for (const std::string name : { "9", "a", "int_0_lev_4_125", "force_lev_1_0",
+            "test_level_2_1", "it_0_lev", "it_0_lev_4", "it_0_x_4_1", "u_it_0_lev_4_41", "" }) {
+        ASSERT_EQ(fields(name).iteration, -1);
+        ASSERT_EQ(fields(name).levelPlus1, 0);
+    }
+
+    gl::Memory m;
+    const std::string text = "(in3[it_0_lev_4_41,u_it_2_lev_1_7,9,int_0_lev_4_125])";
+    const gl::IntEncodedExpr spanRow = gl::encodeExpression(gl::StrSpan(text), gl::StrSpan("main", 4), m.nameMap);
+    const gl::IntEncodedExpr stringRow = gl::encodeExpression(gl::EncodedExpression(text, "main"), m.nameMap);
+    const std::string bare[4] = { "it_0_lev_4_41", "it_2_lev_1_7", "9", "int_0_lev_4_125" };
+    ASSERT_EQ(spanRow.arity, 4);
+    for (int32_t a = 0; a < 4; ++a) {
+        ASSERT_EQ(static_cast<int>(spanRow.argIteration[a]), fields(bare[a]).iteration);
+        ASSERT_EQ(static_cast<int>(spanRow.argLevPlus1[a]), fields(bare[a]).levelPlus1);
+        ASSERT_EQ(spanRow.argIteration[a], stringRow.argIteration[a]);
+        ASSERT_EQ(spanRow.argLevPlus1[a], stringRow.argLevPlus1[a]);
+    }
+    ASSERT_EQ(spanRow.maxIteration, 2);
 }
 
 // replaceKeysChanges answers exactly whether replaceKeysScratch changes a

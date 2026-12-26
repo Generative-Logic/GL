@@ -1,0 +1,7 @@
+(preorder[N,*,n,n])	main	equality1	(preorder[N,*,n,i0])	main	(=[i0,n])	main
+(preorder[N,*,n,i0])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ](in[ñ,N])(preorder[N,*,ñ,i0])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in[n,N])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(preorder[N,*,n,i0])))	main	theorem
+(=[i0,n])	main	symmetry of equality	(=[n,i0])	main
+(=[n,i0])	main	recursion
+(in[n,N])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

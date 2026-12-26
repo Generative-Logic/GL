@@ -1,0 +1,11 @@
+(in3[12,13,2,5])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(>[12](andGate[2,6,9,10,12])(in3[12,11,2,5]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(andGate[2,6,force_lev_1_0,force_lev_1_1,12])	main	(xorGate[2,6,force_lev_1_0,force_lev_1_1,13])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(>[12](andGate[2,6,9,10,12])(in3[12,11,2,5]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(andGate[2,6,force_lev_1_0,force_lev_1_1,12])	main	disintegration	(&(xorGate[2,6,force_lev_1_0,force_lev_1_1,13])(andGate[2,6,force_lev_1_0,force_lev_1_1,12]))	main
+(&(xorGate[2,6,force_lev_1_0,force_lev_1_1,13])(andGate[2,6,force_lev_1_0,force_lev_1_1,12]))	main	expansion	(halfAdder[2,6,force_lev_1_0,force_lev_1_1,13,12])	main
+(halfAdder[2,6,force_lev_1_0,force_lev_1_1,13,12])	main	disintegration	!(>[force_lev_1_1](in2[9,force_lev_1_1,11])!(halfAdder[2,6,force_lev_1_0,force_lev_1_1,13,12]))	main
+!(>[force_lev_1_1](in2[9,force_lev_1_1,11])!(halfAdder[2,6,force_lev_1_0,force_lev_1_1,13,12]))	main	expansion	(existence136[9,11,2,6,force_lev_1_0,13,12])	main
+(existence136[9,11,2,6,force_lev_1_0,13,12])	main	disintegration	!(>[force_lev_1_0](in2[9,force_lev_1_0,10])!(existence136[9,11,2,6,force_lev_1_0,13,12]))	main
+!(>[force_lev_1_0](in2[9,force_lev_1_0,10])!(existence136[9,11,2,6,force_lev_1_0,13,12]))	main	expansion	(pairAt[2,6,9,10,11,12,13])	main
+(pairAt[2,6,9,10,11,12,13])	main	task formulation
+(xorGate[2,6,force_lev_1_0,force_lev_1_1,13])	main	disintegration	(&(xorGate[2,6,force_lev_1_0,force_lev_1_1,13])(andGate[2,6,force_lev_1_0,force_lev_1_1,12]))	main

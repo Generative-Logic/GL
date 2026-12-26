@@ -1,0 +1,14 @@
+(shrInv[N,s,+,*,i0,n,m,k,x,U,P,Q])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,Ũ,P̃,Q̃](shifterR[N,s,+,*,i0,i1,i2,ñ,k̃,Ũ,P̃,Q̃])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[z̃](shrInv[N,s,+,*,i0,ñ,x̃,k̃,z̃,Ũ,P̃,Q̃])(shrInv[N,s,+,*,i0,ñ,ỹ,k̃,z̃,Ũ,P̃,Q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,m,s])	main	(shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])	main	(shrInv[N,s,+,*,i0,n,rec,k,x,U,P,Q])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x,y](in2[x,y,s])(>[z](shrInv[N,s,+,*,i0,n,x,k,z,U,P,Q])(shrInv[N,s,+,*,i0,n,y,k,z,U,P,Q])))))	main	theorem
+(shrInv[N,s,+,*,i0,n,rec,k,x,U,P,Q])	main	implication	(>[ñ,k̃,Ũ,P̃,Q̃](shifterR[N,s,+,*,i0,i1,i2,ñ,k̃,Ũ,P̃,Q̃])(>[x̃](shrInv[N,s,+,*,i0,ñ,i0,k̃,x̃,Ũ,P̃,Q̃])(>[](preorder[N,+,rec,ñ])(shrInv[N,s,+,*,i0,ñ,rec,k̃,x̃,Ũ,P̃,Q̃]))))	main	(preorder[N,+,rec,n])	main	(shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])	main	(shrInv[N,s,+,*,i0,n,i0,k,x,U,P,Q])	main
+(preorder[N,+,rec,n])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](preorder[N,+,m̃,k̃])(preorder[N,+,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,m,n])	main	(preorder[N,+,rec,m])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,rec,m])	main	disintegration	(&(preorder[N,+,rec,m])!(=[rec,m]))	main
+(&(preorder[N,+,rec,m])!(=[rec,m]))	main	expansion	(strictOrder[N,+,rec,m])	main
+(strictOrder[N,+,rec,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(strictOrder[N,+,x̃,ỹ])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,m,s])	main
+(in2[rec,m,s])	main	recursion
+(>[ñ,k̃,Ũ,P̃,Q̃](shifterR[N,s,+,*,i0,i1,i2,ñ,k̃,Ũ,P̃,Q̃])(>[x̃](shrInv[N,s,+,*,i0,ñ,i0,k̃,x̃,Ũ,P̃,Q̃])(>[](preorder[N,+,rec,ñ])(shrInv[N,s,+,*,i0,ñ,rec,k̃,x̃,Ũ,P̃,Q̃]))))	main	recursion
+(preorder[N,+,m,n])	main	task formulation
+(shrInv[N,s,+,*,i0,n,i0,k,x,U,P,Q])	main	task formulation
+(shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

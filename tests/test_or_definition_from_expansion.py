@@ -81,6 +81,14 @@ class OrDefinitionFromExpansionTests(unittest.TestCase):
             expansion_row("!(>[x](in[x,N])!(p[x,a]))", "(existence3[N,a])"))
         self.assertEqual((definition["category"], definition["elements"]), ("existence", ["(in[1,u_1])", "(p[1,u_2])"]))
 
+    def test_a_negated_positive_tail_implication_reads_as_a_negated_tail_existence(self):
+        definition = _definition_from_expansion(
+            expansion_row("!(>[x](in[x,A])(preorder[N,op,v,x]))", "(existence470[A,N,op,v])"))
+        self.assertEqual(
+            (definition["category"], definition["elements"]),
+            ("existence", ["(in[1,u_1])", "!(preorder[u_2,u_3,u_4,1])"]),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -203,7 +203,7 @@ namespace gl {
     /// @param rootCount Number of roots; zero is an empty cleanup operation.
     /// @return Nothing.
     /// @invariant Survivor bytes and filter mint order equal sequential wipes.
-    /// @invariant Saved goal levels leave only when their cohort parent closes.
+    /// @invariant Saved case levels leave only when their cohort parent closes.
     /// @see Memory::wipeSubtree, NameMap::parentOf.
     void Memory::wipeSubtrees(const NameId* closedRoots, int32_t rootCount) {
         assert(rootCount >= 0 && (rootCount == 0 || closedRoots != nullptr)
@@ -305,11 +305,16 @@ namespace gl {
         equalityIntroductionRequests.eraseIf([&](int64_t k) {
             return inClosedBit(Codec<StatementKey>::decode(k).validity);
         });
+        // Deferred negated-contrapositive requests live at their scope and
+        // leave with it.
+        negatedContrapositiveRequests.eraseIf([&](int64_t k) {
+            return inClosedBit(Codec<StatementKey>::decode(k).validity);
+        });
         // The watch ledgers mirror the registries wiped here: their keys
         // carry the scope id in the high half.
         negationLedger.eraseSetIf([&](int64_t k) {
             return inClosedBit(static_cast<NameId>(static_cast<uint64_t>(k) >> 32));
-        });
+        }, gArena);
         goalLedgerStale = true;   // derived from the goals wiped above
 
         // (Section 4 retired: the former wholeExpressions sweep — the
@@ -327,8 +332,9 @@ namespace gl {
         intStatementLevelsMap.eraseSetIf([&](const StatementKey& k) {
             return inClosedBit(k.validity);
         });
-        // A successful branch's saved goal levels survive its own wipe, but
-        // leave when the cohort's parent scope is also closed.
+        ++lbMemory.statementLevelsMutEpoch;
+        // A case's saved levels survive its own wipe, but leave when the
+        // cohort's parent scope is also closed.
         lbMemory.closedOrGoalLevels.eraseSetIf([&](const StatementKey& k) {
             return inClosedBit(nameMap.parentOf(k.validity));
         });
@@ -386,6 +392,10 @@ namespace gl {
         // A hypothesis shot leaves with its scope
         // (D-572).
         lbMemory.hypothesisShots.eraseIf([&](NameId id) { return inClosedBit(id); });
+        // A staged dead OR branch whose subtree is already wiped leaves with
+        // its scope so next burst's drainDeadOrBranches never reads wiped
+        // refutation rows (D-1009).
+        pendingDeadOrBranches.eraseIf([&](NameId id) { return inClosedBit(id); });
         // A marked premise group and its served mark leave with the trigger
         // key's scope (D-740).
         lbMemory.markedPremiseGroups.eraseIf([&](int64_t key) {
@@ -487,6 +497,28 @@ namespace gl {
         lbMemory.goalShots.eraseIf([&](int64_t key) {
             return inClosedBit(static_cast<NameId>(key));
         });
+        // A recorded goal near-miss leaves with its firing scope.
+        lbMemory.goalNearMisses.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        // The goal back tracking records of a closed scope leave with it: its
+        // wanted statements, its catchers (whose join records the scope kill
+        // below takes out of every pool) and its waiting premises.
+        lbMemory.goalBacktrackWanted.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        lbMemory.goalBacktrackCatchers.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        lbMemory.goalBacktrackWaiting.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        // An integration prepared at an OR case for an ancestor goal's
+        // canonical form leaves with the case
+        // (D-921).
+        lbMemory.caseGoalIntegrations.eraseIf([&](int64_t key) {
+            return inClosedBit(Codec<StatementKey>::decode(key).validity);
+        });
         // A catch permission leaves with its firing scope
         // (D-880).
         lbMemory.catchPermissions.eraseSetIf([&](int64_t key) {
@@ -543,14 +575,14 @@ namespace gl {
         auto filterRoutingMailStatements = [&](RoutingColdMail& m) {
             m.filterStatements(
                 [&](const IntMailStatementKey& k) {
-                    assert(mailInterner().decodeString(k.validityId) == "main"
+                    assert(equalSpans(mailInterner().view(k.validityId), StrSpan("main", 4))
                         && "routing mailIn must be main-scope");
                     return false;
                 });
         };
         filterRoutingMailStatements(mailIn);
         mailOut.filterStatements([&](const IntMailStatementKey& k) {
-            assert(mailOutInterner.decode(k.validityId) == "main"
+            assert(equalSpans(mailOutInterner.decodeView(k.validityId), StrSpan("main", 4))
                 && "routing mailOut must be main-scope");
             return false;
         });
@@ -589,27 +621,20 @@ namespace gl {
                 return inClosedBit(Codec<StatementKey>::decode(k).validity);
             };
             hm.admissionMap.eraseBlobIf(coldScopeWipe);
-            hm.admissionStatusMap.eraseIf(coldScopeWipe);
             hm.rejectedMap.eraseBlobIf(coldScopeWipe);
             hm.admissionMapIntegration.eraseBlobIf(coldScopeWipe);
             hm.rejectedMapIntegration.eraseBlobIf(coldScopeWipe);
-            // Parked or-cohorts of wiped subproof scopes must not leak: the
-            // key's validity half carries the cohort parent, so the same
-            // closed-bit predicate covers the ordis park.
-            hm.rejectedMapOrdis.eraseBlobIf(coldScopeWipe);
             // Demand entries of wiped subproof scopes must not survive to
             // open cohorts in a dead scope — same closed-bit predicate on
             // the key's validity half (D-267).
             hm.admissionMapOrdis2.eraseBlobIf(coldScopeWipe);
             // The ordis2 park index files under the same cohort-parent
-            // validity as rejectedMapOrdis — same closed-bit predicate
-            // (D-267).
+            // validity as cohorts' parent scopes (D-267).
             hm.rejectedMapOrdis2.eraseBlobIf(coldScopeWipe);
             // Parked implication subproofs of a wiped scope must not open in
             // a dead scope — the key's validity half is the preparing scope
             // (D-406).
             hm.rejectedMapSubproof.eraseBlobIf(coldScopeWipe);
-            hm.ordisRevisitInProgress.eraseIf(coldScopeWipe);
             hm.ordis2RevisitInProgress.eraseIf(coldScopeWipe);
             hm.subproofRevisitInProgress.eraseIf(coldScopeWipe);
             hm.admissionSetIntegration.eraseIf(coldScopeWipe);
@@ -619,6 +644,13 @@ namespace gl {
             hm.admissionMapIntegrationDouble.eraseIf(coldScopeWipe);
         };
         wipeHashMem(overallHashMemory);
+        lbMemory.admissionStatusCheckedEpoch = 0;
+        lbMemory.admissionStatusCheckedCount = -1;
+        lbMemory.admissionStatusCheckedEntries = -1;
+        if (lbMemory.hasRecursionAdmissionStatus) {
+            lbMemory.hasRecursionAdmissionStatus =
+                anyAdmissionMapHasRecursionStatus(overallHashMemory.admissionMap, gArena);
+        }
         // 10a for the local and the new local premise patterns: their owners
         // stay too, and their closed scopes are recorded below; no staged
         // write of either waits here.
@@ -965,6 +997,10 @@ namespace gl {
         lbMemory.existenceLookups.clear();
         lbMemory.canonicalUses.clear();
         lbMemory.contradictionFacts.clear();
+        lbMemory.ownJoinRuleIndex.clear();
+        lbMemory.processedOrLookup.clear();
+        lbMemory.clearDerivedIntakeAndContraCaches();
+        lbMemory.markRawDerivedIntakeOrContraClean();
         // The release() calls escalate the dirty state (they are
         // mutators); the next reload re-establishes RAM == disk.
         lbMemory.dirty = DirtyState::Clean;
@@ -1009,6 +1045,10 @@ namespace gl {
             ? haveExtentSlab
             : (!deloadFiles.empty() && deloadKind == DeloadKind::Raw);
         if (lbMemory.dirty == DirtyState::Clean && !lbMemory.canonicalUses.hasRawChanges()
+            && !lbMemory.ownJoinRuleIndex.hasRawChanges()
+            && !lbMemory.processedOrLookup.hasRawChanges()
+            && !lbMemory.hasRawDerivedIntakeOrContraChanges()
+            && !orImplicationMatches.hasRawChanges()
             && haveRawBase) {
             // Skip: the on-disk raw image already equals the in-memory content.
             deloadStats().evictSkippedClean.fetch_add(
@@ -1046,8 +1086,7 @@ namespace gl {
                     const SlabAllocation slab =
                         staticMemory().allocateExtentSlab(deloadOrdinal, need);
                     rawExtentOffset_ = slab.offset;
-                    rawExtentClassBytes_ =
-                        static_cast<int32_t>(slab.classBytes);
+                    rawExtentClassBytes_ = slab.classBytes;
                     rawExtentEpoch_ = staticMemory().extentEpoch();
                 }
                 lastRawImageBytes_ = lbdeload::dumpLbMemoryRawAt(
@@ -1080,6 +1119,10 @@ namespace gl {
         // RAM == disk holds from here until the next mutation.
         lbMemory.dirty = DirtyState::Clean;
         lbMemory.canonicalUses.markRawClean();
+        lbMemory.ownJoinRuleIndex.markRawClean();
+        lbMemory.processedOrLookup.markRawClean();
+        lbMemory.markRawDerivedIntakeOrContraClean();
+        orImplicationMatches.markRawClean();
     }
 
     /// @brief Return the LB's blocks WITHOUT the container-release walk — the
@@ -1128,6 +1171,86 @@ namespace gl {
         releaseStaticBlocksRaw();
     }
 
+    /// @brief Release this logic block's current-epoch extent slab if one is
+    ///        held (see the declaration).
+    ///
+    /// @details
+    /// Returns any current-epoch extent slab allocated by raw eviction
+    /// (`rawExtentOffset_ >= 0 && rawExtentEpoch_ == staticMemory().extentEpoch()`)
+    /// to `staticMemory().freeExtentSlab`, subtracts `lastExtentLiveBytes_`
+    /// from `extentLiveBytes_`, and resets the four slab tracking fields so
+    /// prior-epoch metadata is cleared and repeated calls are safe no-ops.
+    /// Guarded on a live slab in the current epoch before calling
+    /// `freeExtentSlab` (a purged prior-batch slab was already recycled).
+    ///
+    /// @return Nothing.
+    /// @invariant After return, `rawExtentOffset_ == -1`,
+    ///            `rawExtentClassBytes_ == 0`, `rawExtentEpoch_ == -1`, and
+    ///            `lastExtentLiveBytes_ == 0`.
+    /// @see releasePersistentAndExtentOnDischarge,
+    ///      Prover::destroyCompressionBlock.
+    void Memory::releaseExtentSlab() {
+        if (staticMemory().useExtent() && rawExtentOffset_ >= 0
+            && rawExtentEpoch_ == staticMemory().extentEpoch()) {
+            staticMemory().freeExtentSlab(deloadOrdinal, rawExtentOffset_,
+                                          rawExtentClassBytes_);
+            staticMemory().addExtentLive(-lastExtentLiveBytes_);
+        }
+        lastExtentLiveBytes_ = 0;
+        rawExtentOffset_ = -1;
+        rawExtentClassBytes_ = 0;
+        rawExtentEpoch_ = -1;
+    }
+
+    /// @brief Release any held extent slab and persistent-arena state on
+    ///        discharge (see the declaration).
+    ///
+    /// @details
+    /// Returns any current-epoch extent slab owned by the logic block to the
+    /// allocator and adjusts `extentLiveBytes_`, resets every container
+    /// hosted in `persistentArena`, and calls `persistentArena.releaseAll()`.
+    /// Shared by `dischargeStatementContent` (history kept) and
+    /// `dischargeWithoutHistory` (history disabled).
+    ///
+    /// @return Nothing.
+    void Memory::releasePersistentAndExtentOnDischarge() {
+        // A raw-evicted LB being discharged flips Raw->Canonical (or discards
+        // without history) and never raw-reloads again, so its extent slab is
+        // returned to the allocator free maps (D-195 §4).
+        releaseExtentSlab();
+        intToBeProved.resetToFresh();
+        pendingDisprovedGoals.resetToFresh();
+        retiredGoalHeads.resetToFresh();
+        pendingDeadOrBranches.resetToFresh();
+        orRetiredDisjuncts.resetToFresh();
+        pendingOrReleases.resetToFresh();
+        orStarterPick.resetToFresh();
+        processedOrLedger.resetToFresh();
+        negationLedger.resetToFresh();
+        goalLedger.resetToFresh();
+        goalLedgerStale = true;
+        pendingWatchArrivals.clear();
+        pendingDeferredOrEvents.clear();
+        deferredOrWaiting.resetToFresh();
+        equalityIntroductionRequests.resetToFresh();
+        equalityIntroductionLevels.resetToFresh();
+        negatedContrapositiveRequests.resetToFresh();
+        negatedContrapositiveLevels.resetToFresh();
+        heldNegatedContrapositiveRules.resetToFresh();
+        pendingWatchRechecks.clear();
+        pendingSubproofArrivals.clear();
+        pendingSubproofRechecks.clear();
+        pendingContradictionArrivals.clear();
+        pendingContradictionDemands.clear();
+        orLiveBranches.resetToFresh();
+        frozenOrBranches.resetToFresh();
+        hiddenArgumentWitnesses.resetToFresh();
+        builtOnListedWitnesses.resetToFresh();
+        subproofGoals.resetToFresh();
+        witnessOriginScope.resetToFresh();
+        persistentArena.releaseAll();
+    }
+
     /// @brief The discharge protocol's memory step: capture the exact
     ///        registry record, empty every dischargeable container, and
     ///        reshuffle — the copying compaction returns every block except
@@ -1141,9 +1264,13 @@ namespace gl {
     /// `intLocalEncodedStatementsSet` — the local-origin gate's exact
     /// mirror — survives discharge as a cold tag (`LbMemory::survivesDischarge`
     /// keeps it), so the recursion-node gate still reads it post-prove.
-    /// The persistent goal registry `intToBeProved` is reclaimed here too
-    /// (resetToFresh then `persistentArena.releaseAll()`) — its block was
-    /// attached only until discharge ([I-108]).
+    /// Any active extent slab and persistent-arena containers (including
+    /// `intToBeProved`, attached only until discharge per [I-108]) are
+    /// reclaimed via `releasePersistentAndExtentOnDischarge()`.
+    ///
+    /// @param scr A thread-exclusive scratch arena (never-deloaded pool) for
+    ///            the compaction triggered after discharge.
+    /// @return Nothing.
     void Memory::dischargeStatementContent(LbArena& scr) {
         assert(lbMemory.manager.resident()
             && "discharge on a deloaded LB - the protocol runs at the "
@@ -1164,21 +1291,6 @@ namespace gl {
             && admissionKeysOrdis2.empty() && catchPermissionRecords.empty()
             && "dischargeStatementContent: staged admission or integration records remain");
         dischargedForever = true;
-        // A raw-evicted LB being discharged flips Raw->Canonical (the next dump
-        // is v3) and never raw-reloads again, so its extent slab is returned to
-        // the allocator free-list — the one new line the extent path adds to
-        // discharge (D-195 §4). Guarded on a live slab
-        // in the current epoch (a purged prior-batch slab was already recycled).
-        if (staticMemory().useExtent() && rawExtentOffset_ >= 0
-            && rawExtentEpoch_ == staticMemory().extentEpoch()) {
-            staticMemory().freeExtentSlab(deloadOrdinal, rawExtentOffset_,
-                                          rawExtentClassBytes_);
-            staticMemory().addExtentLive(-lastExtentLiveBytes_);
-            lastExtentLiveBytes_ = 0;
-            rawExtentOffset_ = -1;
-            rawExtentClassBytes_ = 0;
-            rawExtentEpoch_ = -1;
-        }
         for (int32_t r = 0; r < intEncodedStatements.size(); ++r) {
             dischargedRegistryKeys.insert(packStatementKey(
                 intEncodedStatements[r].originalId,
@@ -1190,39 +1302,90 @@ namespace gl {
         // arena's blocks to persistentMemory() (the reverse order would free
         // pages into a released arena and assert). A discharged LB never reads
         // intToBeProved again (it is !isActive; ensureLoaded asserts the flag).
-        intToBeProved.resetToFresh();
-        pendingDisprovedGoals.resetToFresh();
-        retiredGoalHeads.resetToFresh();
-        pendingDeadOrBranches.resetToFresh();
-        orRetiredDisjuncts.resetToFresh();
-        pendingOrReleases.resetToFresh();
-        orStarterPick.resetToFresh();
-        processedOrLedger.resetToFresh();
-        negationLedger.resetToFresh();
-        goalLedger.resetToFresh();
-        goalLedgerStale = true;
-        pendingWatchArrivals.clear();
-        pendingDeferredOrEvents.clear();
-        deferredOrWaiting.resetToFresh();
-        equalityIntroductionRequests.resetToFresh();
-        equalityIntroductionLevels.resetToFresh();
-        pendingWatchRechecks.clear();
-        pendingSubproofArrivals.clear();
-        pendingSubproofRechecks.clear();
-        pendingContradictionArrivals.clear();
-        pendingContradictionDemands.clear();
-        orLiveBranches.resetToFresh();
-        frozenOrBranches.resetToFresh();
-        hiddenArgumentWitnesses.resetToFresh();
-        builtOnListedWitnesses.resetToFresh();
-        subproofGoals.resetToFresh();
-        persistentArena.releaseAll();
+        releasePersistentAndExtentOnDischarge();
         lbMemory.clearDischargeableContainers();
         lbMemory.reshuffle(scr);
         // The cold string tags survive discharge (their ids stay referenced
         // by RAM-side containers); the emptied statement storage becomes
         // arena holes the copying compaction reclaims. The byte-exact
         // survivor residual check lands with that compaction.
+    }
+
+    /// @brief Trim rebuildable derived caches on this resident block and
+    ///        compact emptied arena pages back to the pool.
+    ///
+    /// @details Delegates to `lbMemory.trimDerivedCaches(scratch)` and resets
+    /// `computedCompoundClassVersion = -1` so the compound-class memo cannot
+    /// match across a trim boundary.
+    /// @param scratch Scratch arena bound to a never-deloaded pool, exclusive
+    ///                to the calling thread.
+    /// @return Number of physical blocks returned to the global pool.
+    /// @invariant Caller holds exclusive access and the block is resident.
+    /// @see LbMemory::trimDerivedCaches, LbMemory::derivedCacheBytes.
+    int64_t Memory::trimDerivedCaches(LbArena& scratch) {
+        const int64_t freed = lbMemory.trimDerivedCaches(scratch);
+        if (freed > 0) computedCompoundClassVersion = -1;
+        return freed;
+    }
+
+    /// @brief Release a deactivated logic block's extent slab and memory
+    ///        directly at discharge when proof history is not kept (see the
+    ///        declaration).
+    ///
+    /// @details
+    /// Flags `dischargedForever`, asserts clean end-of-burst exclusion/staging
+    /// and mailbox invariants (`!mailOutPending`, `mailIn.empty()`), releases
+    /// any current-epoch extent slab and all persistent-arena containers via
+    /// `releasePersistentAndExtentOnDischarge()` without reloading cold blocks,
+    /// clears deload tracking metadata, and if resident releases every statified
+    /// container, derived index, and main-pool block immediately with zero
+    /// `v3` SSD writes.
+    ///
+    /// @return Nothing.
+    void Memory::dischargeWithoutHistory() {
+        assert(!dischargedForever
+            && "dischargeWithoutHistory ran twice on one LB");
+        assert(phase3IgnoredOrRoots == nullptr
+            && "dischargeWithoutHistory: a phase-3 exclusion context is still bound");
+        assert(admissionKeysAlgebra.empty() && deferredIntegrationPreps.empty()
+            && admissionKeysOrdis2.empty() && catchPermissionRecords.empty()
+            && "dischargeWithoutHistory: staged admission or integration records remain");
+        assert(!mailOutPending
+            && "dischargeWithoutHistory: uncommitted outgoing mail remains");
+        assert(mailIn.empty()
+            && "dischargeWithoutHistory: unabsorbed mailIn remains");
+        dischargedForever = true;
+        releasePersistentAndExtentOnDischarge();
+        deloadFiles.clear();
+        deloadedCounts.clear();
+        deloadTailCount = 0;
+        deloadTailRows = 0;
+        deloadBaseRows = 0;
+        lastRawImageBytes_ = 0;
+        mailOutLiveBytes = 0;
+        deloadKind = DeloadKind::Canonical;
+        if (lbMemory.manager.resident()) {
+            lbMemory.visitContainers(
+                [](LbMemory::ContainerTag, auto& container) {
+                    container.release();
+                });
+            lbMemory.overallHashMemory.originalsHeadIndex.clear();
+            lbMemory.sharedNativeKeys.release();
+            orImplicationMatches.clear();
+            lbMemory.existenceLookups.clear();
+            lbMemory.canonicalUses.clear();
+            lbMemory.contradictionFacts.clear();
+            lbMemory.ownJoinRuleIndex.clear();
+            lbMemory.processedOrLookup.clear();
+            lbMemory.clearDerivedIntakeAndContraCaches();
+            lbMemory.hasRecursionAdmissionStatus = false;
+            lbMemory.admissionStatusCheckedEpoch = 0;
+            lbMemory.admissionStatusCheckedCount = -1;
+            lbMemory.admissionStatusCheckedEntries = -1;
+            lbMemory.dirty = DirtyState::Clean;
+            lbMemory.manager.releaseAll();
+            lbMemory.manager.markDeloaded();
+        }
     }
 
     /// @brief Bring a deloaded LB's statified containers back from the
@@ -1319,6 +1482,31 @@ namespace gl {
             // The RAW branch above needs nothing (the whole-arena image
             // restored these pages verbatim).
             lbMemory.overallHashMemory.originalsHeadIndex.markUnbuilt();
+            ++lbMemory.joinRules.existingStateChangeEpoch;
+            ++lbMemory.statementLevelsMutEpoch;
+            lbMemory.joinRules.hasNewLocalOnlyRules = true;
+            lbMemory.joinRules.hasMailedOnlyRules = true;
+            lbMemory.joinRules.deltaGenerationStart = 0;
+            lbMemory.joinRules.workingGenerationStart = 0;
+            lbMemory.appliedPremiseSyncEpoch = 0;
+            lbMemory.appliedPatternStampsClean = false;
+            // `lbdeload::loadLbMemory` above already reset all derived caches
+            // (including the three premise-pattern stamp caches) via
+            // `clearDerivedIntakeAndContraCaches()`.
+            lbMemory.usedAsPremiseCacheValid = false;
+            lbMemory.usedAsPremiseCoreHash = 0;
+            sharedOwnRulesHash = 0;
+            lbMemory.admissionStatusCheckedEpoch = 0;
+            lbMemory.admissionStatusCheckedCount = -1;
+            lbMemory.admissionStatusCheckedEntries = -1;
+            {
+                const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                    : genScratchArenas().slotCount() - 1;
+                ScratchArena& gArena = genScratchArenas().forSlot(slot);
+                lbMemory.hasRecursionAdmissionStatus =
+                    anyAdmissionMapHasRecursionStatus(overallHashMemory.admissionMap, gArena);
+            }
         }
         // Reload by definition re-establishes RAM == disk: reset the dirty
         // state so an

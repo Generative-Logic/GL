@@ -626,11 +626,16 @@ TEST(steward, pick_victim_behind_cursor_selects_and_skips) {
     for (int i : { 0, 1, 2, 6, 7 })
         claim(lbs[i], gl::Memory::StewardClaim::Idle);
 
-    // (e) INACTIVE / SPLIT skips: index 2 inactive, index 1 split -> the scan
-    // falls through to index 0.
+    // (e) DISCHARGED / SPLIT skips, vs INACTIVE-NOT-DISCHARGED eligibility:
+    // index 2 discharged, index 1 split -> the scan falls through to index 0;
+    // when index 2 is merely inactive (!isActive, !dischargedForever), it
+    // remains eligible for raw eviction.
     ((lbs[2]).isActive) = false;
+    ((lbs[2]).dischargedForever) = true;
     ((lbs[1]).numberOfParts) = 4;
     ASSERT_TRUE(s.pickVictimBehindCursor(&order, 4, 3, 6, 1) == &lbs[0]);
+    ((lbs[2]).dischargedForever) = false;
+    ASSERT_TRUE(s.pickVictimBehindCursor(&order, 4, 3, 6, 1) == &lbs[2]);
     ((lbs[2]).isActive) = true;
     ((lbs[1]).numberOfParts) = 1;
 
@@ -1667,4 +1672,801 @@ TEST(steward, frozen_order_view_preserves_storage_and_empty_registration) {
     pooled = gl::MemoryOrderView{};
     ASSERT_FALSE(pooled.valid());
     ASSERT_EQ(captured[0], &a);
+}
+
+TEST(steward, inactive_undischarged_lb_evicts_and_never_prefetches_while_discharged_stays_skipped) {
+    // An LB that turned !isActive mid-burst (or in Phase 4) without yet being
+    // discharged must be raw-evictable under reserve pressure, must NEVER be
+    // evicted once dischargedForever is true, and must NEVER be prefetched.
+    const std::string dir = freshStewardDir("test_steward_inactive_undischarged");
+    gl::GlobalMemoryManager pressure;
+    pressure.init(kStewardTestCfg);
+    std::vector<char*> held;
+    for (int i = 0; i < 4; ++i) held.push_back(pressure.acquireBlock());
+
+    gl::Memory discharged;
+    discharged.setExprKey("(iu_discharged)");
+    discharged.isActive = false;
+    discharged.dischargedForever = true;
+    discharged.intEncodedStatements.push_back(stewardExpr(101));
+
+    gl::Memory inactiveResident;
+    inactiveResident.setExprKey("(iu_inactive)");
+    inactiveResident.isActive = false;
+    inactiveResident.dischargedForever = false;
+    inactiveResident.intEncodedStatements.push_back(stewardExpr(102));
+
+    gl::Memory keptActive0;
+    keptActive0.setExprKey("(iu_kept_0)");
+    keptActive0.isActive = true;
+    keptActive0.dischargedForever = false;
+    keptActive0.intEncodedStatements.push_back(stewardExpr(103));
+
+    gl::Memory keptActive1;
+    keptActive1.setExprKey("(iu_kept_1)");
+    keptActive1.isActive = true;
+    keptActive1.dischargedForever = false;
+    keptActive1.intEncodedStatements.push_back(stewardExpr(104));
+
+    // Reserve = 100 blocks with 0 free in pressure pool so both laps want a victim.
+    // With workers = 1 and cursor = 3, keepLo = 2 and keepHi = 6: the backward
+    // Belady drain starts at i = 1 (&discharged, strictly behind keepLo and
+    // skipped solely by lb->dischargedForever) before reaching i = 0
+    // (&inactiveResident, evicted).
+    std::vector<gl::Memory*> order = { &inactiveResident, &discharged, &keptActive0, &keptActive1 };
+    std::atomic<std::size_t> cursor{ 3 };
+    gl::MemorySteward s;
+    s.setPressurePoolForTest(&pressure);
+    s.setReserveBlocksForTest(100);
+    s.setMinEvictBlocksForTest(1);
+
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor, &order, /*workers=*/1);
+    s.drainIoRingsForTest();
+    s.endPhaseWindow();
+
+    ASSERT_FALSE(inactiveResident.lbMemory.manager.resident());
+    ASSERT_EQ(inactiveResident.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(discharged.lbMemory.manager.resident());
+    ASSERT_EQ(discharged.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Idle));
+
+    // Also verify Dumped inactive LBs are NEVER prefetched when inside [cursor, keepHi)
+    // or during barrier prefetchHead (zero reserve so drain doesn't evict keptActive1).
+    cursor.store(0);
+    s.setReserveBlocksForTest(0);
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor, &order, /*workers=*/1);
+    ASSERT_EQ(s.ioRingDepthForTest(/*high=*/true), static_cast<std::size_t>(0));
+    s.drainIoRingsForTest();
+    s.endPhaseWindow();
+    ASSERT_FALSE(inactiveResident.lbMemory.manager.resident());
+    ASSERT_TRUE(keptActive0.lbMemory.manager.resident());
+    ASSERT_TRUE(keptActive1.lbMemory.manager.resident());
+
+    s.prefetchHead(&order, /*count=*/4, dir);
+    ASSERT_EQ(s.ioRingDepthForTest(/*high=*/true), static_cast<std::size_t>(0));
+    ASSERT_FALSE(inactiveResident.lbMemory.manager.resident());
+
+    // Directly verify MemorySteward::executeIoTask (IoTask::Kind::Evict)
+    // refuses to evict an LB whose dischargedForever flipped true while queued.
+    s.setReserveBlocksForTest(100);
+    gl::Memory lateDischarged;
+    lateDischarged.setExprKey("(iu_late_discharged)");
+    lateDischarged.isActive = false;
+    lateDischarged.dischargedForever = false;
+    lateDischarged.intEncodedStatements.push_back(stewardExpr(105));
+    std::vector<gl::Memory*> lateOrder = { &lateDischarged, &keptActive0, &keptActive1 };
+    cursor.store(2);   // keepLo = 1: lateDischarged at i = 0 is queued as an eviction victim
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &lateOrder, /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor, &lateOrder, /*workers=*/1);
+    ASSERT_GE(s.ioRingDepthForTest(/*high=*/false), static_cast<std::size_t>(1));
+    lateDischarged.dischargedForever = true;
+    s.drainIoRingsForTest();
+    s.endPhaseWindow();
+    ASSERT_TRUE(lateDischarged.lbMemory.manager.resident());
+    ASSERT_EQ(lateDischarged.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Idle));
+
+    s.setPressurePoolForTest(nullptr);
+    for (char* b : held) pressure.releaseBlock(b);
+}
+
+TEST(steward, pick_victim_from_skipped_filters_eligibility) {
+    const std::string dir = freshStewardDir("test_steward_skipped_filter");
+    gl::MemorySteward s;
+    ASSERT_TRUE(s.pickVictimFromSkipped(gl::MemoryOrderView{}, 1) == nullptr);
+    ASSERT_TRUE(s.pickVictimFromSkipped(gl::MemoryOrderView(nullptr, 0), 1) == nullptr);
+
+    gl::Memory discharged;
+    discharged.setExprKey("(sk_discharged)");
+    discharged.dischargedForever = true;
+    discharged.intEncodedStatements.push_back(stewardExpr(201));
+
+    gl::Memory splitLb;
+    splitLb.setExprKey("(sk_split)");
+    splitLb.numberOfParts = 2;
+    splitLb.intEncodedStatements.push_back(stewardExpr(202));
+
+    gl::Memory busyLb;
+    busyLb.setExprKey("(sk_busy)");
+    busyLb.stewardClaim.store(static_cast<uint8_t>(gl::Memory::StewardClaim::Busy));
+    busyLb.intEncodedStatements.push_back(stewardExpr(203));
+
+    gl::Memory dumpedLb;
+    dumpedLb.setExprKey("(sk_dumped)");
+    dumpedLb.intEncodedStatements.push_back(stewardExpr(204));
+    dumpedLb.deloadStaticContainersRaw(dir);
+    dumpedLb.stewardClaim.store(static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    gl::Memory tinyIdle;
+    tinyIdle.setExprKey("(sk_tiny)");
+    tinyIdle.intEncodedStatements.push_back(stewardExpr(205));
+
+    std::vector<gl::Memory*> skipped{
+        &discharged, &splitLb, &busyLb, &dumpedLb, &tinyIdle
+    };
+    ASSERT_TRUE(s.pickVictimFromSkipped(gl::MemoryOrderView(&skipped), 2) == nullptr);
+    ASSERT_EQ(s.pickVictimFromSkipped(gl::MemoryOrderView(&skipped), 1), &tinyIdle);
+}
+
+TEST(steward, skipped_resident_lbs_evicted_without_prefetch) {
+    const std::string dir = freshStewardDir("test_steward_skipped_evict");
+    gl::GlobalMemoryManager pressure;
+    pressure.init(kStewardTestCfg);
+    std::vector<char*> held;
+    for (int i = 0; i < 4; ++i) held.push_back(pressure.acquireBlock());
+
+    gl::Memory kept0;
+    kept0.setExprKey("(sk_kept_0)");
+    kept0.isActive = true;
+    kept0.intEncodedStatements.push_back(stewardExpr(301));
+
+    gl::Memory kept1;
+    kept1.setExprKey("(sk_kept_1)");
+    kept1.isActive = true;
+    kept1.intEncodedStatements.push_back(stewardExpr(302));
+
+    gl::Memory skippedResident;
+    skippedResident.setExprKey("(sk_res)");
+    skippedResident.isActive = true;
+    skippedResident.intEncodedStatements.push_back(stewardExpr(303));
+
+    gl::Memory skippedDumped;
+    skippedDumped.setExprKey("(sk_dmp)");
+    skippedDumped.isActive = true;
+    skippedDumped.intEncodedStatements.push_back(stewardExpr(304));
+    skippedDumped.deloadStaticContainersRaw(dir);
+    skippedDumped.stewardClaim.store(static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    // All active order[0..1] sits inside [keepLo=0, keepHi=3), so only
+    // skippedResident can relieve pressure.
+    std::vector<gl::Memory*> order{ &kept0, &kept1 };
+    std::vector<gl::Memory*> skipped{ &skippedDumped, &skippedResident };
+    std::atomic<std::size_t> cursor{ 0 };
+    gl::MemorySteward s;
+    s.setPressurePoolForTest(&pressure);
+    s.setReserveBlocksForTest(100);
+    s.setMinEvictBlocksForTest(1);
+
+    // Worker valve path: evicts skippedResident directly while kept0/kept1 stay resident.
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir, &skipped);
+    ASSERT_TRUE(s.evictOneForReload(dir));
+    s.endPhaseWindow();
+    ASSERT_FALSE(skippedResident.lbMemory.manager.resident());
+    ASSERT_EQ(skippedResident.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(kept0.lbMemory.manager.resident());
+    ASSERT_TRUE(kept1.lbMemory.manager.resident());
+
+    // Reload skippedResident to Idle, then verify planner drain evicts it while
+    // neither skipped LB receives a HIGH-lane prefetch load.
+    s.claimAndLoadForWork(skippedResident, /*phase=*/1, dir);
+    skippedResident.stewardClaim.store(
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Idle),
+        std::memory_order_release);
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir, &skipped);
+    s.maintainWorkingSet(&cursor, &order, /*workers=*/1);
+    ASSERT_EQ(s.ioRingDepthForTest(/*high=*/true), static_cast<std::size_t>(0));
+    ASSERT_GE(s.ioRingDepthForTest(/*high=*/false), static_cast<std::size_t>(1));
+    s.drainIoRingsForTest();
+    s.endPhaseWindow();
+
+    ASSERT_FALSE(skippedResident.lbMemory.manager.resident());
+    ASSERT_EQ(skippedResident.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_FALSE(skippedDumped.lbMemory.manager.resident());
+    ASSERT_EQ(skippedDumped.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(kept0.lbMemory.manager.resident());
+    ASSERT_TRUE(kept1.lbMemory.manager.resident());
+
+    s.setPressurePoolForTest(nullptr);
+    for (char* b : held) pressure.releaseBlock(b);
+}
+
+TEST(steward,
+     evict_one_for_reload_falls_back_inside_window_when_only_victims_are_in_window) {
+    const std::string dir = freshStewardDir("test_steward_in_window_fallback");
+    gl::MemorySteward s;
+    s.setMinEvictBlocksForTest(1);
+
+    ASSERT_TRUE(s.pickVictimInsideWindow(gl::MemoryOrderView{}, 0, 0, 2, 1)
+                == nullptr);
+
+    gl::Memory behindDone0;
+    behindDone0.setExprKey("(iw_behind_0)");
+    behindDone0.intEncodedStatements.push_back(stewardExpr(401));
+
+    gl::Memory workerActive;
+    workerActive.setExprKey("(iw_cur_1)");
+    workerActive.stewardClaim.store(
+        static_cast<uint8_t>(gl::Memory::StewardClaim::WorkerOwned));
+    workerActive.intEncodedStatements.push_back(stewardExpr(402));
+
+    gl::Memory aheadNear;
+    aheadNear.setExprKey("(iw_ahead_2)");
+    aheadNear.intEncodedStatements.push_back(stewardExpr(403));
+
+    gl::Memory aheadFar;
+    aheadFar.setExprKey("(iw_ahead_3)");
+    aheadFar.intEncodedStatements.push_back(stewardExpr(404));
+
+    // With workers=2 and cur=1: keepLo=0, keepHi=1+2+2*2=7, clamped to n=4.
+    // All four LBs sit inside [keepLo, keepHi) and there are no skipped LBs.
+    std::vector<gl::Memory*> order{
+        &behindDone0, &workerActive, &aheadNear, &aheadFar
+    };
+    std::atomic<std::size_t> cursor{ 1 };
+
+    // Ordering check on pickVictimInsideWindow directly:
+    // behindDone0 in [keepLo, cur) comes first, then aheadFar (farthest in
+    // [cur, keepHi)), then aheadNear. workerActive is skipped because Busy/WO.
+    ASSERT_EQ(s.pickVictimInsideWindow(&order, 1, 0, 7, 1), &behindDone0);
+    ASSERT_EQ(s.pickVictimInsideWindow(&order, 1, 1, 7, 1), &aheadFar);
+    ASSERT_TRUE(s.pickVictimInsideWindow(&order, 1, 0, 7, 2) == nullptr);
+
+    // Normal mode (`allowInWindow=false`): protects [keepLo, keepHi).
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/2, dir);
+    ASSERT_FALSE(s.evictOneForReload(dir));
+    ASSERT_TRUE(behindDone0.lbMemory.manager.resident());
+    ASSERT_TRUE(aheadNear.lbMemory.manager.resident());
+    ASSERT_TRUE(aheadFar.lbMemory.manager.resident());
+
+    // End-to-end evictOneForReload OOM fallback (`allowInWindow=true`):
+    ASSERT_TRUE(s.evictOneForReload(dir, /*allowInWindow=*/true));
+    ASSERT_FALSE(behindDone0.lbMemory.manager.resident());
+    ASSERT_EQ(behindDone0.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    ASSERT_TRUE(s.evictOneForReload(dir, /*allowInWindow=*/true));
+    ASSERT_FALSE(aheadFar.lbMemory.manager.resident());
+    ASSERT_EQ(aheadFar.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    ASSERT_TRUE(s.evictOneForReload(dir, /*allowInWindow=*/true));
+    ASSERT_FALSE(aheadNear.lbMemory.manager.resident());
+    ASSERT_EQ(aheadNear.stewardClaim.load(),
+              static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    // Only workerActive remains resident: evictOneForReload cleanly returns false.
+    ASSERT_FALSE(s.evictOneForReload(dir, /*allowInWindow=*/true));
+    ASSERT_TRUE(workerActive.lbMemory.manager.resident());
+    s.endPhaseWindow();
+}
+
+TEST(steward, prefetch_suppressed_below_emergency_floor_and_end_phase_waits_for_planner) {
+    const std::string dir = freshStewardDir("test_steward_prefetch_floor_and_close");
+
+    gl::Memory dumpedLb;
+    dumpedLb.setExprKey("(pf_floor_0)");
+    dumpedLb.isActive = true;
+    for (int i = 0; i < 64; ++i) dumpedLb.intEncodedStatements.push_back(stewardExpr(static_cast<int16_t>(i)));
+    dumpedLb.deloadStaticContainersRaw(dir);
+    dumpedLb.stewardClaim.store(static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    std::vector<gl::Memory*> order{ &dumpedLb };
+    std::atomic<std::size_t> cursor{ 0 };
+
+    gl::MemorySteward s;
+    const int64_t curFree = gl::staticMemory().freeBlocks();
+    // Set emergency floor (reserve / kEmergencyFloorDivisor) above curFree so
+    // availPrefetchBlocks is 0 and both planner prefetch and executor Load drop cleanly.
+    s.setReserveBlocksForTest((curFree + 16) * gl::steward::kEmergencyFloorDivisor);
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor, &order, /*workers=*/1);
+    ASSERT_EQ(s.ioRingDepthForTest(true), static_cast<std::size_t>(0));
+    s.endPhaseWindow();
+
+    // Even when a Load task is already queued at sufficient reserve, executeIoTask
+    // drops it without loading if staticMemory().freeBlocks() < floor + est.
+    s.setReserveBlocksForTest(4);
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor, &order, /*workers=*/1);
+    ASSERT_EQ(s.ioRingDepthForTest(true), static_cast<std::size_t>(1));
+    s.setReserveBlocksForTest((curFree + 16) * gl::steward::kEmergencyFloorDivisor);
+    s.drainIoRingsForTest();
+    ASSERT_FALSE(dumpedLb.lbMemory.manager.resident());
+    s.endPhaseWindow();
+
+    // Start live steward threads and verify endPhaseWindow synchronizes cleanly
+    // across a planner pass before returning while order/skipped go out of scope.
+    s.setReserveBlocksForTest(4);
+    s.start(/*workers=*/1);
+    {
+        std::vector<gl::Memory*> localOrder{ &dumpedLb };
+        std::vector<gl::Memory*> localSkipped;
+        std::atomic<std::size_t> localCursor{ 0 };
+        s.beginPhaseWindow(/*phase=*/1, &localCursor,
+            gl::MemoryOrderView(localOrder.data(), localOrder.size()),
+            /*workers=*/1, dir,
+            gl::MemoryOrderView(localSkipped.data(), localSkipped.size()));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        s.endPhaseWindow();
+    }
+    s.quiesce();
+    s.stop();
+}
+
+// Derived-cache trimming advances canonicalUses.version monotonically, marks
+// raw state dirty, refuses to leave stale entries when wakes are deferred, and
+// lets steward eviction reclaim blocks in RAM before falling through to a raw
+// SSD dump on a second pass.
+TEST(steward, evict_trims_derived_caches_before_raw_dump) {
+    gl::GlobalMemoryManager pool;
+    pool.init(gl::StaticMemoryConfig{ 16ull << 20, 256ull << 10 });
+    gl::LbArena scratch(&pool);
+
+    gl::Memory lb;
+    lb.setExprKey("(evict_trim_0)");
+    lb.lbMemory.canonicalUses.version = 7;
+    const int64_t targetBytes =
+        3 * static_cast<int64_t>(gl::staticMemory().blockBytes());
+    for (int64_t i = 1; i <= 200000; ++i) {
+        lb.lbMemory.canonicalUses.memberVersions.upsert(i, static_cast<int32_t>(i));
+        if (lb.lbMemory.derivedCacheBytes() >= targetBytes && i >= 10000) break;
+    }
+    ASSERT_TRUE(lb.lbMemory.canonicalUses.canClear());
+    ASSERT_TRUE(lb.lbMemory.derivedCacheBytes() >= targetBytes);
+    lb.computedCompoundClassVersion = 7;
+
+    // First trim clears caches, bumps version monotonically, marks raw dirty,
+    // invalidates computedCompoundClassVersion, and returns blocks to the pool.
+    const int64_t blocksBefore = lb.lbMemory.manager.blocksHeld();
+    const int64_t freed = lb.trimDerivedCaches(scratch);
+    ASSERT_TRUE(freed > 0);
+    ASSERT_EQ(lb.lbMemory.canonicalUses.version, 8);
+    ASSERT_TRUE(lb.lbMemory.canonicalUses.hasRawChanges());
+    ASSERT_EQ(lb.computedCompoundClassVersion, -1);
+    ASSERT_TRUE(lb.lbMemory.manager.blocksHeld() < blocksBefore);
+    ASSERT_EQ(lb.lbMemory.canonicalUses.memberVersions.count(), 0);
+
+    // Deferred wakes guard: canonicalUses is excluded while deferWakes is set.
+    lb.lbMemory.canonicalUses.memberVersions.upsert(42, 42);
+    lb.lbMemory.canonicalUses.deferWakes = true;
+    ASSERT_FALSE(lb.lbMemory.canonicalUses.canClear());
+    ASSERT_EQ(lb.lbMemory.derivedCacheBytes(), static_cast<int64_t>(0));
+    ASSERT_EQ(lb.trimDerivedCaches(scratch), static_cast<int64_t>(0));
+    ASSERT_EQ(lb.lbMemory.canonicalUses.memberVersions.count(), 1);
+    lb.lbMemory.canonicalUses.deferWakes = false;
+    lb.lbMemory.canonicalUses.memberVersions.resetToFresh();
+
+    // Steward eviction path: first pass trims and stays resident+Idle; second
+    // pass (now already trimmed) falls through to raw dump (Dumped).
+    // Include one canonical statement so lb retains >= 1 block after trimming,
+    // and two placeholder LBs so cursor = 2 with workers = 1 satisfies
+    // keepLo <= cur < keepHi with lb behind keepLo = 1.
+    lb.intEncodedStatements.push_back(stewardExpr(501));
+    for (int64_t i = 1; i <= 200000; ++i) {
+        lb.lbMemory.canonicalUses.memberVersions.upsert(i, static_cast<int32_t>(i));
+        if (lb.lbMemory.derivedCacheBytes() >= targetBytes && i >= 10000) break;
+    }
+    ASSERT_TRUE(lb.lbMemory.derivedCacheBytes() >= targetBytes);
+    gl::Memory curLb0;
+    curLb0.setExprKey("(evict_trim_cur0)");
+    gl::Memory curLb1;
+    curLb1.setExprKey("(evict_trim_cur1)");
+    const std::string dir = freshStewardDir("evict_trim_before_dump");
+    gl::MemorySteward s;
+    std::vector<gl::Memory*> order{ &lb, &curLb0, &curLb1 };
+    std::atomic<std::size_t> cursor{ 2 };
+    s.setReserveBlocksForTest(gl::staticMemory().freeBlocks() + 1000);
+    s.setMinEvictBlocksForTest(1);
+    s.beginPhaseWindow(/*phase=*/1, &cursor,
+        gl::MemoryOrderView(order.data(), order.size()), /*workers=*/1, dir);
+    ASSERT_TRUE(s.evictOneForReload(dir));
+    ASSERT_TRUE(lb.lbMemory.manager.resident());
+    ASSERT_EQ(lb.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Idle));
+    ASSERT_EQ(lb.lbMemory.derivedCacheBytes(), static_cast<int64_t>(0));
+    ASSERT_EQ(lb.lbMemory.canonicalUses.version, 9);
+
+    ASSERT_TRUE(s.evictOneForReload(dir));
+    ASSERT_FALSE(lb.lbMemory.manager.resident());
+    ASSERT_EQ(lb.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    s.endPhaseWindow();
+
+    // Also exercise executeIoTask(IoTask::Kind::Evict): first pass trims and
+    // keeps lbIo resident+Idle; second pass falls through to raw dump.
+    gl::Memory lbIo;
+    lbIo.setExprKey("(evict_trim_io)");
+    lbIo.intEncodedStatements.push_back(stewardExpr(502));
+    for (int64_t i = 1; i <= 200000; ++i) {
+        lbIo.lbMemory.canonicalUses.memberVersions.upsert(i, static_cast<int32_t>(i));
+        if (lbIo.lbMemory.derivedCacheBytes() >= targetBytes && i >= 10000) break;
+    }
+    ASSERT_TRUE(lbIo.lbMemory.derivedCacheBytes() >= targetBytes);
+    std::vector<gl::Memory*> order2{ &lbIo, &curLb0, &curLb1 };
+    s.setReserveBlocksForTest(gl::staticMemory().freeBlocks() + 1000);
+    s.beginPhaseWindow(/*phase=*/1, &cursor,
+        gl::MemoryOrderView(order2.data(), order2.size()), /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor,
+        gl::MemoryOrderView(order2.data(), order2.size()), /*workers=*/1);
+    s.drainIoRingsForTest();
+    ASSERT_TRUE(lbIo.lbMemory.manager.resident());
+    ASSERT_EQ(lbIo.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Idle));
+    ASSERT_EQ(lbIo.lbMemory.derivedCacheBytes(), static_cast<int64_t>(0));
+
+    s.maintainWorkingSet(&cursor,
+        gl::MemoryOrderView(order2.data(), order2.size()), /*workers=*/1);
+    s.drainIoRingsForTest();
+    ASSERT_FALSE(lbIo.lbMemory.manager.resident());
+    ASSERT_EQ(lbIo.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    s.endPhaseWindow();
+}
+
+TEST(steward, eviction_only_window_empty_order_evicts_skipped_without_prefetch) {
+    const std::string dir = freshStewardDir("test_steward_eviction_only_window");
+
+    gl::Memory dumpedLb;
+    dumpedLb.setExprKey("(evict_only_dumped)");
+    dumpedLb.isActive = true;
+    for (int i = 0; i < 64; ++i)
+        dumpedLb.intEncodedStatements.push_back(stewardExpr(static_cast<int16_t>(700 + i)));
+    dumpedLb.deloadStaticContainersRaw(dir);
+    dumpedLb.stewardClaim.store(
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped),
+        std::memory_order_release);
+
+    gl::Memory skippedLb1;
+    skippedLb1.setExprKey("(evict_only_skip1)");
+    skippedLb1.isActive = true;
+    for (int i = 0; i < 64; ++i)
+        skippedLb1.intEncodedStatements.push_back(stewardExpr(static_cast<int16_t>(800 + i)));
+
+    gl::Memory skippedLb2;
+    skippedLb2.setExprKey("(evict_only_skip2)");
+    skippedLb2.isActive = true;
+    for (int i = 0; i < 64; ++i)
+        skippedLb2.intEncodedStatements.push_back(stewardExpr(static_cast<int16_t>(900 + i)));
+
+    std::vector<gl::Memory*> skipped{ &dumpedLb, &skippedLb1, &skippedLb2 };
+    std::atomic<std::size_t> cursor{ 0 };
+    gl::MemorySteward s;
+    s.setReserveBlocksForTest(gl::staticMemory().freeBlocks() + 1000);
+    s.setMinEvictBlocksForTest(1);
+
+    // Planner path: empty dispatch order must enqueue zero prefetch loads and
+    // drain resident skipped blocks on the LOW lane.
+    s.beginPhaseWindow(/*phase=*/4, &cursor,
+        gl::MemoryOrderView(nullptr, 0), /*workers=*/1, dir,
+        gl::MemoryOrderView(skipped.data(), skipped.size()));
+    s.maintainWorkingSet(&cursor, gl::MemoryOrderView(nullptr, 0), /*workers=*/1);
+    ASSERT_EQ(s.ioRingDepthForTest(true), static_cast<std::size_t>(0));
+    ASSERT_EQ(s.ioRingDepthForTest(false), static_cast<std::size_t>(2));
+    s.drainIoRingsForTest();
+    ASSERT_FALSE(dumpedLb.lbMemory.manager.resident());
+    ASSERT_FALSE(skippedLb1.lbMemory.manager.resident());
+    ASSERT_EQ(skippedLb1.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_FALSE(skippedLb2.lbMemory.manager.resident());
+    ASSERT_EQ(skippedLb2.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    s.endPhaseWindow();
+
+    // Valve path: evictOneForReload under an empty dispatch order evicts a
+    // resident skipped block and returns false once none remain.
+    gl::Memory skippedLb3;
+    skippedLb3.setExprKey("(evict_only_skip3)");
+    skippedLb3.isActive = true;
+    for (int i = 0; i < 64; ++i)
+        skippedLb3.intEncodedStatements.push_back(stewardExpr(static_cast<int16_t>(1000 + i)));
+    std::vector<gl::Memory*> skipped2{ &dumpedLb, &skippedLb3 };
+    s.beginPhaseWindow(/*phase=*/4, &cursor,
+        gl::MemoryOrderView(nullptr, 0), /*workers=*/1, dir,
+        gl::MemoryOrderView(skipped2.data(), skipped2.size()));
+    ASSERT_TRUE(s.evictOneForReload(dir));
+    ASSERT_FALSE(skippedLb3.lbMemory.manager.resident());
+    ASSERT_EQ(skippedLb3.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_FALSE(dumpedLb.lbMemory.manager.resident());
+    ASSERT_FALSE(s.evictOneForReload(dir));
+    ASSERT_FALSE(s.evictOneForReload(dir, /*allowInWindow=*/true));
+    s.endPhaseWindow();
+}
+
+TEST(steward, derived_cache_trim_headroom_skips_trim_under_tight_budget) {
+    ASSERT_TRUE(gl::lbMemory().budget() == &gl::ramBudget());
+    const int64_t targetBytes =
+        3 * static_cast<int64_t>(gl::staticMemory().blockBytes());
+    const int64_t lbBlockBytes =
+        static_cast<int64_t>(gl::lbMemory().blockBytes());
+
+    // Construct all blocks and intern their exprKeys before tightening the
+    // budget so Memory::setExprKey never allocates from skeletonInterner()
+    // while freeBytes() is zero.
+    gl::Memory curLb0;
+    curLb0.setExprKey("(trim_headroom_cur0)");
+    gl::Memory curLb1;
+    curLb1.setExprKey("(trim_headroom_cur1)");
+
+    gl::Memory lb;
+    lb.setExprKey("(trim_headroom_valve)");
+    lb.intEncodedStatements.push_back(stewardExpr(1101));
+    lb.lbMemory.canonicalUses.version = 7;
+    for (int64_t i = 1; i <= 200000; ++i) {
+        lb.lbMemory.canonicalUses.memberVersions.upsert(i, static_cast<int32_t>(i));
+        if (lb.lbMemory.derivedCacheBytes() >= targetBytes && i >= 10000) break;
+    }
+    ASSERT_TRUE(lb.lbMemory.derivedCacheBytes() >= targetBytes);
+
+    gl::Memory lbIo;
+    lbIo.setExprKey("(trim_headroom_io)");
+    lbIo.intEncodedStatements.push_back(stewardExpr(1102));
+    lbIo.lbMemory.canonicalUses.version = 11;
+    for (int64_t i = 1; i <= 200000; ++i) {
+        lbIo.lbMemory.canonicalUses.memberVersions.upsert(i, static_cast<int32_t>(i));
+        if (lbIo.lbMemory.derivedCacheBytes() >= targetBytes && i >= 10000) break;
+    }
+    ASSERT_TRUE(lbIo.lbMemory.derivedCacheBytes() >= targetBytes);
+
+    gl::Memory lbInRelief;
+    lbInRelief.setExprKey("(trim_headroom_in_relief)");
+    lbInRelief.intEncodedStatements.push_back(stewardExpr(1103));
+    lbInRelief.lbMemory.canonicalUses.version = 13;
+    for (int64_t i = 1; i <= 200000; ++i) {
+        lbInRelief.lbMemory.canonicalUses.memberVersions.upsert(i, static_cast<int32_t>(i));
+        if (lbInRelief.lbMemory.derivedCacheBytes() >= targetBytes && i >= 10000) break;
+    }
+    ASSERT_TRUE(lbInRelief.lbMemory.derivedCacheBytes() >= targetBytes);
+
+    const std::string dir = freshStewardDir("test_steward_trim_headroom_tight");
+    const int64_t needBlocks = gl::steward::derivedCacheTrimScratchBlocks(lb);
+    ASSERT_GE(needBlocks, static_cast<int64_t>(1));
+    ASSERT_LT(needBlocks, lb.lbMemory.manager.blocksHeld());
+
+    // Positive case: ample budget headroom permits derived-cache trimming.
+    ASSERT_TRUE(gl::steward::hasDerivedCacheTrimHeadroom(lb));
+
+    struct BudgetReservationGuard {
+        gl::RamBudget& budget;
+        int64_t bytes = 0;
+        void reserve(int64_t n) {
+            ASSERT_EQ(bytes, static_cast<int64_t>(0));
+            if (n > 0) {
+                ASSERT_TRUE(budget.tryReserve(n, gl::RamBudgetPool::Main));
+                bytes = n;
+            }
+        }
+        void releaseAll() {
+            if (bytes > 0) {
+                budget.release(bytes, gl::RamBudgetPool::Main);
+                bytes = 0;
+            }
+        }
+        ~BudgetReservationGuard() { releaseAll(); }
+    } guard{ gl::ramBudget() };
+
+    // Own idle committed blocks on lbMemory() alone supply headroom even when
+    // budget->freeBytes() == 0.
+    {
+        std::vector<char*> warmed(static_cast<std::size_t>(needBlocks), nullptr);
+        gl::lbMemory().acquireBlocks(
+            static_cast<int32_t>(needBlocks), warmed.data(), gl::PoolPurpose::LbState);
+        gl::lbMemory().releaseBlocks(
+            warmed.data(), static_cast<int32_t>(needBlocks), gl::PoolPurpose::LbState);
+    }
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_EQ(gl::ramBudget().freeBytes(), static_cast<int64_t>(0));
+    ASSERT_GE(gl::ramBudget().idleBytesOf(&gl::lbMemory()), needBlocks * lbBlockBytes);
+    ASSERT_TRUE(gl::steward::hasDerivedCacheTrimHeadroom(lb));
+    guard.releaseAll();
+
+    // Exact whole-block threshold: a sub-block remainder (needBlocks * lbBlockBytes - 1)
+    // must fail, and releasing 1 byte to reach needBlocks * lbBlockBytes must pass.
+    gl::lbMemory().trimIdleBlocks();
+    ASSERT_EQ(gl::ramBudget().idleBytesOf(&gl::lbMemory()), static_cast<int64_t>(0));
+    const int64_t subBlockReserve =
+        gl::ramBudget().freeBytes() - (needBlocks * lbBlockBytes - 1);
+    ASSERT_TRUE(subBlockReserve > static_cast<int64_t>(0));
+    guard.reserve(subBlockReserve);
+    ASSERT_EQ(gl::ramBudget().freeBytes(), needBlocks * lbBlockBytes - 1);
+    ASSERT_FALSE(gl::steward::hasDerivedCacheTrimHeadroom(lb));
+    gl::ramBudget().release(1, gl::RamBudgetPool::Main);
+    guard.bytes -= 1;
+    ASSERT_EQ(gl::ramBudget().freeBytes(), needBlocks * lbBlockBytes);
+    ASSERT_TRUE(gl::steward::hasDerivedCacheTrimHeadroom(lb));
+    guard.releaseAll();
+
+    // Zero headroom: both valve and executor paths skip trimDerivedCaches,
+    // ignore other pools' idle bytes, leave lbMemory().blocksInUse() unchanged,
+    // and raw-dump directly.
+    gl::lbMemory().trimIdleBlocks();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_EQ(gl::ramBudget().idleBytesOf(&gl::lbMemory()), static_cast<int64_t>(0));
+    ASSERT_FALSE(gl::steward::hasDerivedCacheTrimHeadroom(lb));
+    ASSERT_FALSE(gl::steward::hasDerivedCacheTrimHeadroom(lbIo));
+    const int64_t lbBlocksBefore = gl::lbMemory().blocksInUse();
+
+    gl::MemorySteward s;
+    std::atomic<std::size_t> cursor{ 2 };
+    s.setReserveBlocksForTest(gl::staticMemory().freeBlocks() + 1000);
+    s.setMinEvictBlocksForTest(1);
+
+    std::vector<gl::Memory*> order{ &lb, &curLb0, &curLb1 };
+    s.beginPhaseWindow(/*phase=*/1, &cursor,
+        gl::MemoryOrderView(order.data(), order.size()), /*workers=*/1, dir);
+    ASSERT_TRUE(s.evictOneForReload(dir));
+    ASSERT_FALSE(lb.lbMemory.manager.resident());
+    ASSERT_EQ(lb.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_EQ(lb.lbMemory.canonicalUses.version, 7);
+    ASSERT_EQ(gl::lbMemory().blocksInUse(), lbBlocksBefore);
+    s.endPhaseWindow();
+
+    // lb's returned staticMemory() blocks now sit idle on another pool; they
+    // must not satisfy headroom for lbIo.
+    ASSERT_TRUE(gl::ramBudget().idleBytesExcept(&gl::lbMemory()) > static_cast<int64_t>(0));
+    ASSERT_FALSE(gl::steward::hasDerivedCacheTrimHeadroom(lbIo));
+
+    std::vector<gl::Memory*> order2{ &lbIo, &curLb0, &curLb1 };
+    s.beginPhaseWindow(/*phase=*/1, &cursor,
+        gl::MemoryOrderView(order2.data(), order2.size()), /*workers=*/1, dir);
+    s.maintainWorkingSet(&cursor,
+        gl::MemoryOrderView(order2.data(), order2.size()), /*workers=*/1);
+    s.drainIoRingsForTest();
+    ASSERT_FALSE(lbIo.lbMemory.manager.resident());
+    ASSERT_EQ(lbIo.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_EQ(lbIo.lbMemory.canonicalUses.version, 11);
+    ASSERT_EQ(gl::lbMemory().blocksInUse(), lbBlocksBefore);
+    s.endPhaseWindow();
+
+    guard.releaseAll();
+
+    // End-to-end nested-relief gate: even with ~16 GiB free on gl::ramBudget(),
+    // evictOneForReload running inside RamBudget::relieveBeforeReserve must
+    // skip trimDerivedCaches and raw-dump directly.
+    ASSERT_TRUE(gl::steward::hasDerivedCacheTrimHeadroom(lbInRelief));
+    std::vector<gl::Memory*> order3{ &lbInRelief, &curLb0, &curLb1 };
+    s.beginPhaseWindow(/*phase=*/1, &cursor,
+        gl::MemoryOrderView(order3.data(), order3.size()), /*workers=*/1, dir);
+
+    gl::RamBudget privateBudget(2 * lbBlockBytes);
+    ASSERT_TRUE(privateBudget.tryReserve(2 * lbBlockBytes, gl::RamBudgetPool::Main));
+    bool sawInRelief = false;
+    bool headroomInsideRelief = true;
+    bool evictedInsideRelief = false;
+    privateBudget.setPressureValve(
+        [&] {
+            sawInRelief = gl::RamBudget::inRelief();
+            headroomInsideRelief = gl::steward::hasDerivedCacheTrimHeadroom(lbInRelief);
+            evictedInsideRelief = s.evictOneForReload(dir);
+            privateBudget.release(lbBlockBytes, gl::RamBudgetPool::Main);
+            return evictedInsideRelief;
+        },
+        lbBlockBytes);
+
+    ASSERT_FALSE(gl::RamBudget::inRelief());
+    ASSERT_TRUE(privateBudget.relieveBeforeReserve(lbBlockBytes, nullptr));
+    ASSERT_FALSE(gl::RamBudget::inRelief());
+    ASSERT_TRUE(sawInRelief);
+    ASSERT_FALSE(headroomInsideRelief);
+    ASSERT_TRUE(evictedInsideRelief);
+    ASSERT_FALSE(lbInRelief.lbMemory.manager.resident());
+    ASSERT_EQ(lbInRelief.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_EQ(lbInRelief.lbMemory.canonicalUses.version, 13);
+    s.endPhaseWindow();
+
+    privateBudget.setPressureValve(nullptr, 0);
+    privateBudget.release(lbBlockBytes, gl::RamBudgetPool::Main);
+    ASSERT_EQ(privateBudget.usedBytes(), static_cast<int64_t>(0));
+}
+
+TEST(steward, evict_one_parked_block_two_tier_reverse_and_filters) {
+    const std::string dir = freshStewardDir("test_steward_evict_parked");
+    const auto fill = [](gl::Memory& m, const std::string& key, int count) {
+        m.setExprKey(key.c_str());
+        for (int i = 0; i < count; ++i)
+            m.intEncodedStatements.push_back(stewardExpr(static_cast<int16_t>(i)));
+    };
+    const auto setClaim = [](gl::Memory& m, gl::Memory::StewardClaim c) {
+        m.stewardClaim.store(static_cast<uint8_t>(c), std::memory_order_release);
+    };
+
+    // Empty valid view returns false cleanly.
+    ASSERT_FALSE(gl::steward::evictOneParkedBlock(
+        gl::MemoryOrderView(nullptr, 0), dir));
+
+    gl::Memory largeEarly;
+    fill(largeEarly, "(parked_large_early)", 8000);
+    gl::Memory smallTail;
+    fill(smallTail, "(parked_small_tail)", 40);
+    gl::Memory discharged;
+    fill(discharged, "(parked_discharged)", 8000);
+    discharged.dischargedForever = true;
+    gl::Memory split;
+    fill(split, "(parked_split)", 8000);
+    split.numberOfParts = 2;
+    gl::Memory busy;
+    fill(busy, "(parked_busy)", 8000);
+    setClaim(busy, gl::Memory::StewardClaim::Busy);
+    gl::Memory workerOwned;
+    fill(workerOwned, "(parked_worker)", 8000);
+    setClaim(workerOwned, gl::Memory::StewardClaim::WorkerOwned);
+    gl::Memory dumped;
+    fill(dumped, "(parked_dumped)", 40);
+    dumped.deloadStaticContainersRaw(dir);
+    setClaim(dumped, gl::Memory::StewardClaim::Dumped);
+    gl::Memory zeroBlock;
+    zeroBlock.setExprKey("(parked_zero_block)");
+
+    const int64_t largeHeld = largeEarly.lbMemory.manager.blocksHeld();
+    const int64_t smallHeld = smallTail.lbMemory.manager.blocksHeld();
+    ASSERT_TRUE(largeHeld > smallHeld);
+    ASSERT_EQ(zeroBlock.lbMemory.manager.blocksHeld(), static_cast<int64_t>(0));
+
+    // Ordering places smallTail after largeEarly so tier 1 must skip smallTail
+    // and pick split (eligible even with numberOfParts > 1), then largeEarly;
+    // tier 2 (floorless) then picks smallTail.
+    std::vector<gl::Memory*> parked{
+        &zeroBlock, &largeEarly, &smallTail, &discharged, &split,
+        &busy, &workerOwned, &dumped
+    };
+    const gl::MemoryOrderView view(parked.data(), parked.size());
+
+    ASSERT_TRUE(gl::steward::evictOneParkedBlock(view, dir, largeHeld));
+    ASSERT_FALSE(split.lbMemory.manager.resident());
+    ASSERT_EQ(split.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(largeEarly.lbMemory.manager.resident());
+    ASSERT_TRUE(smallTail.lbMemory.manager.resident());
+
+    ASSERT_TRUE(gl::steward::evictOneParkedBlock(view, dir, largeHeld));
+    ASSERT_FALSE(largeEarly.lbMemory.manager.resident());
+    ASSERT_EQ(largeEarly.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(smallTail.lbMemory.manager.resident());
+
+    // Tier-2 floorless fallback evicts the remaining eligible smallTail.
+    ASSERT_TRUE(gl::steward::evictOneParkedBlock(view, dir, largeHeld));
+    ASSERT_FALSE(smallTail.lbMemory.manager.resident());
+    ASSERT_EQ(smallTail.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+
+    // No eligible victims remain: discharged, busy, workerOwned, dumped,
+    // and zeroBlock are all skipped.
+    ASSERT_FALSE(gl::steward::evictOneParkedBlock(view, dir, 1));
+    ASSERT_TRUE(discharged.lbMemory.manager.resident());
+    ASSERT_TRUE(busy.lbMemory.manager.resident());
+    ASSERT_TRUE(workerOwned.lbMemory.manager.resident());
+    ASSERT_FALSE(dumped.lbMemory.manager.resident());
+    ASSERT_TRUE(zeroBlock.lbMemory.manager.resident());
+
+    // All three evicted blocks reload cleanly from their raw images.
+    split.ensureLoaded(dir);
+    largeEarly.ensureLoaded(dir);
+    smallTail.ensureLoaded(dir);
+    ASSERT_EQ(split.intEncodedStatements.size(), static_cast<int32_t>(8000));
+    ASSERT_EQ(largeEarly.intEncodedStatements.size(), static_cast<int32_t>(8000));
+    ASSERT_EQ(smallTail.intEncodedStatements.size(), static_cast<int32_t>(40));
+
+    // Restore claims for clean destruction.
+    setClaim(busy, gl::Memory::StewardClaim::Idle);
+    setClaim(workerOwned, gl::Memory::StewardClaim::Idle);
 }

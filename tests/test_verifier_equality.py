@@ -25,6 +25,7 @@ from tests.test_harness import (  # noqa: E402
 from verifier import (  # noqa: E402
     check_equality1, check_equality2, check_zoom_in,
     check_symmetry_of_equality, check_symmetry_of_inequality,
+    check_equality_contraposition,
 )
 
 
@@ -549,6 +550,71 @@ def test_symmetry_of_inequality_rejects_a_positive_source():
     line = make_proof_line("!(=[b,a])", "main", "symmetry of inequality",
                            "(=[a,b])", "main")
     assert_failure(check_symmetry_of_inequality, line, [line], state)
+
+
+@register
+def test_equality_contraposition_valid_same_and_ancestor_scopes():
+    """Valid equality contraposition accepts same scope and ancestor scope."""
+    state = make_state_minimal()
+    same = make_proof_line(
+        "!(=[a,b])", "main", "equality contraposition",
+        "(in[a,N])", "main", "!(in[b,N])", "main",
+    )
+    assert check_equality_contraposition(same, [same], state)
+    child = "main_boundary_child"
+    scoped = make_proof_line(
+        "!(=[a,b])", child, "equality contraposition",
+        "(in[a,N])", "main", "!(in[b,N])", child,
+    )
+    assert check_equality_contraposition(scoped, [scoped], state)
+
+
+@register
+def test_equality_contraposition_rejects_malformations():
+    """Every structural, scope, predicate, and arity violation is rejected."""
+    state = make_state_minimal()
+    child = "main_boundary_child"
+    sibling = "main_boundary_sibling"
+    bad_cases = [
+        # Sibling scope
+        make_proof_line("!(=[a,b])", child, "equality contraposition",
+                        "(in[a,N])", sibling, "!(in[b,N])", child),
+        # Wrong rest length
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(in[a,N])", "main"),
+        # Non-inequality result
+        make_proof_line("(=[a,b])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in[b,N])", "main"),
+        # a == b
+        make_proof_line("!(=[a,a])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in[a,N])", "main"),
+        # Wrong polarity order (negative first, positive second)
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "!(in[a,N])", "main", "(in[b,N])", "main"),
+        # Core mismatch
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in2[b,N,M])", "main"),
+        # Equality core
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(=[a,N])", "main", "!(=[b,N])", "main"),
+        # Anchor core
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(AnchorFTA[a,N])", "main", "!(AnchorFTA[b,N])", "main"),
+        # Arity mismatch
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in[b,N,M])", "main"),
+        # 0-diff
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in[a,N])", "main"),
+        # 2-diff
+        make_proof_line("!(=[a,b])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in[b,M])", "main"),
+        # Reversed result arg order (b, a)
+        make_proof_line("!(=[b,a])", "main", "equality contraposition",
+                        "(in[a,N])", "main", "!(in[b,N])", "main"),
+    ]
+    for idx, line in enumerate(bad_cases):
+        assert not check_equality_contraposition(line, [line], state), f"case {idx} passed unexpectedly"
 
 
 if __name__ == "__main__":

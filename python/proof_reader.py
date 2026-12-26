@@ -358,7 +358,7 @@ def reachable(start, adjacency):
     return seen
 
 
-def hypothesis_firings(rows, incoming, outgoing):
+def hypothesis_firings(rows, incoming, outgoing, by_key=None):
     """
     @brief Find each firing of the induction hypothesis and the steps leading to it.
 
@@ -375,12 +375,16 @@ def hypothesis_firings(rows, incoming, outgoing):
     @param rows Complete processed chapter.
     @param incoming Row index to the set of the row indices it cites.
     @param outgoing Row index to the set of the row indices citing it.
+    @param by_key Optional prebuilt `(expression, namespace) -> row index` map.
     @return Firing row index to the pair (path rows, every row the firing
             depends on, the firing included), both frozen sets.
     @invariant Every path row is the firing or a row the firing depends on.
     @see reader_plan
     """
-    by_key = {(row[0], row[1]): i for i, row in enumerate(rows)}
+    if not any(row[2] == HYPOTHESIS_TAG for row in rows):
+        return {}
+    if by_key is None:
+        by_key = {(row[0], row[1]): i for i, row in enumerate(rows)}
     firings = {}
     for firing, row in enumerate(rows):
         if row[2] != "implication" or len(row) < 5:
@@ -466,6 +470,8 @@ def producers_first(operations, rows, incoming):
     @return The operations in one dependency-respecting, content-defined order.
     @invariant A dependency cycle among operations asserts.
     """
+    if len(operations) <= 1:
+        return list(operations)
     pending = set(operations)
     before = {
         op: reachable(incoming[op], incoming) & pending for op in operations
@@ -733,7 +739,7 @@ def reader_plan(rows, edges):
     for a, b in edges:
         incoming[b].add(a)
         outgoing[a].add(b)
-    firings = hypothesis_firings(rows, incoming, outgoing)
+    firings = hypothesis_firings(rows, incoming, outgoing, by_key=by_key)
     scopes = {"main": []}
     parents = {}
     for i, row in enumerate(rows):
@@ -744,6 +750,16 @@ def reader_plan(rows, edges):
             parents[child] = "_boundary_".join(path[: length - 1])
             scopes.setdefault(child, [])
         scopes[row[1]].append(i)
+    chain_sources = {}
+
+    def _chain_source(idx):
+        res = chain_sources.get(idx)
+        if res is None:
+            res = disintegration_chain_source(rows, idx, by_key)
+            chain_sources[idx] = res
+        return res
+
+    integration_cache = {}
     built = {}
     for namespace in sorted(scopes, key=lambda s: (-s.count("_boundary_"), s)):
         nodes = [row_node(i) for i in scopes[namespace]]
@@ -755,7 +771,7 @@ def reader_plan(rows, edges):
             row = rows[i]
             if row[2] not in DISINTEGRATION_TAGS or len(row) != 5:
                 continue
-            chains[disintegration_chain_source(rows, i, by_key)].add(i)
+            chains[_chain_source(i)].add(i)
         anchor = anchor_given(rows, scopes[namespace]) if namespace == "main" else None
         for source, members in sorted(chains.items()):
             if not any(rows[i][2] == "disintegration" for i in members):
@@ -783,11 +799,23 @@ def reader_plan(rows, edges):
                 **axioms,
             )
             nodes = [n for n in nodes if n["members"].isdisjoint(members)] + [block]
-        operations = [
-            i
-            for i in scopes[namespace]
-            if i in firings or integration_application(rows, i, by_key, incoming)
-        ]
+        operations = []
+        for i in scopes[namespace]:
+            if i in firings:
+                operations.append(i)
+                continue
+            row = rows[i]
+            if row[2] != "implication" or len(row) < 5:
+                continue
+            rule = by_key.get((row[3], row[4]))
+            if rule is None:
+                continue
+            is_integ = integration_cache.get(rule)
+            if is_integ is None:
+                is_integ = integration_application(rows, i, by_key, incoming)
+                integration_cache[rule] = is_integ
+            if is_integ:
+                operations.append(i)
         for goal in producers_first(operations, rows, incoming):
             owner = {i: j for j, n in enumerate(nodes) for i in n["members"]}
             assert nodes[owner[goal]]["kind"] == "row", "an operation is grouped before its users"

@@ -181,6 +181,60 @@ void Phase2Executor::performElem2(const Memory& body, unsigned coreId,
     releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), coreId);
 }
 
+/// @brief Build a block's shared Phase 2 join snapshot onto @p prepArena.
+/// @details Delegates to `JoinFiring::prepareBlock` under `JOIN_FIRE_BLOCK` RT timing.
+/// @param body      Read-only logic block.
+/// @param prepArena Owner's generation scratch arena.
+/// @param out       Prepared block snapshot populated onto @p prepArena.
+/// @return Nothing.
+void Phase2Executor::prepareJoinBlock(const Memory& body, ScratchArena& prepArena,
+                                      JoinPreparedBlock& out) const {
+    RT_TRACKER_DECL(body);
+    RT_SCOPE_HERE("JOIN_FIRE_BLOCK");
+    joinFiring.prepareBlock(body, prepArena, out);
+}
+
+/// @brief Fire one part of an already-prepared Phase 2 join snapshot on @p coreId.
+/// @details Binds `WorkerContext::coreId`, calls `JoinFiring::firePreparedBlock`, and
+/// optionally frees slot scratch before returning.
+/// @param body              Read-only logic block.
+/// @param prepared          Prebuilt immutable join snapshot.
+/// @param coreId            Worker scratch slot.
+/// @param sealedPages       Task's sealed page set.
+/// @param doomLine          Shared atomic minimum termination line.
+/// @param joinChunkClaims   Shared chunk counter, or `nullptr`.
+/// @param ordinal           Part ordinal among workers.
+/// @param releaseScratch    Whether to release scratch arenas/stagings before return.
+/// @param onChunkAdvance    Optional owner hook invoked on chunk advance.
+/// @param onChunkAdvanceCtx Opaque context passed to @p onChunkAdvance.
+/// @return Binding work steps tried by this part.
+int64_t Phase2Executor::firePreparedJoinPart(const Memory& body,
+                                             const JoinPreparedBlock& prepared,
+                                             unsigned coreId, SealedPageSet& sealedPages,
+                                             std::atomic<int64_t>& doomLine,
+                                             std::atomic<int64_t>* joinChunkClaims,
+                                             int32_t ordinal, bool releaseScratch,
+                                             void (*onChunkAdvance)(void*),
+                                             void* onChunkAdvanceCtx) {
+    assert(ruleStagings().slotIsEmpty(coreId)
+        && "firePreparedJoinPart: staged rule-index writes reached the burst - a flush seam was missed");
+    WorkerContext::setCoreId(static_cast<int>(coreId));
+    RT_TRACKER_DECL(body);
+    gl::HashRequestGenerator::resetGrowthMatchCount();
+    int64_t work = 0;
+    {
+        RT_SCOPE_HERE("JOIN_FIRE_BLOCK");
+        work = joinFiring.firePreparedBlock(body, prepared, coreId, sealedPages, doomLine,
+                                            joinChunkClaims, ordinal, onChunkAdvance,
+                                            onChunkAdvanceCtx);
+        gl::HashRequestGenerator::addGrowthMatchCount(work);
+    }
+    if (releaseScratch) {
+        releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), coreId);
+    }
+    return work;
+}
+
 /// @brief Whether an LB is a straggler that should split into parts next
         ///        iteration — the split TRIGGER.
         ///
@@ -230,9 +284,9 @@ bool Phase2Executor::isStraggler(int64_t work, int64_t totalWork,
         /// calls this once per LB after the pool join. Reads `isActive` (the
         /// phase-1 absorb may have discharged the LB, in which case it generated
         /// no executor tasks and `partCount` is 0): if active, clears the
-        /// per-step delta containers once and merges via the canonical-sorted
-        /// `applyFiringRecords` (partition- and thread-order-independent,
-        /// [D-117]). Always drains the staged
+        /// per-step delta containers once and merges via the deterministic
+        /// `joinChunk`-order `applyFiringRecords` (partition- and
+        /// thread-order-independent, [D-117]). Always drains the staged
         /// algebra-admission and integration-prep buffers
         /// (`drainAdmissionKeysAlgebra` / `drainDeferredIntegrationPreps`) before
         /// phase 3's post-burst absorb. Single-LB — `proveKernel` runs it as an
@@ -246,8 +300,8 @@ bool Phase2Executor::isStraggler(int64_t work, int64_t totalWork,
         ///
         /// @param body      The LB being finalized.
         /// @param parts     This LB's sealed part sets in part order; the
-        ///                  records ride each set's chain (consumed / index-
-        ///                  sorted by `applyFiringRecords`).
+        ///                  records ride each set's chain (merged in deterministic
+        ///                  `joinChunk` order by `applyFiringRecords`).
         /// @param partCount Number of part sets (`0` for a phase-1-discharged
         ///                  LB — nothing to merge, drains still run).
         /// @param doomLine  The LB's final packed doom line (`kNoDoomLine` when
@@ -259,7 +313,7 @@ bool Phase2Executor::isStraggler(int64_t work, int64_t totalWork,
         ///                  records are wasted-once-doomed).
         /// @return (void)
         /// @see `performElem2` — the per-part executor that ran in the flat pool.
-        /// @see `applyFiringRecords` — the canonical-order deposit merge.
+        /// @see `applyFiringRecords` — the deterministic chunk-order deposit merge.
         /// @see `isStraggler` — the split trigger (applied in `proveKernel`).
 void Phase2Executor::performElemPhase2(Memory& body,
     SealedPageSet* const* parts, int32_t partCount,
@@ -304,11 +358,11 @@ void Phase2Executor::performElemPhase2(Memory& body,
             body.catchPermissionRecords.clear();
         }
 
-        // Merge the parts' captured deposits in canonical sorted order —
-        // partition-independent (D-117): the same
-        // firing SET sorts identically regardless of how it was split or in what
-        // thread order the parts completed. This is why flat parallel execution
-        // stays deterministic.
+        // Merge the parts' captured deposits in deterministic joinChunk order
+        // with producer/finalize deduplication (D-938): the
+        // same firing SET merges identically regardless of how it was split or
+        // in what thread order parts completed. Bracket-lemma heads still sort
+        // canonically so Phase 2 execution stays deterministic.
         //
         // Doom line set: the join stopped the block this burst, at the chunk
         // of the lexicographic-minimum (chunk, ordinal) trigger — a pure
@@ -796,50 +850,7 @@ void Phase2Executor::execute(const std::vector<Memory*>& active, unsigned worker
     // would make the statistic — and any borderline straggler verdict —
     // a race outcome.
     if (joinSplit) {
-        int64_t T = 0;
-        for (std::size_t li = 0; li < M; ++li)
-            if (!lbDoomed[li]) T += lbTotalSub[li];
-        const int64_t fairShare = T / static_cast<int64_t>(logicalCores);
-        // Split reports go to the common diagnostics log so the run log
-        // stays readable; one line per onset / self-control hit.
-        std::ostream& splitLog = diagnosticsLog();
-        for (std::size_t li = 0; li < M; ++li) {
-            // An early-exited LB is discharging out of the grid: its cut
-            // tally is not comparable work and it never bursts again — the
-            // unsplit default is its final split state.
-            if (lbDoomed[li]) {
-                active[li]->numberOfParts = 1;
-                continue;
-            }
-            // The join's work figure counts rows tried: its split has its own
-            // floor and gives a block one part per kSplitWorkPerPart of its work.
-            const int64_t minimumWork =
-                std::max<int64_t>(static_cast<int64_t>(parameters.min_split_work),
-                                  JoinFiring::kSplitMinimumWork);
-            const bool straggler = gl::Phase2Executor::isStraggler(
-                lbTotalSub[li], T, static_cast<int>(logicalCores), minimumWork);
-            const bool wasUnsplit = active[li]->numberOfParts == 1;
-            active[li]->numberOfParts = straggler
-                ? JoinFiring::splitParts(lbTotalSub[li], static_cast<int>(logicalCores))
-                : 1;
-            // Split-onset report: printed once per unsplit -> split transition so
-            // the run log shows which LBs the trigger promoted. Pure observation ->
-            // determinism intact.
-            if (straggler && wasUnsplit)
-                splitLog << "[SPLIT] straggler: work=" << lbTotalSub[li]
-                         << " T=" << T
-                         << " parts=" << active[li]->numberOfParts
-                         << " lb=" << active[li]->exprKey() << "\n";
-            // Self-control report: a split LB whose busiest part is still a global
-            // outlier has an irreducibly-serial core (a "runs and runs" induction LB)
-            // that splitting cannot subdivide. Pure observation -> determinism intact.
-            if (straggler && lbMaxSub[li] > fairShare)
-                splitLog << "[SPLIT] ineffective: work=" << lbTotalSub[li]
-                         << " maxPart=" << lbMaxSub[li]
-                         << " parts=" << active[li]->numberOfParts
-                         << " fairShare=" << fairShare
-                         << " lb=" << active[li]->exprKey() << "\n";
-        }
+        updateStragglerSplits(active, lbTotalSub, lbMaxSub, lbDoomed);
     }
 #if RT_MEASUREMENT
     // [RT phase measurement] carry the split-invariant work totals out
@@ -877,6 +888,145 @@ void Phase2Executor::execute(const std::vector<Memory*>& active, unsigned worker
 #endif
 }
 
+/// @brief Update each active block's split count for the next burst from
+///        completed Phase 2 work totals.
+///
+/// @details
+/// Runs single-threaded at the end of a burst once all workers have joined.
+/// Sums the deterministic work figures of non-doomed blocks, tests each
+/// block against the idle-core fair-share trigger (`isStraggler`) with the
+/// maximum of `parameters.min_split_work` and `JoinFiring::kSplitMinimumWork`,
+/// assigns `JoinFiring::splitParts` or `1`, and writes `[SPLIT]` onset or
+/// ineffective diagnostics to the diagnostics log.
+///
+/// @param active      Active logical blocks of the completed burst.
+/// @param lbTotalSub  Per-block summed work totals (aligned with @p active).
+/// @param lbMaxSub    Per-block busiest-part work totals (aligned with @p active).
+/// @param lbDoomed    Per-block doom flags (non-zero when burstDeactivates fired).
+/// @return Nothing.
+/// @invariant All vector parameters share @p active.size(); deterministic
+///            function of proof state.
+/// @see isStraggler, execute, Prover::executeFusedBurst.
+void Phase2Executor::updateStragglerSplits(const std::vector<Memory*>& active,
+                                           const std::vector<int64_t>& lbTotalSub,
+                                           const std::vector<int64_t>& lbMaxSub,
+                                           const std::vector<char>& lbDoomed) {
+    const std::size_t M = active.size();
+    assert(lbTotalSub.size() == M && lbMaxSub.size() == M && lbDoomed.size() == M
+        && "updateStragglerSplits: per-LB arrays must match active.size()");
+    int64_t T = 0;
+    for (std::size_t li = 0; li < M; ++li)
+        if (!lbDoomed[li]) T += lbTotalSub[li];
+    const int64_t fairShare = T / static_cast<int64_t>(logicalCores);
+    std::ostream& splitLog = diagnosticsLog();
+    for (std::size_t li = 0; li < M; ++li) {
+        if (lbDoomed[li]) {
+            active[li]->numberOfParts = 1;
+            continue;
+        }
+        const int64_t minimumWork =
+            std::max<int64_t>(static_cast<int64_t>(parameters.min_split_work),
+                              JoinFiring::kSplitMinimumWork);
+        const bool straggler = gl::Phase2Executor::isStraggler(
+            lbTotalSub[li], T, static_cast<int>(logicalCores), minimumWork);
+        const bool wasUnsplit = active[li]->numberOfParts == 1;
+        active[li]->numberOfParts = straggler
+            ? JoinFiring::splitParts(lbTotalSub[li], static_cast<int>(logicalCores))
+            : 1;
+        if (straggler && wasUnsplit)
+            splitLog << "[SPLIT] straggler: work=" << lbTotalSub[li]
+                     << " T=" << T
+                     << " parts=" << active[li]->numberOfParts
+                     << " lb=" << active[li]->exprKey() << "\n";
+        if (straggler && lbMaxSub[li] > fairShare)
+            splitLog << "[SPLIT] ineffective: work=" << lbTotalSub[li]
+                     << " maxPart=" << lbMaxSub[li]
+                     << " parts=" << active[li]->numberOfParts
+                     << " fairShare=" << fairShare
+                     << " lb=" << active[li]->exprKey() << "\n";
+    }
+}
+
+/// @brief Run Phase 2 (fire + finalize) of one unsplit block on the calling worker.
+///
+/// @details
+/// Executes `performElem2` (if active) into a task-local `SealedPageSet`,
+/// merges and drains via `performElemPhase2`, frees the sealed pages, and
+/// releases per-slot scratch arenas. When @p manageClaim is true, claims and
+/// loads the block under phase 2 before firing and releases the claim to `Idle`
+/// on exit; when false, the caller already holds `WorkerOwned` on this thread
+/// (e.g., inside a fused Phase 1+2+3 single-claim burst) and retains ownership
+/// on return.
+///
+/// @param body                The block to fire and finalize.
+/// @param coreId              The calling worker's slot.
+/// @param registryLimit       Demand-built rule registry boundary visible during
+///                            Phase 2, or `-1` for an unrestricted view.
+/// @param fireNanoseconds     Receives the time of the firing step.
+/// @param finalizeNanoseconds Receives the time of the finalize step.
+/// @param workOut             Receives the block's firing work figure (`0` if inactive).
+/// @param doomedOut           Receives whether a burst early-exit doom trigger fired.
+/// @param manageClaim         True to acquire and release `stewardClaim`; false when
+///                            the caller owns the claim across phases.
+/// @return Nothing.
+/// @invariant Record pages are freed and slot scratch arenas returned on exit.
+/// @see runJoinBlock, performElem2, performElemPhase2, Prover::runSingleBlockBurst.
+void Phase2Executor::runUnsplitPhase2(Memory& body, unsigned coreId, int32_t registryLimit,
+                                      int64_t& fireNanoseconds, int64_t& finalizeNanoseconds,
+                                      int64_t& workOut, bool& doomedOut, bool manageClaim) {
+    assert(registryLimit >= -1 && "runUnsplitPhase2: valid registry boundary or unrestricted (-1)");
+    WorkerContext::setCoreId(static_cast<int>(coreId));
+    if (manageClaim) {
+        if (steward) steward->claimAndLoadForWork(body, /*phase=*/2, lbdeload::kDeloadDirectory);
+    } else if (steward) {
+        assert(body.stewardClaim.load(std::memory_order_acquire)
+                   == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+               && body.claimHolder.load(std::memory_order_acquire) == std::this_thread::get_id()
+               && "runUnsplitPhase2: caller must hold WorkerOwned on this thread");
+    }
+    const auto started = std::chrono::steady_clock::now();
+    SealedPageSet pages;
+    SealedPageSet* parts[1] = { &pages };
+    std::atomic<int64_t> doomLine{ kNoDoomLine };
+    int32_t partCount = 0;
+    workOut = 0;
+    doomedOut = false;
+    WorkerContext::setDemandBuiltReadLimit(registryLimit);
+    if (body.isActive) {
+        pages.bind(&staticMemory());
+        performElem2(body, coreId, /*partCount=*/1, SplitStumpRef{}, pages, doomLine);
+        pages.seal();
+        partCount = 1;
+        workOut = gl::HashRequestGenerator::growthMatchCount();
+        doomedOut = (doomLine.load(std::memory_order_relaxed) != kNoDoomLine);
+    }
+    const auto fired = std::chrono::steady_clock::now();
+    WorkerContext::setParallelWorkerPhase(true);
+    WorkerContext::setPhase2Finalize(true);
+#if RT_MEASUREMENT
+    gl::rt_tracker::setRtFinalizePoolThread(true);
+#endif
+    performElemPhase2(body, parts, partCount, doomLine.load(std::memory_order_relaxed));
+#if RT_MEASUREMENT
+    gl::rt_tracker::setRtFinalizePoolThread(false);
+#endif
+    WorkerContext::setPhase2Finalize(false);
+    WorkerContext::setParallelWorkerPhase(false);
+    WorkerContext::setDemandBuiltReadLimit(-1);
+    const auto finalized = std::chrono::steady_clock::now();
+    if (manageClaim && steward) {
+        assert(body.stewardClaim.load(std::memory_order_relaxed)
+                   == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+               && "runUnsplitPhase2: release of a block not held WorkerOwned");
+        body.stewardClaim.store(static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                                std::memory_order_release);
+    }
+    if (partCount == 1) pages.freePages();
+    releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), coreId);
+    fireNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(fired - started).count();
+    finalizeNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(finalized - fired).count();
+}
+
 /// @brief Run phase 2 of one block of a join batch on the calling worker:
 ///        fire the block's rules, then apply the records.
 ///
@@ -905,51 +1055,16 @@ void Phase2Executor::execute(const std::vector<Memory*>& active, unsigned worker
 /// @return Nothing.
 /// @invariant The batch runs the join engine on the processor; the block's
 ///            claim is `Idle` and its record pages are freed on return.
-/// @see execute, performElem2, performElemPhase2, Prover::executeJoinBurst.
+/// @see execute, runUnsplitPhase2, performElem2, performElemPhase2, Prover::executeFusedBurst.
 void Phase2Executor::runJoinBlock(Memory& body, unsigned coreId, int32_t registryLimit,
                                   int64_t& fireNanoseconds, int64_t& finalizeNanoseconds) {
     assert(parameters.inference_engine == InferenceEngine::join
         && "runJoinBlock: a join batch");
     assert(registryLimit >= 0 && "runJoinBlock: the registry boundary of this burst");
-    WorkerContext::setCoreId(static_cast<int>(coreId));
-    if (steward) steward->claimAndLoadForWork(body, /*phase=*/2, lbdeload::kDeloadDirectory);
-    const auto started = std::chrono::steady_clock::now();
-    SealedPageSet pages;
-    SealedPageSet* parts[1] = { &pages };
-    std::atomic<int64_t> doomLine{ kNoDoomLine };
-    int32_t partCount = 0;
-    WorkerContext::setDemandBuiltReadLimit(registryLimit);
-    if (body.isActive) {
-        pages.bind(&staticMemory());
-        performElem2(body, coreId, /*partCount=*/1, SplitStumpRef{}, pages, doomLine);
-        pages.seal();
-        partCount = 1;
-    }
-    const auto fired = std::chrono::steady_clock::now();
-    WorkerContext::setParallelWorkerPhase(true);
-    WorkerContext::setPhase2Finalize(true);
-#if RT_MEASUREMENT
-    gl::rt_tracker::setRtFinalizePoolThread(true);
-#endif
-    performElemPhase2(body, parts, partCount, doomLine.load(std::memory_order_relaxed));
-#if RT_MEASUREMENT
-    gl::rt_tracker::setRtFinalizePoolThread(false);
-#endif
-    WorkerContext::setPhase2Finalize(false);
-    WorkerContext::setParallelWorkerPhase(false);
-    WorkerContext::setDemandBuiltReadLimit(-1);
-    const auto finalized = std::chrono::steady_clock::now();
-    if (steward) {
-        assert(body.stewardClaim.load(std::memory_order_relaxed)
-                   == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
-               && "runJoinBlock: release of a block not held WorkerOwned");
-        body.stewardClaim.store(static_cast<uint8_t>(Memory::StewardClaim::Idle),
-                                std::memory_order_release);
-    }
-    if (partCount == 1) pages.freePages();
-    releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), coreId);
-    fireNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(fired - started).count();
-    finalizeNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(finalized - fired).count();
+    int64_t workOut = 0;
+    bool doomedOut = false;
+    runUnsplitPhase2(body, coreId, registryLimit, fireNanoseconds, finalizeNanoseconds,
+                     workOut, doomedOut, /*manageClaim=*/true);
 }
 
 #if RT_MEASUREMENT

@@ -143,6 +143,44 @@ TEST(hashburst_dump, integration_instruction_line_carries_its_path_list) {
         != std::string::npos);
 }
 
+// An admission value line ends with whether goal back tracking filed the value
+// (D-1015): an ordinary value prints `goalBacktrack=0`, a
+// goal back tracking value `goalBacktrack=1`, in the block's admission map
+// section and in the overall hash memory's.
+TEST(hashburst_dump, admission_value_line_carries_the_goal_backtrack_bit) {
+    gl::tests::IsolatedTestDirectory directory("hashburst_dump_goal_backtrack_test");
+    gl::Memory root;
+    gl::Memory block;
+    ((block).parentMemory) = &root;
+    block.setExprKey("(fixture[u_1])");
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::ValueInterner& values = ((block).valueInterner);
+    auto& admissions = ((block).overallHashMemory).admissionMap;
+    const int32_t chain = values.encode("(in3[2,3,9,4])");
+    const int64_t ordinary = gl::mintTemplateKey(((block).templateInterner), ((block).nameMap),
+        "(in3[2,3,marker,4])", "main");
+    const int64_t flagged = gl::mintTemplateKey(((block).templateInterner), ((block).nameMap),
+        "(in3[2,4,marker,4])", "main");
+    gl::insertAdmissionIdsBlob(admissions, ordinary, 2, 3, 0, &chain, 1, nullptr, 0, values, arena);
+    gl::insertAdmissionIdsBlob(admissions, flagged, 2, 3, gl::kAdmissionGoalBacktrackFlag,
+        nullptr, 0, nullptr, 0, values, arena);
+    std::filesystem::create_directories(".debug");
+    gl::hashburst_dump::dumpExit(block);
+    std::ifstream input(".debug/hashburst_trace.txt");
+    ASSERT_TRUE(input.is_open());
+    const std::string dump((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    const auto occurrences = [&dump](const std::string& line) {
+        int32_t n = 0;
+        for (std::size_t at = dump.find(line); at != std::string::npos; at = dump.find(line, at + 1)) ++n;
+        return n;
+    };
+    ASSERT_EQ(occurrences("-- overallHashMemory.admissionMap (2):\n"), 2);
+    ASSERT_EQ(occurrences("    [0] key={(in3[2,3,9,4]) } remainingArgs={} maxDepth=2 maxSec=3 flag=0"
+        " goalBacktrack=0\n"), 2);
+    ASSERT_EQ(occurrences("    [0] key={} remainingArgs={} maxDepth=2 maxSec=3 flag=0 goalBacktrack=1\n"), 2);
+    ASSERT_EQ(occurrences(" flag=0\n"), 0);
+}
+
 // A subproof park's line ends with the goal its instruction serves
 // (D-777).
 TEST(hashburst_dump, subproof_park_line_carries_its_goal) {

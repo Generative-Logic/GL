@@ -6,6 +6,7 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "compilation_normalizer.hpp"
 #include <algorithm>
+#include <limits>
 #include <set>
 
 namespace gl {
@@ -204,13 +205,15 @@ std::map<std::string, std::string> CompilationNormalizer::createReverseUnchangea
 /// The minimum is found depth first, one premise slot at a time. At each slot
 /// only the candidates with the smallest next token can lead to the minimum,
 /// and a branch whose sequence exceeds the best complete one found so far is
-/// dropped. Two tied candidates whose new variables differ only in variables
-/// that occur in no other element are interchangeable: swapping them, together
-/// with those private variables, maps the body onto itself and fixes
-/// everything already placed. So among tied candidates with the same new
-/// shared variables (each with its number) only the first is expanded. The
-/// search visits at most every ordering of each group; it reaches that bound
-/// only for premises that stay interchangeable to the end through shared
+/// dropped. Two tied candidates whose new variables occurring in other premises
+/// are identical differ only in premise-private variables: swapping them
+/// preserves every premise token, and the candidate whose private variables
+/// appear earliest in the head strictly dominates in the head comparison (with
+/// ties broken in input order when none appear in the head). So among tied
+/// candidates sharing their new premise-shared variables (each with its
+/// number), only that single dominant candidate is expanded. The search visits
+/// at most every ordering of each group; it reaches that bound only for
+/// premises that stay interchangeable to the end through premise-shared
 /// variables.
 ///
 /// Among orderings with the minimal sequence, the first in input index order is
@@ -250,14 +253,27 @@ std::vector<EncodedExpression> CompilationNormalizer::canonicalCombination(
     for (const auto& expression : tail) premises.push_back(encode(expression));
     for (const auto& expression : head) conclusion.push_back(encode(expression));
 
-    // The number of elements, premises and head, that contain each variable.
-    std::vector<int> occurrences(kindOf.size(), 0);
-    const auto count = [&](const Element& element) {
+    // Count how many premises contain each variable, and record each variable's
+    // earliest flat argument position in the conclusion (or kNotInConclusion).
+    // Two tied candidates whose fresh variables with premiseOccurrences > 1 are
+    // identical differ only in disjoint premise-private variables; swapping them
+    // leaves every premise token unchanged and is decided strictly by the
+    // earliest conclusion position among their private variables.
+    std::vector<int> premiseOccurrences(kindOf.size(), 0);
+    for (const auto& element : premises) {
         const std::set<int> distinct(element.variables.begin(), element.variables.end());
-        for (const int variable : distinct) ++occurrences[static_cast<std::size_t>(variable)];
-    };
-    for (const auto& element : premises) count(element);
-    for (const auto& element : conclusion) count(element);
+        for (const int variable : distinct) ++premiseOccurrences[static_cast<std::size_t>(variable)];
+    }
+    const int kNotInConclusion = std::numeric_limits<int>::max();
+    std::vector<int> conclusionFirstPos(kindOf.size(), kNotInConclusion);
+    int conclPos = 0;
+    for (const auto& element : conclusion) {
+        for (const int variable : element.variables) {
+            int& firstPos = conclusionFirstPos[static_cast<std::size_t>(variable)];
+            if (conclPos < firstPos) firstPos = conclPos;
+            ++conclPos;
+        }
+    }
 
     // One slot per premise; the groups follow the string order of their names.
     std::map<std::string, std::vector<int>> groups;
@@ -359,15 +375,39 @@ std::vector<EncodedExpression> CompilationNormalizer::canonicalCombination(
             }
             if (equalPrefix && bestSequence[depth] < minimum) return;
         }
-        // A tied candidate is identified, up to interchangeable premises, by
-        // its new variables that occur elsewhere, each with its number.
-        std::set<std::vector<std::pair<int, int>>> expanded;
-        for (const auto& candidate : candidates) {
+        // Among tied candidates with identical premise-shared fresh variables,
+        // only the candidate whose premise-private fresh variables appear
+        // earliest in the conclusion can achieve the minimal complete sequence
+        // (preserving input-index order when none appear in the conclusion).
+        struct DominantCandidate {
+            std::size_t candidateIndex;
+            int minConclusionPos;
+        };
+        std::map<std::vector<std::pair<int, int>>, DominantCandidate> bestByShared;
+        for (std::size_t c = 0; c < candidates.size(); ++c) {
+            const auto& candidate = candidates[c];
             if (candidate.token != minimum) continue;
-            std::vector<std::pair<int, int>> shared;
-            for (const auto& entry : candidate.fresh)
-                if (occurrences[static_cast<std::size_t>(entry.first)] > 1) shared.push_back(entry);
-            if (!expanded.insert(std::move(shared)).second) continue;
+            std::vector<std::pair<int, int>> sharedPrem;
+            int minConclPos = kNotInConclusion;
+            for (const auto& entry : candidate.fresh) {
+                if (premiseOccurrences[static_cast<std::size_t>(entry.first)] > 1) {
+                    sharedPrem.push_back(entry);
+                } else {
+                    const int pos = conclusionFirstPos[static_cast<std::size_t>(entry.first)];
+                    if (pos < minConclPos) minConclPos = pos;
+                }
+            }
+            const auto inserted = bestByShared.emplace(std::move(sharedPrem), DominantCandidate{c, minConclPos});
+            if (!inserted.second && minConclPos < inserted.first->second.minConclusionPos) {
+                inserted.first->second = DominantCandidate{c, minConclPos};
+            }
+        }
+        std::vector<std::size_t> selectedIndices;
+        selectedIndices.reserve(bestByShared.size());
+        for (const auto& entry : bestByShared) selectedIndices.push_back(entry.second.candidateIndex);
+        std::sort(selectedIndices.begin(), selectedIndices.end());
+        for (const std::size_t ci : selectedIndices) {
+            const auto& candidate = candidates[ci];
             const int saved[2] = {next[0], next[1]};
             assign(candidate.fresh);
             used[static_cast<std::size_t>(candidate.index)] = 1;

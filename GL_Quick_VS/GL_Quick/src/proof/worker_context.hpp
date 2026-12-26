@@ -52,6 +52,19 @@ public:
     /// @return The worker-local stage marker.
     static bool inPhase2Finalize() { return phase2Finalize_; }
 
+    /// @brief Record the demand-built rule registry count captured at burst start.
+    /// @details Workers in a fused burst check newly registered equality
+    ///          introductions beyond this bound against their own block's
+    ///          expanded implications so sibling bursts never leak across threads.
+    /// @param limit Registry entry count at burst start, or -1 outside a fused burst.
+    /// @return Nothing.
+    static void setBurstStartDemandBuiltCount(int limit) { burstStartDemandBuiltCount_ = limit; }
+
+    /// @brief Read the demand-built rule registry count captured at burst start.
+    /// @details Returns -1 outside a fused burst so unfiltered callers see the full registry.
+    /// @return The burst-start entry bound, or -1 when unbound.
+    static int burstStartDemandBuiltCount() { return burstStartDemandBuiltCount_; }
+
     /// @brief Bind the blocks the calling thread's grid-build seed task may
     ///        write, or clear the binding.
     ///
@@ -88,6 +101,7 @@ public:
     }
 private:
     static thread_local int demandBuiltReadLimit_;
+    static thread_local int burstStartDemandBuiltCount_;
     static thread_local bool phase2Finalize_;
     static thread_local int coreId_;
     static thread_local bool inParallelWorkerPhase_;

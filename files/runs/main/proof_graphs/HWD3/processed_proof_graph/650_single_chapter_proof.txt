@@ -1,0 +1,14 @@
+(sumBit[i0,i1,a,b,c,x])	main	implication	(>[c₁](xorGate[i0,i1,a,b,c₁])(>[](xorGate[i0,i1,c₁,c,x])(sumBit[i0,i1,a,b,c,x])))	main	(xorGate[i0,i1,a,b,c₂])	main	(xorGate[i0,i1,c₂,c,x])	main
+(>[c₁](xorGate[i0,i1,a,b,c₁])(>[](xorGate[i0,i1,c₁,c,x])(sumBit[i0,i1,a,b,c,x])))	main	expansion	(implication19808[i0,i1,a,b,c,x])	main
+(implication19808[i0,i1,a,b,c,x])	main	reformulation for integration >[bound]	!(>[c₃](xorGate[i0,i1,a,b,c₃])!(xorGate[i0,i1,c₃,c,x]))_integration_goal	main
+!(>[c₃](xorGate[i0,i1,a,b,c₃])!(xorGate[i0,i1,c₃,c,x]))_integration_goal	main	expansion for integration	(sumBit[i0,i1,a,b,c,x])_integration_goal	main
+(xorGate[i0,i1,a,b,c₂])	main	disintegration	!(>[c₂](xorGate[i0,i1,a,b,c₂])!(existence38[i0,i1,a,b,c₂,c,x,y]))	main
+(xorGate[i0,i1,c₂,c,x])	main	disintegration	(&(xorGate[i0,i1,c₂,c,x])(orGate[i0,i1,a₁,b₁,y]))	main
+(&(xorGate[i0,i1,c₂,c,x])(orGate[i0,i1,a₁,b₁,y]))	main	expansion	(and32[i0,i1,c₂,c,x,a₁,b₁,y])	main
+(and32[i0,i1,c₂,c,x,a₁,b₁,y])	main	disintegration	!(>[b₁](andGate[i0,i1,c₂,c,b₁])!(and32[i0,i1,c₂,c,x,a₁,b₁,y]))	main
+!(>[b₁](andGate[i0,i1,c₂,c,b₁])!(and32[i0,i1,c₂,c,x,a₁,b₁,y]))	main	expansion	(existence37[i0,i1,c₂,c,x,a₁,y])	main
+(existence37[i0,i1,c₂,c,x,a₁,y])	main	disintegration	!(>[a₁](andGate[i0,i1,a,b,a₁])!(existence37[i0,i1,c₂,c,x,a₁,y]))	main
+!(>[a₁](andGate[i0,i1,a,b,a₁])!(existence37[i0,i1,c₂,c,x,a₁,y]))	main	expansion	(existence38[i0,i1,a,b,c₂,c,x,y])	main
+(existence38[i0,i1,a,b,c₂,c,x,y])	main	disintegration	!(>[c₂](xorGate[i0,i1,a,b,c₂])!(existence38[i0,i1,a,b,c₂,c,x,y]))	main
+!(>[c₂](xorGate[i0,i1,a,b,c₂])!(existence38[i0,i1,a,b,c₂,c,x,y]))	main	expansion	(fullAdder[i0,i1,a,b,c,x,y])	main
+(fullAdder[i0,i1,a,b,c,x,y])	main	task formulation

@@ -19,10 +19,12 @@ the raw module, the certificate, the manifest and the kernel-check log.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import html
 import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,12 +42,12 @@ CORPUS_FILES = {
 }
 
 _DECLARATION = re.compile(r"^(?:private )?theorem (\S+)")
-_COMMENT = re.compile(r"--.*$")
-_KEYWORDS = re.compile(
-    r"\b(theorem|private|have|intro|exact|apply|simp|simpa|only|using|at|fun|by|"
+_HIGHLIGHT_TOKEN = re.compile(
+    r"(--[^\n]*)|\b(theorem|private|have|intro|exact|apply|simp|simpa|only|using|at|fun|by|"
     r"show|refine|cases|rcases|obtain|constructor|left|right|calc|Classical|"
     r"Type|Prop|Or|And|Iff|Eq|False|True)\b"
 )
+_JSON_STRUCTURAL = re.compile(r'"(?:\\.|[^"\\])*"|[{}[\]":,]')
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,178 @@ class LeanExportView:
     theorems: dict[int, LeanTheoremView]
 
 
+class _ModuleIndex:
+    """Single-pass declaration index for one generated Lean module."""
+
+    def __init__(
+        self,
+        lines: list[str],
+        starts: list[tuple[int, str]],
+        ends: list[int],
+        by_prefix: dict[str, list[int]],
+    ) -> None:
+        """
+        @brief Store parsed declaration boundaries for repeated theorem slicing.
+        @details Constructed once per generated Lean module so every manifest
+        theorem can be sliced in O(1) lookup plus slice join without rescanning
+        the full module.
+        @param lines Complete module lines from `splitlines()`.
+        @param starts Ordered `(line_index, declaration_name)` top-level headers.
+        @param ends Ordered line indices beginning with `end `.
+        @param by_prefix Theorem ID or underscore prefix to matching `starts` indices.
+        @return None.
+        @invariant Each index list in `by_prefix` is strictly increasing in module order.
+        """
+        self.lines = lines
+        self.starts = starts
+        self.ends = ends
+        self.by_prefix = by_prefix
+
+    def slice(self, theorem_id: str) -> str:
+        """
+        @brief Slice all declarations belonging to `theorem_id` from the module.
+        @details Emits matching private helpers and public theorem in module order,
+        terminated at the next declaration or next `end ` line.
+        @param theorem_id The manifest's theorem identifier (`peano_source_003`).
+        @return The theorem's Lean source, ending in one newline.
+        @invariant Every matched theorem produces at least one declaration block.
+        """
+        positions = self.by_prefix.get(theorem_id)
+        assert positions, f"theorem {theorem_id!r} is not declared in the module"
+        blocks: list[str] = []
+        for position in positions:
+            start, name = self.starts[position]
+            if position + 1 < len(self.starts):
+                end = self.starts[position + 1][0]
+            else:
+                end_pos = bisect.bisect_right(self.ends, start)
+                assert end_pos < len(self.ends), f"module has no end line after {name}"
+                end = self.ends[end_pos]
+            blocks.append("\n".join(self.lines[start:end]).rstrip())
+        return "\n\n".join(blocks) + "\n"
+
+
+def _index_module_declarations(module_text: str) -> _ModuleIndex:
+    """
+    @brief Scan a generated Lean module once and index its theorem declarations.
+    @details Records every top-level `theorem` / `private theorem` header and
+    every `end ` marker in a single pass, mapping each declaration name and its
+    underscore-delimited prefixes to declaration indices.
+    @param module_text Complete generated module source.
+    @return Pre-indexed module handle ready for `slice`.
+    @invariant Prefix lookup matches `name == tid or name.startswith(tid + "_")`.
+    """
+    lines = module_text.splitlines()
+    starts: list[tuple[int, str]] = []
+    ends: list[int] = []
+    by_prefix: dict[str, list[int]] = defaultdict(list)
+    for index, line in enumerate(lines):
+        if line.startswith("end "):
+            ends.append(index)
+        elif line.startswith(("theorem ", "private theorem ")):
+            match = _DECLARATION.match(line)
+            if match is not None:
+                name = match.group(1)
+                position = len(starts)
+                starts.append((index, name))
+                by_prefix[name].append(position)
+                cut = name.find("_")
+                while cut >= 0:
+                    by_prefix[name[:cut]].append(position)
+                    cut = name.find("_", cut + 1)
+    return _ModuleIndex(lines, starts, ends, dict(by_prefix))
+
+
+def _read_certificate_theorem_list_sha256(certificate_path: Path) -> str:
+    """
+    @brief Read `certificate["source"]["theorem_list_sha256"]` without loading multi-MB theorem arrays.
+    @details Streams UTF-8 chunks of `certificate.json` while tracking JSON string
+    literals and container nesting depth, examining keys only at root object depth 1.
+    Nested objects (such as inside `binary_definitions` or `theorems`) are skipped by
+    depth without inspecting their keys; when the top-level `"source"` value is reached,
+    only that object is decoded with `json.JSONDecoder.raw_decode`. Falls back to
+    `json.loads` at EOF so malformed JSON or missing keys preserve identical errors.
+    @param certificate_path Path to a corpus `certificate.json`.
+    @return Upper-case theorem list SHA-256 string recorded in the certificate.
+    @invariant Returns the exact same string as `str(json.loads(...)["source"]["theorem_list_sha256"])`.
+    """
+    chunk_size = 262144
+    decoder = json.JSONDecoder()
+    chunks: list[str] = []
+    buf = ""
+    depth = 0
+    expect_key = False
+    last_key: str | None = None
+    pos = 0
+    with certificate_path.open("r", encoding="utf-8") as handle:
+        eof = False
+        while True:
+            while pos >= len(buf) and not eof:
+                chunk = handle.read(chunk_size)
+                if not chunk:
+                    eof = True
+                else:
+                    chunks.append(chunk)
+                    buf = "".join(chunks)
+            if pos >= len(buf) and eof:
+                break
+            match = _JSON_STRUCTURAL.search(buf, pos)
+            if match is None:
+                pos = len(buf)
+                continue
+            token = match.group()
+            if token == '"':
+                if eof:
+                    break
+                pos = match.start()
+                chunk = handle.read(chunk_size)
+                if not chunk:
+                    eof = True
+                else:
+                    chunks.append(chunk)
+                    buf = "".join(chunks)
+                continue
+            pos = match.end()
+            if depth == 0 and token != "{":
+                break
+            if token in ("{", "["):
+                depth += 1
+                if depth == 1 and token == "{":
+                    expect_key = True
+                    last_key = None
+            elif token in ("}", "]"):
+                depth -= 1
+                expect_key = False
+                if depth == 0:
+                    break
+            elif token == "," and depth == 1:
+                expect_key = True
+                last_key = None
+            elif token == ":" and depth == 1 and expect_key:
+                expect_key = False
+                if last_key == "source":
+                    while True:
+                        while pos < len(buf) and buf[pos].isspace():
+                            pos += 1
+                        if pos < len(buf):
+                            try:
+                                obj, _end = decoder.raw_decode(buf, pos)
+                                return str(obj["theorem_list_sha256"])
+                            except json.JSONDecodeError:
+                                pass
+                        chunk = handle.read(chunk_size)
+                        if not chunk:
+                            eof = True
+                            break
+                        chunks.append(chunk)
+                        buf = "".join(chunks)
+                    break
+            elif depth == 1 and expect_key and token.startswith('"'):
+                last_key = json.loads(token) if "\\" in token else token[1:-1]
+    certificate = json.loads(buf if eof else certificate_path.read_text(encoding="utf-8"))
+    return str(certificate["source"]["theorem_list_sha256"])
+
+
 def slice_theorem_source(module_text: str, theorem_id: str) -> str:
     """
     @brief Cut one theorem's declarations out of a generated Lean module.
@@ -96,26 +270,7 @@ def slice_theorem_source(module_text: str, theorem_id: str) -> str:
     @return The theorem's Lean source, ending in one newline.
     """
 
-    lines = module_text.splitlines()
-    starts = [
-        (index, match.group(1))
-        for index, line in enumerate(lines)
-        if (match := _DECLARATION.match(line)) is not None
-    ]
-    ends = [index for index, line in enumerate(lines) if line.startswith("end ")]
-    blocks: list[str] = []
-    for position, (start, name) in enumerate(starts):
-        if name != theorem_id and not name.startswith(theorem_id + "_"):
-            continue
-        if position + 1 < len(starts):
-            end = starts[position + 1][0]
-        else:
-            later = [index for index in ends if index > start]
-            assert later, f"module has no end line after {name}"
-            end = later[0]
-        blocks.append("\n".join(lines[start:end]).rstrip())
-    assert blocks, f"theorem {theorem_id!r} is not declared in the module"
-    return "\n\n".join(blocks) + "\n"
+    return _index_module_declarations(module_text).slice(theorem_id)
 
 
 def highlight_lean(source: str) -> str:
@@ -123,21 +278,20 @@ def highlight_lean(source: str) -> str:
     @brief Escape Lean source for HTML and mark comments and keywords.
     @details Comments (`-- …` to the end of the line) become `<span class="lc">`,
     keywords `<span class="lk">`; everything else is escaped text. The keyword
-    pass runs on the code part of each line only, never inside a comment.
+    pass skips comments in one single-pass regex over the escaped lines.
     @param source Lean source text.
     @return HTML for a `<pre>` block.
     """
 
-    rendered: list[str] = []
-    for line in source.splitlines():
-        match = _COMMENT.search(line)
-        code = line[:match.start()] if match else line
-        comment = line[match.start():] if match else ""
-        code_html = _KEYWORDS.sub(r'<span class="lk">\1</span>', html.escape(code))
-        if comment:
-            code_html += f'<span class="lc">{html.escape(comment)}</span>'
-        rendered.append(code_html)
-    return "\n".join(rendered)
+    escaped = html.escape("\n".join(source.splitlines()))
+    return _HIGHLIGHT_TOKEN.sub(
+        lambda match: (
+            f'<span class="lc">{match.group(1)}</span>'
+            if match.group(1) is not None
+            else f'<span class="lk">{match.group(2)}</span>'
+        ),
+        escaped,
+    )
 
 
 def _sha256(path: Path) -> str:
@@ -198,10 +352,9 @@ def load_lean_export(out_dir: Path, proc_dir: Path, kernel_check_running: bool =
         manifest_path = export_dir / manifest_name
         if not certificate_path.is_file() or not manifest_path.is_file():
             continue
-        certificate = json.loads(certificate_path.read_text(encoding="utf-8"))
-        if str(certificate["source"]["theorem_list_sha256"]) != graph_hash:
+        if _read_certificate_theorem_list_sha256(certificate_path) != graph_hash:
             continue
-        module_text = (export_dir / module_name).read_text(encoding="utf-8")
+        module_index = _index_module_declarations((export_dir / module_name).read_text(encoding="utf-8"))
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         for theorem in manifest["theorems"]:
             source_index = int(theorem["source_index"])
@@ -222,7 +375,7 @@ def load_lean_export(out_dir: Path, proc_dir: Path, kernel_check_running: bool =
                 module=module_name,
                 manifest=manifest_name,
                 certificate=f"certificates/{kind}/certificate.json",
-                source=slice_theorem_source(module_text, str(theorem["id"])),
+                source=module_index.slice(str(theorem["id"])),
                 chapters=chapters,
             )
     assert theorems, f"{export_dir} holds no corpus of this proof graph"

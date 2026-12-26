@@ -1,0 +1,4 @@
+(in3[b,i0,c,*])	main	equality1	(in3[i0,b,c,*])	main	(=[i0,b])	main	(=[b,i0])	main
+(=[i0,b])	main	symmetry of equality	(=[b,i0])	main
+(=[b,i0])	main	recursion
+(in3[i0,b,c,*])	main	task formulation

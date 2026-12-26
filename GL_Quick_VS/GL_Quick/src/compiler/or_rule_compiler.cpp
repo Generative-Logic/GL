@@ -108,13 +108,17 @@ std::string OrRuleCompiler::findOrMintOrOperator(const std::vector<std::string>&
     }
     const std::string signature = "(" + orCoreName + "[" + sigArgs + "])";
     LogicalEntity orLe("or", elems, signature, arity);
-    definitions.compiledExpressions.insert(std::make_pair(orCoreName, orLe));
+    const bool inserted = definitions.compiledExpressions.insert(std::make_pair(orCoreName, orLe)).second;
+    assert(inserted && "findOrMintOrOperator: freshly minted OR name already exists");
+    definitions.markCompiledEntityDirty(orCoreName, "or", /*isNew=*/true);
+    definitions.indexCompiledOr(orCoreName);
 
     // Also register in coreExpressionMap for expandSignature/disintegration.
     ce::CoreExpressionConfig orCfg;
     orCfg.arity = arity;
     orCfg.signature = signature;
     definitions.coreExpressionMap.insert(std::make_pair(orCoreName, orCfg));
+    definitions.markCoreConfigDirty(orCoreName);
     definitions.orCounter++;
     // The body key: later mints and compiles of the same disjunction, in
     // any disjunct order, reuse this or (I-323).
@@ -124,6 +128,7 @@ std::string OrRuleCompiler::findOrMintOrOperator(const std::vector<std::string>&
     // (D-309); the subset-exclusion family is appended
     // at the preMintReducedOrs seam once the reduced closure exists.
     compileOrKRules(orCoreName);
+    definitions.syncStaticImage();
 
     if (mintedOut != nullptr) *mintedOut = true;
     return orCoreName;
@@ -229,72 +234,100 @@ void OrRuleCompiler::flattenRegistryOrLeaves(const LogicalEntity& orLe,
         /// @see `constructOrTheoremsInRun` — tail caller (in-run ors);
         ///      `proveKernel` — entry + post-compaction-drain callers.
 void OrRuleCompiler::preMintReducedOrs() {
-    std::vector<std::string> work;
-    std::set<std::string> queued;
-    for (const auto& [name, le] : definitions.compiledExpressions) {
-        if (le.category == "or" && queued.insert(name).second) {
-            work.push_back(name);
-        }
-    }
-    for (std::size_t w = 0; w < work.size(); ++w) {
-        const LogicalEntity* le = definitions.compiledEntity(StrSpan(work[w]));
-        assert(le != nullptr && le->category == "or"
-            && "preMintReducedOrs: queued name must resolve to an or entity");
-        // A case table is split into cases only: no reduced ORs.
-        if (le->caseTable) continue;
-        std::vector<std::string> leaves;
-        flattenRegistryOrLeaves(*le, leaves);
-        const int k = static_cast<int>(leaves.size());
-        assert(k <= ExecutionParameters::kMaxReducedOrLeaves
-            && "preMintReducedOrs: or leaf count exceeds kMaxReducedOrLeaves");
-        if (k < 3) continue;
-        for (int i = 0; i < k; ++i) {
-            std::vector<std::string> reduced;
-            reduced.reserve(static_cast<std::size_t>(k) - 1);
-            for (int j = 0; j < k; ++j) {
-                if (j != i) reduced.push_back(leaves[j]);
+    if (definitions.reducedOrClosureDirty) {
+        CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+        std::vector<std::string> work;
+        std::set<std::string> queued;
+        if (definitions.fullOrRescan) {
+            for (const auto& [name, le] : definitions.compiledExpressions) {
+                if (le.category == "or" && queued.insert(name).second) {
+                    work.push_back(name);
+                }
             }
-            const int arity = gl::OrRuleCompiler::renumberULeaves(reduced);
-            bool minted = false;
-            std::vector<int> argumentPositions;
-            const std::string rname =
-                findOrMintOrOperator(reduced, arity, &minted, &argumentPositions);
-            if (minted && queued.insert(rname).second) {
-                work.push_back(rname);
+            definitions.fullOrRescan = false;
+            definitions.pendingOrEntities.clear();
+        } else {
+            std::vector<std::string> pending;
+            pending.swap(definitions.pendingOrEntities);
+            std::sort(pending.begin(), pending.end());
+            pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+            for (const std::string& name : pending) {
+                const LogicalEntity* le = definitions.compiledEntity(StrSpan(name));
+                assert(le != nullptr && le->category == "or"
+                    && "preMintReducedOrs: queued pending OR must exist with category 'or'");
+                if (queued.insert(name).second) {
+                    work.push_back(name);
+                }
             }
         }
-    }
-
-    // Subset-exclusion completion (D-309). Every or now has its reduced
-    // closure, so the subset-exclusion compacts can resolve their heads.
-    // Name-ordered snapshot (deterministic; the compiles insert implication
-    // entries into the same map). Every or carries its K-rules from its mint
-    // or from the binary it was loaded from.
-    std::vector<std::string> orNames;
-    for (const auto& [name, le] : definitions.compiledExpressions) {
-        if (le.category == "or") orNames.push_back(name);
-    }
-    for (const std::string& name : orNames) {
-        compileOrSymmetry(name);
-        assert(!definitions.compiledEntity(StrSpan(name))->implications.empty()
-            && "preMintReducedOrs: an or without its K-rule compacts (missed mint hook)");
-        const LogicalEntity* le = definitions.compiledEntity(StrSpan(name));
-        std::vector<std::string> leaves;
-        flattenRegistryOrLeaves(*le, leaves);
-        const int32_t k = static_cast<int32_t>(leaves.size());
-        if (le->caseTable) {
-            assert(static_cast<int32_t>(le->implications.size()) == k
-                && "preMintReducedOrs: a case table carries its K-rules alone");
-            continue;
+        for (std::size_t w = 0; w < work.size(); ++w) {
+            const LogicalEntity* le = definitions.compiledEntity(StrSpan(work[w]));
+            assert(le != nullptr && le->category == "or"
+                && "preMintReducedOrs: queued name must resolve to an or entity");
+            // A case table is split into cases only: no reduced ORs.
+            if (le->caseTable) continue;
+            std::vector<std::string> leaves;
+            flattenRegistryOrLeaves(*le, leaves);
+            const int k = static_cast<int>(leaves.size());
+            assert(k <= ExecutionParameters::kMaxReducedOrLeaves
+                && "preMintReducedOrs: or leaf count exceeds kMaxReducedOrLeaves");
+            if (k < 3) continue;
+            for (int i = 0; i < k; ++i) {
+                std::vector<std::string> reduced;
+                reduced.reserve(static_cast<std::size_t>(k) - 1);
+                for (int j = 0; j < k; ++j) {
+                    if (j != i) reduced.push_back(leaves[j]);
+                }
+                const int arity = gl::OrRuleCompiler::renumberULeaves(reduced);
+                bool minted = false;
+                std::vector<int> argumentPositions;
+                const std::string rname =
+                    findOrMintOrOperator(reduced, arity, &minted, &argumentPositions);
+                if (minted && queued.insert(rname).second) {
+                    work.push_back(rname);
+                }
+            }
         }
-        if (k >= 3 && static_cast<int32_t>(le->implications.size()) == k) {
-            compileOrSubsetExclusions(name);
-        }
-        assert(static_cast<int32_t>(definitions.compiledEntity(StrSpan(name))->implications.size())
-                == gl::OrRuleCompiler::expectedOrImplicationCount(k)
-            && "preMintReducedOrs: or-implication list incomplete after the closure seam");
-    }
 
+        // Subset-exclusion completion (D-309). Every or now has its reduced
+        // closure, so the subset-exclusion compacts can resolve their heads.
+        // Name-ordered snapshot (deterministic; the compiles insert implication
+        // entries into the same map). Every or carries its K-rules from its mint
+        // or from the binary it was loaded from.
+        std::vector<std::string> orNames(work.begin(), work.end());
+        std::sort(orNames.begin(), orNames.end());
+        for (const std::string& name : orNames) {
+            compileOrSymmetry(name);
+            assert(!definitions.compiledEntity(StrSpan(name))->implications.empty()
+                && "preMintReducedOrs: an or without its K-rule compacts (missed mint hook)");
+            const LogicalEntity* le = definitions.compiledEntity(StrSpan(name));
+            std::vector<std::string> leaves;
+            flattenRegistryOrLeaves(*le, leaves);
+            const int32_t k = static_cast<int32_t>(leaves.size());
+            if (le->caseTable) {
+                assert(static_cast<int32_t>(le->implications.size()) == k
+                    && "preMintReducedOrs: a case table carries its K-rules alone");
+                continue;
+            }
+            if (k >= 3 && static_cast<int32_t>(le->implications.size()) == k) {
+                compileOrSubsetExclusions(name);
+            }
+            assert(static_cast<int32_t>(definitions.compiledEntity(StrSpan(name))->implications.size())
+                    == gl::OrRuleCompiler::expectedOrImplicationCount(k)
+                && "preMintReducedOrs: or-implication list incomplete after the closure seam");
+        }
+
+        if (!definitions.fullOrRescan) {
+            std::vector<std::string> remaining;
+            for (const std::string& pendingName : definitions.pendingOrEntities) {
+                if (queued.count(pendingName) == 0) remaining.push_back(pendingName);
+            }
+            definitions.pendingOrEntities.swap(remaining);
+            definitions.reducedOrClosureDirty = !definitions.pendingOrEntities.empty();
+        }
+        assert(definitions.compiledOrIndexSynced()
+            && "preMintReducedOrs: compiled OR shape index out of sync");
+    }
     supportingRuleCompiler.compileContrapositionFamilies();
     supportingRuleCompiler.compileDisintegrationPackages();
 }
@@ -339,6 +372,8 @@ void OrRuleCompiler::compileOrKRules(const std::string& orName) {
     const auto it = definitions.compiledExpressions.find(orName);
     assert(it != definitions.compiledExpressions.end() && it->second.category == "or"
         && "compileOrKRules: name must resolve to an or entity");
+    assert(definitions.compiledOr(StrSpan(orName)) != nullptr
+        && "compileOrKRules: or entity missing from compiled OR shape index");
     // Already carrying its list (registry reuse / reload re-registration):
     // a defined state, not a failure.
     if (!it->second.implications.empty()) return;
@@ -371,6 +406,7 @@ void OrRuleCompiler::compileOrKRules(const std::string& orName) {
     // Re-find: the compiles above insert implication entries into the same
     // map (node-stable, but the re-fetch is the honest form).
     definitions.compiledExpressions.find(orName)->second.implications = std::move(compacts);
+    definitions.markEntityDirty(orName);
 }
 
 /// @brief Mark an OR whose two digit parameters are interchangeable.
@@ -386,8 +422,15 @@ void OrRuleCompiler::compileOrKRules(const std::string& orName) {
 void OrRuleCompiler::compileOrSymmetry(const std::string& orName) {
     auto& entity = definitions.compiledExpressions.at(orName);
     assert(entity.category == "or");
+    const std::array<int16_t, 2> oldSlots = entity.symmetricDigitSlots;
     entity.symmetricDigitSlots = {0, 0};
-    if (!isNumberedCompilationName(orName, "or")) return;
+    const auto finish = [&]() {
+        if (entity.symmetricDigitSlots != oldSlots) definitions.markEntityDirty(orName);
+    };
+    if (!isNumberedCompilationName(orName, "or")) {
+        finish();
+        return;
+    }
     const auto parameters = ce::getArgs(entity.signature);
     std::set<std::string> digits;
     const auto collectTypes = [&](const std::string& instance, int depth,
@@ -417,7 +460,10 @@ void OrRuleCompiler::compileOrSymmetry(const std::string& orName) {
             self(ce::replaceKeysInString(element, substitution), depth + 1, self);
     };
     collectTypes(entity.signature, 0, collectTypes);
-    if (digits.size() != 2) return;
+    if (digits.size() != 2) {
+        finish();
+        return;
+    }
     int positions[2];
     int count = 0;
     for (std::size_t i = 0; i < parameters.size(); ++i)
@@ -444,9 +490,11 @@ void OrRuleCompiler::compileOrSymmetry(const std::string& orName) {
         std::sort(result.begin(), result.end());
         return result;
     };
-    if (normalized(false) == normalized(true))
+    if (normalized(false) == normalized(true)) {
         entity.symmetricDigitSlots = {static_cast<int16_t>(positions[0] + 1),
                                       static_cast<int16_t>(positions[1] + 1)};
+    }
+    finish();
 }
 
 /// @brief Append an or's subset-exclusion compacts — the rules
@@ -556,6 +604,7 @@ void OrRuleCompiler::compileOrSubsetExclusions(const std::string& orName) {
     }
     std::vector<std::string>& list = definitions.compiledExpressions.find(orName)->second.implications;
     list.insert(list.end(), compacts.begin(), compacts.end());
+    definitions.markEntityDirty(orName);
 }
 
 } // namespace gl

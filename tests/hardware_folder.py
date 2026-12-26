@@ -67,16 +67,16 @@ def make_hardware_folder(target):
     return target
 
 
-def make_array_folder(target):
-    """Write the scratch MPL folder plus the ladder's array `rippleCarry` into `target` and return it.
+def make_array_folder(target, tops=("rippleCarry",)):
+    """Write the scratch MPL folder plus the ladder's word-level MPLs `tops` into `target` and return it.
 
-    `rippleCarry` and every MPL it uses in turn that the scratch folder lacks (the word typing `sequence` and what
-    that needs) are copied from `files/definitions` with their interfaces.
+    Each of `tops` (the ladder's array `rippleCarry` by default) and every MPL it uses in turn that the scratch folder
+    lacks (the word typing `sequence` and what that needs) are copied from `files/definitions` with their interfaces.
     """
     target = make_hardware_folder(target)
     project = {i["name"]: i for i in json.loads((DEFINITIONS / "interfaces.json").read_text(encoding="utf-8"))["interfaces"]}
     document = json.loads((target / "interfaces.json").read_text(encoding="utf-8"))
-    pending = ["rippleCarry"]
+    pending = list(tops)
     while pending:
         name = pending.pop()
         source = DEFINITIONS / f"{name}.mpl"
@@ -148,10 +148,10 @@ def write_view(run, tip, rows, sections, book=True):
         (processed / "batch_sections.json").write_text(json.dumps({"schema": 1, "sections": listed}), encoding="utf-8")
 
 
-def write_book(run, chapters):
-    """Write a minimal main book of `chapters` pages, `chapter0.html` to `chapter<chapters - 1>.html`, and its index."""
-    book = Path(run) / "full_proof_graph"
-    book.mkdir()
+def write_book(run, chapters, tip=TIP):
+    """Write a minimal main book for `tip` of `chapters` pages (`chapter0.html` to `chapter<chapters - 1>.html`)."""
+    book = Path(run) / "books" / tip
+    book.mkdir(parents=True, exist_ok=True)
     (book / "index.html").write_text("<!doctype html><title>book</title>", encoding="utf-8")
     for number in range(chapters):
         (book / f"chapter{number}.html").write_text(
@@ -180,5 +180,5 @@ def make_hardware_run(runs, name, folder, book=True):
     if book:
         (run / "configs").mkdir()
         (run / "configs" / f"Config{TIP}.json").write_text(json.dumps({"anchor_name": "AnchorFTA"}), encoding="utf-8")
-        write_book(run, len(rows))
+        write_book(run, len(rows), tip=TIP)
     return run

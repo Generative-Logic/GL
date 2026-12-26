@@ -1,0 +1,11 @@
+(faY[N,i0,i1,a,b,b₂,c₂])	main	implication	(>[c₆](in[c₆,N])(>[c₃](xorGate[i0,i1,a,b,c₃])(>[c₄](andGate[i0,i1,a,b,c₄])(>[c₅](andGate[i0,i1,c₃,b₂,c₅])(>[](xorGate[i0,i1,c₃,b₂,c₂])(>[](orGate[i0,i1,c₄,c₅,c₆])(faY[N,i0,i1,a,b,b₂,c₂])))))))	main	(andGate[i0,i1,c,b₂,b₁])	main	(andGate[i0,i1,a,b,c₁])	main	(in[x,N])	main	(orGate[i0,i1,c₁,b₁,x])	main	(xorGate[i0,i1,c,b₂,c₂])	main	(xorGate[i0,i1,a,b,c])	main
+(>[c₆](in[c₆,N])(>[c₃](xorGate[i0,i1,a,b,c₃])(>[c₄](andGate[i0,i1,a,b,c₄])(>[c₅](andGate[i0,i1,c₃,b₂,c₅])(>[](xorGate[i0,i1,c₃,b₂,c₂])(>[](orGate[i0,i1,c₄,c₅,c₆])(faY[N,i0,i1,a,b,b₂,c₂])))))))	main	expansion	(implication19959[N,i0,i1,a,b,b₂,c₂])	main
+(implication19959[N,i0,i1,a,b,b₂,c₂])	main	reformulation for integration flattened	(faY[N,i0,i1,a,b,b₂,c₂])_integration_goal	main
+(in[x,N])	main	disintegration	!(>[x](in[x,N])!(orGate[i0,i1,c₁,b₁,x]))	main
+(orGate[i0,i1,c₁,b₁,x])	main	disintegration	!(>[x](in[x,N])!(orGate[i0,i1,c₁,b₁,x]))	main
+!(>[x](in[x,N])!(orGate[i0,i1,c₁,b₁,x]))	main	expansion	(orOut[N,i0,i1,c₁,b₁])	main
+(orOut[N,i0,i1,c₁,b₁])	main	task formulation
+(xorGate[i0,i1,c,b₂,c₂])	main	task formulation
+(andGate[i0,i1,c,b₂,b₁])	main	task formulation
+(andGate[i0,i1,a,b,c₁])	main	task formulation
+(xorGate[i0,i1,a,b,c])	main	task formulation

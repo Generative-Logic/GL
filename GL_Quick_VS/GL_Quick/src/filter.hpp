@@ -69,6 +69,25 @@ namespace gl {
         }
     };
 
+    /// @brief Required positive domain premise paired with a partial-predicate premise.
+    ///
+    /// @details
+    /// Authored by the run configurator (`required_premises` in compiled config
+    /// JSON); when a conjecture contains a positive premise atom of `premise`,
+    /// a positive premise atom of `requires` agreeing on every 1-based
+    /// `[pSlot, rSlot]` pair in `sharedSlots` is treated as a required domain
+    /// premise by `isRequiredDomainPremise` / `dropUnneededPremiseConjectures`.
+    struct RequiredPremiseRule {
+        /// @brief Partial-predicate MPL whose premise presence triggers protection.
+        std::string premise;
+
+        /// @brief Required domain-predicate MPL name.
+        std::string requires;
+
+        /// @brief Matching `[1-based premise slot, 1-based requires slot]` pairs.
+        std::vector<std::pair<int, int>> sharedSlots;
+    };
+
     /// @brief Symmetric mirror-partner index: pool conjecture string → its
     ///        mirror partner strings, both directions inserted.
     using MirrorPartnerMap =
@@ -183,6 +202,62 @@ namespace gl {
         const std::unordered_map<std::string, int64_t>& firings,
         const std::unordered_set<std::string>& heldOut, const ProverParameters& parameters,
         const ce::CoreExpressionMap& configurations, std::vector<std::string>& dropped);
+
+    /// @brief What the fact join found for one conjecture over every fact
+    ///        file of a batch.
+    ///
+    /// @details
+    /// One record per conjecture that `judgeByFactJoin` judged.
+    /// `passesRead` counts the fact files whose join read the conjecture
+    /// (`ceReadJoinRule`); `refuted` is true when the join of some fact file
+    /// refuted it (`CeFactJoin::judge`); `firings` sums, over the fact files,
+    /// the assignments the join visited that make every premise a fact row.
+    /// A conjecture the join does not read adds nothing in that file.
+    struct CeFactJoinTally {
+        int32_t passesRead = 0;
+        bool refuted = false;
+        int64_t firings = 0;
+    };
+
+    /// @brief Judge a list of conjectures by the fact join on every fact
+    ///        file, outside the counterexample passes.
+    ///
+    /// @details
+    /// The conjecture filter's test that every premise is needed
+    /// (`dropUnneededPremiseConjectures`) judges conjectures that are not
+    /// the batch's own: each survivor without one of its premises. They must
+    /// leave no trace in the batch's filter state, so they do not go through
+    /// the counterexample rounds (`Prover::runCeFactJoinRound`), which write
+    /// the contradiction table, the `[CE-CLONE]` census lines and the
+    /// batch's firing and held-out records, and they get no mirror
+    /// refutation. For each fact file in order this function builds the
+    /// join's rows once (`CeFactJoin::build`), reads (`ceReadJoinRule`) and
+    /// judges (`CeFactJoin::judge`) every eligible conjecture across worker
+    /// threads (sequentially below 128 conjectures), adds each outcome to the
+    /// conjecture's tally and releases the rows (`CeFactJoin::reset`). When
+    /// @p skipDecided is true, conjectures already refuted or not read in an
+    /// earlier fact file are skipped on subsequent passes. With no fact file
+    /// every tally stays zero.
+    ///
+    /// The join itself is used as the counterexample passes use it: its
+    /// rows and names on its own arena, a stack rule per worker. The
+    /// tallies are the still-heap caller's vector, with disjoint indices per
+    /// worker chunk.
+    ///
+    /// @param join The batch's fact join (`Prover::ceFactJoin`), not active.
+    /// @param factFiles The lines of every fact file of the batch
+    ///        (`CounterexampleFilter::readSimpleFacts`), in pass order.
+    /// @param conjectures The conjectures to judge.
+    /// @param skipDecided When true, skip conjectures already refuted or
+    ///        missed by an earlier fact file on subsequent passes.
+    /// @return One tally per conjecture, in the order of @p conjectures.
+    /// @invariant The join is not active on entry (asserted by
+    ///            `CeFactJoin::build`) and not active on return.
+    /// @see dropUnneededPremiseConjectures, CeFactJoin, ceReadJoinRule.
+    std::vector<CeFactJoinTally> judgeByFactJoin(CeFactJoin& join,
+        const std::vector<std::vector<std::string>>& factFiles,
+        const std::vector<std::string>& conjectures,
+        bool skipDecided = false);
 
     /// @brief The verdict of one conjecture of a counterexample pass.
     ///

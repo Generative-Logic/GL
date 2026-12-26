@@ -120,7 +120,6 @@ namespace gl {
     /// @param justification  The rule's justification.
     /// @param productOf      The rule is a product of disintegration.
     /// @param disintegrationAllowed Heads fired by the rule may disintegrate.
-    /// @param ordisOnly      The marker is an OR-demand-only marker.
     /// @param subsetExclusion The rule is a subset-exclusion rule.
     /// @param ordis2Demand   The record is an OR demand record.
     /// @param owner          The packed install owner a removal names.
@@ -140,7 +139,7 @@ namespace gl {
                                   const int* levels, int32_t levelN,
                                   RuleJustification justification,
                                   bool productOf, bool disintegrationAllowed,
-                                  bool ordisOnly, bool subsetExclusion, bool ordis2Demand,
+                                  bool subsetExclusion, bool ordis2Demand,
                                   int64_t owner, ScratchArena& gArena, int32_t pools,
                                   int64_t ruleOwner) {
         assert(count >= 1 && count <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
@@ -152,7 +151,7 @@ namespace gl {
         int32_t blobLength = 0;
         const char* blob = serializeLmvIdsBlob(gArena, valueId, isMarker, keyIds, keyN,
             remIds, remN, originalImplId, validityId, levels, levelN, justification,
-            productOf, disintegrationAllowed, ordisOnly, subsetExclusion, ordis2Demand,
+            productOf, disintegrationAllowed, subsetExclusion, ordis2Demand,
             blobLength);
         const int32_t index = store.append(atoms, count, variableCount, blob, blobLength,
                                            owner, validityId, pools, ruleOwner);

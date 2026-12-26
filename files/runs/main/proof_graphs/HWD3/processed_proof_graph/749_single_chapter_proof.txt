@@ -1,0 +1,9 @@
+(fullAdder[i0,i1,a,b,c,e,y])	main	equality1	(fullAdder[i0,i1,a,b,c,x,y])	main	(=[x,e])	main
+(=[x,e])	main	symmetry of equality	(=[e,x])	main
+(=[e,x])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃,x̃,ỹ](fullAdder[i0,i1,ã,b̃,c̃,x̃,ỹ])(>[ẽ](sumBit[i0,i1,ã,b̃,c̃,ẽ])(=[ẽ,x̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fullAdder[i0,i1,a,b,c,x,y])	main	(sumBit[i0,i1,a,b,c,e])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[e](sumBit[i0,i1,a,b,c,e])(=[e,x]))))	main	theorem
+(fullAdder[i0,i1,a,b,c,x,y])	main	disintegration	!(>[x](in[x,N])!(fullAdder[i0,i1,a,b,c,x,y]))	main
+!(>[x](in[x,N])!(fullAdder[i0,i1,a,b,c,x,y]))	main	expansion	(faC[N,i0,i1,a,b,c,y])	main
+(faC[N,i0,i1,a,b,c,y])	main	task formulation
+(sumBit[i0,i1,a,b,c,e])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

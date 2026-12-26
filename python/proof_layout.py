@@ -5,8 +5,11 @@
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Exact fixed-objective layout choices for independently scoped proof graphs."""
-import math
+from contextvars import ContextVar
 import heapq
+import math
+
+_SEARCH_CACHE = ContextVar("proof_layout_search_cache", default=None)
 
 
 def layout_score(order, edges):
@@ -22,62 +25,70 @@ def layout_score(order, edges):
     @return Integer proportional to the fixed normalized cost for this graph.
     @invariant Cost comparisons never change weights to favor a candidate.
     """
+    n = len(order)
     positions = {vertex: index for index, vertex in enumerate(order)}
-    assert len(positions) == len(order) and order
-    edges = set(edges)
-    assert all(
-        a in positions and b in positions and positions[a] < positions[b]
-        for a, b in edges
-    )
-    outgoing = {vertex: [] for vertex in order}
-    intervals = []
+    assert len(positions) == n and order
+    if not isinstance(edges, (set, frozenset)):
+        edges = set(edges)
+    outgoing_pos = [[] for _ in range(n)]
+    distance = 0
     for a, b in edges:
-        outgoing[a].append(b)
-        intervals.append((positions[a], positions[b]))
-    private = [(a, b) for a, b in edges if len(outgoing[a]) == 1]
-    distance = sum(b - a for a, b in intervals)
-    gaps = sum(positions[b] - positions[a] - 1 for a, b in private)
-    changes = [0] * len(order)
-    for vertex, consumers in outgoing.items():
-        if consumers:
-            changes[positions[vertex]] += 1
-            changes[max(positions[child] for child in consumers)] -= 1
+        pa = positions.get(a)
+        pb = positions.get(b)
+        assert pa is not None and pb is not None and pa < pb
+        outgoing_pos[pa].append(pb)
+        distance += pb - pa
+    private_count = 0
+    gaps = 0
+    changes = [0] * n
+    for pa, children in enumerate(outgoing_pos):
+        c_len = len(children)
+        if c_len:
+            if c_len == 1:
+                private_count += 1
+                gaps += children[0] - pa - 1
+            changes[pa] += 1
+            changes[max(children)] -= 1
     frontier = peak = 0
     for change in changes:
         frontier += change
-        peak = max(peak, frontier)
+        if frontier > peak:
+            peak = frontier
     # Scan producers together so edges with a shared endpoint never cross.
     # The Fenwick tree counts prior endpoints strictly inside each interval.
-    endpoint_counts = [0] * (len(order) + 1)
+    ep_len = n + 1
+    endpoint_counts = [0] * ep_len
     crossings = 0
-    for source in order:
-        a = positions[source]
-        for consumer in outgoing[source]:
-            b = positions[consumer]
-            cursor = b
+    for pa, children in enumerate(outgoing_pos):
+        if not children:
+            continue
+        for pb in children:
+            cursor = pb
             while cursor:
                 crossings += endpoint_counts[cursor]
                 cursor -= cursor & -cursor
-            cursor = a + 1
+            cursor = pa + 1
             while cursor:
                 crossings -= endpoint_counts[cursor]
                 cursor -= cursor & -cursor
-        for consumer in outgoing[source]:
-            cursor = positions[consumer] + 1
-            while cursor < len(endpoint_counts):
+        for pb in children:
+            cursor = pb + 1
+            while cursor < ep_len:
                 endpoint_counts[cursor] += 1
                 cursor += cursor & -cursor
-    n, m = len(order), len(edges)
+    m = len(edges)
     denominators = (
         max(1, m * (n - 1)),
-        max(1, len(private) * max(0, n - 2)),
+        max(1, private_count * max(0, n - 2)),
         max(1, n - 1),
         max(1, m * (m - 1) // 2),
     )
-    common = 4 * math.lcm(*denominators)
-    return sum(
-        value * (common // (4 * denominator))
-        for value, denominator in zip((distance, gaps, peak, crossings), denominators)
+    common = math.lcm(*denominators)
+    return (
+        distance * (common // denominators[0])
+        + gaps * (common // denominators[1])
+        + peak * (common // denominators[2])
+        + crossings * (common // denominators[3])
     )
 
 
@@ -147,13 +158,74 @@ def private_helper_order(order, edges, precedence=(), terminal=None):
     return list(reversed(reverse))
 
 
+def _improve_with_cache(kind, order, edges, precedence, terminal, builder):
+    """
+    @brief Run a layout heuristic with full precondition checks and optional caching.
+
+    @details Normalizes edges and precedences before any cache lookup, validates
+    unique vertices, terminal placement, and legal topological order upfront,
+    and skips `layout_score` when the candidate equals the input order.
+
+    @param kind Heuristic cache discriminator (`"private"` or `"frontier"`).
+    @param order Existing complete legal order.
+    @param edges Actual proof edges.
+    @param precedence Additional required ordering pairs.
+    @param terminal Optional terminal vertex.
+    @param builder Heuristic function computing one candidate order.
+    @return Strictly lower-cost legal candidate or an independent copy of `order`.
+    @invariant Cache hits validate the same preconditions as direct calls.
+    """
+    if not isinstance(edges, (set, frozenset)):
+        edges = set(edges)
+    precedence = set(precedence)
+    results = _SEARCH_CACHE.get()
+    if results is not None:
+        rank = {vertex: index for index, vertex in enumerate(order)}
+        assert order and len(rank) == len(order)
+        assert terminal is None or order[-1] == terminal
+        assert all(
+            a in rank and b in rank and rank[a] < rank[b] for a, b in edges | precedence
+        )
+        key = (
+            kind,
+            len(order),
+            frozenset((rank[a], rank[b]) for a, b in edges),
+            frozenset((rank[a], rank[b]) for a, b in precedence),
+            None if terminal is None else rank[terminal],
+        )
+        cached = results.get(key)
+        if cached is not None:
+            return [order[index] for index in cached]
+        candidate = builder(order, edges, precedence, terminal)
+        out = (
+            list(order)
+            if not edges or candidate == list(order)
+            else (
+                candidate
+                if layout_score(candidate, edges) < layout_score(order, edges)
+                else list(order)
+            )
+        )
+        results[key] = tuple(rank[vertex] for vertex in out)
+        return out
+    candidate = builder(order, edges, precedence, terminal)
+    if not edges or candidate == list(order):
+        return candidate
+    return (
+        candidate
+        if layout_score(candidate, edges) < layout_score(order, edges)
+        else list(order)
+    )
+
+
 def improve_private_helpers(order, edges, precedence=(), terminal=None):
     """
     @brief Accept private-helper grouping only for a strict fixed-cost improvement.
 
     @details Both outcomes are valid layouts: keep the supplied order when the
     candidate ties or loses, otherwise use the measured better arrangement.
-    Proof and format constraints are asserted before either choice.
+    Proof and format constraints are asserted before either choice. When an
+    active `_SEARCH_CACHE` is present, results are reused by rank-normalized key.
 
     @param order Existing complete legal order.
     @param edges Actual proof edges with the frozen geometric interpretation.
@@ -162,12 +234,8 @@ def improve_private_helpers(order, edges, precedence=(), terminal=None):
     @return A legal order with cost no greater than the supplied order.
     @invariant Equal-cost candidates never create gratuitous artifact changes.
     """
-    edges = set(edges)
-    candidate = private_helper_order(order, edges, precedence, terminal)
-    return (
-        candidate
-        if layout_score(candidate, edges) < layout_score(order, edges)
-        else list(order)
+    return _improve_with_cache(
+        "private", order, edges, precedence, terminal, private_helper_order
     )
 
 
@@ -258,7 +326,8 @@ def improve_frontier(order, edges, precedence=(), terminal=None):
     @brief Accept frontier scheduling only for a strict fixed-objective gain.
 
     @details A non-improving candidate intentionally keeps the valid existing
-    order. No thresholds, weights or proof edges change between the choices.
+    order. No thresholds, weights or proof edges change between the choices. When
+    an active `_SEARCH_CACHE` is present, results are reused by rank-normalized key.
 
     @param order Existing complete legal order.
     @param edges Actual proof edges.
@@ -266,10 +335,6 @@ def improve_frontier(order, edges, precedence=(), terminal=None):
     @param terminal Optional terminal goal vertex.
     @return Valid order with no fixed-cost regression.
     """
-    edges = set(edges)
-    candidate = frontier_order(order, edges, precedence, terminal)
-    return (
-        candidate
-        if layout_score(candidate, edges) < layout_score(order, edges)
-        else list(order)
+    return _improve_with_cache(
+        "frontier", order, edges, precedence, terminal, frontier_order
     )

@@ -81,6 +81,68 @@ class ExactLayoutRuntimeTests(unittest.TestCase):
                         self.assertEqual(getattr(state, attribute), getattr(fresh, attribute),
                                          (size, trial, step, attribute))
 
+    def test_adjacent_descent_and_small_degree_crossing_match_bitset_oracle(self):
+        randomizer = random.Random(91427)
+        for size in (6, 12, 24, 40):
+            for _ in range(8):
+                order = list(range(size))
+                randomizer.shuffle(order)
+                edges = {edge for edge in itertools.combinations(order, 2)
+                         if randomizer.random() < .14}
+                precedence = {(order[0], order[-1])}
+                state_fast = LayoutState(order, edges, precedence, order[-1])
+                state_ref = LayoutState(order, edges, precedence, order[-1])
+
+                # Cross-check _crossing_balance_ids against bitset math across degree 0/1/2/3+.
+                for x in range(size):
+                    for y in range(size):
+                        if x == y:
+                            continue
+                        ix, iy = state_fast._id_of[x], state_fast._id_of[y]
+                        if ((state_fast._out_id_bits[ix] >> iy) & 1) or ((state_fast._out_id_bits[iy] >> ix) & 1):
+                            continue
+                        expected_cross = (
+                            state_ref._in_len[ix] * state_ref._out_len[iy]
+                            - state_ref._out_len[ix] * state_ref._in_len[iy]
+                        )
+                        if state_ref._in_len[ix] and state_ref._in_len[iy]:
+                            c = sum(
+                                ((state_ref._in_bits[iy] & state_ref._pos_mask[u]).bit_count() << 1)
+                                + (1 if state_ref._in_bits[iy] & state_ref._pos_bit[u] else 0)
+                                for u in state_ref._in[ix]
+                            )
+                            expected_cross += c - state_ref._in_len[ix] * state_ref._in_len[iy]
+                        if state_ref._out_len[ix] and state_ref._out_len[iy]:
+                            c = sum(
+                                ((state_ref._out_bits[iy] & state_ref._pos_mask[u]).bit_count() << 1)
+                                + (1 if state_ref._out_bits[iy] & state_ref._pos_bit[u] else 0)
+                                for u in state_ref._out[ix]
+                            )
+                            expected_cross += c - state_ref._out_len[ix] * state_ref._out_len[iy]
+                        self.assertEqual(state_fast._crossing_balance_ids(ix, iy), expected_cross)
+
+                # _adjacent_descent must match repeated adjacent() fixed-point descent exactly.
+                state_fast._adjacent_descent()
+                while True:
+                    changed = False
+                    for index in range(size - 1):
+                        delta = state_ref.adjacent(index)
+                        if delta is not None and delta < 0:
+                            state_ref.adjacent(index, True)
+                            changed = True
+                    if not changed:
+                        break
+                self.assertEqual(state_fast.order, state_ref.order)
+                self.assertEqual(state_fast.score, state_ref.score)
+                self.assertEqual(state_fast.peak, state_ref.peak)
+                self.assertEqual(state_fast.frontier, state_ref.frontier)
+                self.assertEqual(state_fast.frontier_counts, state_ref.frontier_counts)
+
+    def test_score_dense_order_rejects_reversed_edge(self):
+        from proof_layout_search import _score_dense_order
+        with self.assertRaises(AssertionError):
+            _score_dense_order([1, 0], 2, [(1,), ()], [1, 0], (1, 1, 1, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

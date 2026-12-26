@@ -1,0 +1,8 @@
+(coprime[N,i0,s,*,b,a])	main	validity name	(in2[i0,y,s])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])
+(in2[i0,y,s])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])	implication	(>[ã](in[ã,N])(>[b̃](in3[ã,b̃,a,*])(>[c̃](in3[ã,c̃,b,*])(in2[i0,ã,s]))))	main	(in3[y,c,b,*])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])	(in3[y,d,a,*])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])	(in[y,N])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])
+(in3[y,c,b,*])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])	premise element	(>[y](in[y,N])(>[c](in3[y,c,b,*])(>[d](in3[y,d,a,*])(in2[i0,y,s]))))_integration_goal	main
+(in3[y,d,a,*])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])	premise element	(>[y](in[y,N])(>[c](in3[y,c,b,*])(>[d](in3[y,d,a,*])(in2[i0,y,s]))))_integration_goal	main
+(in[y,N])	main_boundary_(coprime[N,i0,s,*,b,a])_subproof_(coprime[N,i0,s,*,b,a])	premise element	(>[y](in[y,N])(>[c](in3[y,c,b,*])(>[d](in3[y,d,a,*])(in2[i0,y,s]))))_integration_goal	main
+(>[y](in[y,N])(>[c](in3[y,c,b,*])(>[d](in3[y,d,a,*])(in2[i0,y,s]))))_integration_goal	main	expansion for integration	(coprime[N,i0,s,*,b,a])_integration_goal	main
+(>[ã](in[ã,N])(>[b̃](in3[ã,b̃,a,*])(>[c̃](in3[ã,c̃,b,*])(in2[i0,ã,s]))))	main	expansion	(coprime[N,i0,s,*,a,b])	main
+(coprime[N,i0,s,*,a,b])	main	task formulation

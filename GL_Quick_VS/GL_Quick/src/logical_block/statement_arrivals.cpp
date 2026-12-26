@@ -30,25 +30,29 @@ void StatementArrivals::stageOrFactChange(Memory& mb, int64_t key) {
 }
 
 /// @brief Stage a known-row change that is an event of a demand-built OR
-///        head (D-597) or equality introduction
-///        (D-815).
+///        head (D-597), equality introduction (D-815), or local negated
+///        contrapositive (D-1164).
 /// @details A row shaped like a registered OR head's refutation template, a
-/// negated row shaped like an equality introduction's negation template, or
-/// one a waiting event names as its missing premise, is staged; any other
-/// row is no event.
+/// negated row shaped like an equality introduction's negation template, a
+/// positive row matching a held negated contrapositive's refutation template
+/// (for contradiction), or one a waiting event names as its missing premise,
+/// is staged; any other row is no event.
 /// @param mb Owning block.
 /// @param key Packed `(original, scope)` of the changed row.
 /// @return Void.
 void StatementArrivals::stageDeferredOrEvent(Memory& mb, int64_t key) {
     const DemandBuiltRuleRegistry& registry = DemandBuiltRuleRegistry::instance();
     const bool orRules = registry.hasOrRules();
-    const bool introductions = registry.hasEqualityIntroductions();
-    if (!orRules && !introductions) return;
+    const bool introductions = registry.hasEqualityIntroductions() && !mb.equalityIntroductionLevels.empty();
+    const bool negContras = !mb.heldNegatedContrapositiveRules.empty();
+    if (!orRules && !introductions && !negContras && mb.deferredOrWaiting.empty()) return;
     const NameId original = static_cast<NameId>(uint64_t(key) >> 32);
     const StrSpan text = mb.nameMap.decodeView(original);
     if ((orRules && registry.hasOrTrigger(text, DemandBuiltTrigger::Refutation))
         || (introductions && text.len > 0 && text.ptr[0] == '!'
             && registry.hasOrTrigger(text, DemandBuiltTrigger::Negation))
+        || (negContras && text.len > 0 && text.ptr[0] == '('
+            && hasHeldNegatedContrapositiveTrigger(mb, text, DemandBuiltTrigger::Refutation))
         || (!mb.deferredOrWaiting.empty() && mb.deferredOrWaiting.lookup(static_cast<int32_t>(original)) != 0)) {
         mb.pendingDeferredOrEvents.push_back(key);
     }

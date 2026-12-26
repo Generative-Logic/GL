@@ -1,7 +1,6 @@
 {
   "anchor_name": "AnchorPeano",
   "definitions_dir": "files/definitions",
-  "external_conjectures_file": "files/runs/main/configs/ConjecturesPeano.txt",
   "in": {
     "arity": 2,
     "definition_sets": {
@@ -50,7 +49,8 @@
     "max_size_expression_building": 5,
     "max_size_expression_finished": 3,
     "min_size_expression": 2,
-    "allow_negation": true
+    "allow_negation": true,
+    "allow_positive_premise": false
   },
   "in2": {
     "arity": 3,
@@ -305,10 +305,7 @@
     "allow_negation": true
   },
   "patterns_to_exclude": [
-    "\\(preorder\\[\\d+,(?:5,\\d+,\\d+|\\d+,[26],\\d+|\\d+,\\d+,[26])\\]\\)",
-    "^(?=[^=]*[^!]\\(=\\[[^=]*[^!]\\(=\\[).*\\((?:in2|preorder)\\[",
-    "^[^=]*[^!]\\(=\\[[^=]*[^!]\\(=\\[(?!2,)[0-9]+,[0-9]+\\]\\)+$",
-    "^(?=[^=]*[^!]\\(=\\[[^=]*[^!]\\(=\\[)[^=]*\\(=\\[(?:[26],[0-9]+\\]|[0-9]+,[26]\\])"
+    "\\(preorder\\[\\d+,(?:5,\\d+,\\d+|\\d+,[26],\\d+|\\d+,\\d+,[26])\\]\\)"
   ],
   "slot_values": {
     "preorder": {
@@ -337,15 +334,36 @@
     [
       "in2",
       "preorder"
+    ]
+  ],
+  "prohibited_heads": [
+    "inSequence"
+  ],
+  "prohibited_premise_combinations": [
+    [
+      "=",
+      "preorder"
     ],
     [
       "in3",
       "preorder"
     ]
   ],
-  "prohibited_heads": [
-    "preorder",
-    "inSequence"
+  "disjoint_slot_groups": [
+    {
+      "group_a": [
+        {
+          "mpl": "in3",
+          "slot": 4
+        }
+      ],
+      "group_b": [
+        {
+          "mpl": "preorder",
+          "slot": 2
+        }
+      ]
+    }
   ],
   "parameters": {
     "max_distinct_anchor_values_per_type": {
@@ -387,7 +405,7 @@
     "max_complexity_if_anchor_parameter_connected_finished": {
       "(1)": [
         2,
-        8
+        10
       ],
       "P(1)": [
         10,
@@ -406,10 +424,8 @@
   "prover_parameters": {
     "maxIterationNumberProof": 22,
     "max_origin_per_expr": 30,
-    "max_partition_size": 1,
-    "try_contradiction": true,
+    "try_contradiction": false,
     "try_contradiction_negated_head": true,
-    "allow_multiplication": false,
     "compressor_max_origins_per_expr": 30,
     "debug": false,
     "inductionMaxAdmissionDepth": 1,
@@ -424,7 +440,6 @@
     "minNumOperatorsKey": 2,
     "mirror_refutation": true,
     "sizeAllBinariesAna": 10,
-    "sizeAllPermutationsAna": 7,
     "standardMaxSecondaryNumber": 1,
     "trackHistory": true
   }

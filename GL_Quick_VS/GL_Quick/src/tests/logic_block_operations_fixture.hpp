@@ -10,7 +10,5 @@
 namespace gl::tests {
 struct LogicBlockOperationsFixture {
 template<class Owner, class... Args> static decltype(auto) enrichProductsOfRecursionFromChangedClasses(Owner& target, Args&&... args) { return target.enrichProductsOfRecursionFromChangedClasses(std::forward<Args>(args)...); }
-template<class Owner, class... Args> static decltype(auto) parseHypoScopeVars(Owner& target, Args&&... args) { return target.parseHypoScopeVars(std::forward<Args>(args)...); }
-template<class Owner, class... Args> static decltype(auto) reactToHypo(Owner& target, Args&&... args) { return target.reactToHypo(std::forward<Args>(args)...); }
 };
 }

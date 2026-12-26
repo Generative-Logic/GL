@@ -46,11 +46,11 @@ namespace hashburst_dump {
     } // anonymous namespace
 
     bool isTargetLB(const Memory& body) {
-        // No dump target (Rule 14). The chain shape is the premise block
-        // (in[9,1]) under the anchor and the root (Rule 12); the innermost
-        // key __no_dump_target__ matches no block.
+        // Rule 14: RT-measurement / clean runs target nothing (0 GB written).
+        // Rule 12: keep full parentMemory-to-root matching shape intact.
         static const char* const kChain[] = {
-            "__no_dump_target__", "(in[9,1])", "(AnchorFTA[1,2,3,4,5,6,7,8])" };
+            "__no_dump_target__",
+        };
         const Memory* m = &body;
         for (const char* key : kChain) {
             if (m == nullptr

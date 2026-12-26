@@ -21,15 +21,22 @@
 /// scopes are promoted to their parents together and then wiped. Covers the
 /// scope syntax, the gates, the opening on the route-3 commit and on the
 /// statement fill, the in-place continuation, the finish, the promotion and
-/// the origin tag.
+/// the origin tag. Also covers the served gate on the same fixture: an
+/// instruction whose marked goal a known version already serves takes no new
+/// fill on the route-3 probe, the commit and the statement fill.
 
 #include "../memory.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "compiled_definition_fixture.hpp"
+#include "canonical_test_helpers.hpp"
 #include "../prover.hpp"
 
+#include <algorithm>
+#include <cassert>
 #include <cstring>
+#include <initializer_list>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -81,6 +88,7 @@ namespace {
 
         IntScopeFixture() : memory(analyzer.body) {
             analyzer.anchorInfo.name = "AnchorTest92";
+            analyzer.anchorInfo.syncStatic();
             analyzer.parameters.trackHistory = true;
             anchor.parentMemory = &root;
             premiseP.parentMemory = &anchor;
@@ -303,8 +311,9 @@ TEST(int_scope, premise_copy_refusal) {
     ASSERT_TRUE(gl::premiseCopyRefuses(m, intScope, kCopyP, sp("(existence12[1,4,rec,force_lev_2_2,2])")));
 }
 
-// The promotion row's tag is the raw-only `int scope`; only `helper formulation`
-// and `table join` follow it, so every earlier tag keeps its number.
+// The promotion row's tag is the raw-only `int scope`; `helper formulation`,
+// `table join`, and `equality contraposition` follow it, so every earlier tag
+// keeps its number.
 TEST(int_scope, origin_tag_name) {
     ASSERT_EQ(std::string(gl::originTagName(gl::OriginTag::intScope)), std::string("int scope"));
     ASSERT_TRUE(gl::originTagFromString(std::string("int scope")) == gl::OriginTag::intScope);
@@ -314,7 +323,10 @@ TEST(int_scope, origin_tag_name) {
     ASSERT_EQ(static_cast<int>(gl::OriginTag::helperFormulation) + 1, static_cast<int>(gl::OriginTag::tableJoin));
     ASSERT_EQ(std::string(gl::originTagName(gl::OriginTag::tableJoin)), std::string("table join"));
     ASSERT_TRUE(gl::originTagFromString(std::string("table join")) == gl::OriginTag::tableJoin);
-    ASSERT_EQ(static_cast<int>(gl::OriginTag::tableJoin) + 1, static_cast<int>(gl::OriginTag::COUNT));
+    ASSERT_EQ(static_cast<int>(gl::OriginTag::tableJoin) + 1, static_cast<int>(gl::OriginTag::equalityContraposition));
+    ASSERT_EQ(std::string(gl::originTagName(gl::OriginTag::equalityContraposition)), std::string("equality contraposition"));
+    ASSERT_TRUE(gl::originTagFromString(std::string("equality contraposition")) == gl::OriginTag::equalityContraposition);
+    ASSERT_EQ(static_cast<int>(gl::OriginTag::equalityContraposition) + 1, static_cast<int>(gl::OriginTag::COUNT));
 }
 
 // A route-3 commit that first fills a premise-bound copy at `main` opens the
@@ -559,6 +571,1072 @@ TEST(int_scope, wipe_drops_the_first_finish_of_an_open_group) {
     ASSERT_TRUE(knownAt(memory, "(in3[2,s2,n,4])", "main"));
     ASSERT_FALSE(knownAt(memory, "(in3[2,s,m,4])", "main"));
     ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) != 0);
+}
+
+// Promoting a finished int scope re-installs the expanded rules of any promoted
+// compact implication whose statement rules were installed at that scope before
+// wiping it; a compact implication registered only as a statement without
+// statement-role rule expansion at the scope stays unexpanded at main
+// (D-1000).
+TEST(int_scope, promoted_compact_implication_reinstalls_rule_at_parent) {
+    IntScopeFixture f;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+        gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+            "(implication9001[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+    boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+    const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+    const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+    const std::string scopeP = memory.nameMap.decode(p);
+    const std::string scopeQ = memory.nameMap.decode(q);
+
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    const int lv[1] = { 4 };
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[r,m])"), memory, 0, 1,
+        lv, 1, orig, -1, -1, gl::StrSpan(scopeP), false);
+    ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[r,m])"), gl::StrSpan(scopeP)).statement);
+    addAt(f.analyzer, "(implication9001[r,n])", scopeP, 4, out);
+    ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[r,n])"), gl::StrSpan(scopeP)).statement);
+
+    addAt(f.analyzer, "(in3[2,r,m,4])", scopeP, 4, out);
+    addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+    const gl::NameId wiped[2] = { p, q };
+    memory.wipeSubtrees(wiped, 2);
+
+    ASSERT_TRUE(knownAt(memory, "(implication9001[r,m])", "main"));
+    ASSERT_TRUE(knownAt(memory, "(implication9001[r,n])", "main"));
+    ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[r,m])"), sp("main")).statement);
+    ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[r,n])"), sp("main")).statement);
+
+    const std::string expM = "(>[1](in[1,u_r])(in[1,u_m]))";
+    const std::string expN = "(>[1](in[1,u_r])(in[1,u_n]))";
+    ASSERT_TRUE(memory.expandedImplications.contains(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(gl::StrSpan(expM)),
+        memory.lbStateInterner.encode(sp("main")) }));
+    ASSERT_FALSE(memory.expandedImplications.contains(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(gl::StrSpan(expN)),
+        memory.lbStateInterner.encode(sp("main")) }));
+
+    bool inOriginals = false;
+    for (int32_t oi = 1; oi <= memory.overallHashMemory.originals.count(); ++oi) {
+        const auto clause = gl::decodeValueVector(
+            memory.overallHashMemory.originals.decodeKey(oi).ids, memory.ruleInterner);
+        if (clause.size() == 2
+            && clause[0] == "(in[1,u_r])" && clause[1] == "(in[1,u_m])") {
+            inOriginals = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(inOriginals);
+
+    int64_t expKey = 0, carrierKey = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, gl::StrSpan(expM), sp("main"), expKey));
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[r,m])"), sp("main"), carrierKey));
+    bool hasExpansion = false;
+    for (const gl::IdOrigin& rec : memory.exprOriginMap.recordsAt(memory.exprOriginMap.lookup(expKey))) {
+        hasExpansion |= rec.first == gl::OriginTag::expansion
+            && rec.second.size() == 1 && rec.second[0] == carrierKey;
+    }
+    ASSERT_TRUE(hasExpansion);
+}
+
+// Promoting a compact implication that is non-canonical under an equivalence
+// class already active at the parent installs only the canonical form's rule and
+// equality1 bridge at main (D-1000).
+TEST(int_scope, promoted_noncanonical_compact_implication_installs_canonical_at_parent) {
+    IntScopeFixture f;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+        gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+            "(implication9001[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+    boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+    const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+    const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+    const std::string scopeP = memory.nameMap.decode(p);
+    const std::string scopeQ = memory.nameMap.decode(q);
+
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    const int lv[1] = { 4 };
+    const int lvEq[1] = { 1 };
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[r,m])"), memory, 0, 1,
+        lv, 1, orig, -1, -1, gl::StrSpan(scopeP), false);
+    f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[r,a])"), memory, 0, 1,
+        lvEq, 1, orig, -1, -1, sp("main"), false);
+    f.analyzer.canonicalizer.rebuildCanonicalScope(memory, gl::NameMap::MAIN_ID);
+
+    addAt(f.analyzer, "(in3[2,r,m,4])", scopeP, 4, out);
+    addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+    const gl::NameId wiped[2] = { p, q };
+    memory.wipeSubtrees(wiped, 2);
+
+    ASSERT_TRUE(knownAt(memory, "(implication9001[a,m])", "main"));
+    ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[a,m])"), sp("main")).statement);
+    ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[r,m])"), sp("main")).statement);
+
+    const std::string expCanon = "(>[1](in[1,u_a])(in[1,u_m]))";
+    const std::string expRaw = "(>[1](in[1,u_r])(in[1,u_m]))";
+    ASSERT_TRUE(memory.expandedImplications.contains(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(gl::StrSpan(expCanon)),
+        memory.lbStateInterner.encode(sp("main")) }));
+    ASSERT_FALSE(memory.expandedImplications.contains(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(gl::StrSpan(expRaw)),
+        memory.lbStateInterner.encode(sp("main")) }));
+
+    int64_t canonKey = 0, rawKey = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[a,m])"), sp("main"), canonKey));
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[r,m])"), sp("main"), rawKey));
+    bool hasEq1 = false;
+    for (const gl::IdOrigin& rec : memory.exprOriginMap.recordsAt(memory.exprOriginMap.lookup(canonKey))) {
+        hasEq1 |= rec.first == gl::OriginTag::equality1
+            && !rec.second.empty() && rec.second[0] == rawKey;
+    }
+    ASSERT_TRUE(hasEq1);
+}
+
+// Applying an equivalence class that displaces a witness or weak member at a
+// descendant scope projects strict-ancestor statement-role compact rules to
+// that descendant scope in canonical form with equality1 ancestry, and reaches
+// a clean fixpoint on the next apply (D-1002).
+TEST(int_scope, ancestor_compact_projects_to_descendant_on_displaced_witness) {
+    IntScopeFixture f;
+    gl::Memory& memory = f.memory;
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+        gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+            "(implication9001[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+    const std::string orScope = "main_boundary_ordis_(or1[1,12,3,2])_((inSequence[1,12,3]))";
+    const std::string shotScope = orScope + "_boundary_if_(a)_shot_(=[int_0_lev_3_0,int_0_lev_3_10])";
+    const int lvCompact[1] = { 1 };
+    const int lvEq[1] = { 2 };
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+
+    f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[int_0_lev_3_11,m])"), memory, 0, 1,
+        lvCompact, 1, orig, -1, -1, gl::StrSpan(orScope), false);
+    f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[int_0_lev_3_11,int_0_lev_3_1])"), memory, 0, 1,
+        lvEq, 1, orig, -1, -1, gl::StrSpan(shotScope), false);
+    f.analyzer.equivalenceProcessor.applyEquiClasses(memory);
+
+    ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_11,m])"),
+        gl::StrSpan(orScope)).statement);
+    const std::string expOr = "(>[1](in[1,u_int_0_lev_3_11])(in[1,u_m]))";
+    ASSERT_TRUE(memory.expandedImplications.contains(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(gl::StrSpan(expOr)),
+        memory.lbStateInterner.encode(gl::StrSpan(orScope)) }));
+
+    ASSERT_TRUE(knownAt(memory, "(implication9001[int_0_lev_3_1,m])", shotScope));
+    ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_1,m])"),
+        gl::StrSpan(shotScope)).statement);
+
+    const std::string expShot = "(>[1](in[1,u_int_0_lev_3_1])(in[1,u_m]))";
+    ASSERT_TRUE(memory.expandedImplications.contains(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(gl::StrSpan(expShot)),
+        memory.lbStateInterner.encode(gl::StrSpan(shotScope)) }));
+
+    bool inOriginals = false;
+    for (int32_t oi = 1; oi <= memory.overallHashMemory.originals.count(); ++oi) {
+        const auto clause = gl::decodeValueVector(
+            memory.overallHashMemory.originals.decodeKey(oi).ids, memory.ruleInterner);
+        if (clause.size() == 2
+            && clause[0] == "(in[1,u_int_0_lev_3_1])" && clause[1] == "(in[1,u_m])") {
+            inOriginals = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(inOriginals);
+
+    int64_t shotCanonKey = 0, orRawKey = 0, eqKey = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[int_0_lev_3_1,m])"),
+        gl::StrSpan(shotScope), shotCanonKey));
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[int_0_lev_3_11,m])"),
+        gl::StrSpan(orScope), orRawKey));
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(=[int_0_lev_3_11,int_0_lev_3_1])"),
+        gl::StrSpan(shotScope), eqKey));
+    bool hasEq1FromOr = false;
+    for (const gl::IdOrigin& rec : memory.exprOriginMap.recordsAt(memory.exprOriginMap.lookup(shotCanonKey))) {
+        hasEq1FromOr |= rec.first == gl::OriginTag::equality1
+            && rec.second.size() == 2 && rec.second[0] == orRawKey && rec.second[1] == eqKey;
+    }
+    ASSERT_TRUE(hasEq1FromOr);
+
+    f.analyzer.equivalenceProcessor.applyEquiClasses(memory);
+    ASSERT_TRUE(memory.lbMemory.canonicalUses.pass2Clean);
+}
+
+// Strict-ancestor compact projection skips normal-tier displacements, skips
+// projections already known at an ancestor scope, and refuses axed targets
+// (D-1002).
+TEST(int_scope, ancestor_compact_skips_normal_and_ancestor_known_projections) {
+    const std::string orScope = "main_boundary_ordis_(or1[1,12,3,2])_((inSequence[1,12,3]))";
+    const std::string shotScope = orScope + "_boundary_if_(a)_shot_(=[int_0_lev_3_0,int_0_lev_3_10])";
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    const int lvCompact[1] = { 1 };
+    const int lvEq[1] = { 2 };
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+            gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+                "(implication9001[u_1,u_2])", 2);
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[9,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, sp("main"), false);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[9,2])"), memory, 0, 1,
+            lvEq, 1, orig, -1, -1, gl::StrSpan(shotScope), false);
+        f.analyzer.equivalenceProcessor.applyEquiClasses(memory);
+        ASSERT_FALSE(knownAt(memory, "(implication9001[2,m])", shotScope));
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[2,m])"),
+            gl::StrSpan(shotScope)).statement);
+    }
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+            gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+                "(implication9001[u_1,u_2])", 2);
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[int_0_lev_3_1,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, sp("main"), false);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[int_0_lev_3_11,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, gl::StrSpan(orScope), false);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[int_0_lev_3_11,int_0_lev_3_1])"), memory, 0, 1,
+            lvEq, 1, orig, -1, -1, gl::StrSpan(shotScope), false);
+        f.analyzer.equivalenceProcessor.applyEquiClasses(memory);
+        ASSERT_FALSE(knownAt(memory, "(implication9001[int_0_lev_3_1,m])", shotScope));
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_1,m])"),
+            gl::StrSpan(shotScope)).statement);
+    }
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+            gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+                "(implication9001[u_1,u_2])", 2);
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[int_0_lev_3_11,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, gl::StrSpan(orScope), false);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[int_0_lev_3_11,int_0_lev_3_1])"), memory, 0, 1,
+            lvEq, 1, orig, -1, -1, gl::StrSpan(shotScope), false);
+        const gl::NameId shotVid = memory.nameMap.encode(gl::StrSpan(shotScope));
+        f.analyzer.canonicalizer.rebuildCanonicalScope(memory, shotVid);
+        memory.intAxedVariables.mint(memory.nameMap.encode(sp("int_0_lev_3_1")));
+
+        gl::ScratchArena& gArena = pages();
+        gl::ScratchScope gFrame(gArena);
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        auto& uses = memory.lbMemory.canonicalUses;
+        uses.compacts.synchronize(memory.compactExpansions, gArena, [&](int64_t key) {
+            const gl::StatementKey owner = gl::Codec<gl::StatementKey>::decode(key);
+            f.analyzer.canonicalTemplates.indexCanonicalText(
+                uses.compacts, key, owner.validity, memory.nameMap.decodeView(owner.orig));
+        });
+        const int32_t bucket = memory.canonicalEquivalenceClassesMap.lookup(shotVid);
+        ASSERT_TRUE(bucket != 0 && memory.canonicalEquivalenceClassesMap.runLen(bucket) > 0);
+        int32_t clsLen = 0;
+        const char* clsPtr = memory.canonicalEquivalenceClassesMap.peekRecordBytes(bucket, 0, clsLen, gArena);
+        const gl::EquivalenceClassView cls{ clsPtr, clsLen };
+        gl::PagedVector<gl::CompactRuleProcessor::AncestorCompactProjection> pending(&gArena, &dirty);
+        f.analyzer.compactRuleProcessor.collectAncestorCompactProjections(
+            cls, memory, shotVid, gl::StrSpan(shotScope), uses.compacts, pending);
+        ASSERT_EQ(pending.size(), 1);
+        const int32_t installed = f.analyzer.compactRuleProcessor.installAncestorCanonicalCompacts(memory, pending);
+        ASSERT_EQ(installed, 0);
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_1,m])"),
+            gl::StrSpan(shotScope)).statement);
+    }
+}
+
+namespace {
+    /// @brief The block of the memo tests of done ancestor projections: the
+    ///        compact carrier `(implication9001[int_0_lev_3_11,m])` at an OR
+    ///        case scope and, at the shot scope below it, the equality
+    ///        `(=[int_0_lev_3_11,int_0_lev_3_1])`, whose class makes
+    ///        `int_0_lev_3_1` the representative there, so the carrier projects
+    ///        to `(implication9001[int_0_lev_3_1,m])` at the shot scope (D-1002,
+    ///        D-1058).
+    struct AncestorProjectionSetup {
+        IntScopeFixture f;
+        gl::Memory& memory;
+        std::string orScope = "main_boundary_ordis_(or1[1,12,3,2])_((inSequence[1,12,3]))";
+        std::string shotScope = orScope + "_boundary_if_(a)_shot_(=[int_0_lev_3_0,int_0_lev_3_10])";
+        gl::NameId shotVid = 0;
+
+        /// @brief Deposit the carrier and the equality and build the shot
+        ///        scope's class view.
+        AncestorProjectionSetup() : memory(f.memory) {
+            gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+                gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+                    "(implication9001[u_1,u_2])", 2);
+            gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+            deposit("(implication9001[int_0_lev_3_11,m])", orScope);
+            deposit("(=[int_0_lev_3_11,int_0_lev_3_1])", shotScope);
+            shotVid = memory.nameMap.encode(gl::StrSpan(shotScope));
+            f.analyzer.canonicalizer.rebuildCanonicalScope(memory, shotVid);
+        }
+
+        /// @brief Deposit a statement at a scope through the statement door.
+        /// @param text The statement.
+        /// @param scope Its scope.
+        void deposit(const char* text, const std::string& scope) {
+            const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+            const int levels[1] = { 1 };
+            f.analyzer.statementMemory.addExprToMemoryBlock(sp(text), memory, 0, 1,
+                levels, 1, orig, -1, -1, gl::StrSpan(scope), false);
+        }
+
+        /// @brief Queue the projections of every class of the shot scope and
+        ///        install them, as one call of pass 2 does.
+        /// @param counts Out: the call's counts.
+        /// @param verify Whether skipped projections are checked in full.
+        /// @return The number of canonical compacts installed.
+        int32_t collectAndInstall() {
+            gl::ScratchArena& gArena = pages();
+            gl::ScratchScope gFrame(gArena);
+            gl::DirtyState dirty = gl::DirtyState::Clean;
+            auto& uses = memory.lbMemory.canonicalUses;
+            uses.compacts.synchronize(memory.compactExpansions, gArena, [&](int64_t key) {
+                const gl::StatementKey owner = gl::Codec<gl::StatementKey>::decode(key);
+                f.analyzer.canonicalTemplates.indexCanonicalText(
+                    uses.compacts, key, owner.validity, memory.nameMap.decodeView(owner.orig));
+            });
+            gl::PagedVector<gl::CompactRuleProcessor::AncestorCompactProjection> pending(&gArena, &dirty);
+            const int32_t bucket = memory.canonicalEquivalenceClassesMap.lookup(shotVid);
+            for (int32_t c = 0; c < memory.canonicalEquivalenceClassesMap.runLen(bucket); ++c) {
+                int32_t clsLen = 0;
+                const char* clsPtr = memory.canonicalEquivalenceClassesMap.peekRecordBytes(bucket, c, clsLen, gArena);
+                const gl::EquivalenceClassView cls{ clsPtr, clsLen };
+                f.analyzer.compactRuleProcessor.collectAncestorCompactProjections(
+                    cls, memory, shotVid, gl::StrSpan(shotScope), uses.compacts, pending);
+            }
+            return f.analyzer.compactRuleProcessor.installAncestorCanonicalCompacts(memory, pending);
+        }
+
+        /// @brief Queue the one projection of the carrier at the OR case scope
+        ///        into the shot scope directly, as another class of the shot
+        ///        scope naming the carrier would, and install it.
+        /// @param counts Out: the call's counts.
+        /// @return The number of canonical compacts installed.
+        int32_t installQueued() {
+            gl::ScratchArena& gArena = pages();
+            gl::ScratchScope gFrame(gArena);
+            gl::DirtyState dirty = gl::DirtyState::Clean;
+            gl::PagedVector<gl::CompactRuleProcessor::AncestorCompactProjection> pending(&gArena, &dirty);
+            pending.push_back(gl::CompactRuleProcessor::AncestorCompactProjection{
+                id("(implication9001[int_0_lev_3_11,m])"), memory.nameMap.lookup(gl::StrSpan(orScope)), shotVid });
+            return f.analyzer.compactRuleProcessor.installAncestorCanonicalCompacts(memory, pending);
+        }
+
+        /// @brief The memo key of the carrier at the OR case scope projected
+        ///        into the shot scope.
+        gl::AncestorProjectionKey key() {
+            const gl::NameId carrier = memory.nameMap.lookup(sp("(implication9001[int_0_lev_3_11,m])"));
+            const gl::NameId orVid = memory.nameMap.lookup(gl::StrSpan(orScope));
+            return gl::AncestorProjectionKey{ gl::packStatementKey(carrier, orVid), shotVid, 0 };
+        }
+
+        /// @brief The memo entry of that projection, or null.
+        const gl::AncestorProjectionMemo* entry() {
+            return memory.lbMemory.canonicalUses.ancestorProjections.find(key());
+        }
+
+        /// @brief The shot scope's current stamp.
+        gl::AncestorProjectionStamp stamp() {
+            gl::ScratchScope frame(pages());
+            return gl::CompactRuleProcessor::ancestorProjectionStamp(memory, shotVid, pages());
+        }
+
+        /// @brief The NameMap id of a name.
+        gl::NameId id(const char* text) { return memory.nameMap.lookup(sp(text)); }
+    };
+}
+
+// A repeated projection whose canonical compact is in place is skipped before
+// the canonicalization; the verify instrument computes the skipped projection
+// in full and finds it at the already-there test with the recorded compact
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_skips_a_repeat) {
+    AncestorProjectionSetup s;
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    ASSERT_TRUE(knownAt(s.memory, "(implication9001[int_0_lev_3_1,m])", s.shotScope));
+    const gl::AncestorProjectionMemo* entry = s.entry();
+    ASSERT_TRUE(entry != nullptr);
+    ASSERT_EQ(entry->canonicalId, s.id("(implication9001[int_0_lev_3_1,m])"));
+    ASSERT_TRUE(entry->stamp == s.stamp());
+
+    const int32_t statementsBefore = s.memory.intEncodedStatements.size();
+    ASSERT_EQ(s.collectAndInstall(), 0);
+    ASSERT_EQ(s.memory.intEncodedStatements.size(), statementsBefore);
+}
+
+// A class change at the target scope changes its stamp: the projection is
+// computed in full again and the entry records the new canonical compact
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_class_change_at_the_target_invalidates) {
+    AncestorProjectionSetup s;
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    const gl::AncestorProjectionStamp before = s.stamp();
+
+    // int_0_lev_3_0 joins the class and becomes its representative.
+    s.deposit("(=[int_0_lev_3_1,int_0_lev_3_0])", s.shotScope);
+    s.f.analyzer.canonicalizer.rebuildCanonicalScope(s.memory, s.shotVid);
+    const gl::AncestorProjectionStamp after = s.stamp();
+    ASSERT_FALSE(after == before);
+    ASSERT_TRUE(after.classVersion > before.classVersion);
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    ASSERT_TRUE(knownAt(s.memory, "(implication9001[int_0_lev_3_0,m])", s.shotScope));
+    ASSERT_EQ(s.entry()->canonicalId, s.id("(implication9001[int_0_lev_3_0,m])"));
+    ASSERT_TRUE(s.entry()->stamp == after);
+}
+
+// An erased canonical copy at the target scope fails the already-there test
+// of the hit: the projection is computed in full and installs the compact
+// again (D-1058).
+TEST(int_scope, ancestor_projection_memo_erased_canonical_copy_invalidates) {
+    AncestorProjectionSetup s;
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    const gl::AncestorProjectionStamp before = s.stamp();
+
+    // The canonical compact's carrier record leaves the shot scope, as the
+    // class-side reconcile hook removes a compact a later class made stale.
+    const int64_t canonPk = gl::packStatementKey(s.id("(implication9001[int_0_lev_3_1,m])"), s.shotVid);
+    s.memory.compactExpansions.eraseBlobIf([&](int64_t k) { return k == canonPk; });
+    ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(s.memory, canonPk).statement);
+    ASSERT_TRUE(s.stamp() == before);
+    ASSERT_FALSE(s.f.analyzer.compactRuleProcessor.ancestorProjectionHolds(
+        s.memory, *s.entry(), before, s.shotVid));
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(s.memory, canonPk).statement);
+}
+
+// The outcomes that leave no canonical compact in place write no entry and
+// are computed in full on every call: an axed representative from the start,
+// and an entry dropped when the axed variables grow later
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_no_entry_outcomes_run_again) {
+    {
+        AncestorProjectionSetup s;
+        s.memory.intAxedVariables.mint(s.memory.nameMap.encode(sp("int_0_lev_3_1")));
+        for (int call = 0; call < 2; ++call) {
+            ASSERT_EQ(s.collectAndInstall(), 0);
+            ASSERT_TRUE(s.entry() == nullptr);
+        }
+    }
+    {
+        AncestorProjectionSetup s;
+        ASSERT_EQ(s.collectAndInstall(), 1);
+        const gl::AncestorProjectionStamp before = s.stamp();
+        s.memory.intAxedVariables.mint(s.memory.nameMap.encode(sp("int_0_lev_3_1")));
+        const gl::AncestorProjectionStamp after = s.stamp();
+        ASSERT_FALSE(after == before);
+        ASSERT_EQ(after.axedCount, before.axedCount + 1);
+        ASSERT_EQ(s.collectAndInstall(), 0);
+        ASSERT_EQ(s.entry()->canonicalId, 0);
+        ASSERT_EQ(s.collectAndInstall(), 0);
+    }
+}
+
+// A representative that turned weak at the target scope changes the
+// projection without a class change: the stamp stays, the hit test refuses
+// the entry, and the full computation (the class now has no strong member,
+// so the carrier stays as it is) drops it
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_weak_representative_invalidates) {
+    AncestorProjectionSetup s;
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    const gl::AncestorProjectionStamp before = s.stamp();
+    ASSERT_TRUE(s.f.analyzer.compactRuleProcessor.ancestorProjectionHolds(
+        s.memory, *s.entry(), before, s.shotVid));
+
+    s.memory.intWeakVariables.mint(gl::packStatementKey(s.id("int_0_lev_3_1"), s.shotVid));
+    ASSERT_TRUE(s.stamp() == before);
+    ASSERT_FALSE(s.f.analyzer.compactRuleProcessor.ancestorProjectionHolds(
+        s.memory, *s.entry(), before, s.shotVid));
+    ASSERT_EQ(s.installQueued(), 0);
+    ASSERT_EQ(s.entry()->canonicalId, 0);
+}
+
+
+// The memo follows the lifecycle of the other canonical-use indexes: a closed
+// target scope takes its entries along, and a clear empties it
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_follows_the_canonical_lifecycle) {
+    {
+        AncestorProjectionSetup s;
+        ASSERT_EQ(s.collectAndInstall(), 1);
+        ASSERT_EQ(s.memory.lbMemory.canonicalUses.ancestorProjections.count(), 1);
+        const gl::NameId shot = s.shotVid;
+        s.memory.lbMemory.canonicalUses.eraseScopes([&](gl::NameId scope) { return scope == shot; });
+        ASSERT_EQ(s.memory.lbMemory.canonicalUses.ancestorProjections.count(), 0);
+        ASSERT_TRUE(s.entry() == nullptr);
+    }
+    {
+        AncestorProjectionSetup s;
+        ASSERT_EQ(s.collectAndInstall(), 1);
+        const gl::NameId orVid = s.memory.nameMap.lookup(gl::StrSpan(s.orScope));
+        s.memory.lbMemory.canonicalUses.eraseScopes([&](gl::NameId scope) { return scope == orVid; });
+        ASSERT_EQ(s.memory.lbMemory.canonicalUses.ancestorProjections.count(), 0);
+    }
+    {
+        AncestorProjectionSetup s;
+        ASSERT_EQ(s.collectAndInstall(), 1);
+        s.memory.lbMemory.canonicalUses.clear();
+        ASSERT_EQ(s.memory.lbMemory.canonicalUses.ancestorProjections.count(), 0);
+        ASSERT_EQ(s.memory.lbMemory.canonicalUses.version, 0);
+    }
+}
+
+// One call holds two projections into the int scope p. The first one's
+// expansion registers its canonical compact at p, which finishes p's group;
+// the expansion's own drain promotes p and its partner q to main, and q's
+// equality joins the class of the second projection's argument at main, so
+// p's view changes inside the call. The second projection has an entry from
+// an earlier call: a stamp read before the expansion would skip it; the
+// stamp read again after the expansion computes it in full, and it installs
+// the new canonical compact (D-1058).
+TEST(int_scope, ancestor_projection_memo_stamp_is_read_again_after_an_expansion) {
+    IntScopeFixture f;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] =
+        gl::LogicalEntity("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+            "(implication9001[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, "(implication9001[marker1,marker2])", kCopyP);
+    boundInstruction(wiQ, "(implication9001[marker2,marker1])", kCopyQ);
+    const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+    const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+    ASSERT_TRUE(p != 0 && q != 0);
+    const std::string scopeP = memory.nameMap.decode(p);
+    const std::string scopeQ = memory.nameMap.decode(q);
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    const int lv[1] = { 1 };
+    const auto deposit = [&](const char* text, const std::string& scope) {
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp(text), memory, 0, 1,
+            lv, 1, orig, -1, -1, gl::StrSpan(scope), false);
+    };
+    // The two carriers at main, and at main the second one's canonical
+    // compact of the earlier call.
+    deposit("(implication9001[int_0_lev_3_31,a1])", "main");
+    deposit("(implication9001[int_0_lev_3_31,b1])", "main");
+    deposit("(implication9001[int_0_lev_3_3,b1])", "main");
+    // At p, int_0_lev_3_3 represents int_0_lev_3_31.
+    deposit("(=[int_0_lev_3_31,int_0_lev_3_3])", scopeP);
+    // At q, an equality p does not see, and q's finish.
+    deposit("(=[int_0_lev_3_3,int_0_lev_3_0])", scopeQ);
+    gl::DirtyState outDirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &outDirty);
+    addAt(f.analyzer, "(implication9001[s,t])", scopeQ, 2, out);
+    const gl::NameId group = memory.nameMap.lookup(sp("(implication9001[marker,marker])"));
+    ASSERT_TRUE(group != 0);
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) == 0);
+
+    const auto install = [&](std::initializer_list<const char*> carriers) {
+        gl::ScratchScope g(pages());
+        gl::DirtyState d = gl::DirtyState::Clean;
+        gl::PagedVector<gl::CompactRuleProcessor::AncestorCompactProjection> pending(&pages(), &d);
+        for (const char* carrier : carriers)
+            pending.push_back(gl::CompactRuleProcessor::AncestorCompactProjection{
+                memory.nameMap.lookup(sp(carrier)), gl::NameMap::MAIN_ID, p });
+        return f.analyzer.compactRuleProcessor.installAncestorCanonicalCompacts(memory, pending);
+    };
+    const auto stampOfP = [&]() {
+        gl::ScratchScope g(pages());
+        return gl::CompactRuleProcessor::ancestorProjectionStamp(memory, p, pages());
+    };
+
+    // The earlier call: the second projection ends at "already there" and
+    // writes its entry.
+    ASSERT_EQ(install({ "(implication9001[int_0_lev_3_31,b1])" }), 0);
+    const gl::AncestorProjectionKey keyB{ gl::packStatementKey(
+        memory.nameMap.lookup(sp("(implication9001[int_0_lev_3_31,b1])")), gl::NameMap::MAIN_ID), p, 0 };
+    const gl::AncestorProjectionMemo* entryB = memory.lbMemory.canonicalUses.ancestorProjections.find(keyB);
+    ASSERT_TRUE(entryB != nullptr);
+    ASSERT_EQ(entryB->canonicalId, memory.nameMap.lookup(sp("(implication9001[int_0_lev_3_3,b1])")));
+    const gl::AncestorProjectionStamp before = stampOfP();
+    ASSERT_TRUE(entryB->stamp == before);
+
+    // This call: both projections, the first one sorted first.
+    const int32_t installed = install(
+        { "(implication9001[int_0_lev_3_31,b1])", "(implication9001[int_0_lev_3_31,a1])" });
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) != 0);
+    ASSERT_TRUE(knownAt(memory, "(=[int_0_lev_3_3,int_0_lev_3_0])", "main"));
+    ASSERT_FALSE(stampOfP() == before);
+    ASSERT_EQ(installed, 2);
+    ASSERT_TRUE(knownAt(memory, "(implication9001[int_0_lev_3_0,b1])", scopeP));
+    ASSERT_EQ(memory.lbMemory.canonicalUses.ancestorProjections.find(keyB)->canonicalId,
+        memory.nameMap.lookup(sp("(implication9001[int_0_lev_3_0,b1])")));
+}
+
+// The hit test refuses an entry whose canonical text holds an `it_` name
+// over the iteration limit, as the full computation does
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_hit_test_refuses_over_the_iteration_limit) {
+    AncestorProjectionSetup s;
+    gl::ProverParameters& parameters = s.f.analyzer.parameters;
+    parameters.maxIterationNumberVariable = 100;
+    s.deposit("(implication9001[it_2_lev_3_1,m])", "main");
+    ASSERT_TRUE(knownAt(s.memory, "(implication9001[it_2_lev_3_1,m])", "main"));
+    const gl::AncestorProjectionMemo memo{ s.id("(implication9001[it_2_lev_3_1,m])"), s.stamp() };
+    gl::CompactRuleProcessor& processor = s.f.analyzer.compactRuleProcessor;
+    ASSERT_TRUE(processor.ancestorProjectionHolds(s.memory, memo, memo.stamp, s.shotVid));
+    parameters.maxIterationNumberVariable = 2;
+    ASSERT_TRUE(processor.ancestorProjectionHolds(s.memory, memo, memo.stamp, s.shotVid));
+    parameters.maxIterationNumberVariable = 1;
+    ASSERT_FALSE(processor.ancestorProjectionHolds(s.memory, memo, memo.stamp, s.shotVid));
+}
+
+// The hit test refuses an entry whose canonical text holds more unknowns at
+// the target scope than the secondary limit allows, as the full computation
+// does (D-1058).
+TEST(int_scope, ancestor_projection_memo_hit_test_refuses_over_the_secondary_limit) {
+    AncestorProjectionSetup s;
+    gl::ProverParameters& parameters = s.f.analyzer.parameters;
+    parameters.maxNumberSecondaryVariables = 10;
+    s.deposit("(implication9001[it_0_lev_3_7,it_0_lev_3_8])", "main");
+    ASSERT_TRUE(knownAt(s.memory, "(implication9001[it_0_lev_3_7,it_0_lev_3_8])", "main"));
+    const gl::AncestorProjectionMemo memo{ s.id("(implication9001[it_0_lev_3_7,it_0_lev_3_8])"), s.stamp() };
+    ASSERT_EQ(gl::AdmissionPolicy::countPatternOccurrences(
+        sp("(implication9001[it_0_lev_3_7,it_0_lev_3_8])"), s.memory, s.shotVid), 2);
+    gl::CompactRuleProcessor& processor = s.f.analyzer.compactRuleProcessor;
+    ASSERT_TRUE(processor.ancestorProjectionHolds(s.memory, memo, memo.stamp, s.shotVid));
+    parameters.maxNumberSecondaryVariables = 2;
+    ASSERT_TRUE(processor.ancestorProjectionHolds(s.memory, memo, memo.stamp, s.shotVid));
+    parameters.maxNumberSecondaryVariables = 1;
+    ASSERT_FALSE(processor.ancestorProjectionHolds(s.memory, memo, memo.stamp, s.shotVid));
+}
+
+// A class that leaves the target's view with no other change lowers the
+// class count: the stamp differs, the projection is computed in full and its
+// entry is written again with the new stamp
+// (D-1058).
+TEST(int_scope, ancestor_projection_memo_class_leaving_the_view_invalidates) {
+    AncestorProjectionSetup s;
+    s.deposit("(=[u1,u2])", s.shotScope);
+    s.f.analyzer.canonicalizer.rebuildCanonicalScope(s.memory, s.shotVid);
+    ASSERT_EQ(s.collectAndInstall(), 1);
+    const gl::AncestorProjectionStamp before = s.stamp();
+    ASSERT_EQ(before.classCount, 2);
+
+    // The view keeps only the class of the projection's argument.
+    const int32_t bucket = s.memory.canonicalEquivalenceClassesMap.lookup(s.shotVid);
+    std::string kept;
+    {
+        gl::ScratchScope g(pages());
+        for (int32_t c = 0; c < s.memory.canonicalEquivalenceClassesMap.runLen(bucket); ++c) {
+            int32_t length = 0;
+            const char* bytes = s.memory.canonicalEquivalenceClassesMap.peekRecordBytes(bucket, c, length, pages());
+            const gl::EquivalenceClassView cls{ bytes, length };
+            if (gl::classHasMember(cls, s.id("int_0_lev_3_1"))) kept.assign(bytes, static_cast<size_t>(length));
+        }
+    }
+    ASSERT_FALSE(kept.empty());
+    s.memory.canonicalEquivalenceClassesMap.inner().assignRunGenerated(s.shotVid, 1,
+        static_cast<int32_t>(kept.size()), [&](auto&& sink) {
+            sink(kept.data(), static_cast<int32_t>(kept.size()));
+        });
+    const gl::AncestorProjectionStamp after = s.stamp();
+    ASSERT_EQ(after.classCount, 1);
+    ASSERT_FALSE(after == before);
+    ASSERT_EQ(s.installQueued(), 0);
+    ASSERT_EQ(s.entry()->canonicalId, s.id("(implication9001[int_0_lev_3_1,m])"));
+    ASSERT_TRUE(s.entry()->stamp == after);
+}
+
+
+
+// Promoting a finished int scope skips statement-role rule expansion for any
+// compact already known at an ancestor of parentId, and grounds a filtered raw
+// compact's intScope history before expandCanonicalCompact writes equality1
+// (D-1000).
+TEST(int_scope, promote_int_scope_skips_ancestor_known_and_grounds_filtered_compact) {
+    gl::LogicalEntity configDef("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+        "(implication9001[u_1,u_2])", 2);
+    const std::string orScope = "main_boundary_ordis_(or1[1,12,3,2])_((inSequence[1,12,3]))";
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    const int lvCompact[1] = { 4 };
+    const int lvEq[1] = { 1 };
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        auto& gate = f.analyzer.admissionMemory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] = configDef;
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+        const gl::NameId orScopeId = memory.nameMap.encode(gl::StrSpan(orScope));
+        f.analyzer.canonicalizer.initializeCanonicalScope(memory, orScopeId);
+
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wiP(&arena);
+        gl::WorkInstruction wiQ(&arena);
+        boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+        boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+        const gl::NameId p = gate.openIntScope(memory, orScopeId, wiP, sp("w"));
+        const gl::NameId q = gate.openIntScope(memory, orScopeId, wiQ, sp("s"));
+        const std::string scopeP = memory.nameMap.decode(p);
+        const std::string scopeQ = memory.nameMap.decode(q);
+
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[r,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, gl::StrSpan(scopeP), false);
+        ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[r,m])"),
+            gl::StrSpan(scopeP)).statement);
+
+        addAt(f.analyzer, "(implication9001[r,m])", "main", 1, out);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[r,a])"), memory, 0, 1,
+            lvEq, 1, orig, -1, -1, gl::StrSpan(orScope), false);
+        f.analyzer.canonicalizer.rebuildCanonicalScope(memory, orScopeId);
+        addAt(f.analyzer, "(implication9001[a,m])", orScope, 1, out);
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[a,m])"),
+            gl::StrSpan(orScope)).statement);
+
+        addAt(f.analyzer, "(in3[2,w,m,4])", scopeP, 4, out);
+        addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+        const gl::NameId wiped[2] = { p, q };
+        memory.wipeSubtrees(wiped, 2);
+
+        ASSERT_TRUE(knownAt(memory, "(in3[2,w,m,4])", orScope));
+        ASSERT_FALSE(f.analyzer.proofHistory.originRowExists(memory, sp("(implication9001[r,m])"),
+            gl::StrSpan(orScope)));
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[a,m])"),
+            gl::StrSpan(orScope)).statement);
+        int64_t aKey = 0, rKey = 0;
+        if (gl::lookupOriginKey(memory.originInterner, sp("(implication9001[a,m])"), gl::StrSpan(orScope), aKey)
+            && gl::lookupOriginKey(memory.originInterner, sp("(implication9001[r,m])"), gl::StrSpan(orScope), rKey)) {
+            const int32_t oid = memory.exprOriginMap.lookup(aKey);
+            bool citesOrRaw = false;
+            if (oid != 0) {
+                for (const gl::IdOrigin& rec : memory.exprOriginMap.recordsAt(oid)) {
+                    citesOrRaw |= rec.first == gl::OriginTag::equality1
+                        && !rec.second.empty() && rec.second[0] == rKey;
+                }
+            }
+            ASSERT_FALSE(citesOrRaw);
+        }
+    }
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        auto& gate = f.analyzer.admissionMemory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] = configDef;
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wiP(&arena);
+        gl::WorkInstruction wiQ(&arena);
+        boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+        boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+        const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+        const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+        const std::string scopeP = memory.nameMap.decode(p);
+        const std::string scopeQ = memory.nameMap.decode(q);
+
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[int_0_lev_3_11,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, gl::StrSpan(scopeP), false);
+        ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_11,m])"),
+            gl::StrSpan(scopeP)).statement);
+
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[int_0_lev_3_11,int_0_lev_3_1])"), memory, 0, 1,
+            lvEq, 1, orig, -1, -1, sp("main"), false);
+        f.analyzer.canonicalizer.rebuildCanonicalScope(memory, gl::NameMap::MAIN_ID);
+        memory.lbMemory.usedAsPremiseCorePairs.mint(
+            gl::packInt32Pair(memory.nameMap.encode(sp("implication9001")), 0));
+        addAt(f.analyzer, "(implication9001[int_0_lev_3_1,m])", "main", 1, out);
+        ASSERT_TRUE(knownAt(memory, "(implication9001[int_0_lev_3_1,m])", "main"));
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_1,m])"),
+            sp("main")).statement);
+
+        addAt(f.analyzer, "(in3[2,r,m,4])", scopeP, 4, out);
+        addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+        const gl::NameId wiped[2] = { p, q };
+        memory.wipeSubtrees(wiped, 2);
+
+        ASSERT_TRUE(knownAt(memory, "(in3[2,r,m,4])", "main"));
+        ASSERT_FALSE(knownAt(memory, "(implication9001[int_0_lev_3_11,m])", "main"));
+        ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[int_0_lev_3_1,m])"),
+            sp("main")).statement);
+
+        int64_t canonKey = 0, rawMainKey = 0, rawScopeKey = 0;
+        ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[int_0_lev_3_1,m])"),
+            sp("main"), canonKey));
+        ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[int_0_lev_3_11,m])"),
+            sp("main"), rawMainKey));
+        ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, sp("(implication9001[int_0_lev_3_11,m])"),
+            gl::StrSpan(scopeP), rawScopeKey));
+
+        bool hasEq1 = false;
+        for (const gl::IdOrigin& rec : memory.exprOriginMap.recordsAt(memory.exprOriginMap.lookup(canonKey))) {
+            hasEq1 |= rec.first == gl::OriginTag::equality1
+                && !rec.second.empty() && rec.second[0] == rawMainKey;
+        }
+        ASSERT_TRUE(hasEq1);
+
+        bool hasIntScope = false;
+        for (const gl::IdOrigin& rec : memory.exprOriginMap.recordsAt(memory.exprOriginMap.lookup(rawMainKey))) {
+            hasIntScope |= rec.first == gl::OriginTag::intScope
+                && rec.second.size() == 1 && rec.second[0] == rawScopeKey;
+        }
+        ASSERT_TRUE(hasIntScope);
+
+        int64_t mailKey = 0;
+        ASSERT_TRUE(gl::lookupOriginKey(memory.mailOutInterner, sp("(implication9001[int_0_lev_3_11,m])"),
+            sp("main"), mailKey));
+        const int32_t mailOid = memory.mailOut.origins_.lookup(mailKey);
+        ASSERT_TRUE(mailOid != 0 && memory.mailOut.origins_.runLen(mailOid) > 0);
+    }
+}
+
+// Promoting a finished int scope skips canonicalized statement-role rule
+// expansion when the canonical target hits intAxedVariables or the it_
+// secondary-variable cap (D-1000).
+TEST(int_scope, promote_int_scope_skips_axed_and_over_cap_canonical_compacts) {
+    gl::LogicalEntity configDef("implication", { "(in[1,u_1])", "(in[1,u_2])" },
+        "(implication9001[u_1,u_2])", 2);
+    const gl::TransientOrigin orig{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    const int lvCompact[1] = { 4 };
+    const int lvEq[1] = { 1 };
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        auto& gate = f.analyzer.admissionMemory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] = configDef;
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wiP(&arena);
+        gl::WorkInstruction wiQ(&arena);
+        boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+        boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+        const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("w"));
+        const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+        const std::string scopeP = memory.nameMap.decode(p);
+        const std::string scopeQ = memory.nameMap.decode(q);
+
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[r,m])"), memory, 0, 1,
+            lvCompact, 1, orig, -1, -1, gl::StrSpan(scopeP), false);
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(=[r,a])"), memory, 0, 1,
+            lvEq, 1, orig, -1, -1, sp("main"), false);
+        f.analyzer.canonicalizer.rebuildCanonicalScope(memory, gl::NameMap::MAIN_ID);
+        memory.lbMemory.usedAsPremiseCorePairs.mint(
+            gl::packInt32Pair(memory.nameMap.encode(sp("implication9001")), 0));
+        memory.intAxedVariables.mint(memory.nameMap.encode(sp("a")));
+
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+        addAt(f.analyzer, "(in3[2,w,m,4])", scopeP, 4, out);
+        addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+        const gl::NameId wiped[2] = { p, q };
+        memory.wipeSubtrees(wiped, 2);
+
+        ASSERT_TRUE(knownAt(memory, "(in3[2,w,m,4])", "main"));
+        ASSERT_TRUE(knownAt(memory, "(implication9001[r,m])", "main"));
+        ASSERT_FALSE(knownAt(memory, "(implication9001[a,m])", "main"));
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[a,m])"),
+            sp("main")).statement);
+        const int32_t expId = memory.lbStateInterner.lookup(sp("(>[1](in[1,u_a])(in[1,u_m]))"));
+        const int32_t mainStateId = memory.lbStateInterner.lookup(sp("main"));
+        if (expId != 0 && mainStateId != 0)
+            ASSERT_FALSE(memory.expandedImplications.contains(gl::LbStatePairKey{ expId, mainStateId }));
+    }
+
+    {
+        IntScopeFixture f;
+        gl::Memory& memory = f.memory;
+        auto& gate = f.analyzer.admissionMemory;
+        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication9001"] = configDef;
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+        f.analyzer.parameters.maxNumberSecondaryVariables = 1;
+        memory.overallHashMemory.productsOfRecursionIds.mint(memory.nameMap.encode(sp("it_0_lev_1_2")));
+
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wiP(&arena);
+        gl::WorkInstruction wiQ(&arena);
+        boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+        boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+        const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+        const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+        const std::string scopeP = memory.nameMap.decode(p);
+        const std::string scopeQ = memory.nameMap.decode(q);
+
+        f.analyzer.statementMemory.addExprToMemoryBlock(sp("(implication9001[it_0_lev_1_2,it_0_lev_1_3])"),
+            memory, 0, 1, lvCompact, 1, orig, -1, -1, gl::StrSpan(scopeP), false);
+        ASSERT_TRUE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[it_0_lev_1_2,it_0_lev_1_3])"),
+            gl::StrSpan(scopeP)).statement);
+
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+        addAt(f.analyzer, "(=[it_0_lev_1_2,it_0_lev_1_1])", scopeP, 4, out);
+        addAt(f.analyzer, "(in3[2,r,m,4])", scopeP, 4, out);
+        addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+        const gl::NameId wiped[2] = { p, q };
+        memory.wipeSubtrees(wiped, 2);
+
+        ASSERT_TRUE(knownAt(memory, "(in3[2,r,m,4])", "main"));
+        ASSERT_TRUE(knownAt(memory, "(implication9001[it_0_lev_1_2,it_0_lev_1_3])", "main"));
+        ASSERT_FALSE(knownAt(memory, "(implication9001[it_0_lev_1_1,it_0_lev_1_3])", "main"));
+        ASSERT_FALSE(gl::CompactRuleProcessor::carrierKinds(memory, sp("(implication9001[it_0_lev_1_1,it_0_lev_1_3])"),
+            sp("main")).statement);
+        const int32_t expId = memory.lbStateInterner.lookup(sp("(>[1](in[1,u_it_0_lev_1_1])(in[1,u_it_0_lev_1_3]))"));
+        const int32_t mainStateId = memory.lbStateInterner.lookup(sp("main"));
+        if (expId != 0 && mainStateId != 0)
+            ASSERT_FALSE(memory.expandedImplications.contains(gl::LbStatePairKey{ expId, mainStateId }));
+    }
+}
+
+// Promoting a finished int scope transfers live algebraic and integration parks
+// whose sources are promoted/visible at the parent scope while skipping unknown
+// or already-replayed sources, so surviving demands can wake them after wipe.
+TEST(int_scope, promote_int_scope_transfers_rejected_parks) {
+    IntScopeFixture f;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+    compiled["existence701"] = gl::LogicalEntity("existence", { "(in2[u_2,w1,u_3])" }, "(existence701[u_1,u_2,u_3])", 3);
+    compiled["existence702"] = gl::LogicalEntity("existence", { "(in2[u_2,w1,u_3])" }, "(existence702[u_1,u_2,u_3])", 3);
+    compiled["existence703"] = gl::LogicalEntity("existence", { "(in2[u_2,w1,u_3])" }, "(existence703[u_1,u_2,u_3])", 3);
+    compiled["existence704"] = gl::LogicalEntity("existence", { "(in2[u_2,w1,u_3])" }, "(existence704[u_1,u_2,u_3])", 3);
+    compiled["existence705"] = gl::LogicalEntity("existence", { "(in2[u_2,w1,u_3])" }, "(existence705[u_1,u_2,u_3])", 3);
+    f.analyzer.supportingRuleCompiler.compileDisintegrationPackages();
+
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, "(in3[2,marker1,marker2,4])", kCopyP);
+    boundInstruction(wiQ, "(in3[2,marker2,marker1,4])", kCopyQ);
+    const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+    const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+    const std::string scopeP = memory.nameMap.decode(p);
+    const std::string scopeQ = memory.nameMap.decode(q);
+
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    const int lv[1] = { 4 };
+
+    // Sources known inside scopeP (promoted to main when finished) + one already at main
+    // (registered via `addAt` so disintegration does not pre-park `(in2[r,marker,8])` at `main`).
+    addAt(f.analyzer, "(existence701[1,r,5])", scopeP, 4, out);
+    addAt(f.analyzer, "(existence703[1,r,6])", scopeP, 4, out);
+    addAt(f.analyzer, "(existence704[1,r,8])", "main", 4, out);
+    addAt(f.analyzer, "(existence705[1,r,9])", scopeP, 4, out);
+
+    auto& rm = f.analyzer.rejectedSources;
+    ASSERT_EQ(&f.analyzer.rejectedSourceReplay.sourceMemory(), &rm);
+    rm.updateRejectedMap(sp("(in2[r,marker,5])"), sp("(existence701[1,r,5])"), 0, 1,
+        lv, 1, memory.overallHashMemory, memory, gl::StrSpan(scopeP));
+    rm.updateRejectedMapIntegration(sp("(in2[r,marker,6])"), sp("(existence703[1,r,6])"), 0, 2,
+        lv, 1, memory.overallHashMemory, memory, gl::StrSpan(scopeP));
+    // Negative 1: unknown source not promoted/visible at main must NOT transfer.
+    rm.updateRejectedMap(sp("(in2[r,marker,7])"), sp("(existence702[1,r,7])"), 0, 1,
+        lv, 1, memory.overallHashMemory, memory, gl::StrSpan(scopeP));
+    // Negative 2: algebraic park already marked replayed at main must NOT transfer.
+    const gl::NameId canon704 = rm.canonicalExistenceId(memory, sp("(existence704[1,r,8])"), gl::NameMap::MAIN_ID);
+    memory.existenceReplays.upsert(gl::packInt32Pair(canon704, gl::NameMap::MAIN_ID), 1);
+    rm.updateRejectedMap(sp("(in2[r,marker,8])"), sp("(existence704[1,r,8])"), 0, 1,
+        lv, 1, memory.overallHashMemory, memory, gl::StrSpan(scopeP));
+    // Regression: scopeP-local deferred rewrite triples must be cleared at promotion so
+    // waking the promoted park at `main` does not fail `findEqualityCiteScope`.
+    const int32_t rw[3] = {
+        memory.valueInterner.encode(sp("(existence705[1,a_scope,9])")),
+        memory.valueInterner.encode(sp("(existence705[1,r,9])")),
+        memory.valueInterner.encode(sp("(=[a_scope,r])"))
+    };
+    rm.updateRejectedMap(sp("(in2[r,marker,9])"), sp("(existence705[1,r,9])"), 0, 1,
+        lv, 1, memory.overallHashMemory, memory, gl::StrSpan(scopeP), rw, 3);
+
+    // Finish both int scopes and wipe them.
+    addAt(f.analyzer, "(in3[2,r,m,4])", scopeP, 4, out);
+    addAt(f.analyzer, "(in3[2,s,m,4])", scopeQ, 5, out);
+    const gl::NameId wiped[2] = { p, q };
+    memory.wipeSubtrees(wiped, 2);
+
+    const int64_t mainAlg5 = gl::mintTemplateKey(memory.templateInterner, memory.nameMap, "(in2[r,marker,5])", "main");
+    const int64_t mainInt6 = gl::mintTemplateKey(memory.templateInterner, memory.nameMap, "(in2[r,marker,6])", "main");
+    const int64_t mainAlg7 = gl::mintTemplateKey(memory.templateInterner, memory.nameMap, "(in2[r,marker,7])", "main");
+    const int64_t mainAlg8 = gl::mintTemplateKey(memory.templateInterner, memory.nameMap, "(in2[r,marker,8])", "main");
+    const int64_t mainAlg9 = gl::mintTemplateKey(memory.templateInterner, memory.nameMap, "(in2[r,marker,9])", "main");
+    ASSERT_NE(memory.overallHashMemory.rejectedMap.lookup(mainAlg5), 0);
+    ASSERT_NE(memory.overallHashMemory.rejectedMapIntegration.lookup(mainInt6), 0);
+    ASSERT_EQ(memory.overallHashMemory.rejectedMap.lookup(mainAlg7), 0);
+    ASSERT_EQ(memory.overallHashMemory.rejectedMap.lookup(mainAlg8), 0);
+    ASSERT_NE(memory.overallHashMemory.rejectedMap.lookup(mainAlg9), 0);
+    {
+        gl::ScratchScope snapFrame(arena);
+        const auto snap = gl::snapshotRejectedRun(memory.overallHashMemory.rejectedMap, mainAlg9, arena);
+        ASSERT_EQ(snap.count, 1);
+        ASSERT_EQ(snap.views[0].rewriteCount(), 0);
+    }
+
+    // Admitting and revisiting `(in2[r,marker,5])` and `(in2[r,marker,9])` at main
+    // replays cleanly without needing `scopeP`-only rewrite equalities.
+    const gl::StrSpan chain[1] = { sp("(in2[r,1,5])") };
+    const gl::StrSpan fixed[2] = { sp("5"), sp("r") };
+    gate.updateAdmissionMap(memory, chain, 1, fixed, 2,
+        f.analyzer.parameters.maxIterationNumberVariable,
+        f.analyzer.parameters.standardMaxSecondaryNumber,
+        0, sp("main"), false);
+    f.analyzer.rejectedSourceReplay.revisitRejected2(
+        sp("(in2[r,marker,5])"), memory, sp("main"));
+    ASSERT_FALSE(memory.sameIterationInternalMail.empty());
+
+    const gl::StrSpan chain9[1] = { sp("(in2[r,1,9])") };
+    const gl::StrSpan fixed9[2] = { sp("9"), sp("r") };
+    gate.updateAdmissionMap(memory, chain9, 1, fixed9, 2,
+        f.analyzer.parameters.maxIterationNumberVariable,
+        f.analyzer.parameters.standardMaxSecondaryNumber,
+        0, sp("main"), false);
+    f.analyzer.rejectedSourceReplay.revisitRejected2(
+        sp("(in2[r,marker,9])"), memory, sp("main"));
+
+    // Negative 3 (strict-ancestor-only source): when `(existence704[1,r,8])` is known only
+    // at `main` (strict ancestor of `childScope`, NOT registered in `intKnownStatements` at
+    // `childScope`), promoting `childIntScope -> childScope` must NOT transfer the park.
+    const gl::NameId childScope = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("if_(in[1,2])_shot_(c[1])"));
+    const gl::NameId childIntScope = memory.nameMap.encodePush(childScope, sp("int_scope_1_w"));
+    const std::string childScopeStr = memory.nameMap.decode(childScope);
+    const std::string childIntScopeStr = memory.nameMap.decode(childIntScope);
+    rm.updateRejectedMap(sp("(in2[r,marker,10])"), sp("(existence704[1,r,8])"), 0, 1,
+        lv, 1, memory.overallHashMemory, memory, gl::StrSpan(childIntScopeStr));
+    f.analyzer.integrationProcessor.promoteIntScopeRejectedParks(memory, childIntScope, childScope);
+    const int64_t childAlg10 = gl::mintTemplateKey(
+        memory.templateInterner, memory.nameMap, "(in2[r,marker,10])", childScopeStr);
+    ASSERT_EQ(memory.overallHashMemory.rejectedMap.lookup(childAlg10), 0);
 }
 
 // In a weak step block a key is connected through `rec`, the induction
@@ -1502,6 +2580,7 @@ namespace {
             memory.inductionZeroId = memory.nameMap.encode(sp("2"));
             analyzer.canonicalizer.initializeCanonicalScope(memory, gl::NameMap::MAIN_ID);
             analyzer.definitions.recordSingleValuedSlot("sequence", 4);
+            analyzer.definitions.syncStaticImage();
         }
 
         /// @brief Register @p statement as a row at @p scope without taking
@@ -1628,6 +2707,68 @@ TEST(step_function_values, a_named_value_takes_no_second_name) {
     // Another index of the same function is still open.
     f.row("(in2[9,y,3])");
     ASSERT_TRUE(f.admits("(in2[y,marker,13])", "marker"));
+}
+
+// The one test of "F is a function there" that route 7 and the named-value
+// recorder share (`AdmissionMemory::functionKnownAtOrAbove`, D-887,
+// D-1039): a name is a function at a scope when a
+// row known at the scope or above holds it at a marked slot. A name no row
+// holds, a name at an unmarked slot and a row known only at a child scope
+// (seen from `main`) give false; route 7 refuses a value of a name that is no
+// function and admits one of a name that is. The test mints nothing into the
+// name map.
+TEST(step_function_values, a_function_is_held_at_a_marked_slot) {
+    StepValueFixture f;
+    gl::AdmissionMemory& admission = f.analyzer.admissionMemory;
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    ASSERT_FALSE(admission.functionKnownAtOrAbove(f.memory, sp("13"), mainId));
+    ASSERT_FALSE(f.admits("(in2[9,marker,13])", "marker"));
+    f.row("(sequence[1,4,2,10,13])");
+    const int32_t names = f.memory.nameMap.nameCount();
+    ASSERT_TRUE(admission.functionKnownAtOrAbove(f.memory, sp("13"), mainId));
+    ASSERT_EQ(f.memory.nameMap.nameCount(), names);
+    ASSERT_TRUE(f.admits("(in2[9,marker,13])", "marker"));
+    ASSERT_FALSE(admission.functionKnownAtOrAbove(f.memory, sp("16"), mainId));
+    f.row("(inSequence[1,9,14])");
+    ASSERT_FALSE(admission.functionKnownAtOrAbove(f.memory, sp("14"), mainId));
+    const std::string child = f.child();
+    const gl::NameId childId = f.memory.nameMap.lookup(gl::StrSpan(child));
+    ASSERT_NE(childId, static_cast<gl::NameId>(0));
+    f.row("(sequence[1,4,2,10,15])", child);
+    ASSERT_FALSE(admission.functionKnownAtOrAbove(f.memory, sp("15"), mainId));
+    ASSERT_TRUE(admission.functionKnownAtOrAbove(f.memory, sp("15"), childId));
+    ASSERT_TRUE(admission.functionKnownAtOrAbove(f.memory, sp("13"), childId));
+}
+
+// The arity-one branch of the shared function test: a marked definition of
+// one argument gives a ground element `(D[F])`, asked with
+// `EquivalenceQueries::elementKnownAtOrAbove`. A known row `(zzunary[13])`
+// makes 13 a function; 14, which no row names, is none. The definition is
+// synthetic: one slot, typed as a binary relation and marked single-valued.
+TEST(step_function_values, a_function_of_a_one_slot_definition) {
+    StepValueFixture f;
+    gl::CompiledDefinitionRegistry& registry = f.analyzer.definitions;
+    ce::CoreExpressionConfig config;
+    config.arity = 1;
+    config.signature = "(zzunary[1])";
+    config.definition = config.signature;
+    config.definitionSets["1"] = { "P(x(1)(1))", true };
+    config.symmetric = false;
+    config.typedThroughElements = false;
+    gl::CompiledDefinitionFixture::coreExpressionMap(registry)["zzunary"] = config;
+    gl::CompiledDefinitionFixture::compiledExpressions(registry)["zzunary"] =
+        gl::LogicalEntity("existence", { "(in2[u_1,w1,u_1])" }, "(zzunary[u_1])", 1);
+    gl::CompiledDefinitionFixture::expressionsFromConfig(registry).insert("zzunary");
+    registry.recordSingleValuedSlot("zzunary", 0);
+    gl::CompiledDefinitionFixture::sync(registry);
+
+    gl::AdmissionMemory& admission = f.analyzer.admissionMemory;
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    ASSERT_FALSE(admission.functionKnownAtOrAbove(f.memory, sp("13"), mainId));
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("(zzunary[13])")), mainId), /*local=*/true);
+    ASSERT_TRUE(admission.functionKnownAtOrAbove(f.memory, sp("13"), mainId));
+    ASSERT_FALSE(admission.functionKnownAtOrAbove(f.memory, sp("14"), mainId));
 }
 
 // A batch whose probe marked no slot has no route 7.
@@ -1929,4 +3070,945 @@ TEST(step_function_values, the_successor_function_leaves_no_slot_to_route_7) {
         ASSERT_FALSE(f.staged(successor, "main"));
         ASSERT_TRUE(f.staged(value, "main"));
     }
+}
+
+namespace {
+    /// @brief A block for the one-value key tests: the fixture's block
+    ///        without the premise split and outside the step-block key gates,
+    ///        so every instruction is an unbound copy that fills and continues
+    ///        where it is written
+    ///        (D-1036).
+    struct OneValueFixture : IntScopeFixture {
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out{&gl::genScratchArenas().forSlot(0), &dirty};
+
+        OneValueFixture() {
+            memory.premiseSplitFiled = false;
+        }
+
+        /// @brief Mint the OR case `main_boundary_<payload>`, which the
+        ///        integration demands of `main` serve (D-572), mark a
+        ///        hypothesis shot there so that a commit in it updates main's
+        ///        instructions, initialize its canonical state and return its
+        ///        name.
+        std::string orCase(const char* payload) {
+            const gl::NameId id = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string(payload));
+            analyzer.canonicalizer.initializeCanonicalScope(memory, id);
+            memory.lbMemory.hypothesisShots.mint(id);
+            return memory.nameMap.decode(id);
+        }
+
+        /// @brief The statement fill of @p statement at `main`.
+        void fill(const char* statement) {
+            analyzer.admissionMemory.updateAdmissionMapIntegration(sp(statement), memory, sp("main"), 0, 0, true);
+        }
+
+        /// @brief A route-3 commit of @p witness through `(in2[2,marker,3])`
+        ///        at @p scope, reporting into @p opened; returns whether a key
+        ///        admitted it.
+        bool commit(const char* witness, const std::string& scope, gl::InductionScopeSink& opened) {
+            const std::string expression = std::string("(in2[2,") + witness + ",3])";
+            return analyzer.admissionMemory.isAdmittedIntegration(memory, gl::StrSpan(expression), sp(witness),
+                sp("(in2[2,marker,3])"), gl::StrSpan(scope), true, 0, nullptr, 0, nullptr, &opened);
+        }
+
+        /// @brief The values of the unbound instruction under @p key at
+        ///        `main`, sorted.
+        std::vector<std::string> values(const std::string& key) {
+            std::vector<std::string> held = copyValues(memory, key, "main", 0);
+            std::sort(held.begin(), held.end());
+            return held;
+        }
+    };
+
+    const char kOneValueKey[] = "(in2[u_2,marker,u_3])";
+    const char kOneValueSecond[] = "(in3[u_2,marker,pi_x,u_4])";
+} // namespace
+
+// A key whose one marker stands at a slot its predicate lists in
+// `uniquely_definable` (in2: the successor; in3: the result) and whose other
+// arguments are all fixed `u_` names is a one-value key; a marker at another
+// slot, a second open argument (a wildcard's `pi_`), a second marker, a
+// predicate without such a slot and a negated key are not
+// (D-1036).
+TEST(one_value_key, marker_at_a_uniquely_definable_slot_and_every_other_argument_fixed) {
+    gl::tests::ProverFixture analyzer{"Peano"};
+    const auto oneValue = [&](const char* key) {
+        return gl::AdmissionMemory::oneValueKey(analyzer.definitions, sp(key));
+    };
+    ASSERT_TRUE(oneValue("(in2[u_2,marker,u_3])"));
+    ASSERT_TRUE(oneValue("(in3[u_2,u_3,marker,u_4])"));
+    ASSERT_FALSE(oneValue("(in2[marker,u_2,u_3])"));
+    ASSERT_FALSE(oneValue("(in2[pi_,marker,u_3])"));
+    ASSERT_FALSE(oneValue("(in3[u_2,pi_x,marker,u_4])"));
+    ASSERT_FALSE(oneValue("(in2[u_2,marker,marker])"));
+    ASSERT_FALSE(oneValue("(fXY[u_f,u_X,marker])"));
+    ASSERT_FALSE(oneValue("!(in2[u_2,marker,u_3])"));
+}
+
+// A value an instruction under a one-value key holds counts where the key's
+// statement with that value is known: at that scope and below it, never above
+// it or beside it. A value whose statement is known nowhere counts nowhere,
+// and a key with a second open argument counts no value
+// (D-1036).
+TEST(one_value_key, held_value_counts_where_its_statement_is_known) {
+    OneValueFixture f;
+    auto& gate = f.analyzer.admissionMemory;
+    fileInstruction(f.memory, kOneValueKey, "main", kOneValueSecond, kOneValueKey);
+    const std::string below = f.orCase("ordis_(or1[5,6])_((in[5,6]))");
+    const std::string beside = f.orCase("ordis_(or1[5,6])_((in[6,5]))");
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId belowId = f.memory.nameMap.lookup(gl::StrSpan(below));
+    const gl::NameId besideId = f.memory.nameMap.lookup(gl::StrSpan(beside));
+    const auto held = [&](const std::string& key, gl::NameId scope) {
+        const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, key, std::string("main"));
+        gl::ScratchScope frame(pages());
+        gl::ArenaIntegrationMap entries(&pages(), &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        return gate.oneValueHeldAtScope(f.memory, pk, entries, 0, scope, strings());
+    };
+    ASSERT_FALSE(held(kOneValueKey, mainId));
+    f.fill("(in2[2,t,3])");
+    ASSERT_TRUE(f.values(kOneValueKey) == std::vector<std::string>{ "t" });
+    ASSERT_FALSE(held(kOneValueKey, mainId));
+    ASSERT_FALSE(held(kOneValueKey, belowId));
+    addAt(f.analyzer, "(in2[2,t,3])", below, 3, f.out);
+    ASSERT_TRUE(held(kOneValueKey, belowId));
+    ASSERT_FALSE(held(kOneValueKey, besideId));
+    ASSERT_FALSE(held(kOneValueKey, mainId));
+    addAt(f.analyzer, "(in2[2,t,3])", "main", 3, f.out);
+    ASSERT_TRUE(held(kOneValueKey, mainId));
+    ASSERT_TRUE(held(kOneValueKey, besideId));
+
+    // A wildcard key whose instruction holds `t`: its second open argument
+    // `pi_` makes it no one-value key, so `t` counts nowhere.
+    const std::string wildcard = "(in2[pi_,marker,u_3])";
+    fileInstruction(f.memory, wildcard, "main", kOneValueSecond, wildcard);
+    {
+        const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, wildcard,
+            std::string("main"));
+        gl::ScratchScope frame(pages());
+        gl::ArenaIntegrationMap entries(&pages(), &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        entries.insertValue(0, f.memory.valueInterner.encode(sp("t")));
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+    }
+    ASSERT_FALSE(held(wildcard, mainId));
+}
+
+// Case 1: the first name of a one-value key at main is written and continued;
+// once its statement is known at main, a second name at main is written but
+// not continued (D-1036).
+TEST(one_value_key, second_name_at_the_same_scope_is_written_but_not_continued) {
+    OneValueFixture f;
+    fileInstruction(f.memory, kOneValueKey, "main", kOneValueSecond, kOneValueKey);
+    f.fill("(in2[2,t,3])");
+    addAt(f.analyzer, "(in2[2,t,3])", "main", 3, f.out);
+    ASSERT_TRUE(f.values(kOneValueKey) == std::vector<std::string>{ "t" });
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_t,marker,u_4])", "main"));
+    f.fill("(in2[2,u,3])");
+    ASSERT_TRUE((f.values(kOneValueKey) == std::vector<std::string>{ "t", "u" }));
+    ASSERT_FALSE(keyFiled(f.memory, "(in3[u_2,u_u,marker,u_4])", "main"));
+}
+
+// Case 2: a witness committed in an OR case that main's key serves (D-572)
+// is written into main's instruction, published at the case and recorded as
+// a one-way witness (D-585), but not continued
+// at the case once main's instruction holds a value whose statement is known
+// at main, a scope above the case. Without that value the same commit is
+// also continued at the case
+// (D-1036).
+TEST(one_value_key, second_name_below_the_scope_of_the_first_is_written_but_not_continued) {
+    {
+        OneValueFixture f;
+        fileInstruction(f.memory, kOneValueKey, "main", kOneValueSecond, kOneValueKey);
+        const std::string below = f.orCase("ordis_(or1[5,6])_((in[5,6]))");
+        gl::InductionScopeSink opened;
+        ASSERT_TRUE(f.commit("w", below, opened));
+        ASSERT_TRUE(opened.publishedHere);
+        ASSERT_TRUE(f.values(kOneValueKey) == std::vector<std::string>{ "w" });
+        ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_w,marker,u_4])", below));
+    }
+    OneValueFixture f;
+    fileInstruction(f.memory, kOneValueKey, "main", kOneValueSecond, kOneValueKey);
+    f.fill("(in2[2,t,3])");
+    addAt(f.analyzer, "(in2[2,t,3])", "main", 3, f.out);
+    const std::string below = f.orCase("ordis_(or1[5,6])_((in[5,6]))");
+    gl::InductionScopeSink opened;
+    ASSERT_TRUE(f.commit("w", below, opened));
+    ASSERT_TRUE(opened.publishedHere);
+    const gl::NameId witness = f.memory.nameMap.lookup(sp("w"));
+    ASSERT_TRUE(witness != 0 && f.memory.lbMemory.oneWayWitnesses.lookup(witness) != 0);
+    ASSERT_TRUE((f.values(kOneValueKey) == std::vector<std::string>{ "t", "w" }));
+    ASSERT_FALSE(keyFiled(f.memory, "(in3[u_2,u_w,marker,u_4])", below));
+}
+
+// A value whose statement is known only in an OR case below main counts
+// neither in a sibling case nor at main: the sibling's witness and main's
+// fill are both written and continued
+// (D-1036).
+TEST(one_value_key, value_known_only_below_or_beside_does_not_count) {
+    OneValueFixture f;
+    fileInstruction(f.memory, kOneValueKey, "main", kOneValueSecond, kOneValueKey);
+    const std::string first = f.orCase("ordis_(or1[5,6])_((in[5,6]))");
+    const std::string second = f.orCase("ordis_(or1[5,6])_((in[6,5]))");
+    gl::InductionScopeSink opened;
+    ASSERT_TRUE(f.commit("w", first, opened));
+    addAt(f.analyzer, "(in2[2,w,3])", first, 3, f.out);
+    ASSERT_TRUE(f.commit("v", second, opened));
+    ASSERT_TRUE((f.values(kOneValueKey) == std::vector<std::string>{ "v", "w" }));
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_v,marker,u_4])", second));
+    f.fill("(in2[2,t,3])");
+    ASSERT_TRUE((f.values(kOneValueKey) == std::vector<std::string>{ "t", "v", "w" }));
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_t,marker,u_4])", "main"));
+}
+
+// Case 3: a key whose marker stands at a slot its predicate does not list in
+// `uniquely_definable` (in2: the predecessor) takes and continues a second
+// name at main even though the first one's statement is known there
+// (D-1036).
+TEST(one_value_key, key_without_a_uniquely_definable_marker_continues_a_second_value) {
+    OneValueFixture f;
+    const std::string key = "(in2[marker,u_5,u_3])";
+    fileInstruction(f.memory, key, "main", kOneValueSecond, key);
+    f.fill("(in2[t,5,3])");
+    addAt(f.analyzer, "(in2[t,5,3])", "main", 3, f.out);
+    f.fill("(in2[u,5,3])");
+    ASSERT_TRUE((f.values(key) == std::vector<std::string>{ "t", "u" }));
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_u,marker,u_4])", "main"));
+}
+
+// A premise-bound copy continues in the int scope its fill opens, not where
+// it is written (D-578), so the rule leaves it alone: a second
+// name at main still opens the copy's int scope and continues there although
+// the first name's statement is known at main
+// (D-1036).
+TEST(one_value_key, premise_bound_copy_still_continues_in_its_int_scope) {
+    IntScopeFixture f;
+    auto& gate = f.analyzer.admissionMemory;
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    fileTwoPartCopies(f.memory, kOneValueKey, "main", { kCopyP, kCopyQ });
+    gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), f.memory, sp("main"), 0, 0, true);
+    addAt(f.analyzer, "(in2[2,t,3])", "main", 3, out);
+    const std::string scopeP = "main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,10,11])_";
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_3,marker,u_4])", scopeP + "t"));
+    gate.updateAdmissionMapIntegration(sp("(in2[2,u,3])"), f.memory, sp("main"), 0, 0, true);
+    std::vector<std::string> held = copyValues(f.memory, kOneValueKey, "main", 1);
+    std::sort(held.begin(), held.end());
+    ASSERT_TRUE((held == std::vector<std::string>{ "t", "u" }));
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_3,marker,u_4])", scopeP + "u"));
+}
+
+// A refusal mark (D-529) shares an instruction's value
+// list and is no value: an instruction whose list holds only a mark holds no
+// value, and a name filled afterwards is written and continued
+// (D-1036).
+TEST(one_value_key, refusal_mark_is_no_held_value) {
+    OneValueFixture f;
+    auto& gate = f.analyzer.admissionMemory;
+    fileInstruction(f.memory, kOneValueKey, "main", kOneValueSecond, kOneValueKey);
+    const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, kOneValueKey,
+        std::string("main"));
+    {
+        gl::ScratchScope stringFrame(strings());
+        const gl::ScratchString mark = gate.refusalMarkScratch(f.memory, sp("(existence12[1,4,rec,12,2])"),
+            gl::NameMap::MAIN_ID, strings());
+        const gl::StrSpan markText(mark);
+        ASSERT_TRUE(markText.len > 8 && std::memcmp(markText.ptr, "refused:", 8) == 0);
+        gl::ScratchScope frame(pages());
+        gl::ArenaIntegrationMap entries(&pages(), &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        entries.insertValue(0, f.memory.valueInterner.encode(markText));
+        entries.writeToCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+    }
+    {
+        gl::ScratchScope frame(pages());
+        gl::ArenaIntegrationMap entries(&pages(), &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        ASSERT_EQ(entries.entries[0].valCount, 1);
+        ASSERT_FALSE(gate.oneValueHeldAtScope(f.memory, pk, entries, 0, gl::NameMap::MAIN_ID, strings()));
+    }
+    f.fill("(in2[2,t,3])");
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_t,marker,u_4])", "main"));
+}
+
+namespace {
+    /// @brief Make @p statement known at @p scope, without the statement
+    ///        door (tests only).
+    void knowAt(gl::Memory& m, const std::string& statement, gl::NameId scope) {
+        gl::upsertStatementKey(m.intKnownStatements,
+            gl::packStatementKey(m.nameMap.encode(statement), scope), true, false);
+    }
+
+    /// @brief Put @p names into one equivalence class at `main` and rebuild
+    ///        the canonical views (tests only).
+    void classAtMain(gl::Memory& m, const std::set<std::string>& names) {
+        gl::EquivalenceClass cls;
+        cls.setMembersFromNames(names, m.nameMap);
+        for (auto a : cls.memberIds) for (auto b : cls.memberIds)
+            if (a < b) cls.intEqualityLevelsMap[gl::packEqPairKey(a, b)] = { 2 };
+        m.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+        seedFixtureCanonicalClasses(m);
+    }
+
+    /// @brief The payload values of the instruction with the marked goal
+    ///        @p goal under @p key at @p validity (tests only).
+    std::vector<std::string> goalValues(gl::Memory& m, const std::string& key, const std::string& validity,
+                                        const std::string& goal) {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, validity);
+        gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
+        entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
+        for (int32_t i = 0; i < entries.entries.size(); ++i) {
+            gl::ScratchScope entryFrame(arena);
+            gl::WorkInstruction wi(&arena);
+            entries.loadInstructionInto(i, wi, m.valueInterner);
+            if (wi.markedGoal().toStdString() != goal) continue;
+            int32_t n = 0;
+            const int32_t* ids = entries.sortedValueArray(i, n);
+            std::vector<std::string> values;
+            for (int32_t v = 0; v < n; ++v) values.push_back(m.valueInterner.decode(ids[v]));
+            return values;
+        }
+        assert(false && "goalValues: no instruction with that marked goal");
+        return {};
+    }
+
+    /// @brief The key every served-gate test files under.
+    const char kServedKey[] = "(in2[u_2,marker,u_3])";
+    /// @brief The marked goal of the served instruction: `in2` output slot
+    ///        (position 2, uniquely definable in Peano) open, 2 and 3 fixed.
+    const char kServedGoal[] = "(in2[2,marker,3])";
+
+    /// @brief File under @p key at @p validity one copy per binding of the
+    ///        instruction `fileTwoPartCopies` files, with the marked and
+    ///        original goal @p goal (tests only).
+    void fileGoalCopies(gl::Memory& m, const std::string& key, const std::string& validity,
+                        const std::string& goal, const std::vector<gl::IntegrationForbiddenSets>& copies) {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi(&arena);
+        int32_t mark = wi.elemMark();
+        wi.commitEntity(sp("atomic"), sp("(in2[u_2,marker,u_3])"), sp(""), 3, mark);
+        mark = wi.elemMark();
+        wi.commitEntity(sp("atomic"), sp("(in3[u_2,u_3,pi_x,u_4])"), sp(""), 4, mark);
+        wi.setMarkedGoal(gl::StrSpan(goal));
+        wi.setGoal(gl::StrSpan(goal));
+        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, validity);
+        gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
+        entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
+        for (const gl::IntegrationForbiddenSets& copy : copies) {
+            wi.forbidden = copy;
+            entries.findOrEmplaceWork(wi, m.valueInterner);
+        }
+        entries.writeToCold(m.overallHashMemory.admissionMapIntegration, pk);
+        m.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+} // namespace
+
+// A marked goal is served when it has one open argument at a uniquely
+// definable position and a statement known at the scope or an ancestor has
+// its core and, at every other position, an argument equal by class: a
+// version only at a child does not serve, nor one with another fixed
+// argument, nor a known version of an open position that is not uniquely
+// definable; a goal with two open arguments, none, a negated goal and an
+// empty goal are never served.
+TEST(served_instruction, goal_served_by_a_known_version) {
+    IntScopeFixture f;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId child = f.memory.nameMap.encodePush(gl::NameMap::MAIN_ID,
+        std::string("int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])_w"));
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, child);
+    const gl::NameId root = gl::NameMap::MAIN_ID;
+
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp(kServedGoal), root));
+    knowAt(f.memory, "(in2[2,c,3])", child);
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp(kServedGoal), root));
+    ASSERT_TRUE(gate.instructionGoalServed(f.memory, sp(kServedGoal), child));
+
+    knowAt(f.memory, "(in2[5,d,3])", root);
+    ASSERT_TRUE(gate.instructionGoalServed(f.memory, sp("(in2[5,marker,3])"), root));
+    ASSERT_TRUE(gate.instructionGoalServed(f.memory, sp("(in2[5,marker,3])"), child));
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp("(in2[6,marker,3])"), root));
+
+    knowAt(f.memory, "(in2[e,7,3])", root);
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp("(in2[marker,7,3])"), root));
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp("(in2[marker1,marker2,3])"), root));
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp("(in2[5,d,3])"), root));
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, sp("!(in2[5,marker,3])"), root));
+    ASSERT_FALSE(gate.instructionGoalServed(f.memory, gl::StrSpan(), root));
+
+    classAtMain(f.memory, { "5", "6" });
+    ASSERT_TRUE(gate.instructionGoalServed(f.memory, sp("(in2[6,marker,3])"), root));
+}
+
+// A served instruction takes no new fill: with a version known at the scope
+// of the fill, at an ancestor of it or by class, the route-3 probe refuses
+// the key, the commit refuses and records nothing, and the statement fill
+// records nothing. Without the version the same instruction admits and
+// records both values.
+TEST(served_instruction, probe_commit_and_fill_skip_a_served_instruction) {
+    enum class Where { scope, ancestor, byClass };
+    for (const Where where : { Where::scope, Where::ancestor, Where::byClass }) {
+        for (const bool known : { false, true }) {
+            IntScopeFixture f;
+            f.memory.premiseSplitFiled = false;
+            auto& gate = f.analyzer.admissionMemory;
+            std::string scope = "main";
+            if (where == Where::ancestor) {
+                const gl::NameId intId = f.memory.nameMap.encodePush(gl::NameMap::MAIN_ID,
+                    std::string("int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])_w"));
+                f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, intId);
+                scope = f.memory.nameMap.decode(intId);
+            }
+            if (where == Where::byClass) classAtMain(f.memory, { "2", "8" });
+            fileInstruction(f.memory, kServedKey, scope, "(in3[u_2,marker,pi_x,u_4])", kServedKey, kServedGoal);
+            if (known) {
+                const char* version = where == Where::byClass ? "(in2[8,c,3])" : "(in2[2,c,3])";
+                const gl::NameId at = where == Where::ancestor ? gl::NameMap::MAIN_ID
+                    : f.memory.nameMap.lookup(gl::StrSpan(scope));
+                knowAt(f.memory, version, at);
+            }
+            ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+                gl::StrSpan(scope), false), !known);
+            gl::InductionScopeSink opened;
+            ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+                gl::StrSpan(scope), true, 0, nullptr, 0, nullptr, &opened), !known);
+            ASSERT_EQ(goalValues(f.memory, kServedKey, scope, kServedGoal).size(), known ? 0u : 1u);
+            gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), f.memory, gl::StrSpan(scope), 0, 0, true);
+            ASSERT_EQ(goalValues(f.memory, kServedKey, scope, kServedGoal).size(), known ? 0u : 2u);
+        }
+    }
+}
+
+// Two instructions under one key, one served: the other one still fills on
+// the commit and on the statement fill, and so does an instruction whose open
+// position is not uniquely definable although a statement of that shape is
+// known. The probe admits the key while one instruction is open.
+TEST(served_instruction, an_open_instruction_beside_a_served_one_still_fills) {
+    IntScopeFixture f;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const char kOpenGoal[] = "(in2[5,marker,3])";
+    const char kNotUniqueGoal[] = "(in2[marker,2,3])";
+    for (const char* goal : { kServedGoal, kOpenGoal, kNotUniqueGoal })
+        fileInstruction(f.memory, kServedKey, "main", "(in3[u_2,marker,pi_x,u_4])", kServedKey, goal);
+    knowAt(f.memory, "(in2[2,c,3])", gl::NameMap::MAIN_ID);
+    knowAt(f.memory, "(in2[e,2,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), false));
+    gl::InductionScopeSink opened;
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), true, 0, nullptr, 0, nullptr, &opened));
+    ASSERT_TRUE(goalValues(f.memory, kServedKey, "main", kServedGoal).empty());
+    ASSERT_TRUE(goalValues(f.memory, kServedKey, "main", kOpenGoal) == std::vector<std::string>{ "w" });
+    ASSERT_TRUE(goalValues(f.memory, kServedKey, "main", kNotUniqueGoal) == std::vector<std::string>{ "w" });
+    gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), f.memory, sp("main"), 0, 0, true);
+    ASSERT_TRUE(goalValues(f.memory, kServedKey, "main", kServedGoal).empty());
+    ASSERT_EQ(goalValues(f.memory, kServedKey, "main", kOpenGoal).size(), 2u);
+    ASSERT_EQ(goalValues(f.memory, kServedKey, "main", kNotUniqueGoal).size(), 2u);
+}
+
+// The shared gate and the cold-run probe read the served gate: the base gate
+// refuses a served marked goal and nothing for an empty one; a key whose only
+// instruction is served admits nothing, an empty run admits as the caller
+// says, the visibility probe sees no served key, and the replay demand probe
+// counts none, in and outside a step block. The marked goal is read from the
+// cold record's first field.
+TEST(served_instruction, shared_gate_cold_run_and_replay_read_the_served_goal) {
+    IntScopeFixture f;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    fileInstruction(f.memory, kServedKey, "main", "(in3[u_2,marker,pi_x,u_4])", kServedKey, kServedGoal);
+    const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, kServedKey, "main");
+    {
+        const auto& cold = f.memory.overallHashMemory.admissionMapIntegration;
+        const int32_t runId = cold.lookup(pk);
+        ASSERT_TRUE(runId != 0);
+        std::vector<char> buffer;
+        int32_t len = 0;
+        const char* bytes = cold.peekRecordBytes(runId, 0, len, buffer);
+        ASSERT_EQ(f.memory.valueInterner.decode(gl::ArenaIntegrationMap::peekColdEntryMarkedGoal(bytes, len)),
+            std::string(kServedGoal));
+    }
+    const gl::IntegrationForbiddenSets none;
+    const gl::StrSpan source = sp("(preorder[1,5,2,3])");
+    ASSERT_TRUE(gate.route3ColdRunAdmits(f.memory, pk, gl::NameMap::MAIN_ID, 0, false, false, false,
+        nullptr, 0, nullptr));
+    ASSERT_TRUE(gate.integrationDemandOpen(f.memory, sp("(in2[2,marker,3])"), sp("main"), source));
+    ASSERT_TRUE(gate.integrationDemandVisible(f.memory, sp(kServedKey), sp("main"), gl::NameMap::MAIN_ID));
+
+    knowAt(f.memory, "(in2[2,c,3])", gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(gate.integrationDemandVisible(f.memory, sp(kServedKey), sp("main"), gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(gate.route3BaseGatesRefuse(f.memory, gl::NameMap::MAIN_ID, none, gl::StrSpan(), gl::StrSpan(),
+        false, false, nullptr, 0, nullptr, sp(kServedGoal)));
+    ASSERT_FALSE(gate.route3BaseGatesRefuse(f.memory, gl::NameMap::MAIN_ID, none, gl::StrSpan(), gl::StrSpan(),
+        false, false, nullptr, 0, nullptr));
+    ASSERT_FALSE(gate.route3ColdRunAdmits(f.memory, pk, gl::NameMap::MAIN_ID, 0, false, false, false,
+        nullptr, 0, nullptr));
+    ASSERT_FALSE(gate.route3ColdRunAdmits(f.memory, pk, gl::NameMap::MAIN_ID, 0, false, false, false,
+        nullptr, 0, nullptr, true));
+    ASSERT_FALSE(gate.integrationDemandOpen(f.memory, sp("(in2[2,marker,3])"), sp("main"), source));
+    f.memory.recursionAuxyImplId = 0;
+    ASSERT_FALSE(gate.integrationDemandOpen(f.memory, sp("(in2[2,marker,3])"), sp("main"), source));
+    f.memory.recursionAuxyImplId = 1;
+
+    const int64_t emptyPk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+        "(in2[u_5,marker,u_3])", "main");
+    f.memory.overallHashMemory.admissionMapIntegration.inner().assignRun(emptyPk, nullptr, nullptr, 0);
+    ASSERT_TRUE(gate.route3ColdRunAdmits(f.memory, emptyPk, gl::NameMap::MAIN_ID, 0, false, false, false,
+        nullptr, 0, nullptr, true));
+    ASSERT_FALSE(gate.route3ColdRunAdmits(f.memory, emptyPk, gl::NameMap::MAIN_ID, 0, false, false, false,
+        nullptr, 0, nullptr));
+}
+
+// A gated route (the premise split's cross gate on, with an arriving
+// expression) reads the served gate too: beside an open instruction the
+// served one takes no fill while the open one does; with the served
+// instruction alone the gated probe and commit refuse and record nothing.
+TEST(served_instruction, gated_commit_skips_a_served_instruction) {
+    const char kOpenGoal[] = "(in2[5,marker,3])";
+    const gl::StrSpan any = arrival("(existence12[1,4,rec,int_0_lev_3_0,2])");
+    for (const bool withOpen : { true, false }) {
+        IntScopeFixture f;
+        ASSERT_TRUE(f.memory.premiseSplitFiled);
+        auto& gate = f.analyzer.admissionMemory;
+        fileGoalCopies(f.memory, kServedKey, "main", kServedGoal, { gl::IntegrationForbiddenSets{} });
+        if (withOpen)
+            fileGoalCopies(f.memory, kServedKey, "main", kOpenGoal, { gl::IntegrationForbiddenSets{} });
+        knowAt(f.memory, "(in2[2,c,3])", gl::NameMap::MAIN_ID);
+        gl::InductionScopeSink opened;
+        ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+            sp("main"), false, 0, nullptr, 0, &any), withOpen);
+        ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+            sp("main"), true, 0, nullptr, 0, &any, &opened), withOpen);
+        ASSERT_TRUE(goalValues(f.memory, kServedKey, "main", kServedGoal).empty());
+        if (withOpen)
+            ASSERT_TRUE(goalValues(f.memory, kServedKey, "main", kOpenGoal) == std::vector<std::string>{ "w" });
+    }
+}
+
+// In a strong step block the probe checks its keys one by one: a connected
+// key whose instruction is served admits nothing on the probe, the commit and
+// the statement fill; without the version the same key admits and fills.
+TEST(served_instruction, strong_step_probe_loop_skips_a_served_key) {
+    const std::string connected = "(in2[u_9,marker,u_3])";
+    const char kConnectedGoal[] = "(in2[9,marker,3])";
+    for (const bool known : { false, true }) {
+        IntScopeFixture f;
+        f.memory.strongStepBlock = true;
+        f.memory.premiseSplitFiled = false;
+        auto& gate = f.analyzer.admissionMemory;
+        fileInstruction(f.memory, connected, "main", "(in3[u_2,marker,pi_x,u_4])", connected, kConnectedGoal);
+        const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, connected, "main");
+        ASSERT_TRUE(gate.strongStepKeyAdmits(f.memory, pk, gl::NameMap::MAIN_ID));
+        if (known) knowAt(f.memory, "(in2[9,c,3])", gl::NameMap::MAIN_ID);
+        gl::InductionScopeSink opened;
+        ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[9,v,3])"), sp("v"), sp("(in2[9,marker,3])"),
+            sp("main"), false), !known);
+        ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[9,v,3])"), sp("v"), sp("(in2[9,marker,3])"),
+            sp("main"), true, 0, nullptr, 0, nullptr, &opened), !known);
+        ASSERT_EQ(goalValues(f.memory, connected, "main", kConnectedGoal).size(), known ? 0u : 1u);
+        gate.updateAdmissionMapIntegration(sp("(in2[9,u,3])"), f.memory, sp("main"), 0, 0, true);
+        ASSERT_EQ(goalValues(f.memory, connected, "main", kConnectedGoal).size(), known ? 0u : 2u);
+    }
+}
+
+// In a weak step block the shared-input gate is on for a route with an
+// arriving expression; an arrival that shares an input with the original goal
+// passes it, and the served gate then refuses the instruction on the probe,
+// the commit and the statement fill. Without the version the same arrival
+// admits and fills.
+TEST(served_instruction, weak_step_block_refuses_a_served_instruction) {
+    for (const bool known : { false, true }) {
+        IntScopeFixture f;
+        f.memory.weakStepBlock = true;
+        f.memory.premiseSplitFiled = false;
+        auto& gate = f.analyzer.admissionMemory;
+        fileInstruction(f.memory, kServedKey, "main", "(in3[u_2,marker,pi_x,u_4])", kServedKey, kServedGoal,
+            "(preorder[1,5,7,8])");
+        if (known) knowAt(f.memory, "(in2[2,c,3])", gl::NameMap::MAIN_ID);
+        const gl::StrSpan shared = arrival("(in3[7,6,w,+])");
+        gl::InductionScopeSink opened;
+        ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+            sp("main"), false, 0, nullptr, 0, &shared), !known);
+        ASSERT_EQ(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+            sp("main"), true, 0, nullptr, 0, &shared, &opened), !known);
+        ASSERT_EQ(goalValues(f.memory, kServedKey, "main", kServedGoal).size(), known ? 0u : 1u);
+        const gl::StrSpan sharedFill = arrival("(in3[8,6,u,+])");
+        gate.updateAdmissionMapIntegration(sp("(in2[2,u,3])"), f.memory, sp("main"), 0, 0, true, true, &sharedFill);
+        ASSERT_EQ(goalValues(f.memory, kServedKey, "main", kServedGoal).size(), known ? 0u : 2u);
+    }
+}
+
+// A weak step block with a premise split files one single-marker goal as two
+// premise-bound copies, P (level 1) and Q (level 2). P's first fill opens P's
+// int scope, which finishes on an instance of the goal. Then the goal becomes
+// known at `main`, before Q's first fill, which is refused (the served gate):
+// Q's scope never opens. Inside P's scope a copy of P takes no fill either,
+// the goal being served there through `main`. The end-of-burst retirement
+// then queues P's scope, whose own goal is served at its parent `main`; the
+// group gets no mark and nothing reaches `main`. The wipe takes the scope,
+// its record and, the group not being promoted, its first finish.
+TEST(served_instruction, premise_bound_scope_is_retired_once_its_goal_is_served) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    ASSERT_TRUE(f.memory.premiseSplitFiled);
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    fileGoalCopies(memory, kServedKey, "main", kServedGoal, { kCopyP, kCopyQ });
+
+    // P's first fill: an arrival naming Q's forbidden variable 10 leaves P alone.
+    gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), memory, sp("main"), uint64_t{1} << 10, 0, true);
+    const std::string scopeP = "main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,10,11])_t";
+    const gl::NameId p = memory.nameMap.lookup(gl::StrSpan(scopeP));
+    ASSERT_TRUE(p != 0);
+    ASSERT_TRUE(copyValues(memory, kServedKey, "main", 1) == std::vector<std::string>{ "t" });
+
+    // P's scope finishes on an instance of the goal.
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    addAt(f.analyzer, "(in2[2,v,3])", scopeP, 3, out);
+    const gl::NameId group = memory.nameMap.lookup(gl::StrSpan(std::string(kServedGoal)));
+    ASSERT_TRUE(group != 0);
+    const int64_t* firstP = memory.lbMemory.intScopeFirstFinish.find(gl::packInt32Pair(group, 1));
+    ASSERT_TRUE(firstP != nullptr && *firstP == static_cast<int64_t>(p));
+
+    // The goal becomes known at `main`; Q's first fill is refused and Q's
+    // scope never opens.
+    knowAt(memory, "(in2[2,c,3])", gl::NameMap::MAIN_ID);
+    gate.updateAdmissionMapIntegration(sp("(in2[2,u,3])"), memory, sp("main"), uint64_t{1} << 12, 0, true);
+    ASSERT_TRUE(copyValues(memory, kServedKey, "main", 2).empty());
+    ASSERT_EQ(memory.nameMap.lookup(gl::StrSpan(std::string(
+        "main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])_u"))), gl::NameId(0));
+    ASSERT_EQ(memory.pendingWipeScopes.count(), 0);
+
+    // Inside P's scope a copy of P takes no fill: the goal is served there
+    // through `main`.
+    fileGoalCopies(memory, kServedKey, scopeP, kServedGoal, { kCopyP });
+    gate.updateAdmissionMapIntegration(sp("(in2[2,z,3])"), memory, gl::StrSpan(scopeP), 0, 0, false);
+    ASSERT_TRUE(copyValues(memory, kServedKey, scopeP, 1).empty());
+
+    // The retirement: P's scope queued, no mark, nothing promoted.
+    f.analyzer.statementMemory.retireServedIntScopes(memory);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(p) != 0);
+    ASSERT_EQ(memory.pendingWipeScopes.count(), 1);
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) == 0);
+    ASSERT_FALSE(knownAt(memory, "(in2[2,v,3])", "main"));
+
+    // The wipe takes the scope, its record and its first finish; the group
+    // keeps its record, without mark.
+    memory.wipeSubtrees(&p, 1);
+    ASSERT_TRUE(memory.lbMemory.intScopes.find(static_cast<int64_t>(p)) == nullptr);
+    ASSERT_TRUE(memory.lbMemory.intScopeFirstFinish.find(gl::packInt32Pair(group, 1)) == nullptr);
+    const int64_t* groupRecord = memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group));
+    ASSERT_TRUE(groupRecord != nullptr && (*groupRecord & gl::kIntScopeGroupPromoted) == 0);
+}
+
+// Without the goal served, the retirement leaves every scope alone: no
+// queued scope, no mark; Q's first fill opens Q's scope, and once Q finishes
+// the group is promoted as before.
+TEST(served_instruction, unserved_scope_is_not_retired_and_the_group_promotes) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    fileGoalCopies(memory, kServedKey, "main", kServedGoal, { kCopyP, kCopyQ });
+    gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), memory, sp("main"), uint64_t{1} << 10, 0, true);
+    const std::string scopeP = "main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,10,11])_t";
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    addAt(f.analyzer, "(in2[2,v,3])", scopeP, 3, out);
+    const gl::NameId group = memory.nameMap.lookup(gl::StrSpan(std::string(kServedGoal)));
+    ASSERT_TRUE(group != 0);
+
+    f.analyzer.statementMemory.retireServedIntScopes(memory);
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) == 0);
+    ASSERT_EQ(memory.pendingWipeScopes.count(), 0);
+
+    gate.updateAdmissionMapIntegration(sp("(in2[2,u,3])"), memory, sp("main"), uint64_t{1} << 12, 0, true);
+    const std::string scopeQ = "main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])_u";
+    ASSERT_TRUE(memory.nameMap.lookup(gl::StrSpan(scopeQ)) != 0);
+    addAt(f.analyzer, "(in2[2,s,3])", scopeQ, 3, out);
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) != 0);
+    ASSERT_TRUE(knownAt(memory, "(in2[2,v,3])", "main"));
+    ASSERT_TRUE(knownAt(memory, "(in2[2,s,3])", "main"));
+}
+
+// Each scope is decided at its own parent: P's scope X under `main` and Q's
+// scope Y under a scope S that knows the goal's value. Y is retired; X,
+// under a parent that does not know the value, stays and can still finish.
+TEST(served_instruction, a_scope_is_retired_at_its_own_parent_only) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId s = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("(implication70[2,3])"));
+    f.analyzer.canonicalizer.initializeCanonicalScope(memory, s);
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, kServedGoal, kCopyP);
+    boundInstruction(wiQ, kServedGoal, kCopyQ);
+    const gl::NameId x = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("t"));
+    const gl::NameId y = gate.openIntScope(memory, s, wiQ, sp("u"));
+    ASSERT_TRUE(x != 0 && y != 0);
+    const gl::NameId group = memory.nameMap.lookup(gl::StrSpan(std::string(kServedGoal)));
+    ASSERT_TRUE(group != 0);
+    knowAt(memory, "(in2[2,c,3])", s);
+
+    f.analyzer.statementMemory.retireServedIntScopes(memory);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(y) != 0);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(x) == 0);
+    ASSERT_EQ(memory.pendingWipeScopes.count(), 1);
+
+    memory.wipeSubtrees(&y, 1);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    addAt(f.analyzer, "(in2[2,v,3])", memory.nameMap.decode(x), 3, out);
+    const int64_t* firstX = memory.lbMemory.intScopeFirstFinish.find(gl::packInt32Pair(group, 1));
+    ASSERT_TRUE(firstX != nullptr && *firstX == static_cast<int64_t>(x));
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) == 0);
+}
+
+// Pinned: with every premise level open (P's scope finished, Q's scope open)
+// and the goal then served at `main`, every scope of the group is retired and
+// nothing is promoted; the joint promotion the two levels could still have
+// reached is given up. The wipe removes P's first finish.
+TEST(served_instruction, every_level_open_and_served_at_main_retires_all_and_promotes_nothing) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, kServedGoal, kCopyP);
+    boundInstruction(wiQ, kServedGoal, kCopyQ);
+    const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("t"));
+    const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("u"));
+    ASSERT_TRUE(p != 0 && q != 0);
+    const gl::NameId group = memory.nameMap.lookup(gl::StrSpan(std::string(kServedGoal)));
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    addAt(f.analyzer, "(in2[2,v,3])", memory.nameMap.decode(p), 3, out);
+    ASSERT_TRUE(memory.lbMemory.intScopeFirstFinish.find(gl::packInt32Pair(group, 1)) != nullptr);
+    knowAt(memory, "(in2[2,c,3])", gl::NameMap::MAIN_ID);
+
+    f.analyzer.statementMemory.retireServedIntScopes(memory);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(p) != 0 && memory.pendingWipeScopes.lookup(q) != 0);
+    ASSERT_EQ(memory.pendingWipeScopes.count(), 2);
+    ASSERT_TRUE((*memory.lbMemory.intScopeGroups.find(static_cast<int64_t>(group)) & gl::kIntScopeGroupPromoted) == 0);
+    ASSERT_FALSE(knownAt(memory, "(in2[2,v,3])", "main"));
+
+    const gl::NameId both[2] = { p, q };
+    memory.wipeSubtrees(both, 2);
+    ASSERT_TRUE(memory.lbMemory.intScopeFirstFinish.find(gl::packInt32Pair(group, 1)) == nullptr);
+    ASSERT_TRUE(memory.lbMemory.intScopes.find(static_cast<int64_t>(p)) == nullptr);
+    ASSERT_TRUE(memory.lbMemory.intScopes.find(static_cast<int64_t>(q)) == nullptr);
+}
+
+namespace {
+    /// @brief The key the Case A test files under.
+    const char kImplicationKey[] = "(in2[u_9,marker,u_3])";
+
+    /// @brief File at `main` under @ref kImplicationKey an instruction
+    ///        holding the implication `(implication0[u_9,marker])` (its
+    ///        compiled elements with the two formals renamed) and the and
+    ///        `(in3[3,u_9,marker,u_4])` that lists it, with a fixed first
+    ///        factor, so the continuation does not integrate the and itself
+    ///        (Case B needs every argument open) (tests only).
+    void fileImplicationInstruction(gl::tests::ProverFixture& analyzer, gl::Memory& m) {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        const gl::LogicalEntity* le = analyzer.definitions.compiledEntity(sp("implication0"));
+        assert(le != nullptr && le->category == "implication" && le->arity == 2
+            && "fileImplicationInstruction: the Peano fixture compiles implication0 with two inputs");
+        gl::StrSpan formals[gl::ExecutionParameters::MAX_ARITY];
+        const int32_t formalN = gl::getArgsSpans(gl::StrSpan(le->signature), formals,
+            gl::ExecutionParameters::MAX_ARITY);
+        assert(formalN == 2 && "fileImplicationInstruction: implication0 has two formals");
+        const gl::StrReplacement rename[2] = { { formals[0], sp("u_9") }, { formals[1], sp("marker") } };
+        gl::WorkInstruction wi(&arena);
+        int32_t mark = wi.elemMark();
+        wi.commitEntity(sp("atomic"), sp(kImplicationKey), sp(""), 3, mark);
+        mark = wi.elemMark();
+        for (const std::string& element : le->elements) {
+            const gl::ScratchString renamed = gl::replaceKeysScratch(arena, gl::StrSpan(element), rename, 2);
+            wi.addElement(gl::StrSpan(renamed));
+        }
+        wi.commitEntity(sp("implication"), sp("(implication0[u_9,marker])"), sp(""), 2, mark);
+        mark = wi.elemMark();
+        wi.addElement(sp("(implication0[u_9,marker])"));
+        wi.commitEntity(sp("and"), sp("(in3[3,u_9,marker,u_4])"), sp(""), 4, mark);
+        wi.setMarkedGoal(sp("(goal74[1,2,3])"));
+        wi.setGoal(sp("(goal74[1,2,3])"));
+        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, kImplicationKey, "main");
+        gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
+        entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
+        entries.findOrEmplaceWork(wi, m.valueInterner);
+        entries.writeToCold(m.overallHashMemory.admissionMapIntegration, pk);
+        m.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+} // namespace
+
+// Case A of the continuation takes the fill as the candidate: the commit of
+// the fill w continues the stored instruction, whose implication becomes
+// `(implication0[9,w])`. With a version `(in3[3,9,z,4])` known at `main`,
+// the part the and lists already has another value: no subproof opens for w.
+// Without it the subproof opens. In a block primed for contradiction it
+// opens either way.
+TEST(served_instruction, case_a_takes_the_fill_as_the_candidate) {
+    for (const bool primed : { false, true }) {
+        for (const bool known : { false, true }) {
+            IntScopeFixture f;
+            f.memory.premiseSplitFiled = false;
+            f.memory.primedForContradiction = primed;
+            auto& gate = f.analyzer.admissionMemory;
+            fileImplicationInstruction(f.analyzer, f.memory);
+            if (known) knowAt(f.memory, "(in3[3,9,z,4])", gl::NameMap::MAIN_ID);
+            gl::InductionScopeSink opened;
+            ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[9,w,3])"), sp("w"), sp("(in2[9,marker,3])"),
+                sp("main"), true, 0, nullptr, 0, nullptr, &opened));
+            ASSERT_TRUE(goalValues(f.memory, kImplicationKey, "main", "(goal74[1,2,3])")
+                == std::vector<std::string>{ "w" });
+            const std::string subproof = std::string("main") + gl::NameMap::BOUNDARY_STR + "(implication0[9,w])";
+            ASSERT_EQ(f.memory.nameMap.lookup(gl::StrSpan(subproof)) != 0, !known || primed);
+        }
+    }
+}
+
+// The retirement reads a second-twin scope's goal with `rec2` for `rec`, as
+// its finish does: with `(in2[rec2,c,3])` known at `main` only Q's scope is
+// retired; once `(in2[rec,d,3])` is known too, P's scope follows.
+TEST(twin_second_goal, retirement_reads_the_second_goal) {
+    IntScopeFixture f;
+    armTwinSecondGoal(f);
+    gl::Memory& memory = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    gl::ScratchArena& arena = pages();
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wiP(&arena);
+    gl::WorkInstruction wiQ(&arena);
+    boundInstruction(wiP, "(in2[rec,marker,3])", kTwinP);
+    boundInstruction(wiQ, "(in2[rec2,marker,3])", kTwinQ);
+    const gl::NameId p = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiP, sp("r"));
+    const gl::NameId q = gate.openIntScope(memory, gl::NameMap::MAIN_ID, wiQ, sp("s"));
+    ASSERT_TRUE(p != 0 && q != 0);
+    ASSERT_EQ(*memory.lbMemory.intScopes.find(static_cast<int64_t>(q)) >> 32,
+        *memory.lbMemory.intScopes.find(static_cast<int64_t>(p)) >> 32);
+
+    knowAt(memory, "(in2[rec2,c,3])", gl::NameMap::MAIN_ID);
+    f.analyzer.statementMemory.retireServedIntScopes(memory);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(q) != 0);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(p) == 0);
+
+    knowAt(memory, "(in2[rec,d,3])", gl::NameMap::MAIN_ID);
+    f.analyzer.statementMemory.retireServedIntScopes(memory);
+    ASSERT_TRUE(memory.pendingWipeScopes.lookup(p) != 0);
+}
+
+// When an outer integration witness opens its own scope (`ownScopeSlots`, here
+// an `int_scope` induction pass), its subtree is published only inside that
+// subscope and excluded from the parent (`main`). An unadmitted nested existence
+// inside that subtree must park inside the opened subscope (where its source
+// statement and `exprOriginMap` row live) rather than at `main`, so waking it
+// later succeeds cleanly without crashing on a missing parent origin row
+// (D-1172).
+TEST(int_scope, own_scope_subtree_does_not_park_unadmitted_descendant_at_parent) {
+    IntScopeFixture f;
+    gl::Memory& memory = f.memory;
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+    compiled["innerExistOwnScope"] = gl::LogicalEntity("existence",
+        { "(in[1,u_1])", "(in3[u_2,1,u_3,u_4])" }, "(innerExistOwnScope[u_1,u_2,u_3,u_4])", 4);
+    compiled["outerExistOwnScope"] = gl::LogicalEntity("existence",
+        { "(in[1,u_1])", "(in2[u_2,1,u_3])", "(innerExistOwnScope[u_1,1,u_4,u_5])" },
+        "(outerExistOwnScope[u_1,u_2,u_3,u_4,u_5])", 5);
+    f.analyzer.supportingRuleCompiler.compileDisintegrationPackages();
+
+    // File a single-part ungated premise-bound copy so `admitSlot` opens an
+    // `int_scope` induction pass (`ownScopeSlots[outer] == 1`) instead of an
+    // integration trial.
+    {
+        gl::ScratchArena& arena = pages();
+        gl::ScratchScope frame(arena);
+        gl::WorkInstruction wi(&arena);
+        boundInstruction(wi, "(goal74[1,2,3])", kCopyQ);
+        const int64_t pk = gl::mintTemplateKey(
+            memory.templateInterner, memory.nameMap, "(in2[u_2,marker,u_3])", "main");
+        gl::ArenaIntegrationMap entries(&arena, &memory.valueInterner);
+        entries.buildFromCold(memory.overallHashMemory.admissionMapIntegration, pk);
+        entries.findOrEmplaceWork(wi, memory.valueInterner);
+        entries.writeToCold(memory.overallHashMemory.admissionMapIntegration, pk);
+        memory.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    }
+
+    const int lv[1] = { 0 };
+    const gl::TransientOrigin origin{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    // `status = 1` runs ordinary demand-gated `disintegrateExpr2` (not `forceDeep`).
+    f.analyzer.statementMemory.addExprToMemoryBlock(
+        sp("(outerExistOwnScope[1,2,3,9,4])"), memory, 0, 1, lv, 1,
+        origin, -1, -1, sp("main"), false);
+
+    const std::string openedScope =
+        "main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])_int_0_lev_3_0";
+    const gl::NameId openedId = memory.nameMap.lookup(gl::StrSpan(openedScope));
+    ASSERT_NE(openedId, 0);
+
+    // Nested existence is published only inside `openedScope`, never at `main`.
+    ASSERT_FALSE(knownAt(memory, "(innerExistOwnScope[1,int_0_lev_3_0,9,4])", "main"));
+    ASSERT_TRUE(knownAt(memory, "(innerExistOwnScope[1,int_0_lev_3_0,9,4])", openedScope));
+
+    // No park for the unadmitted nested existence may land at `main` (every
+    // `main` park must belong to an expression with a valid `main` origin row);
+    // the nested existence's park must land under `openedScope` with a valid
+    // `exprOriginMap` entry there.
+    const auto& rm = memory.overallHashMemory.rejectedMap;
+    bool parkedInnerAtMain = false;
+    bool parkedInnerAtOpened = false;
+    for (int32_t i = 1; i <= rm.count(); ++i) {
+        const gl::StatementKey sk = gl::Codec<gl::StatementKey>::decode(rm.keyAt(i));
+        const std::string keyText = memory.templateInterner.decodeView(sk.orig).toStdString();
+        if (sk.validity == gl::NameMap::MAIN_ID) {
+            if (keyText.find("int_0_lev_3_0") != std::string::npos
+                || keyText.rfind("(in3[", 0) == 0) {
+                parkedInnerAtMain = true;
+            }
+            gl::ScratchArena& gArena = pages();
+            gl::ScratchScope gFrame(gArena);
+            const auto snap = gl::snapshotRejectedRun(rm, rm.keyAt(i), gArena);
+            ASSERT_TRUE(snap.count > 0);
+            for (int32_t r = 0; r < snap.count; ++r) {
+                const gl::StrSpan src = memory.valueInterner.decodeView(snap.views[r].sourceExpressionId());
+                int64_t mainOrigKey = 0;
+                ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner, src, sp("main"), mainOrigKey));
+                const int32_t mainOrigId = memory.exprOriginMap.lookup(mainOrigKey);
+                ASSERT_TRUE(mainOrigId != 0 && memory.exprOriginMap.runLen(mainOrigId) > 0);
+            }
+        }
+        if (sk.validity == openedId && keyText == "(in3[int_0_lev_3_0,marker,9,4])") {
+            parkedInnerAtOpened = true;
+        }
+    }
+    ASSERT_FALSE(parkedInnerAtMain);
+    ASSERT_TRUE(parkedInnerAtOpened);
+
+    int64_t openedOriginKey = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(memory.originInterner,
+        sp("(innerExistOwnScope[1,int_0_lev_3_0,9,4])"), gl::StrSpan(openedScope), openedOriginKey));
+    const int32_t openedOriginId = memory.exprOriginMap.lookup(openedOriginKey);
+    ASSERT_TRUE(openedOriginId != 0 && memory.exprOriginMap.runLen(openedOriginId) > 0);
+
+    // Filing an algebra demand at `openedScope` and waking the parked source
+    // succeeds cleanly using the `openedScope` origin row.
+    const gl::StrSpan demandArgs[4] = { sp("int_0_lev_3_0"), sp("marker"), sp("9"), sp("4") };
+    const int32_t mailBefore = memory.sameIterationInternalMail.statements_.count();
+    ASSERT_TRUE(f.analyzer.admissionMemory.fileTwoInputOpSlotDemand(
+        memory, sp("in3"), demandArgs, /*markedSlot=*/1, gl::StrSpan(openedScope), /*recursionStatus=*/false));
+    ASSERT_LT(mailBefore, memory.sameIterationInternalMail.statements_.count());
 }

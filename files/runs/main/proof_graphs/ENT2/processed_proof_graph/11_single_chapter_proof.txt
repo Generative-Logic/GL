@@ -1,0 +1,6 @@
+(=[a,c])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[d̃](in3[d̃,b̃,c̃,+])(=[ã,d̃]))))	main	(AnchorPeano[N,i0,s,+,*,1_copy])	main	(in3[a,b,i1,+])	main	(in3[c,b,i1,+])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[d](in3[d,b,c,+])(=[a,d]))))	main	theorem
+(AnchorPeano[N,i0,s,+,*,1_copy])	main	anchor handling	(AnchorPeano[N,i0,s,+,*,i1])	main
+(in3[c,b,i1,+])	main	task formulation
+(in3[a,b,i1,+])	main	task formulation
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

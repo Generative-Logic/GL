@@ -98,6 +98,7 @@ std::string StructuralCompiler::compileNegatedConjunction(const std::string& neg
     }
     // Or mint hook (idempotent on a registry reuse): the K-rule compacts ride the or's entry (D-309).
     orRuleCompiler.compileOrKRules(extractExpressionUniversalSpan(StrSpan(orName)).toStdString());
+    definitions.syncStaticImage();
     return orName;
 }
 
@@ -161,6 +162,7 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
 
                     LogicalEntity le("atomic", std::vector<std::string>(1, ""), signature, numArgs);
 					definitions.compiledExpressions.insert(std::make_pair(coreExpression, le));
+					definitions.markCompiledEntityDirty(coreExpression, "atomic", /*isNew=*/true);
                 }
 
                 return expression;
@@ -193,6 +195,7 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
                     le.elements.push_back(processedElem);
 
                     definitions.compiledExpressions.insert(std::make_pair(coreExpression, le));
+                    definitions.markCompiledEntityDirty(coreExpression, "and", /*isNew=*/true);
                     // Integration hook: the alias's integration rules ride
                     // its entry.
                     integrationRuleCompiler.compileIntegrationImplications(coreExpression);
@@ -554,12 +557,15 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
 /// @details Preserves expression order, binding and compiler name allocation.
 /// @return None.
 void StructuralCompiler::compileCoreExpressionMap() {
+            {
+            CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
             // The configured names are known before any definition compiles:
             // the integration hooks classify configured compounds while the
             // definitions are compiled.
             for (const auto& kv : definitions.coreExpressionMap) {
                 definitions.expressionsFromConfig.insert(kv.first);
             }
+            definitions.markStaticImageDirty();
 
             // ---------------------------------------------------------
             // 1. Compilation Phase
@@ -582,6 +588,14 @@ void StructuralCompiler::compileCoreExpressionMap() {
             }
 
             compilationReuse.finalizeCompilationReplacements();
+            // The replacement can rename a numbered element of an existence
+            // to a public name, which raises the existence's count from 0 to
+            // 2 after its mint compiled no list (I-209). The existences it
+            // renamed, in this call and in the call after a GL binary was
+            // loaded, get their lists; then every existence must carry its
+            // list.
+            existenceRuleCompiler.compileRenamedExistenceImplications(
+                compilationReuse.takeRenamedExistences());
 
             // ---------------------------------------------------------
             // 2. Analysis Phase
@@ -633,6 +647,7 @@ void StructuralCompiler::compileCoreExpressionMap() {
 
                         // 4. Update the definedSet field
                         leIt->second.definedSet = compiledArgs[index];
+                        definitions.markEntityDirty(key);
 
                         /*
                         std::cout << ">>> [Set Definition Detected] Key: " << key
@@ -648,7 +663,7 @@ void StructuralCompiler::compileCoreExpressionMap() {
             }
 
             checkCompiledCoreExpressionMap();
-
+            }
 
             extendCoreExpressionMap();
         }
@@ -685,6 +700,7 @@ void StructuralCompiler::compileCoreExpressionMap() {
 /// @see ScopeTypeResolver::typeLeafInto, ScopeTypeResolver::resolvedLabel,
 ///      ScopeTypeResolver::typesThroughElements.
 void StructuralCompiler::extendCoreExpressionMap() {
+            definitions.syncStaticImageNow();
             std::vector<std::pair<std::string, ce::CoreExpressionConfig>> added;
             for (const auto& kv : definitions.compiledExpressions) {
                 const std::string& key = kv.first;
@@ -714,7 +730,11 @@ void StructuralCompiler::extendCoreExpressionMap() {
                 cfg.typedThroughElements = someFormalUnfixed;
                 added.emplace_back(key, std::move(cfg));
             }
-            for (auto& entry : added) definitions.coreExpressionMap[entry.first] = std::move(entry.second);
+            for (auto& entry : added) {
+                definitions.coreExpressionMap[entry.first] = std::move(entry.second);
+                definitions.markCoreConfigDirty(entry.first);
+            }
+            definitions.syncStaticImage();
         }
 
 /// @brief Compile a mail-bound implication into its compact named
@@ -956,7 +976,11 @@ CompiledDefinitionRegistry::TableJoinEntry StructuralCompiler::buildTableJoin(co
         extractExpressionUniversalSpan(StrSpan(entry.compact)).toStdString());
     assert(joinedTable != definitions.compiledExpressions.end() && joinedTable->second.category == "or"
         && "buildTableJoin: the joined table is a registered or");
-    if (joinedTable->second.implications.size() == joined.size()) joinedTable->second.caseTable = true;
+    if (joinedTable->second.implications.size() == joined.size() && !joinedTable->second.caseTable) {
+        joinedTable->second.caseTable = true;
+        definitions.markEntityDirty(joinedTable->first);
+        definitions.syncStaticImage();
+    }
     return entry;
 }
 
@@ -973,11 +997,15 @@ CompiledDefinitionRegistry::TableJoinEntry StructuralCompiler::buildTableJoin(co
 /// @see buildTableJoin.
 int StructuralCompiler::compileRequestedTableJoins() {
     int compiled = 0;
-    for (const std::string& key : definitions.takeTableJoinRequests()) {
-        if (definitions.tableJoins.find(key) != definitions.tableJoins.end()) continue;
-        CompiledDefinitionRegistry::TableJoinEntry entry = buildTableJoin(key);
-        definitions.tableJoins.emplace(key, std::move(entry));
-        ++compiled;
+    {
+        CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+        for (const std::string& key : definitions.takeTableJoinRequests()) {
+            if (definitions.tableJoins.find(key) != definitions.tableJoins.end()) continue;
+            CompiledDefinitionRegistry::TableJoinEntry entry = buildTableJoin(key);
+            definitions.tableJoins.emplace(key, std::move(entry));
+            definitions.markTableJoinDirty(key);
+            ++compiled;
+        }
     }
     return compiled;
 }
@@ -1100,6 +1128,79 @@ void StructuralCompiler::compileConjecture(std::string& conjecture) {
     conjecture = ImplicationBuilder::reconstructImplicationFullBind(premises, head);
 }
 
+/// @brief Resolve a single-witness existence head against already-compiled existence definitions for counterexample checking.
+///
+/// @details
+/// Performs a strictly read-only lookup for conjectures whose conclusion is
+/// a single-witness negated implication `!(>[w](left)!(right))` with simple
+/// atomic sides. Encodes both sides identically to `compileExpression`'s
+/// existence branch (marking free variables unchangeable via `root->arguments`
+/// and using a collision-free local `comp_<k>` witness name) and queries
+/// `CompilationReuse::tryLookupRepetition` under `"existence"`. On hit, rebuilds
+/// the implication chain with the resolved `(existence<N>[args])` compact as
+/// the conclusion; on miss or non-matching shape, returns `@p conjecture`
+/// unchanged without minting any registry name or incrementing any counter.
+///
+/// @param conjecture Raw candidate conjecture text.
+/// @return Rewritten conjecture with compact existence head on hit, or
+///         `@p conjecture` unchanged on miss.
+/// @invariant Strictly `const`; mutates no definition registry, reuse map, or counter.
+/// @see CompilationReuse::tryLookupRepetition, compileConjecture.
+std::string StructuralCompiler::tryResolveExistenceHeadForCe(const std::string& conjecture) const {
+    if (conjecture.find("!(>") == std::string::npos) return conjecture;
+
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> chain;
+    const std::string head = ce::disintegrateImplication(conjecture, chain, definitions.configurations());
+    if (chain.empty() || !startsWithSpan(StrSpan(head), "!(>", 3)) return conjecture;
+
+    const std::vector<std::string> removed = gl::ExpressionParser::listLastRemovedArgs(head);
+    const std::set<std::string> removedSet(removed.begin(), removed.end());
+    if (removedSet.size() != 1 || removedSet.begin()->empty()) return conjecture;
+    if (ce::orderByPattern(head, removedSet).size() != 1) return conjecture;
+
+    struct TreeGuard {
+        ce::TreeNode1* root;
+        ~TreeGuard() { ce::deleteTree(root); }
+    } guard{ ce::parseExpr(head) };
+    if (guard.root == nullptr) return conjecture;
+
+    int localCounter = 0;
+    while (std::find(guard.root->arguments.begin(), guard.root->arguments.end(),
+                     "comp_" + std::to_string(localCounter)) != guard.root->arguments.end()) {
+        ++localCounter;
+    }
+    const std::string renamedHead = std::get<0>(gl::ExpressionParser::renameLastRemoved(head, localCounter));
+    const std::pair<std::string, std::string> lr =
+        gl::DefinitionExpansion::extractValues(renamedHead, definitions.coreExpressionMap);
+    if (lr.first.empty() || lr.second.empty()) return conjecture;
+    const std::string& leftExpr = lr.first;
+    std::string rightExpr = lr.second;
+    if (!rightExpr.empty() && rightExpr[0] == '!') rightExpr = rightExpr.substr(1);
+    else rightExpr = std::string("!") + rightExpr;
+    if (!ce::expressionIsSimple(leftExpr) || !ce::expressionIsSimple(rightExpr)) return conjecture;
+
+    std::vector<EncodedExpression> simpleEncodedChain;
+    simpleEncodedChain.reserve(2);
+    simpleEncodedChain.push_back(EncodedExpression(leftExpr, "main"));
+    simpleEncodedChain.push_back(EncodedExpression(rightExpr, "main"));
+    for (EncodedExpression& ee : simpleEncodedChain) {
+        for (const std::string& arg : guard.root->arguments) {
+            for (std::vector<std::string>& argumentDescription : ee.arguments) {
+                if (arg == argumentDescription[1]) argumentDescription[0] = "True";
+            }
+        }
+    }
+
+    std::string resolvedHead;
+    if (!compilationReuse.tryLookupRepetition(simpleEncodedChain, {}, "existence", resolvedHead))
+        return conjecture;
+
+    std::vector<std::string> premises;
+    premises.reserve(chain.size());
+    for (const auto& entry : chain) premises.push_back(std::get<0>(entry));
+    return ImplicationBuilder::reconstructImplicationFullBind(premises, resolvedHead);
+}
+
 /// @brief Compile the head of a loaded theorem to the compact its proving
 ///        batch installed.
 ///
@@ -1165,6 +1266,8 @@ std::string StructuralCompiler::compileTheoremHead(const std::string& head) {
 /// @see compileTheoremHead, precompileStructuralOperators.
 void StructuralCompiler::compileLoadedTheorem(std::string& theorem) {
     precompileStructuralOperators(theorem);
+    if (theorem.find("(&") == std::string::npos && theorem.find("!(>") == std::string::npos)
+        return;
     std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> links;
     const std::string head = ce::disintegrateImplication(theorem, links, definitions.configurations());
     const std::string compiledHead = compileTheoremHead(head);
@@ -1255,6 +1358,8 @@ void StructuralCompiler::ensureTypedEqualityEntity(StrSpan label) {
             typed.entity.integrationImplications =
                 integrationRuleCompiler.compileIntegrationFamily(typed.entity, false);
             definitions.typedEqualityEntities.push_back(std::move(typed));
+            definitions.markTypedEqDirty();
+            definitions.syncStaticImage();
         }
 
 /// @brief Verify that compiled implication heads resolve to registered definitions.

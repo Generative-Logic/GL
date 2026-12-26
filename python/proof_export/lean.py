@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache, partial
 from pathlib import Path
 
 from preferred_names import SUBSCRIPT_DIGITS, TILDE
@@ -109,8 +110,12 @@ LEAN_RESERVED = {
 # subscript digits, copies. A subscript digit belongs to a Lean identifier; the bound
 # mark, a combining tilde, only to an escaped one («ã»).
 _BOOK_NAME = re.compile(r"[A-Za-z]" + TILDE + r"?[" + SUBSCRIPT_DIGITS + r"]*(?:_copy)*")
+_SANITIZE_LEAN_RE = re.compile(r"[^A-Za-z0-9_']")
+_SUBSCRIPT_DIGIT_SET = frozenset(SUBSCRIPT_DIGITS)
+_EMPTY_STR_DICT: dict[str, str] = {}
 
 
+@lru_cache(maxsize=65536)
 def lean_name(token: str) -> str:
     """
     @brief Convert one MPL token into a stable Lean identifier.
@@ -128,10 +133,10 @@ def lean_name(token: str) -> str:
 
     if token in CONTEXT_NAMES:
         return CONTEXT_NAMES[token]
-    if TILDE in token or any(digit in token for digit in SUBSCRIPT_DIGITS):
+    if TILDE in token or not _SUBSCRIPT_DIGIT_SET.isdisjoint(token):
         assert _BOOK_NAME.fullmatch(token), f"{token!r} is not a variable name of the proof books"
         return f"«{token}»" if TILDE in token else token
-    sanitized = re.sub(r"[^A-Za-z0-9_']", "_", token)
+    sanitized = _SANITIZE_LEAN_RE.sub("_", token)
     assert sanitized, f"cannot form Lean identifier from {token!r}"
     if sanitized[0].isdigit():
         sanitized = "x_" + sanitized
@@ -141,6 +146,7 @@ def lean_name(token: str) -> str:
     return sanitized
 
 
+@lru_cache(maxsize=65536)
 def lean_constant(head: str) -> str:
     """
     @brief Name one compiled GL definition in Lean.
@@ -231,7 +237,7 @@ def render_expression(
     """
 
     assert carrier in {"α", "Nat"}
-    base_replacements = dict(replacements or {})
+    base_replacements = replacements if replacements is not None else _EMPTY_STR_DICT
 
     def visit(node: Expression, environment: dict[str, str],
               binder_types: dict[str, str]) -> str:
@@ -254,10 +260,13 @@ def render_expression(
             @return Lean identifier used at this occurrence.
             """
 
-            return environment.get(
-                token,
-                base_replacements.get(token, lean_name(token)),
-            )
+            resolved = environment.get(token)
+            if resolved is not None:
+                return resolved
+            resolved = base_replacements.get(token)
+            if resolved is not None:
+                return resolved
+            return lean_name(token)
 
         if isinstance(node, Atom):
             arguments = [argument(item) for item in node.arguments]
@@ -285,6 +294,8 @@ def render_expression(
         if isinstance(node, Negation):
             return f"(¬ {visit(node.inner, environment, binder_types)})"
         assert isinstance(node, Implication)
+        if not node.bound_variables:
+            return f"({visit(node.premise, environment, binder_types)} → {visit(node.conclusion, environment, binder_types)})"
         nested = dict(environment)
         nested_types = dict(binder_types)
         local_types: dict[str, str] = {}
@@ -297,7 +308,9 @@ def render_expression(
             local_types = infer_expression_variables([node], signatures, fixed)
         binders: list[str] = []
         for bound in node.bound_variables:
-            rendered = base_replacements.get(bound, lean_name(bound))
+            rendered = base_replacements.get(bound)
+            if rendered is None:
+                rendered = lean_name(bound)
             nested[bound] = rendered
             if bound in local_types:
                 bound_type = local_types[bound]
@@ -856,37 +869,34 @@ def _flatten_implications(expression: Expression) -> tuple[list[Expression], Exp
     return premises, conclusion
 
 
-def _free_tokens(expression: Expression) -> set[str]:
+@lru_cache(maxsize=65536)
+def _free_tokens(expression: Expression) -> frozenset[str]:
     """
     @brief Collect MPL argument tokens that are free in one expression.
     @details
     Bound variables are tracked lexically through nested implications. The
     result includes finite set and relation parameters as ordinary variables.
     @param expression Parsed MPL expression.
-    @return Set of free argument tokens.
+    @return Frozen set of free argument tokens.
     """
 
-    def visit(node: Expression, bound: set[str]) -> set[str]:
-        """
-        @brief Collect free tokens below one recursive expression node.
-        @details The inherited bound set is copied at each implication binder.
-        @param node Current expression node.
-        @param bound Tokens bound by enclosing implications.
-        @return Free tokens below node.
-        """
-
-        if isinstance(node, Atom):
-            return {argument for argument in node.arguments if argument not in bound}
-        if isinstance(node, Conjunction):
-            return set().union(*(visit(part, bound) for part in node.parts))
-        if isinstance(node, Negation):
-            return visit(node.inner, bound)
-        assert isinstance(node, Implication)
-        nested = set(bound)
-        nested.update(node.bound_variables)
-        return visit(node.premise, nested) | visit(node.conclusion, nested)
-
-    return visit(expression, set())
+    if isinstance(expression, Atom):
+        return frozenset(expression.arguments)
+    if isinstance(expression, Conjunction):
+        if not expression.parts:
+            return frozenset()
+        free = set(_free_tokens(expression.parts[0]))
+        for part in expression.parts[1:]:
+            free.update(_free_tokens(part))
+        return frozenset(free)
+    if isinstance(expression, Negation):
+        return _free_tokens(expression.inner)
+    assert isinstance(expression, Implication)
+    free = set(_free_tokens(expression.premise))
+    free.update(_free_tokens(expression.conclusion))
+    if expression.bound_variables:
+        free.difference_update(expression.bound_variables)
+    return frozenset(free)
 
 
 def _implication_dependency_orderings(
@@ -902,7 +912,7 @@ def _implication_dependency_orderings(
     every occurrence is still consumed, and distinct proof references remain
     distinguishable. A step conclusion that does not unify with the rule's
     conclusion admits no ordering. The search stops at the second complete
-    ordering, which is enough to reject ambiguity.
+    ordering, which is enough for callers that reject ambiguity.
     @param step Neutral implication-application action.
     @return The orderings found, at most two; each lists the premise
         dependencies in rule order, excluding the rule itself.
@@ -1024,17 +1034,23 @@ def _ordered_implication_dependencies(step: dict[str, object]) -> list[dict[str,
     """
     @brief Order certificate dependencies by the rule premises they satisfy.
     @details
-    Provenance order is not logical implication order. A unique structural
-    unification assigns every cited fact occurrence to one quantified premise;
-    exactly one logical ordering must exist, a conclusion that does not unify
-    leaving none.
+    Provenance order is not logical implication order. Structural unification
+    assigns every cited fact occurrence to one quantified premise so the rule
+    conclusion unifies with the step conclusion and every premise unifies with
+    its assigned fact under one consistent substitution. At least one complete
+    ordering must exist; a step whose conclusion does not unify or whose facts
+    do not cover the rule premises leaves none and asserts. When symmetric
+    premises (such as `coprime[b, b]` applied to two distinct factorizations)
+    or duplicate proofs of the same fact admit more than one valid bijection,
+    the first match in certificate dependency order is returned; Lean checks
+    every applied fact against the rule's type.
     @param step Neutral implication-application action.
     @return Premise dependencies in rule order, excluding the rule itself.
     @see _implication_dependency_orderings
     """
 
     orderings = _implication_dependency_orderings(step)
-    assert len(orderings) == 1, (
+    assert orderings, (
         f"implication dependencies in {step['id']!r} have "
         f"{len(orderings)} logical orderings"
     )
@@ -1059,7 +1075,6 @@ def _chapter_replacements(chapter: dict[str, object]) -> dict[str, str]:
     assert isinstance(steps, list)
     for step in steps:
         action = str(step["action"])
-        main_unbound: tuple[str, ...] = ()
         if action == "variable_alias":
             alias = step["variable_alias"]
             assert isinstance(alias, dict)
@@ -1385,19 +1400,20 @@ def _render_scoped_proposition(
     return result
 
 
-def _counterexample_witness_data(
+def _counterexample_witnesses_data(
     source: Expression,
-) -> tuple[str, Conjunction, list[str], bool]:
+) -> tuple[tuple[str, ...], Conjunction, list[str], bool]:
     """
-    @brief Describe one shared witness of a negated implication chain.
+    @brief Describe the shared witnesses of a negated implication chain.
     @details
     Preserve premise order, nested binder placement and head polarity. The
     conjunction is right-nested so ordinary binary projections keep every
-    fact tied to the same witness. Multiple witnesses are outside the contract.
+    fact tied to the same witness tuple. Supports one or more distinct
+    witnesses (`D-947`).
     @param source Negated universal expansion cited by projection rows.
-    @return Witness token, fact bundle, ordered introduction tokens, and whether
-    the original head is negative.
-    @invariant Exactly one variable is quantified across the implication chain.
+    @return Witness tokens tuple, fact bundle, ordered introduction tokens, and
+    whether the original head is negative.
+    @invariant At least one witness is quantified across the chain, pairwise distinct.
     """
     assert isinstance(source, Negation) and isinstance(source.inner, Implication)
     cursor = source.inner
@@ -1410,12 +1426,32 @@ def _counterexample_witness_data(
         introductions.append(f"counterexample_premise_{len(premises)}")
         premises.append(cursor.premise)
         cursor = cursor.conclusion
-    assert len(bound) == 1, "counterexample construction requires one witness"
+    assert len(bound) >= 1 and len(set(bound)) == len(bound), (
+        "counterexample construction requires distinct witnesses"
+    )
     negative_head = isinstance(cursor, Negation)
     bundle: Expression = cursor.inner if negative_head else Negation(cursor)
     for premise in reversed(premises):
         bundle = Conjunction((premise, bundle))
     assert isinstance(bundle, Conjunction)
+    return tuple(bound), bundle, introductions, negative_head
+
+
+def _counterexample_witness_data(
+    source: Expression,
+) -> tuple[str, Conjunction, list[str], bool]:
+    """
+    @brief Describe one shared witness of a negated implication chain.
+    @details
+    Thin single-witness wrapper around `_counterexample_witnesses_data`.
+    Multiple witnesses are outside the single-witness contract.
+    @param source Negated universal expansion cited by projection rows.
+    @return Witness token, fact bundle, ordered introduction tokens, and whether
+    the original head is negative.
+    @invariant Exactly one variable is quantified across the implication chain.
+    """
+    bound, bundle, introductions, negative_head = _counterexample_witnesses_data(source)
+    assert len(bound) == 1, "counterexample construction requires one witness"
     return bound[0], bundle, introductions, negative_head
 
 
@@ -1454,7 +1490,7 @@ def _existence_projection_sources(
             cursor = cursor.conclusion
         if isinstance(source, Negation) and bound:
             source_step = str(dependencies[0]["step"])
-            bundles[source_step] = _counterexample_witness_data(source)[1]
+            bundles[source_step] = _counterexample_witnesses_data(source)[1]
             grouped.setdefault(source_step, []).append(
                 parse_mpl(str(step["conclusion"]["mpl"]))
             )
@@ -1674,6 +1710,63 @@ def _order_scope_projections(
     return ordered + others
 
 
+def _witness_groups(
+    namespace: str,
+    witnesses: tuple[str, ...],
+    scope_witness_group: dict[tuple[str, str], tuple[str, ...]] | None,
+) -> list[tuple[str, ...]]:
+    """
+    @brief Collapse ordered witnesses into their establishing counterexample groups.
+    @details Single-witness existentials map each witness to its own singleton group;
+    a scoped multi-witness counterexample maps all co-established witnesses to one
+    shared tuple, deduplicated in first-appearance order while asserting each
+    witness belongs to its recorded group.
+    @param namespace Scope namespace owning the witness groups.
+    @param witnesses Ordered witness names to group.
+    @param scope_witness_group Optional `(namespace, witness) -> group_tuple` map.
+    @return Deduplicated witness-group tuples in first-appearance order.
+    @invariant Pure; preserves input order when ungrouped.
+    """
+    groups: list[tuple[str, ...]] = []
+    seen_groups: set[tuple[str, ...]] = set()
+    for witness in witnesses:
+        group = (
+            scope_witness_group.get((namespace, witness), (witness,))
+            if scope_witness_group is not None
+            else (witness,)
+        )
+        assert witness in group
+        if group not in seen_groups:
+            seen_groups.add(group)
+            groups.append(group)
+    return groups
+
+
+def _initial_witness_guards(
+    namespace: str,
+    witnesses: tuple[str, ...],
+    scope_witness_group: dict[tuple[str, str], tuple[str, ...]] | None,
+) -> tuple[dict[str, str], int]:
+    """
+    @brief Assign ordered Lean guard names (`witness_guard_1`, ...) to grouped witnesses.
+    @details Co-established witnesses of a multi-witness counterexample share one
+    bundle guard identifier; single witnesses receive one guard each, matching
+    individual sequential numbering.
+    @param namespace Scope namespace owning the witnesses.
+    @param witnesses Ordered witness names of a row or target entry.
+    @param scope_witness_group Optional `(namespace, witness) -> group_tuple` map.
+    @return Mapping `{witness: guard_name}` and the next unused 1-based guard ordinal.
+    @invariant Every witness in @p witnesses appears in the returned dictionary.
+    """
+    guard_by_witness: dict[str, str] = {}
+    groups = _witness_groups(namespace, witnesses, scope_witness_group)
+    for index, group in enumerate(groups, start=1):
+        guard = f"witness_guard_{index}"
+        for member in group:
+            guard_by_witness[member] = guard
+    return guard_by_witness, len(groups) + 1
+
+
 def _scope_entry_and_specializations(
     namespace: str,
     scope_contexts: dict[str, dict[str, object]],
@@ -1692,6 +1785,8 @@ def _scope_entry_and_specializations(
     replacements: dict[str, str],
     entered_namespace: str | None = None,
     entered_guards: tuple[str, ...] = (),
+    *,
+    scope_witness_group: dict[tuple[str, str], tuple[str, ...]] | None = None,
 ) -> list[str]:
     """
     @brief Enter a row's integration scope and instantiate its cited facts there.
@@ -1710,6 +1805,8 @@ def _scope_entry_and_specializations(
     same proof introduced, or None.
     @param entered_guards Witnesses whose guards that earlier entry introduced,
     in its order.
+    @param scope_witness_group Optional `(namespace, witness) -> group_tuple` map
+    collapsing co-established multi-witness counterexamples.
     @return Lean tactic lines introducing the scope prefix and the instantiations.
     @see _scope_entry_with_guards
     """
@@ -1723,6 +1820,7 @@ def _scope_entry_and_specializations(
         replacements,
         entered_namespace,
         entered_guards,
+        scope_witness_group=scope_witness_group,
     )[0]
 
 
@@ -1744,6 +1842,8 @@ def _scope_entry_with_guards(
     replacements: dict[str, str],
     entered_namespace: str | None = None,
     entered_guards: tuple[str, ...] = (),
+    *,
+    scope_witness_group: dict[tuple[str, str], tuple[str, ...]] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """
     @brief Enter a row's integration scope, instantiate its cited facts there and
@@ -1777,6 +1877,8 @@ def _scope_entry_with_guards(
     same proof introduced, or None.
     @param entered_guards Witnesses whose guards that earlier entry introduced,
     in its order (`witness_guard_1`, ...).
+    @param scope_witness_group Optional `(namespace, witness) -> group_tuple` map
+    collapsing co-established multi-witness counterexamples.
     @return Lean tactic lines introducing the scope prefix and the
     instantiations, and the guard name (`witness_guard_N`) of every witness the
     proof holds after them; both empty at main.
@@ -1838,18 +1940,21 @@ def _scope_entry_with_guards(
         f"    intro {name}"
         for name in prefix_arguments(local_variables)[entered_arguments:]
     ]
-    guard_by_witness: dict[str, str] = {
-        witness: f"witness_guard_{index}"
-        for index, witness in enumerate(entered_guards, start=1)
-    }
-    assert len(guard_by_witness) == len(entered_guards)
-    for witness_variable in row_witness:
-        name = replacements.get(witness_variable, lean_name(witness_variable))
-        guard = f"witness_guard_{len(guard_by_witness) + 1}"
-        if witness_variable not in set(local_variables) | {v for layer in template_layers for v in layer}:
-            lines.append(f"    intro {name}")
+    guard_by_witness, next_guard_index = _initial_witness_guards(
+        namespace,
+        entered_guards,
+        scope_witness_group,
+    )
+    template_bound = set(local_variables) | {v for layer in template_layers for v in layer}
+    for group in _witness_groups(namespace, row_witness, scope_witness_group):
+        guard = f"witness_guard_{next_guard_index}"
+        next_guard_index += 1
+        for witness_variable in group:
+            if witness_variable not in template_bound:
+                name = replacements.get(witness_variable, lean_name(witness_variable))
+                lines.append(f"    intro {name}")
+            guard_by_witness[witness_variable] = guard
         lines.append(f"    intro {guard}")
-        guard_by_witness[witness_variable] = guard
 
     same_scope = [
         (position, *record)
@@ -1878,40 +1983,45 @@ def _scope_entry_with_guards(
             # A projection states its witness existentially: it takes the scope
             # prefix and nothing more. It supplies the witness when this row does
             # not already have one, and is otherwise an ordinary cited fact.
-            for witness_variable in existential_guards:
-                assert witness_variable in guard_by_witness, (
-                    f"{fact} needs witness {witness_variable!r} that no cited "
-                    "row establishes"
-                )
-                application += (
-                    ("" if witness_variable in source_bound else f" {replacements.get(witness_variable, lean_name(witness_variable))}")
-                    + f" {guard_by_witness[witness_variable]}"
-                )
+            for group in _witness_groups(source_namespace, existential_guards, scope_witness_group):
+                for witness_variable in group:
+                    assert witness_variable in guard_by_witness, (
+                        f"{fact} needs witness {witness_variable!r} that no cited "
+                        "row establishes"
+                    )
+                    if witness_variable not in source_bound:
+                        application += f" {replacements.get(witness_variable, lean_name(witness_variable))}"
+                application += f" {guard_by_witness[group[0]]}"
             if all(witness in guard_by_witness for witness in witnesses):
                 lines.append(
                     f"    have scoped_fact_{position} := {fact} {application}"
                 )
                 continue
-            assert len(witnesses) == 1, (
-                f"{fact} projects {len(witnesses)} witnesses at once"
+            assert not any(witness in guard_by_witness for witness in witnesses), (
+                f"{fact} partially overlaps existing witness guards"
             )
-            name = replacements.get(witnesses[0], lean_name(witnesses[0]))
-            guard = f"witness_guard_{len(guard_by_witness) + 1}"
+            names = ", ".join(
+                replacements.get(witness, lean_name(witness))
+                for witness in witnesses
+            )
+            guard = f"witness_guard_{next_guard_index}"
+            next_guard_index += 1
             lines.append(
-                f"    obtain ⟨{name}, {guard}⟩ := {fact} {application}"
+                f"    obtain ⟨{names}, {guard}⟩ := {fact} {application}"
             )
-            guard_by_witness[witnesses[0]] = guard
+            for witness in witnesses:
+                guard_by_witness[witness] = guard
             continue
         assert not existential_guards
-        for witness_variable in witnesses:
-            assert witness_variable in guard_by_witness, (
-                f"{fact} needs witness {witness_variable!r} that no cited row "
-                f"establishes"
-            )
-            application += (
-                ("" if witness_variable in source_bound else f" {replacements.get(witness_variable, lean_name(witness_variable))}")
-                + f" {guard_by_witness[witness_variable]}"
-            )
+        for group in _witness_groups(source_namespace, witnesses, scope_witness_group):
+            for witness_variable in group:
+                assert witness_variable in guard_by_witness, (
+                    f"{fact} needs witness {witness_variable!r} that no cited row "
+                    f"establishes"
+                )
+                if witness_variable not in source_bound:
+                    application += f" {replacements.get(witness_variable, lean_name(witness_variable))}"
+            application += f" {guard_by_witness[group[0]]}"
         lines.append(f"    have scoped_fact_{position} := {fact} {application}")
     return lines, guard_by_witness
 
@@ -1923,6 +2033,8 @@ def _scope_inheritance_proof(
     target_witnesses: tuple[str, ...],
     source: tuple[dict[str, object], str, tuple[str, ...], tuple[str, ...], tuple[str, ...], bool],
     replacements: dict[str, str],
+    *,
+    scope_witness_group: dict[tuple[str, str], tuple[str, ...]] | None = None,
 ) -> list[str]:
     """@brief Replay one zoom in edge from its explicitly cited ancestor proof.
 
@@ -1938,6 +2050,8 @@ def _scope_inheritance_proof(
     @param source Dependency record, fact name, parameter prefix, witnesses,
         existential guards, and whether the cited fact states an existential.
     @param replacements Exact chapter variable-to-Lean-name mapping.
+    @param scope_witness_group Optional `(namespace, witness) -> group_tuple` map
+        collapsing co-established multi-witness counterexamples.
     @return Explicit introductions followed by the cited source application.
     @invariant Every applied premise and witness guard belongs to the target context.
     """
@@ -1945,9 +2059,11 @@ def _scope_inheritance_proof(
     source_namespace = str(dependency["namespace"])
     assert namespace.startswith(source_namespace + "_boundary_")
     lines = _scope_entry_and_specializations(
-        namespace, scope_contexts, target_prefix, target_witnesses, [], replacements
+        namespace, scope_contexts, target_prefix, target_witnesses, [], replacements,
+        scope_witness_group=scope_witness_group,
     )
     arguments = [replacements.get(variable, lean_name(variable)) for variable in prefix]
+    source_bound = set(prefix)
     if source_namespace != "main":
         assert source_namespace in scope_contexts
         target_premises: list[Expression] = []
@@ -1957,18 +2073,48 @@ def _scope_inheritance_proof(
             cursor = cursor.conclusion
         cursor = parse_mpl(str(scope_contexts[source_namespace]["template"]["mpl"]))
         while isinstance(cursor, Implication):
+            source_bound.update(cursor.bound_variables)
             arguments.extend(replacements.get(variable, lean_name(variable)) for variable in cursor.bound_variables)
             matches = [index for index, premise in enumerate(target_premises, start=1) if premise == cursor.premise]
             assert matches, f"zoom in source premise is absent from target context: {to_mpl(cursor.premise)}"
             arguments.append(f"scope_premise_{matches[0]}")
             cursor = cursor.conclusion
+    target_guard_by_witness, _ = _initial_witness_guards(
+        namespace, target_witnesses, scope_witness_group
+    )
     needed_guards = existential_guards if existential else witnesses
-    for witness in needed_guards:
-        assert witness in target_witnesses, f"zoom in source witness lacks a target guard: {witness}"
-        arguments.extend((replacements.get(witness, lean_name(witness)),
-                          f"witness_guard_{target_witnesses.index(witness) + 1}"))
+    for group in _witness_groups(source_namespace, needed_guards, scope_witness_group):
+        for witness in group:
+            assert witness in target_guard_by_witness, f"zoom in source witness lacks a target guard: {witness}"
+            if witness not in source_bound:
+                arguments.append(replacements.get(witness, lean_name(witness)))
+        arguments.append(target_guard_by_witness[group[0]])
     lines.append("    exact " + " ".join([fact, *arguments]))
     return lines
+
+
+def _existence_has_negated_tail(
+    head: str,
+    binary_definitions: dict[str, object] | None,
+) -> bool:
+    """
+    @brief Whether @p head is a compiled existence whose stored tail carries a negation.
+    @param head Compiled operator name.
+    @param binary_definitions Certificate definitions mapping, if present.
+    @return True for a negated-tail existence `!(>[x](P)(R))`, whose extracted elements end in `!(R)`.
+    """
+
+    if binary_definitions is None:
+        return False
+    entry = binary_definitions.get(head)
+    if not isinstance(entry, dict) or entry.get("category") != "existence":
+        return False
+    elements = entry.get("elements")
+    return bool(
+        isinstance(elements, list)
+        and elements
+        and isinstance(parse_mpl(str(elements[-1])), Negation)
+    )
 
 
 def _existence_implication_direction(
@@ -2017,11 +2163,10 @@ def _existence_implication_direction(
         return None
     existence_elements = [parse_mpl(str(element)) for element in existence_entry["elements"]]
     compact_elements = [parse_mpl(str(element)) for element in compact_entry["elements"]]
-    if (
-        len(existence_elements) != 2
-        or len(compact_elements) != 2
-        or not isinstance(compact_elements[1], Negation)
-    ):
+    if len(existence_elements) != 2 or len(compact_elements) != 2:
+        return None
+    positive_tail = not isinstance(compact_elements[1], Negation)
+    if positive_tail and not isinstance(existence_elements[1], Negation):
         return None
 
     def placeholders_of(elements: list[Expression]) -> list[str]:
@@ -2055,6 +2200,14 @@ def _existence_implication_direction(
     left = instantiate(existence_elements[0], source.inner.arguments)
     right = instantiate(existence_elements[1], source.inner.arguments)
     premise = instantiate(compact_elements[0], conclusion.arguments)
+    if positive_tail:
+        assert isinstance(right, Negation)
+        positive_conclusion = instantiate(compact_elements[1], conclusion.arguments)
+        compact_key = alpha_key(Implication(compact_bound, premise, positive_conclusion))
+        same = compact_key == alpha_key(Implication(existence_bound, left, right.inner))
+        assert same, f"{conclusion.head} is not an implication compact of {source.inner.head}"
+        return list(existence_bound), False
+    assert isinstance(compact_elements[1], Negation)
     negated = instantiate(compact_elements[1].inner, conclusion.arguments)
     compact_key = alpha_key(Implication(compact_bound, premise, Negation(negated)))
     same = compact_key == alpha_key(Implication(existence_bound, left, Negation(right)))
@@ -2120,6 +2273,105 @@ def _case_refutation(case: Expression, fact: Expression, fact_term: str) -> str:
     return f"False.elim (branch_compact ({fact_term}))"
 
 
+def _defer_main_or_eliminations_for_witnesses(
+    steps: list[dict[str, object]],
+    witness_sources: dict[str, list[Expression]],
+    initial_live_variables: set[str],
+    copy_sources: dict[str, str] | None = None,
+) -> list[dict[str, object]]:
+    """
+    @brief Defer main-scope OR eliminations until after the main witness rows they name.
+    @details
+    In a GL chapter emitted in reverse line order, a `main` `or convergence` row
+    can precede the `main` `compound_project` row that introduces a witness
+    variable named in its conclusion (for example, `row_81` concluding
+    `(preorder[N,+,i1,m])` before `row_73`/`row_74` introduce `m` from
+    `add a b m`). Without deferral, the renderer treats `m` as an unbound
+    universal binder (`∀ m, ...`) that branch derivations cannot satisfy.
+    This pass stably defers such `main` `or_eliminate` steps until the last
+    needed `main` witness variable is introduced (mapping copy aliases through
+    `copy_sources`), and asserts that no intervening step cites a still-deferred
+    row.
+    @param steps Neutral certificate chapter steps in initial emission order.
+    @param witness_sources Map from existence-expansion step id to projected bundles.
+    @param initial_live_variables Tokens already bound before the first step.
+    @param copy_sources Optional map from variable copy tokens to their source tokens.
+    @return Reordered step list preserving all relative non-deferred orders.
+    """
+    copy_sources = copy_sources or {}
+
+    def step_witness_tokens(step: dict[str, object]) -> tuple[str, ...]:
+        if str(step["namespace"]) != "main" or str(step["action"]) != "compound_project":
+            return ()
+        deps = step["dependencies"]
+        if not deps:
+            return ()
+        source_step = str(deps[0].get("step", ""))
+        if source_step not in witness_sources:
+            return ()
+        source = parse_mpl(str(deps[0]["expression"]["mpl"]))
+        assert isinstance(source, Negation) and isinstance(source.inner, Implication)
+        return _counterexample_witnesses_data(source)[0]
+
+    pending_witnesses: set[str] = set()
+    for step in steps:
+        pending_witnesses.update(step_witness_tokens(step))
+    pending_witnesses.difference_update(initial_live_variables)
+    if not pending_witnesses:
+        return steps
+
+    emitted_ids: set[str] = set()
+    result: list[dict[str, object]] = []
+    deferred: list[tuple[dict[str, object], set[str]]] = []
+    deferred_ids: set[str] = set()
+
+    def flush_ready() -> None:
+        nonlocal deferred
+        if not deferred:
+            return
+        still_deferred: list[tuple[dict[str, object], set[str]]] = []
+        for d_step, needed in deferred:
+            if needed & pending_witnesses:
+                still_deferred.append((d_step, needed))
+                continue
+            d_id = str(d_step["id"])
+            result.append(d_step)
+            emitted_ids.add(d_id)
+            deferred_ids.remove(d_id)
+        deferred = still_deferred
+
+    for step in steps:
+        step_id = str(step["id"])
+        for dep in step["dependencies"]:
+            dep_id = str(dep.get("step", ""))
+            assert dep_id not in deferred_ids, (
+                f"step {step_id!r} cites deferred OR elimination {dep_id!r} before its main witness"
+            )
+        if str(step["namespace"]) == "main" and str(step["action"]) == "or_eliminate":
+            free = {
+                copy_sources.get(tok, tok)
+                for tok in _free_tokens(parse_mpl(str(step["conclusion"]["mpl"])))
+            }
+            needed = free & pending_witnesses
+            if needed:
+                deferred.append((step, needed))
+                deferred_ids.add(step_id)
+                continue
+        result.append(step)
+        emitted_ids.add(step_id)
+        introduced = step_witness_tokens(step)
+        if introduced:
+            pending_witnesses.difference_update(introduced)
+            flush_ready()
+
+    assert not deferred, (
+        "deferred main OR eliminations remain unresolved after chapter end: "
+        + ", ".join(str(d_step["id"]) for d_step, _ in deferred)
+    )
+    assert len(result) == len(steps) and len(emitted_ids) == len(steps)
+    return result
+
+
 def _render_chapter_steps(
     chapter: dict[str, object],
     owner: str,
@@ -2144,7 +2396,10 @@ def _render_chapter_steps(
     order. Compound disintegration follows named conjunction paths, decodes
     negated-universal witnesses once, or constructs the licensed classical
     implication from a negated pair. Contradiction and integration rows likewise
-    expose their cited pair, scope premise, conjunction, or equivalence. A
+    expose their cited pair, scope premise, conjunction, or equivalence; a
+    scoped contradiction row introduces its child scope's assumption, the
+    negation of its product, and concludes a positive product by
+    ``Classical.byContradiction``. A
     compaction folds either a cited theorem or an expansion proved earlier in
     the same chapter into its compact, unfolding only that compact's
     definition. Local folds and integration discharges introduce the target
@@ -2183,17 +2438,20 @@ def _render_chapter_steps(
     live_variables = set(CONTEXT_TOKENS)
     if ambient_variables is not None:
         live_variables.update(ambient_variables)
-    unbound_tokens = lambda tokens: tuple(
-        sorted(
-            variable
-            for variable in tokens
-            if replacements.get(variable, lean_name(variable))
-            not in {
-                replacements.get(live, lean_name(live))
-                for live in live_variables
-            }
+    live_lean_names = {
+        replacements[live] if live in replacements else lean_name(live)
+        for live in live_variables
+    }
+
+    def unbound_tokens(tokens):
+        return tuple(
+            sorted(
+                variable
+                for variable in tokens
+                if (replacements[variable] if variable in replacements else lean_name(variable))
+                not in live_lean_names
+            )
         )
-    )
     steps_by_id = {str(step["id"]): step for step in steps}
     fact_namespaces = {_row_reference(str(step["id"])): str(step["namespace"]) for step in steps}
     steps_by_fact = {_row_reference(str(step["id"])): step for step in steps}
@@ -2202,6 +2460,10 @@ def _render_chapter_steps(
         source == namespace or namespace.startswith(source + "_boundary_"))
     assert len(steps_by_id) == len(steps)
     witness_sources = _existence_projection_sources(chapter)
+    steps = _defer_main_or_eliminations_for_witnesses(
+        steps, witness_sources, live_variables, copy_sources
+    )
+    main_witness_guards: dict[str, tuple[str, tuple[str, ...], Expression]] = {}
     emitted_witness_sources: set[str] = set()
     lines: list[str] = []
     dispositions: list[dict[str, object]] = []
@@ -2286,15 +2548,101 @@ def _render_chapter_steps(
     # so a consumer obtains the witness once and applies the guarded rows to it.
     # Quantifying each row's witness separately would silently drop the sharing.
     scope_witness_bundle: dict[tuple[str, str], Expression] = {}
+    scope_witness_group: dict[tuple[str, str], tuple[str, ...]] = {}
     scoped_witness: dict[str, tuple[str, ...]] = {}
     scoped_existential: set[str] = set()
     scoped_existential_guard: dict[str, tuple[str, ...]] = {}
     scope_witness_projector: dict[tuple[str, str], str] = {}
+    scope_entry = partial(_scope_entry_and_specializations, scope_witness_group=scope_witness_group)
+    scope_entry_with_guards = partial(_scope_entry_with_guards, scope_witness_group=scope_witness_group)
+    scope_inheritance = partial(_scope_inheritance_proof, scope_witness_group=scope_witness_group)
     scope_row_guard = lambda candidate: (
         scoped_existential_guard.get(candidate, ())
         if candidate in scoped_existential
         else scoped_witness.get(candidate, ())
     )
+
+    def resolve_step_dependency_terms(
+        action_dependencies: list[dict[str, object]],
+        action_facts: list[str],
+        action_namespace: str,
+        is_scoped_action: bool,
+        action_fact: str,
+        step_main_unbound: tuple[str, ...],
+        scoped_here_fn,
+    ) -> tuple[list[str], list[str]]:
+        """Prepare scope entry or main intros plus specialized dependency terms."""
+        resolved_proof: list[str] = []
+        witness_guards: dict[str, str] = {}
+        if is_scoped_action:
+            entry_lines, witness_guards = scope_entry_with_guards(
+                action_namespace,
+                scope_contexts,
+                scoped_prefix.get(action_fact, ()),
+                scope_row_guard(action_fact),
+                [
+                    _scoped_dependency(
+                        dependency,
+                        dependency_fact,
+                        scoped_prefix,
+                        scoped_witness,
+                        scoped_existential,
+                        scoped_existential_guard,
+                    )
+                    for dependency, dependency_fact in zip(
+                        action_dependencies,
+                        action_facts,
+                        strict=True,
+                    )
+                ],
+                replacements,
+            )
+            resolved_proof.extend(entry_lines)
+        else:
+            resolved_proof.extend(
+                f"    intro {replacements.get(variable, lean_name(variable))}"
+                for variable in step_main_unbound
+            )
+        terms: list[str] = []
+        for position, (dependency, dependency_fact) in enumerate(
+            zip(action_dependencies, action_facts, strict=True),
+            start=1,
+        ):
+            dependency_namespace = str(dependency["namespace"])
+            if scoped_here_fn(dependency_namespace):
+                if dependency_fact in scoped_existential:
+                    witnesses = scoped_witness[dependency_fact]
+                    assert witnesses and all(w in witness_guards for w in witnesses), (
+                        f"{dependency_fact} projects a witness the scope entry "
+                        "did not obtain"
+                    )
+                    witness = witnesses[0]
+                    bundle = scope_witness_bundle[(action_namespace, witness)]
+                    path = _conjunct_path(
+                        bundle,
+                        parse_mpl(str(dependency["expression"]["mpl"])),
+                    )
+                    terms.append(
+                        witness_guards[witness]
+                        + "".join(".1" if d == 1 else ".2" for d in path)
+                    )
+                else:
+                    terms.append(f"scoped_fact_{position}")
+                continue
+            assert dependency_namespace == "main"
+            prefix = main_prefix.get(dependency_fact, ())
+            terms.append(
+                " ".join(
+                    [
+                        dependency_fact,
+                        *(
+                            replacements.get(variable, lean_name(variable))
+                            for variable in prefix
+                        ),
+                    ]
+                )
+            )
+        return resolved_proof, terms
 
     for step in steps:
         fact = _row_reference(str(step["id"]))
@@ -2312,24 +2660,45 @@ def _render_chapter_steps(
                 source = parse_mpl(str(dependencies[0]["expression"]["mpl"]))
                 assert isinstance(source, Negation)
                 assert isinstance(source.inner, Implication)
-                witness_variable = _counterexample_witness_data(source)[0]
-                projected_witness_variables = (witness_variable,)
+                witness_variables_tuple = _counterexample_witnesses_data(source)[0]
+                projected_witness_variables = witness_variables_tuple
                 if namespace == "main":
-                    live_variables.add(witness_variable)
+                    live_variables.update(witness_variables_tuple)
+                    live_lean_names.update(
+                        replacements[variable] if variable in replacements else lean_name(variable)
+                        for variable in witness_variables_tuple
+                    )
+                    _, main_witness_bundle, _, _ = _counterexample_witnesses_data(source)
+                    main_bundle_fact = f"witness_{_row_reference(source_step)}"
+                    for witness_variable in witness_variables_tuple:
+                        main_witness_guards[witness_variable] = (
+                            main_bundle_fact,
+                            witness_variables_tuple,
+                            main_witness_bundle,
+                        )
                 else:
                     assert namespace in scope_witness_variables
-                    scope_witness_variables[namespace].add(witness_variable)
+                    assert len(witness_variables_tuple) >= 1
                     projections = witness_sources[source_step]
                     projected_witness_bundle = projections[-1]
                     for projection in reversed(projections[:-1]):
                         projected_witness_bundle = Conjunction((projection, projected_witness_bundle))
-                    recorded = scope_witness_bundle.setdefault(
-                        (namespace, witness_variable),
-                        projected_witness_bundle,
-                    )
-                    assert to_mpl(recorded) == to_mpl(projected_witness_bundle), (
-                        f"witness {witness_variable!r} in {namespace!r} has two bundles"
-                    )
+                    for witness_variable in witness_variables_tuple:
+                        scope_witness_variables[namespace].add(witness_variable)
+                        recorded = scope_witness_bundle.setdefault(
+                            (namespace, witness_variable),
+                            projected_witness_bundle,
+                        )
+                        assert to_mpl(recorded) == to_mpl(projected_witness_bundle), (
+                            f"witness {witness_variable!r} in {namespace!r} has two bundles"
+                        )
+                        recorded_group = scope_witness_group.setdefault(
+                            (namespace, witness_variable),
+                            witness_variables_tuple,
+                        )
+                        assert recorded_group == witness_variables_tuple, (
+                            f"witness {witness_variable!r} in {namespace!r} has two groups"
+                        )
         if namespace != "main":
             for ancestor in scope_witness_variables:
                 if not namespace.startswith(ancestor + "_boundary_"):
@@ -2338,6 +2707,9 @@ def _render_chapter_steps(
                     bundle = scope_witness_bundle[(ancestor, witness)]
                     previous = scope_witness_bundle.setdefault((namespace, witness), bundle)
                     assert to_mpl(previous) == to_mpl(bundle)
+                    ancestor_group = scope_witness_group.get((ancestor, witness), (witness,))
+                    previous_group = scope_witness_group.setdefault((namespace, witness), ancestor_group)
+                    assert previous_group == ancestor_group
                     scope_witness_variables[namespace].add(witness)
                     if (ancestor, witness) in scope_witness_projector:
                         scope_witness_projector.setdefault((namespace, witness), scope_witness_projector[(ancestor, witness)])
@@ -2354,6 +2726,9 @@ def _render_chapter_steps(
                     bundle = scope_witness_bundle[(source_namespace, witness)]
                     existing = scope_witness_bundle.setdefault((namespace, witness), bundle)
                     assert to_mpl(existing) == to_mpl(bundle)
+                    source_group = scope_witness_group.get((source_namespace, witness), (witness,))
+                    existing_group = scope_witness_group.setdefault((namespace, witness), source_group)
+                    assert existing_group == source_group
                     scope_witness_variables[namespace].add(witness)
                 if source_fact in scoped_existential:
                     projected_witness_variables = scoped_witness[source_fact]
@@ -2413,44 +2788,64 @@ def _render_chapter_steps(
                 # witnesses no cited projection can supply.
                 if action == "or_introduce" or (action == "ex_falso" and step["source_tag"] == "contradiction"):
                     inherited.intersection_update(scope_witness_variables[namespace])
-                guard_set = set(witness_variables) | (inherited - establishable)
+                pending = list(
+                    set(witness_variables)
+                    | set(projected_witness_variables)
+                    | (inherited - establishable)
+                )
+                guard_set: set[str] = set()
                 context_bound = set(scoped_prefix[fact]) | {v for bound, _ in _scope_layers(scope_contexts[namespace]) for v in bound}
-                pending = list(guard_set)
                 while pending:
                     witness_variable = pending.pop()
-                    bundle = scope_witness_bundle.get(
-                        (namespace, witness_variable)
-                    )
-                    assert bundle is not None, (
-                        f"row {step['id']!r} cites witness "
-                        f"{witness_variable!r} before it is established"
-                    )
-                    prerequisites = (
-                        as_sources(_free_tokens(bundle))
-                        & scope_witness_variables[namespace]
-                    ) - guard_set - {witness_variable}
-                    guard_set.update(prerequisites)
-                    pending.extend(sorted(prerequisites))
-                ordered_guards: list[str] = []
-                remaining_guards = set(guard_set)
-                while remaining_guards:
+                    group = scope_witness_group.get((namespace, witness_variable), (witness_variable,))
+                    for member in group:
+                        if member in guard_set:
+                            continue
+                        guard_set.add(member)
+                        bundle = scope_witness_bundle.get(
+                            (namespace, member)
+                        )
+                        assert bundle is not None, (
+                            f"row {step['id']!r} cites witness "
+                            f"{member!r} before it is established"
+                        )
+                        prerequisites = (
+                            as_sources(_free_tokens(bundle))
+                            & scope_witness_variables[namespace]
+                        ) - guard_set
+                        pending.extend(sorted(prerequisites))
+                ordered_guard_groups: list[tuple[str, ...]] = []
+                remaining_groups = {
+                    scope_witness_group.get((namespace, witness_variable), (witness_variable,))
+                    for witness_variable in guard_set
+                }
+                while remaining_groups:
                     ready = sorted(
-                        witness_variable
-                        for witness_variable in remaining_guards
+                        group
+                        for group in remaining_groups
                         if not (
-                            as_sources(_free_tokens(
-                                scope_witness_bundle[(namespace, witness_variable)]
-                            ))
-                            & (remaining_guards - {witness_variable})
+                            {
+                                token
+                                for member in group
+                                for token in as_sources(_free_tokens(
+                                    scope_witness_bundle[(namespace, member)]
+                                ))
+                            }
+                            & {
+                                other_member
+                                for other_group in remaining_groups
+                                if other_group != group
+                                for other_member in other_group
+                            }
                         )
                     )
                     assert ready, (
                         f"row {step['id']!r} has cyclic witness guards "
-                        f"{sorted(remaining_guards)}"
+                        f"{sorted(w for g in remaining_groups for w in g)}"
                     )
-                    ordered_guards.extend(ready)
-                    remaining_guards.difference_update(ready)
-                guard_variables = tuple(ordered_guards)
+                    ordered_guard_groups.extend(ready)
+                    remaining_groups.difference_update(ready)
+                guard_variables = tuple(member for group in ordered_guard_groups for member in group)
                 if projected_witness_bundle is None and guard_variables:
                     # This row speaks about a witness another row established, so
                     # it is quantified over that witness and guarded by its
@@ -2461,16 +2856,19 @@ def _render_chapter_steps(
                     )
                     scoped_witness[fact] = guard_variables
                     guarded = conclusion_expression
-                    for witness_variable in reversed(guard_variables):
+                    for group in reversed(ordered_guard_groups):
                         bundle = scope_witness_bundle.get(
-                            (namespace, witness_variable)
+                            (namespace, group[0])
                         )
                         assert bundle is not None, (
                             f"row {step['id']!r} cites witness "
-                            f"{witness_variable!r} before it is established"
+                            f"{group[0]!r} before it is established"
+                        )
+                        unbound_group = tuple(
+                            member for member in group if member not in context_bound
                         )
                         guarded = Implication(
-                            () if witness_variable in context_bound else (witness_variable,),
+                            unbound_group,
                             bundle,
                             guarded,
                         )
@@ -2481,18 +2879,21 @@ def _render_chapter_steps(
                     )
                 elif projected_witness_bundle is not None:
                     assert set(projected_witness_variables) <= set(
-                        witness_variables
+                        guard_variables
                     )
                     # The witnesses this projection needs before it can state
                     # its own: every guard of the row (its conclusion's other
                     # witnesses AND the guards of the cited source — a source
                     # already guarded by an earlier witness passes that guard
                     # on even when the projected conjunct never mentions it),
-                    # in dependency order, minus the witness projected here.
+                    # in dependency order, minus the witness group projected here.
+                    inherited_groups = tuple(
+                        group
+                        for group in ordered_guard_groups
+                        if group != projected_witness_variables
+                    )
                     inherited_witnesses = tuple(
-                        witness_variable
-                        for witness_variable in guard_variables
-                        if witness_variable not in projected_witness_variables
+                        member for group in inherited_groups for member in group
                     )
                     assert projected_witness_bundle is not None, (
                         f"row {step['id']!r} states a scope witness without "
@@ -2519,17 +2920,13 @@ def _render_chapter_steps(
                         for variable in projected_witness_variables
                     )
                     existential_body = f"(∃ {witness_binders}, {witness_body})"
-                    for witness_variable in reversed(inherited_witnesses):
+                    for group in reversed(inherited_groups):
                         bundle = scope_witness_bundle.get(
-                            (namespace, witness_variable)
+                            (namespace, group[0])
                         )
                         assert bundle is not None, (
                             f"row {step['id']!r} needs inherited witness "
-                            f"{witness_variable!r} before projecting another"
-                        )
-                        name = replacements.get(
-                            witness_variable,
-                            lean_name(witness_variable),
+                            f"{group[0]!r} before projecting another"
                         )
                         rendered_bundle = render_expression(
                             bundle,
@@ -2537,14 +2934,18 @@ def _render_chapter_steps(
                             replacements,
                             signatures=signatures,
                         )
-                        if witness_variable in context_bound:
-                            existential_body = f"({rendered_bundle} → {existential_body})"
-                        else:
+                        unbound_binders = " ".join(
+                            f"({replacements.get(member, lean_name(member))} : "
+                            f"{_lean_type(variable_types[member])})"
+                            for member in group
+                            if member not in context_bound
+                        )
+                        if unbound_binders:
                             existential_body = (
-                                f"(∀ ({name} : "
-                                f"{_lean_type(variable_types[witness_variable])}), "
-                                f"({rendered_bundle} → {existential_body}))"
+                                f"(∀ {unbound_binders}, ({rendered_bundle} → {existential_body}))"
                             )
+                        else:
+                            existential_body = f"({rendered_bundle} → {existential_body})"
                     proposition = _render_scoped_proposition(
                         existential_body,
                         scope_contexts[namespace],
@@ -2606,11 +3007,11 @@ def _render_chapter_steps(
                 layers = _scope_layers(scope_contexts[namespace])
                 assert to_mpl(layers[-1][1]) == to_mpl(conclusion_expression)
                 proof = [
-                    *_scope_entry_and_specializations(
+                    *scope_entry(
                         namespace,
                         scope_contexts,
                         scoped_prefix.get(fact, ()),
-                        (),
+                        scope_row_guard(fact),
                         [],
                         replacements,
                     ),
@@ -2633,7 +3034,7 @@ def _render_chapter_steps(
                 proof = [f"    intro {replacements.get(variable, lean_name(variable))}"
                          for variable in main_unbound]
             else:
-                proof = _scope_entry_and_specializations(namespace, scope_contexts,
+                proof = scope_entry(namespace, scope_contexts,
                     scoped_prefix.get(fact, ()), scope_row_guard(fact), [
                         _scoped_dependency(dependency, source, scoped_prefix, scoped_witness,
                             scoped_existential, scoped_existential_guard)
@@ -2674,7 +3075,7 @@ def _render_chapter_steps(
                 proof = [f"    intro {replacements.get(variable, lean_name(variable))}"
                          for variable in main_unbound]
             else:
-                proof = _scope_entry_and_specializations(namespace, scope_contexts,
+                proof = scope_entry(namespace, scope_contexts,
                     scoped_prefix.get(fact, ()), scope_row_guard(fact), [], replacements)
             for index, group in enumerate(introduction["binder_groups"]):
                 proof.extend(f"    intro {replacements.get(variable, lean_name(variable))}" for variable in group)
@@ -2865,7 +3266,16 @@ def _render_chapter_steps(
                                 for variable in unbound
                             )
                         )
-                    proof.append("    exact Iff.rfl")
+                    if (
+                        isinstance(conclusion_expression, Negation)
+                        and _existence_has_negated_tail(source.head, binary_definitions)
+                    ):
+                        proof.append("    classical")
+                        proof.append(
+                            f"    simp only [{expansion_rules(source.head)}, Classical.not_not]"
+                        )
+                    else:
+                        proof.append("    exact Iff.rfl")
                     mechanism = "integration-goal definitional equivalence"
                 else:
                     proof = [f"    simp only [{expansion_rules(source.head)}]"]
@@ -2902,12 +3312,12 @@ def _render_chapter_steps(
                         # witness, so it is quantified over it and guarded by
                         # the witness bundle. Under the guard the cited
                         # projection is that bundle's conjunct, which is the
-                        # term the definition unfolds.
-                        assert isinstance(source, Atom), (
-                            f"{fact} expands a negated witness projection"
-                        )
+                        # term the definition unfolds (positive or negated atom).
+                        assert isinstance(source, Atom) or (
+                            isinstance(source, Negation) and isinstance(source.inner, Atom)
+                        ), f"{fact} expands a non-atom witness projection"
                         row_guards = scope_row_guard(fact)
-                        entry_lines = _scope_entry_and_specializations(
+                        entry_lines, witness_guards = scope_entry_with_guards(
                             namespace,
                             scope_contexts,
                             scoped_prefix.get(fact, ()),
@@ -2915,33 +3325,47 @@ def _render_chapter_steps(
                             [],
                             replacements,
                         )
-                        guard_terms: list[str] = []
-                        for witness in scoped_witness[source_fact]:
-                            assert witness in row_guards, (
-                                f"{fact} expands witness {witness!r} it is not "
-                                "guarded by"
+                        witnesses = scoped_witness[source_fact]
+                        assert witnesses and all(
+                            witness in witness_guards for witness in witnesses
+                        ), f"{fact} expands witness {witnesses!r} it is not guarded by"
+                        witness = witnesses[0]
+                        bundle = scope_witness_bundle[(namespace, witness)]
+                        path = _conjunct_path(bundle, source)
+                        guard_term = (
+                            witness_guards[witness]
+                            + "".join(
+                                ".1" if direction == 1 else ".2"
+                                for direction in path
                             )
-                            bundle = scope_witness_bundle[(namespace, witness)]
-                            path = _conjunct_path(bundle, source)
-                            guard_terms.append(
-                                f"witness_guard_{row_guards.index(witness) + 1}"
-                                + "".join(
-                                    ".1" if direction == 1 else ".2"
-                                    for direction in path
-                                )
+                        )
+                        if negative_or:
+                            assert isinstance(conclusion_expression, Conjunction)
+                            proof = [
+                                "    classical",
+                                *entry_lines,
+                                f"    simpa only [{expansion_rules(definition_atom.head)}, not_or, Classical.not_not] using ({guard_term})",
+                            ]
+                            mechanism = "negated disjunction witness projection to its conjunction of complements"
+                        elif _existence_has_negated_tail(definition_atom.head, binary_definitions):
+                            proof = [
+                                "    classical",
+                                *entry_lines,
+                                f"    simpa only [{expansion_rules(definition_atom.head)}, Classical.not_not] using ({guard_term})",
+                            ]
+                            mechanism = (
+                                f"unfold negated-tail {lean_constant(definition_atom.head)} "
+                                "on a scope witness guard"
                             )
-                        assert len(guard_terms) == 1, (
-                            f"{fact} expands a projection of "
-                            f"{len(guard_terms)} witnesses"
-                        )
-                        proof = [
-                            *entry_lines,
-                            f"    simpa only [{expansion_rules(definition_atom.head)}] using ({guard_terms[0]})",
-                        ]
-                        mechanism = (
-                            f"unfold {lean_constant(definition_atom.head)} "
-                            "on a scope witness guard"
-                        )
+                        else:
+                            proof = [
+                                *entry_lines,
+                                f"    simpa only [{expansion_rules(definition_atom.head)}] using ({guard_term})",
+                            ]
+                            mechanism = (
+                                f"unfold {lean_constant(definition_atom.head)} "
+                                "on a scope witness guard"
+                            )
                     elif negative_or:
                         assert isinstance(conclusion_expression, Conjunction)
                         proof = [
@@ -2950,6 +3374,13 @@ def _render_chapter_steps(
                             f"    simpa only [{expansion_rules(definition_atom.head)}, not_or, Classical.not_not] using ({source_term})",
                         ]
                         mechanism = "negated disjunction to its conjunction of complements"
+                    elif _existence_has_negated_tail(definition_atom.head, binary_definitions):
+                        proof = [
+                            "    classical",
+                            *prefix_lines,
+                            f"    simpa only [{expansion_rules(definition_atom.head)}, Classical.not_not] using ({source_term})",
+                        ]
+                        mechanism = f"unfold negated-tail {lean_constant(definition_atom.head)}"
                     else:
                         proof = [
                             *prefix_lines,
@@ -2958,6 +3389,11 @@ def _render_chapter_steps(
                         mechanism = f"unfold {lean_constant(definition_atom.head)}"
                 else:
                     placeholders, swapped = existence_direction
+                    compact_entry = binary_definitions[conclusion_expression.head]
+                    positive_tail = not isinstance(
+                        parse_mpl(str(compact_entry["elements"][1])),
+                        Negation,
+                    )
                     witnesses = [
                         f"existence_witness_{index + 1}"
                         for index in range(len(placeholders))
@@ -2976,7 +3412,7 @@ def _render_chapter_steps(
                     # witness introductions then act on the bare goal.
                     if scoped_action:
                         assert str(dependencies[0]["namespace"]) == namespace
-                        entry_lines = _scope_entry_and_specializations(
+                        entry_lines = scope_entry(
                             namespace,
                             scope_contexts,
                             scoped_prefix.get(fact, ()),
@@ -2997,10 +3433,21 @@ def _render_chapter_steps(
                     else:
                         entry_lines = []
                         source_term = source_fact
+                    intro_lines = (
+                        [
+                            f"    intro {' '.join(witnesses + [premise_name])}",
+                            "    apply Classical.byContradiction",
+                            f"    intro {negated_name}",
+                        ]
+                        if positive_tail
+                        else [
+                            f"    intro {' '.join(witnesses + [premise_name, negated_name])}",
+                        ]
+                    )
                     proof = [
                         *entry_lines,
                         f"    simp only [{expansion_rules(conclusion_expression.head)}]",
-                        f"    intro {' '.join(witnesses + [premise_name, negated_name])}",
+                        *intro_lines,
                         f"    have {unfolded_name} := {source_term}",
                         f"    simp only [{expansion_rules(definition_atom.head)}] at {unfolded_name}",
                         f"    apply {unfolded_name}",
@@ -3022,7 +3469,7 @@ def _render_chapter_steps(
                 assert str(dependencies[0]["namespace"]) == namespace
                 assert source_fact not in scoped_existential
                 proof.extend(
-                    _scope_entry_and_specializations(
+                    scope_entry(
                         namespace,
                         scope_contexts,
                         scoped_prefix.get(fact, ()),
@@ -3068,10 +3515,14 @@ def _render_chapter_steps(
                 assert isinstance(source, Negation)
                 inner = source.inner
                 assert isinstance(inner, Implication)
-                witness_token, source_witness_bundle, introductions, negative_head = (
-                    _counterexample_witness_data(source)
+                witness_tokens, source_witness_bundle, introductions, negative_head = (
+                    _counterexample_witnesses_data(source)
                 )
-                witness_name = replacements.get(witness_token, lean_name(witness_token))
+                witness_names = [
+                    replacements.get(token, lean_name(token))
+                    for token in witness_tokens
+                ]
+                witness_name_map = dict(zip(witness_tokens, witness_names))
                 # Reconstruct the cited universal under the denial of its
                 # counterexample. This is explicit classical elimination;
                 # every premise is introduced once and used in the one bundle.
@@ -3082,17 +3533,19 @@ def _render_chapter_steps(
                     "      intro no_counterexample",
                     f"      apply {source_term}",
                     "      intro " + " ".join(
-                        witness_name if token == witness_token else token
+                        witness_name_map.get(token, token)
                         for token in introductions
                     ),
                 ]
                 if not negative_head:
                     counterexample_proof.append("      apply Classical.byContradiction")
                 counterexample_proof.append("      intro counterexample_head")
-                premise_names = [token for token in introductions if token != witness_token]
+                premise_names = [
+                    token for token in introductions if token not in witness_name_map
+                ]
                 counterexample_proof.append(
                     "      exact no_counterexample ⟨"
-                    + ", ".join([witness_name, *premise_names, "counterexample_head"])
+                    + ", ".join([*witness_names, *premise_names, "counterexample_head"])
                     + "⟩"
                 )
                 if scoped_action:
@@ -3113,15 +3566,29 @@ def _render_chapter_steps(
                         if len(projection_terms) == 1
                         else "⟨" + ", ".join(projection_terms) + "⟩"
                     )
+                    bundle_expr = render_expression(
+                        source_witness_bundle,
+                        variable_types,
+                        replacements,
+                        signatures=signatures,
+                    )
+                    existential_type = bundle_expr
+                    for witness_token, witness_name in reversed(
+                        list(zip(witness_tokens, witness_names))
+                    ):
+                        existential_type = (
+                            f"∃ ({witness_name} : "
+                            f"{_lean_type(variable_types[witness_token])}), "
+                            f"{existential_type}"
+                        )
+                    joined_names = ", ".join(witness_names)
                     proof.extend(
                         [
-                            f"    have counterexample_exists : ∃ ({witness_name} : "
-                            f"{_lean_type(variable_types[witness_token])}), "
-                            f"{render_expression(source_witness_bundle, variable_types, replacements, signatures=signatures)} := "
+                            f"    have counterexample_exists : {existential_type} := "
                             + counterexample_proof[0],
                             *counterexample_proof[1:],
-                            f"    obtain ⟨{witness_name}, scoped_witness_bundle⟩ := counterexample_exists",
-                            f"    exact ⟨{witness_name}, {projected_term}⟩",
+                            f"    obtain ⟨{joined_names}, scoped_witness_bundle⟩ := counterexample_exists",
+                            f"    exact ⟨{joined_names}, {projected_term}⟩",
                         ]
                     )
                     mechanism = "scoped explicit classical witness projection"
@@ -3134,17 +3601,22 @@ def _render_chapter_steps(
                             signatures=signatures,
                         )
                         existential_fact = f"exists_{source_fact}"
+                        existential_type = bundle
+                        for witness_token, witness_name in reversed(
+                            list(zip(witness_tokens, witness_names))
+                        ):
+                            existential_type = (
+                                f"∃ ({witness_name} : "
+                                f"{_lean_type(variable_types[witness_token])}), "
+                                f"{existential_type}"
+                            )
                         lines.extend(
                             [
-                                (
-                                    f"  have {existential_fact} : ∃ "
-                                    f"({witness_name} : "
-                                    f"{_lean_type(variable_types[witness_token])}), "
-                                    f"{bundle} := " + counterexample_proof[0]
-                                ),
+                                f"  have {existential_fact} : {existential_type} := "
+                                + counterexample_proof[0],
                                 *counterexample_proof[1:],
                                 (
-                                    f"  obtain ⟨{witness_name}, {bundle_fact}⟩ "
+                                    f"  obtain ⟨{', '.join(witness_names)}, {bundle_fact}⟩ "
                                     f":= {existential_fact}"
                                 ),
                             ]
@@ -3222,7 +3694,7 @@ def _render_chapter_steps(
                 source_term = " ".join([source_fact, *(replacements.get(variable, lean_name(variable))
                     for variable in main_prefix.get(source_fact, ()))])
             else:
-                proof = _scope_entry_and_specializations(namespace, scope_contexts,
+                proof = scope_entry(namespace, scope_contexts,
                     scoped_prefix.get(fact, ()), scope_row_guard(fact), [
                         _scoped_dependency(dependencies[0], source_fact, scoped_prefix, scoped_witness,
                             scoped_existential, scoped_existential_guard)], replacements)
@@ -3247,7 +3719,7 @@ def _render_chapter_steps(
                 terms = [" ".join([source, *(replacements.get(variable, lean_name(variable))
                     for variable in main_prefix.get(source, ()))]) for source in facts]
             else:
-                proof = _scope_entry_and_specializations(namespace, scope_contexts,
+                proof = scope_entry(namespace, scope_contexts,
                     scoped_prefix.get(fact, ()), scope_row_guard(fact), [
                         _scoped_dependency(dependency, source, scoped_prefix, scoped_witness,
                             scoped_existential, scoped_existential_guard)
@@ -3318,7 +3790,7 @@ def _render_chapter_steps(
                 proof = [f"    intro {replacements.get(variable, lean_name(variable))}"
                          for variable in main_unbound]
             else:
-                proof = _scope_entry_and_specializations(namespace, scope_contexts,
+                proof = scope_entry(namespace, scope_contexts,
                     scoped_prefix.get(fact, ()), scope_row_guard(fact), [
                         _scoped_dependency(dependency, source, scoped_prefix, scoped_witness,
                             scoped_existential, scoped_existential_guard)
@@ -3367,7 +3839,7 @@ def _render_chapter_steps(
                 proof = [f"    intro {replacements.get(variable, lean_name(variable))}"
                          for variable in main_unbound]
             else:
-                proof = _scope_entry_and_specializations(namespace, scope_contexts,
+                proof = scope_entry(namespace, scope_contexts,
                     scoped_prefix.get(fact, ()), scope_row_guard(fact), [
                         _scoped_dependency(dependency, source, scoped_prefix, scoped_witness,
                             scoped_existential, scoped_existential_guard)
@@ -3484,7 +3956,7 @@ def _render_chapter_steps(
                 # The guard names come from the scope entry, which numbers the
                 # witnesses in the order it obtains them; each cited projection
                 # is applied through its witness's guard by that name.
-                entry_lines, witness_guards = _scope_entry_with_guards(
+                entry_lines, witness_guards = scope_entry_with_guards(
                     namespace,
                     scope_contexts,
                     scoped_prefix.get(fact, ()),
@@ -3586,7 +4058,7 @@ def _render_chapter_steps(
                     )
                 ]
                 proof = [
-                    *_scope_entry_and_specializations(
+                    *scope_entry(
                         namespace,
                         scope_contexts,
                         scoped_prefix.get(fact, ()),
@@ -3628,7 +4100,7 @@ def _render_chapter_steps(
                                 if dependencies[position]["namespace"] != "main"]
             proof = []
             if namespace != "main":
-                proof.extend(_scope_entry_and_specializations(
+                proof.extend(scope_entry(
                     namespace, scope_contexts, scoped_prefix.get(fact, ()),
                     scope_row_guard(fact), [], replacements))
             else:
@@ -3651,16 +4123,29 @@ def _render_chapter_steps(
                         "contradiction evidence belongs to unrelated scopes")
                     assert layers == source_layers[:len(layers)], (
                         "contradiction evidence has incompatible scope assumptions")
-                assert isinstance(conclusion_expression, Negation)
                 assert dependency_namespace.startswith(namespace + "_boundary_")
                 target_layers = _scope_layers(scope_contexts[namespace]) if namespace != "main" else []
                 assert source_layers[:-1] == target_layers
                 assert not source_layers[-1][0]
-                assert to_mpl(source_layers[-1][1]) == to_mpl(conclusion_expression.inner)
-                proof.append("    intro contradiction_assumption")
+                # A positive product has two producers, the positive compound
+                # reductio and the step-head reductio
+                # (D-1014); both assume its negation.
+                if isinstance(conclusion_expression, Negation):
+                    assert to_mpl(source_layers[-1][1]) == to_mpl(conclusion_expression.inner), (
+                        f"contradiction scope {dependency_namespace} does not assume the negated product")
+                    proof.append("    intro contradiction_assumption")
+                else:
+                    assert (isinstance(source_layers[-1][1], Negation)
+                            and to_mpl(source_layers[-1][1].inner) == to_mpl(conclusion_expression)), (
+                        f"contradiction scope {dependency_namespace} does not assume the negated product")
+                    proof.append("    apply Classical.byContradiction")
+                    proof.append("    intro contradiction_assumption")
                 available_layers = source_layers
-                guard_by_witness = {witness: f"witness_guard_{position}"
-                                    for position, witness in enumerate(scope_row_guard(fact), 1)}
+                guard_by_witness, next_guard_index = _initial_witness_guards(
+                    namespace,
+                    scope_row_guard(fact),
+                    scope_witness_group,
+                )
 
                 def context_arguments(source_fact: str) -> list[str]:
                     """@brief Instantiate a cited scope with the entered ancestor and child assumptions.
@@ -3692,12 +4177,47 @@ def _render_chapter_steps(
                     if source_namespace != "main":
                         bound.update(v for variables, _ in _scope_layers(scope_contexts[source_namespace]) for v in variables)
                     arguments = []
-                    for witness in witnesses:
-                        assert witness in guard_by_witness
-                        if witness not in bound:
-                            arguments.append(replacements.get(witness, lean_name(witness)))
-                        arguments.append(guard_by_witness[witness])
+                    for group in _witness_groups(source_namespace, witnesses, scope_witness_group):
+                        for member in group:
+                            assert member in guard_by_witness
+                            if member not in bound:
+                                arguments.append(replacements.get(member, lean_name(member)))
+                        arguments.append(guard_by_witness[group[0]])
                     return arguments
+
+                def obtain_contra_witness(witness: str) -> None:
+                    """@brief Obtain one contradiction-scope witness group after its prerequisites.
+                    @details Resolves the projecting existential fact in the contradiction
+                    scope, recursively obtains any prerequisite witness guards it depends on,
+                    emits `obtain ⟨..., contradiction_witness_guard_k⟩ := ...`, and records
+                    the shared guard name for every witness in the projected group.
+                    @param witness Scope witness token required by a closing contradiction branch.
+                    @return None (appends tactic lines to `proof` and populates `guard_by_witness`).
+                    @invariant Never obtains the same witness group twice.
+                    """
+                    nonlocal next_guard_index
+                    if witness in guard_by_witness:
+                        return
+                    key = (dependency_namespace, witness)
+                    assert key in scope_witness_projector, f"Contradiction witness has no projector: {witness}"
+                    projector = scope_witness_projector[key]
+                    assert projector in scoped_existential
+                    for prerequisite in scoped_existential_guard.get(projector, ()):
+                        obtain_contra_witness(prerequisite)
+                    application = " ".join([
+                        projector,
+                        *context_arguments(projector),
+                        *witness_arguments(projector, scoped_existential_guard.get(projector, ())),
+                    ])
+                    projected_group = scoped_witness[projector]
+                    assert witness in projected_group
+                    assert not any(member in guard_by_witness for member in projected_group)
+                    names = ", ".join(replacements.get(member, lean_name(member)) for member in projected_group)
+                    guard = f"contradiction_witness_guard_{next_guard_index}"
+                    next_guard_index += 1
+                    proof.append(f"    obtain ⟨{names}, {guard}⟩ := {application}")
+                    for member in projected_group:
+                        guard_by_witness[member] = guard
 
                 terms = {}
                 for position in (negative_position, positive_position):
@@ -3706,18 +4226,7 @@ def _render_chapter_steps(
                         terms[position] = " ".join([source_fact, *context_arguments(source_fact)])
                         continue
                     for witness in scoped_witness.get(source_fact, ()):
-                        if witness in guard_by_witness:
-                            continue
-                        key = (dependency_namespace, witness)
-                        assert key in scope_witness_projector, f"Contradiction witness has no projector: {witness}"
-                        projector = scope_witness_projector[key]
-                        assert projector in scoped_existential
-                        application = " ".join([projector, *context_arguments(projector),
-                                                *witness_arguments(projector, scoped_existential_guard.get(projector, ()))])
-                        name = replacements.get(witness, lean_name(witness))
-                        guard = f"contradiction_witness_guard_{len(guard_by_witness) + 1}"
-                        proof.append(f"    obtain ⟨{name}, {guard}⟩ := {application}")
-                        guard_by_witness[witness] = guard
+                        obtain_contra_witness(witness)
                     if source_fact in scoped_existential:
                         # The cited row is the projector of a scope witness
                         # (its exported statement is the existential), and the
@@ -3728,9 +4237,10 @@ def _render_chapter_steps(
                         # guard's conjunct projection; re-applying the
                         # projector to its own witness would yield the
                         # existential again.
-                        projected = [witness for witness in scoped_witness[source_fact]
-                                     if witness in guard_by_witness]
-                        assert len(projected) == 1, f"projector {source_fact} without a single obtained witness"
+                        projected = scoped_witness[source_fact]
+                        assert projected and all(witness in guard_by_witness for witness in projected), (
+                            f"projector {source_fact} without obtained witness guards"
+                        )
                         bundle = scope_witness_bundle[(dependency_namespace, projected[0])]
                         path = _conjunct_path(bundle, dependency_expressions[position])
                         terms[position] = guard_by_witness[projected[0]] + "".join(
@@ -3751,7 +4261,7 @@ def _render_chapter_steps(
             dependency_facts = _dependency_facts(dependencies)
             proof = []
             if scoped_action:
-                proof.extend(_scope_entry_and_specializations(
+                proof.extend(scope_entry(
                     namespace, scope_contexts, scoped_prefix.get(fact, ()),
                     scope_row_guard(fact),
                     [_scoped_dependency(dependency, dependency_fact,
@@ -3795,7 +4305,7 @@ def _render_chapter_steps(
             proof = []
             if scoped_action:
                 proof.extend(
-                    _scope_entry_and_specializations(
+                    scope_entry(
                         namespace,
                         scope_contexts,
                         scoped_prefix.get(fact, ()),
@@ -3835,22 +4345,30 @@ def _render_chapter_steps(
                 if source_arguments
                 else source_fact
             )
+            source_expr = parse_mpl(str(dependencies[0]["expression"]["mpl"]))
+            source_cursor = source_expr.inner if isinstance(source_expr, Negation) else source_expr
+            while isinstance(source_cursor, Implication):
+                source_cursor = source_cursor.conclusion
+            negated_tail_bound = isinstance(source_cursor, Negation)
+            counterexample_args = " ".join(
+                [
+                    *(
+                        replacements.get(variable, lean_name(variable))
+                        for variable in output_variables
+                    ),
+                    *(premise_labels if negated_tail_bound else premise_labels[:-1]),
+                ]
+            )
+            exact_term = (
+                f"universal_counterexample {counterexample_args}"
+                if negated_tail_bound
+                else f"{premise_labels[-1]} (universal_counterexample {counterexample_args})"
+            )
             proof.extend(
                 [
                     f"    apply ({specialized_source}).2",
                     "    intro universal_counterexample",
-                    (
-                        "    exact universal_counterexample "
-                        + " ".join(
-                            [
-                                *(
-                                    replacements.get(variable, lean_name(variable))
-                                    for variable in output_variables
-                                ),
-                                *premise_labels,
-                            ]
-                        )
-                    ),
+                    f"    exact {exact_term}",
                 ]
             )
             mechanism = "explicit bounded integration reformulation"
@@ -3907,77 +4425,15 @@ def _render_chapter_steps(
                 lambda name: canonical.get(name, name),
             )
             assert to_mpl(normalized_source) == to_mpl(normalized_target)
-            proof = []
-            equality_witness_guards: dict[str, str] = {}
-            if scoped_action:
-                # The guard names come from the scope entry, which numbers the
-                # witnesses in the order it obtains them.
-                entry_lines, equality_witness_guards = _scope_entry_with_guards(
-                    namespace,
-                    scope_contexts,
-                    scoped_prefix.get(fact, ()),
-                    scope_row_guard(fact),
-                    [
-                        _scoped_dependency(
-                            dependency,
-                            dependency_fact,
-                            scoped_prefix,
-                            scoped_witness,
-                            scoped_existential,
-                            scoped_existential_guard,
-                        )
-                        for dependency, dependency_fact in zip(
-                            dependencies,
-                            facts,
-                            strict=True,
-                        )
-                    ],
-                    replacements,
-                )
-                proof.extend(entry_lines)
-            else:
-                # A main row is closed over its free variables; the cited
-                # sources are applied to them below, so they are introduced
-                # first.
-                proof.extend(
-                    f"    intro {replacements.get(variable, lean_name(variable))}"
-                    for variable in main_unbound
-                )
-            dependency_terms: list[str] = []
-            for position, (dependency, dependency_fact) in enumerate(
-                zip(dependencies, facts, strict=True),
-                start=1,
-            ):
-                dependency_namespace = str(dependency["namespace"])
-                if scoped_here(dependency_namespace):
-                    if dependency_fact in scoped_existential:
-                        witnesses = scoped_witness[dependency_fact]
-                        assert len(witnesses) == 1
-                        witness = witnesses[0]
-                        assert witness in equality_witness_guards, (
-                            f"{dependency_fact} projects a witness the scope entry "
-                            "did not obtain"
-                        )
-                        bundle = scope_witness_bundle[(namespace, witness)]
-                        path = _conjunct_path(bundle, parse_mpl(str(dependency["expression"]["mpl"])))
-                        dependency_terms.append(equality_witness_guards[witness] + "".join(
-                            ".1" if direction == 1 else ".2" for direction in path))
-                    else:
-                        dependency_terms.append(f"scoped_fact_{position}")
-                    continue
-                assert dependency_namespace == "main"
-                prefix = main_prefix.get(dependency_fact, ())
-                dependency_terms.append(
-                    " ".join(
-                        [
-                            dependency_fact,
-                            *(
-                                replacements.get(variable, lean_name(variable))
-                                for variable in prefix
-                            ),
-                        ]
-                    )
-                )
+            proof, dependency_terms = resolve_step_dependency_terms(
+                dependencies,
+                facts,
+                namespace,
+                scoped_action,
+                fact,
+                main_unbound,
+                scoped_here,
+            )
             proof.append(f"    have equality_source := {dependency_terms[0]}")
             equality_count = len(dependency_terms) - 1
             proof.extend(
@@ -4015,6 +4471,60 @@ def _render_chapter_steps(
                 )
             proof.extend(["    intro equality_source", "    exact equality_source"])
             mechanism = "ordered equality elimination"
+        elif action == "equality_contrapose":
+            facts = _dependency_facts(dependencies)
+            assert len(facts) == 2
+            pos_expr = parse_mpl(str(dependencies[0]["expression"]["mpl"]))
+            neg_expr = parse_mpl(str(dependencies[1]["expression"]["mpl"]))
+            assert isinstance(pos_expr, Atom)
+            assert isinstance(neg_expr, Negation) and isinstance(neg_expr.inner, Atom)
+            assert pos_expr.head == neg_expr.inner.head
+            assert len(pos_expr.arguments) == len(neg_expr.inner.arguments)
+            assert (
+                isinstance(conclusion_expression, Negation)
+                and isinstance(conclusion_expression.inner, Atom)
+                and conclusion_expression.inner.head == "="
+                and len(conclusion_expression.inner.arguments) == 2
+            )
+            lhs_arg, rhs_arg = conclusion_expression.inner.arguments
+            diff_pairs = [
+                (pa, na)
+                for pa, na in zip(pos_expr.arguments, neg_expr.inner.arguments, strict=True)
+                if pa != na
+            ]
+            assert diff_pairs == [(lhs_arg, rhs_arg)]
+            lhs_name = replacements.get(lhs_arg, lean_name(lhs_arg))
+            rhs_name = replacements.get(rhs_arg, lean_name(rhs_arg))
+            equated_names = [lhs_name]
+            if rhs_name not in equated_names:
+                equated_names.append(rhs_name)
+            proof, dependency_terms = resolve_step_dependency_terms(
+                dependencies,
+                facts,
+                namespace,
+                scoped_action,
+                fact,
+                main_unbound,
+                scoped_here,
+            )
+            proof.extend([
+                f"    have eq_contra_pos := {dependency_terms[0]}",
+                f"    have eq_contra_neg := {dependency_terms[1]}",
+                "    intro eq_contra_eq",
+                "    revert eq_contra_pos",
+                "    revert eq_contra_neg",
+                "    revert eq_contra_eq",
+                *(
+                    f"    generalize {name} = eq_contra_arg_{position}"
+                    for position, name in enumerate(equated_names, start=1)
+                ),
+                "    intro eq_contra_eq",
+                "    cases eq_contra_eq",
+                "    intro eq_contra_neg",
+                "    intro eq_contra_pos",
+                "    exact eq_contra_neg eq_contra_pos",
+            ])
+            mechanism = "equality contraposition"
         elif action == "ex_falso":
             raise AssertionError(
                 "ex-falso rows must use the dedicated contradiction or "
@@ -4025,7 +4535,7 @@ def _render_chapter_steps(
             source_fact = _row_reference(str(dependencies[0]["step"]))
             if scoped_action:
                 proof = [
-                    *_scope_entry_and_specializations(
+                    *scope_entry(
                         namespace,
                         scope_contexts,
                         scoped_prefix.get(fact, ()),
@@ -4052,7 +4562,7 @@ def _render_chapter_steps(
             source_fact = _row_reference(str(dependencies[0]["step"]))
             if scoped_action:
                 proof = [
-                    *_scope_entry_and_specializations(
+                    *scope_entry(
                         namespace,
                         scope_contexts,
                         scoped_prefix.get(fact, ()),
@@ -4082,7 +4592,7 @@ def _render_chapter_steps(
             source_namespace = str(dependency["namespace"])
             source_prefix = (main_prefix.get(source_fact, ()) if source_namespace == "main"
                              else scoped_prefix.get(source_fact, ()))
-            proof = _scope_inheritance_proof(
+            proof = scope_inheritance(
                 namespace, scope_contexts, scoped_prefix.get(fact, ()), scope_row_guard(fact),
                 (dependency, source_fact, source_prefix,
                  scoped_witness.get(source_fact, ()),
@@ -4233,7 +4743,7 @@ def _render_chapter_steps(
             mechanism = f"explicit constructed OR via {lean_constant(head)}"
         elif action == "or_eliminate_theorem" and _or_case_heads(binary_definitions, step) != {"=", "preorder"}:
             assert namespace == "main" and len(dependencies) == 3
-            assert anchor_head == "AnchorFTA"
+            assert anchor_head in {"AnchorGauss", "AnchorFTA"}
             definition_head = str(step["or_definition_head"])
             theorem_body = _theorem_body(conclusion_expression)
             proposition = render_expression(
@@ -4260,7 +4770,7 @@ def _render_chapter_steps(
         elif action == "or_eliminate_theorem":
             assert namespace == "main" and len(dependencies) == 3
             definition_head = str(step["or_definition_head"])
-            assert anchor_head == "AnchorFTA"
+            assert anchor_head in {"AnchorGauss", "AnchorFTA"}
             assert binary_definitions is not None
             assert binary_definitions[definition_head]["category"] == "or"
             case_elements = [parse_mpl(str(element)) for element in binary_definitions[definition_head]["elements"]]
@@ -4434,7 +4944,7 @@ def _render_chapter_steps(
                        if index > len(parent_layers) and not variables and to_mpl(premise) == conclusion_mpl]
             assert len(matches) == 1
             proof = [
-                *_scope_entry_and_specializations(
+                *scope_entry(
                     namespace, scope_contexts, scoped_prefix.get(fact, ()),
                     scope_row_guard(fact), [], replacements,
                 ),
@@ -4484,31 +4994,42 @@ def _render_chapter_steps(
                 *context_arguments,
             ]
             arguments = branch_arguments(branch_fact)
-            witness_guards = {witness: f"witness_guard_{index}" for index, witness in enumerate(inherited_witnesses, 1)}
+            witness_guards, next_witness_guard = _initial_witness_guards(
+                namespace, inherited_witnesses, scope_witness_group,
+            )
             witness_lines = []
-            for witness in scoped_witness.get(branch_fact, ()):
-                if witness not in witness_guards:
-                    projector = scope_witness_projector[(branch_namespace, witness)]
-                    assert projector in scoped_existential and scoped_witness[projector] == (witness,)
+            for group in _witness_groups(
+                branch_namespace, scoped_witness.get(branch_fact, ()), scope_witness_group
+            ):
+                if not all(member in witness_guards for member in group):
+                    assert not any(member in witness_guards for member in group)
+                    projector = scope_witness_projector[(branch_namespace, group[0])]
+                    assert projector in scoped_existential and scoped_witness[projector] == group
                     assert fact_namespaces[projector] == branch_namespace
                     projector_arguments = branch_arguments(projector)
-                    for prerequisite in scoped_existential_guard.get(projector, ()):
-                        assert prerequisite in witness_guards
-                        if prerequisite not in parent_bound | set(scoped_prefix.get(projector, ())):
-                            projector_arguments.append(replacements.get(prerequisite, lean_name(prerequisite)))
-                        projector_arguments.append(witness_guards[prerequisite])
-                    name = replacements.get(witness, lean_name(witness))
-                    guard = f"witness_guard_{len(witness_guards) + 1}"
-                    witness_lines.append(f"    obtain ⟨{name}, {guard}⟩ := " + " ".join([projector, *projector_arguments]))
-                    witness_guards[witness] = guard
-                if witness not in parent_bound | set(scoped_prefix.get(branch_fact, ())):
-                    arguments.append(replacements.get(witness, lean_name(witness)))
-                arguments.append(witness_guards[witness])
+                    for prereq_group in _witness_groups(
+                        branch_namespace, scoped_existential_guard.get(projector, ()), scope_witness_group
+                    ):
+                        for prerequisite in prereq_group:
+                            assert prerequisite in witness_guards
+                            if prerequisite not in parent_bound | set(scoped_prefix.get(projector, ())):
+                                projector_arguments.append(replacements.get(prerequisite, lean_name(prerequisite)))
+                        projector_arguments.append(witness_guards[prereq_group[0]])
+                    names = ", ".join(replacements.get(member, lean_name(member)) for member in group)
+                    guard = f"witness_guard_{next_witness_guard}"
+                    next_witness_guard += 1
+                    witness_lines.append(f"    obtain ⟨{names}, {guard}⟩ := " + " ".join([projector, *projector_arguments]))
+                    for member in group:
+                        witness_guards[member] = guard
+                for member in group:
+                    if member not in parent_bound | set(scoped_prefix.get(branch_fact, ())):
+                        arguments.append(replacements.get(member, lean_name(member)))
+                arguments.append(witness_guards[group[0]])
             branch_application = " ".join([branch_fact, *arguments])
             selected_refutation = "missing_or" + _left_associated_projection(len(disjuncts), selected_case)
             proof = [
                 "    classical",
-                *_scope_entry_and_specializations(
+                *scope_entry(
                     namespace, scope_contexts, scoped_prefix.get(fact, ()),
                     scope_row_guard(fact), [], replacements,
                 ),
@@ -4535,7 +5056,7 @@ def _render_chapter_steps(
                 cursor = cursor.conclusion
             assert to_mpl(cursor) == conclusion_mpl
             proof = [
-                *_scope_entry_and_specializations(
+                *scope_entry(
                     namespace,
                     scope_contexts,
                     scoped_prefix.get(fact, ()),
@@ -4603,7 +5124,7 @@ def _render_chapter_steps(
                 branch_dependencies.append(matches[0])
 
             or_fact = _row_reference(str(dependencies[0]["step"]))
-            entry_lines = _scope_entry_and_specializations(
+            entry_lines = scope_entry(
                 namespace, scope_contexts, scoped_prefix.get(fact, ()),
                 scope_row_guard(fact),
                 [_scoped_dependency(
@@ -4644,6 +5165,7 @@ def _render_chapter_steps(
                     str(branch_dependency["expression"]["mpl"])
                 )
                 proof.append(f"    · have branch_compact := or_branch_{branch_position}")
+                next_case_bundle = 0
 
                 # The witness helpers serve both forms of a case: one branch
                 # fact, or a source fact with its equalities (D-826).
@@ -4660,7 +5182,10 @@ def _render_chapter_steps(
                     The case is an existence: unfolded it is a negated universal,
                     so `existsAndOfNotForallImpNot` yields the witness with the
                     definition's full element bundle; the term projects the
-                    conjunct the branch rows recorded for that witness.
+                    conjunct the branch rows recorded for that witness. Repeated
+                    extractions from the same case assumption receive distinct
+                    bundle names so later obtain lines never shadow earlier
+                    bundles.
                     @param witness The branch witness the case assumption introduces.
                     @return The obtain tactic line and the bundle term that stands
                     for the witness guard.
@@ -4714,7 +5239,13 @@ def _render_chapter_steps(
                         )
                     )
                     witness_name = replacements.get(witness, lean_name(witness))
-                    witness_bundle = f"or_witness_bundle_{branch_position}"
+                    nonlocal next_case_bundle
+                    next_case_bundle += 1
+                    witness_bundle = (
+                        f"or_witness_bundle_{branch_position}"
+                        if next_case_bundle == 1
+                        else f"or_witness_bundle_{branch_position}_{next_case_bundle}"
+                    )
                     return (
                         f"      obtain ⟨{witness_name}, {witness_bundle}⟩ "
                         ":= existsAndOfNotForallImpNot branch_compact",
@@ -4767,50 +5298,78 @@ def _render_chapter_steps(
 
                     assert (witness_namespace, witness) in scope_witness_projector, (
                         f"branch witness {witness!r} has no establishing row")
+                    if (
+                        namespace == "main"
+                        and witness in main_witness_guards
+                        and witness in as_sources(_free_tokens(conclusion_expression))
+                    ):
+                        main_guard_name, main_group, main_bundle = main_witness_guards[witness]
+                        branch_group = scope_witness_group[(witness_namespace, witness)]
+                        branch_bundle = scope_witness_bundle[(witness_namespace, witness)]
+                        assert main_group == branch_group, (
+                            f"main witness {witness!r} group {main_group!r} differs from branch group {branch_group!r}"
+                        )
+                        assert to_mpl(main_bundle) == to_mpl(branch_bundle), (
+                            f"main witness {witness!r} bundle {to_mpl(main_bundle)!r} differs from branch bundle {to_mpl(branch_bundle)!r}"
+                        )
+                        for member in main_group:
+                            witness_guards[member] = main_guard_name
+                        return
                     if is_case_witness(witness):
                         obtain_line, bundle_term = case_witness_extraction(witness)
                         proof.append(obtain_line)
                         witness_guards[witness] = bundle_term
                         return
                     projector = scope_witness_projector[(witness_namespace, witness)]
-                    assert projector in scoped_existential and scoped_witness[projector] == (witness,)
+                    projected_group = scoped_witness[projector]
+                    assert projector in scoped_existential and witness in projected_group
                     assert fact_namespaces[projector] == witness_namespace
                     projector_arguments = [
                         *(replacements.get(variable, lean_name(variable))
                           for variable in scoped_prefix.get(projector, ())),
                         *branch_context,
                     ]
-                    for prerequisite in scoped_existential_guard.get(projector, ()):
-                        if prerequisite not in witness_guards:
-                            obtain_branch_witness(prerequisite)
-                        if prerequisite not in parent_bound | set(scoped_prefix.get(projector, ())):
-                            projector_arguments.append(replacements.get(prerequisite, lean_name(prerequisite)))
-                        projector_arguments.append(witness_guards[prerequisite])
-                    guard = f"witness_guard_{len(witness_guards) + 1}"
-                    proof.append(f"      obtain ⟨{replacements.get(witness, lean_name(witness))}, {guard}⟩ := "
+                    for prereq_group in _witness_groups(
+                        witness_namespace, scoped_existential_guard.get(projector, ()), scope_witness_group
+                    ):
+                        for prerequisite in prereq_group:
+                            if prerequisite not in witness_guards:
+                                obtain_branch_witness(prerequisite)
+                            if prerequisite not in parent_bound | set(scoped_prefix.get(projector, ())):
+                                projector_arguments.append(replacements.get(prerequisite, lean_name(prerequisite)))
+                        projector_arguments.append(witness_guards[prereq_group[0]])
+                    nonlocal next_branch_guard
+                    names = ", ".join(replacements.get(member, lean_name(member)) for member in projected_group)
+                    guard = f"witness_guard_{next_branch_guard}"
+                    next_branch_guard += 1
+                    proof.append(f"      obtain ⟨{names}, {guard}⟩ := "
                                  + " ".join([projector, *projector_arguments]))
-                    witness_guards[witness] = guard
+                    for member in projected_group:
+                        witness_guards[member] = guard
 
+                case_definition = (binary_definitions.get(branch_expression.head)
+                                   if isinstance(branch_expression, Atom) else None)
                 if equality_plan is not None:
                     case_plan = equality_plan[branch_position - 1]
                     indexes = [case_plan["source"], *case_plan["equalities"]]
                     case_namespace = cases[branch_position - 1][1]
                     inherited = scope_row_guard(fact)
+                    inherited_guards, _ = _initial_witness_guards(
+                        namespace, inherited, scope_witness_group
+                    )
                     local_witnesses = sorted({
                         witness for index in indexes
                         for witness in scoped_witness.get(_row_reference(str(dependencies[index+1]["step"])), ())
                         if witness not in inherited})
                     local_guards = {}
-                    case_definition = (binary_definitions.get(branch_expression.head)
-                                       if isinstance(branch_expression, Atom) else None)
-                    if local_witnesses and not (len(local_witnesses) == 1 and isinstance(case_definition, dict)
-                                                and case_definition["category"] == "existence"):
+                    witness_namespace = case_namespace
+                    if local_witnesses and not (len(local_witnesses) == 1 and is_case_witness(local_witnesses[0])):
                         # The case's facts rest on witnesses its own rows
-                        # establish (an existence unpacked inside the case, the
-                        # case assumption itself no existence): obtain each from
-                        # its establishing row, as a convergence without
-                        # equalities does, then apply the facts to them.
-                        witness_namespace = case_namespace
+                        # establish (or a single witness projected inside the
+                        # branch from a different existence than the case
+                        # assumption): obtain each from its establishing row, as
+                        # a convergence without equalities does, then apply the
+                        # facts to them.
                         parent_bound = {variable for variables, _ in parent_layers for variable in variables}
                         branch_context = []
                         for layer_index, (variables, _) in enumerate(parent_layers, 1):
@@ -4818,8 +5377,9 @@ def _render_chapter_steps(
                                                   for variable in variables)
                             branch_context.append(f"scope_premise_{layer_index}")
                         branch_context.append("branch_compact")
-                        witness_guards = {witness: f"witness_guard_{index}"
-                                          for index, witness in enumerate(inherited, 1)}
+                        witness_guards, next_branch_guard = _initial_witness_guards(
+                            namespace, inherited, scope_witness_group
+                        )
                         for witness in local_witnesses:
                             if witness not in witness_guards:
                                 obtain_branch_witness(witness)
@@ -4865,11 +5425,17 @@ def _render_chapter_steps(
                                 arguments.append(f"scope_premise_{layer_index}")
                             arguments.append("branch_compact")
                             parent_bound = {variable for variables, _ in parent_layers for variable in variables}
-                            for witness in scoped_witness.get(source_fact, ()):
-                                if witness not in parent_bound | set(scoped_prefix.get(source_fact, ())):
-                                    arguments.append(replacements.get(witness, lean_name(witness)))
-                                arguments.append(local_guards[witness] if witness in local_guards
-                                    else f"witness_guard_{inherited.index(witness)+1}")
+                            for group in _witness_groups(
+                                case_namespace, scoped_witness.get(source_fact, ()), scope_witness_group
+                            ):
+                                for witness in group:
+                                    if witness not in parent_bound | set(scoped_prefix.get(source_fact, ())):
+                                        arguments.append(replacements.get(witness, lean_name(witness)))
+                                arguments.append(
+                                    local_guards[group[0]]
+                                    if group[0] in local_guards
+                                    else inherited_guards[group[0]]
+                                )
                             term = " ".join([source_fact, *arguments])
                         proof.append(f"      have case_support_{position} := {term}")
                     if case_plan["retired"]:
@@ -4906,21 +5472,36 @@ def _render_chapter_steps(
                     arguments.append(f"scope_premise_{layer_index}")
                 arguments.append("branch_compact")
                 inherited_witnesses = scope_row_guard(fact)
+                inherited_guards, next_branch_guard = _initial_witness_guards(
+                    namespace, inherited_witnesses, scope_witness_group
+                )
                 parent_bound = {variable for variables, _ in parent_layers for variable in variables}
                 branch_context = arguments[len(scoped_prefix.get(branch_fact, ())):]
-                for witness in scoped_witness.get(branch_fact, ()):
-                    if witness in inherited_witnesses:
-                        if witness not in parent_bound | set(scoped_prefix.get(branch_fact, ())):
-                            arguments.append(replacements.get(witness, lean_name(witness)))
-                        arguments.append(f"witness_guard_{inherited_witnesses.index(witness) + 1}")
+                for group in _witness_groups(
+                    dependency_namespace, scoped_witness.get(branch_fact, ()), scope_witness_group
+                ):
+                    if all(witness in inherited_guards for witness in group):
+                        for witness in group:
+                            if witness not in parent_bound | set(scoped_prefix.get(branch_fact, ())):
+                                arguments.append(replacements.get(witness, lean_name(witness)))
+                        arguments.append(inherited_guards[group[0]])
                 witnesses = tuple(witness for witness in scoped_witness.get(branch_fact, ())
                                   if witness not in inherited_witnesses)
                 branch_application = " ".join([branch_fact, *arguments])
                 case_definition = (binary_definitions.get(branch_expression.head)
                                    if isinstance(branch_expression, Atom) else None)
 
-                if witnesses and not (len(witnesses) == 1 and isinstance(case_definition, dict)
-                                      and case_definition["category"] == "existence"):
+                # A single witness of an existence case is the case assumption's
+                # own witness unless a row inside the case establishes it from
+                # another existence (a fired hypothesis's head, a rule's
+                # existence): then it is obtained from that row, like the
+                # witnesses of the general form.
+                single_case_witness = (
+                    len(witnesses) == 1 and isinstance(case_definition, dict)
+                    and case_definition["category"] == "existence"
+                    and ((witness_namespace, witnesses[0]) not in scope_witness_projector
+                         or is_case_witness(witnesses[0])))
+                if witnesses and not single_case_witness:
                     # The branch minted several witnesses: the case assumption's
                     # own witness (its existence case opened inside the branch)
                     # and witnesses of its own existence rows (a replayed
@@ -4929,8 +5510,7 @@ def _render_chapter_steps(
                     # case assumption and every other from the row that
                     # establishes it, then apply the branch fact to every
                     # witness in its binder order.
-                    witness_guards = {witness: f"witness_guard_{index}"
-                                      for index, witness in enumerate(inherited_witnesses, 1)}
+                    witness_guards = dict(inherited_guards)
 
                     for witness in witnesses:
                         if witness not in witness_guards:
@@ -4940,10 +5520,13 @@ def _render_chapter_steps(
                           for variable in scoped_prefix.get(branch_fact, ())),
                         *branch_context,
                     ]
-                    for witness in scoped_witness.get(branch_fact, ()):
-                        if witness not in parent_bound | set(scoped_prefix.get(branch_fact, ())):
-                            branch_arguments.append(replacements.get(witness, lean_name(witness)))
-                        branch_arguments.append(witness_guards[witness])
+                    for group in _witness_groups(
+                        dependency_namespace, scoped_witness.get(branch_fact, ()), scope_witness_group
+                    ):
+                        for witness in group:
+                            if witness not in parent_bound | set(scoped_prefix.get(branch_fact, ())):
+                                branch_arguments.append(replacements.get(witness, lean_name(witness)))
+                        branch_arguments.append(witness_guards[group[0]])
                     branch_application = " ".join([branch_fact, *branch_arguments])
                 elif witnesses:
                     witness = witnesses[0]
@@ -5001,7 +5584,7 @@ def _render_chapter_steps(
             else:
                 assert str(dependencies[0]["namespace"]) == namespace
                 assert source_fact not in scoped_existential
-                proof = _scope_entry_and_specializations(
+                proof = scope_entry(
                     namespace,
                     scope_contexts,
                     scoped_prefix.get(fact, ()),
@@ -5102,7 +5685,7 @@ def _render_chapter_steps(
             assert not dependencies
             proof = ([f"    intro {replacements.get(variable, lean_name(variable))}"
                       for variable in main_unbound] if namespace == "main" else
-                     _scope_entry_and_specializations(namespace, scope_contexts,
+                     scope_entry(namespace, scope_contexts,
                          scoped_prefix.get(fact, ()), scope_row_guard(fact), [], replacements))
             proof.append("    rfl")
             mechanism = "certificate-checked local variable alias"
@@ -5143,7 +5726,7 @@ def _render_chapter_steps(
             ]
             assert len(matching_premises) == 1
             proof = [
-                *_scope_entry_and_specializations(
+                *scope_entry(
                     namespace,
                     scope_contexts,
                     scoped_prefix.get(fact, ()),
@@ -5158,7 +5741,7 @@ def _render_chapter_steps(
             assert len(dependencies) == 1
             assert dependencies[0]["source_kind"] == "integration_goal_template"
             if scoped_action:
-                proof = _scope_entry_and_specializations(
+                proof = scope_entry(
                     namespace, scope_contexts, scoped_prefix.get(fact, ()),
                     scope_row_guard(fact), [], replacements)
             else:
@@ -5198,7 +5781,7 @@ def _render_chapter_steps(
             if action == "integration_conjoin":
                 assert "reformulation_definition" in step
                 if scoped_action:
-                    proof = _scope_entry_and_specializations(
+                    proof = scope_entry(
                         namespace, scope_contexts, scoped_prefix.get(fact, ()),
                         scope_row_guard(fact), [], replacements)
                 else:
@@ -5246,7 +5829,7 @@ def _render_chapter_steps(
                 else:
                     # Enter the opening scope; the subproof's fact takes that
                     # scope's binders and premises before its own layers.
-                    target_prefix = _scope_entry_and_specializations(
+                    target_prefix = scope_entry(
                         namespace, scope_contexts, scoped_prefix.get(fact, ()),
                         scope_row_guard(fact), [], replacements)
                     for index, (bound_variables, _) in enumerate(
@@ -5271,6 +5854,7 @@ def _render_chapter_steps(
                         dependencies[0], source_fact, scoped_prefix, scoped_witness,
                         scoped_existential, scoped_existential_guard,
                     )]
+                    seen_projectors: set[str] = set()
                     for witness in scoped_witness[source_fact]:
                         if witness in row_guards:
                             continue
@@ -5280,7 +5864,10 @@ def _render_chapter_steps(
                         projector = scope_witness_projector[(source_namespace, witness)]
                         assert fact_namespaces[projector] == source_namespace, (
                             f"witness {witness!r} of a discharged fact is made outside its subproof")
-                        assert projector in scoped_existential and scoped_witness[projector] == (witness,)
+                        assert projector in scoped_existential and witness in scoped_witness[projector]
+                        if projector in seen_projectors:
+                            continue
+                        seen_projectors.add(projector)
                         scoped_dependencies.append(_scoped_dependency(
                             {"namespace": source_namespace}, projector,
                             scoped_prefix, scoped_witness, scoped_existential, scoped_existential_guard,
@@ -5288,7 +5875,7 @@ def _render_chapter_steps(
                     proof = [
                         *target_prefix,
                         f"    simp only [{definition_rule}]",
-                        *_scope_entry_and_specializations(
+                        *scope_entry(
                             source_namespace, scope_contexts, (),
                             (), scoped_dependencies, replacements,
                             entered_namespace=None if namespace == "main" else namespace,
@@ -5320,7 +5907,7 @@ def _render_chapter_steps(
                 else:
                     # Inside a scope the rule sits under the scope's binders,
                     # premises and the row's witness guards.
-                    proof = _scope_entry_and_specializations(
+                    proof = scope_entry(
                         namespace, scope_contexts, scoped_prefix.get(fact, ()),
                         scope_row_guard(fact), [], replacements)
                 cursor = conclusion_expression
@@ -5859,7 +6446,12 @@ def _or_elimination_case_split(
     operator, `in2[x,y,f]` for a unary one such as the successor; its proof
     follows the anchor's `NaturalNumbers` and that operator's `fXYZ` / `fXY`
     structure to the compiled slot rule `in3[1,2,3,f] ⇒ in[k,X]` /
-    `in2[1,2,f] ⇒ in[k,X]`.
+    `in2[1,2,f] ⇒ in[k,X]`. When no merged premise is such a function
+    premise for the variable, the function atom is an element of a merged
+    existence premise (a preorder, ∃p ∈ N with `in3[n,p,m,+]`, types m): the
+    proof obtains that premise's witness with `existsAndOfNotForallImpNot`,
+    projects the element from the witness's bundle and applies the same slot
+    rule to it.
     @param merged The merged theorem, with its anchor.
     @param citations The two variants and the or theorem, in citation order, with their anchors.
     @param definition_head The or theorem's or definition.
@@ -5869,7 +6461,8 @@ def _or_elimination_case_split(
     @invariant A variant that is not the shared premises plus one binder-free
     guard, a merged premise past the shared ones that is not a binder-free
     typing, leaves that do not match the guards, or an or premise this proof
-    cannot discharge asserts.
+    cannot discharge (neither a function premise nor a function element of a
+    two-element existence premise holds its variable) asserts.
     """
 
     assert binary_definitions is not None and len(citations) == 3
@@ -5975,14 +6568,94 @@ def _or_elimination_case_split(
             proved[fact] = fact
         return fact, arguments
 
+    def existence_holds(premise: Expression, element: Expression, member: str) -> bool:
+        """
+        @brief Whether an existence premise's element holds a member in a function's term slot.
+        @details
+        The element is read from the premise's existence definition, with the
+        premise's arguments in place of the definition's parameters: it holds
+        the member when it is an `in2` or `in3` atom one of whose term slots
+        (every slot but the operator's, the last) is a parameter the premise
+        fills with the member. The witness placeholder is no merged variable.
+        @param premise A merged premise, an atom over an existence definition.
+        @param element One element of that definition, unsubstituted.
+        @param member A variable of the merged theorem.
+        @return True when the element types the member through a function premise.
+        """
+
+        if not (isinstance(element, Atom) and element.head in structure_of):
+            return False
+        parameters = {f"u_{position}": argument for position, argument in enumerate(premise.arguments, start=1)}
+        return member in [parameters[argument] for argument in element.arguments[:-1] if argument in parameters]
+
+    def existence_witness_element(index: int, premise: Atom, position: int) -> tuple[Atom, str]:
+        """
+        @brief One element of a merged existence premise and its proof, for the premise's witness.
+        @details
+        The premise's definition is an existence with two elements and one
+        local placeholder, so the premise unfolds to the negated universal
+        `¬ ∀ v, P v → ¬ Q v` and `existsAndOfNotForallImpNot` yields its
+        witness, named `or_elim_witness_<index>`, with the bundle `P w ∧ Q w`
+        (`or_elim_witness_bundle_<index>`); the obtain is written once per
+        premise (recorded in `proved`). The element is returned with the
+        premise's arguments in place of the definition's parameters and the
+        witness in place of the placeholder; its proof projects it from the
+        bundle.
+        @param index One-based position of the premise among the merged premises.
+        @param premise The merged premise, an atom over an existence definition.
+        @param position Zero-based position of the element in the definition.
+        @return The substituted element and the bundle projection proving it.
+        @invariant An existence definition without exactly two elements or one
+        local placeholder, a premise argument that carries the witness name,
+        or an element that is no atom asserts.
+        """
+
+        definition = binary_definitions[premise.head]
+        assert definition["category"] == "existence" and len(definition["elements"]) == 2, \
+            f"or elimination: {premise.head} is no two-element existence"
+        elements = [parse_mpl(str(element)) for element in definition["elements"]]
+        placeholders = {argument for element in elements for atom in iter_atoms(element)
+                        for argument in atom.arguments if not argument.startswith("u_")}
+        assert len(placeholders) == 1, f"or elimination: {premise.head} has not one witness placeholder"
+        witness = f"or_elim_witness_{index}"
+        assert witness not in premise.arguments
+        parameters = {f"u_{position}": argument for position, argument in enumerate(premise.arguments, start=1)}
+        elements = [map_arguments(element, lambda token: witness if token in placeholders else parameters[token])
+                    for element in elements]
+        element = elements[position]
+        assert isinstance(element, Atom)
+        bundle = f"or_elim_witness_bundle_{index}"
+        if bundle not in proved:
+            lines.append(f"    obtain ⟨{name(witness)}, {bundle}⟩ := "
+                         f"existsAndOfNotForallImpNot or_elimination_premise_{index}")
+            proved[bundle] = bundle
+        path = _conjunct_path(Conjunction(tuple(elements)), element)
+        return element, bundle + "".join(".1" if direction == 1 else ".2" for direction in path)
+
     def typing_fact(member: str, domain: str) -> str:
-        """A proof of `domain member` from an `in2` or `in3` premise holding the member."""
-        source = next(((index, premise) for index, (_, premise) in enumerate(merged_layers, start=1)
+        """
+        A proof of `domain member` from an `in2` or `in3` fact holding the member
+        in a term slot: a merged premise, else, when no merged premise holds it,
+        an element of a merged existence premise, for the premise's obtained witness.
+        """
+        source = next(((premise, f"or_elimination_premise_{index}")
+                       for index, (_, premise) in enumerate(merged_layers, start=1)
                        if isinstance(premise, Atom) and premise.head in structure_of
                        and member in premise.arguments[:-1]),
                       None)
-        assert source is not None, f"or elimination: no in2 or in3 premise types {member}"
-        index, premise = source
+        if source is None:
+            existence_sources = [
+                (index, premise, position)
+                for index, (_, premise) in enumerate(merged_layers, start=1)
+                if isinstance(premise, Atom) and premise.head in binary_definitions
+                and binary_definitions[premise.head]["category"] == "existence"
+                for position, element in enumerate(binary_definitions[premise.head]["elements"])
+                if existence_holds(premise, parse_mpl(str(element)), member)]
+            assert existence_sources, (
+                f"or elimination: neither an in2 or in3 premise nor an in2 or in3 element "
+                f"of an existence premise types {member}")
+            source = existence_witness_element(*existence_sources[0])
+        premise, premise_proof = source
         terms_of_premise = premise.arguments[:-1]
         slot = terms_of_premise.index(member)
         structure_head = structure_of[premise.head]
@@ -6004,7 +6677,7 @@ def _or_elimination_case_split(
         fact = f"or_elim_typing_{lean_name(member)}"
         if fact not in proved:
             terms = " ".join(name(argument) for argument in terms_of_premise)
-            lines.append(f"    have {fact} : {name(domain)} {name(member)} := {rule_fact} {terms} or_elimination_premise_{index}")
+            lines.append(f"    have {fact} : {name(domain)} {name(member)} := {rule_fact} {terms} {premise_proof}")
             proved[fact] = fact
         return fact
 
@@ -6174,10 +6847,7 @@ def _helper_free_tokens(
     for source_step in _existence_projection_sources(chapter):
         source_record = next(step for step in steps if str(step["id"]) == source_step)
         source = parse_mpl(str(source_record["conclusion"]["mpl"]))
-        assert isinstance(source, Negation)
-        inner = source.inner
-        assert isinstance(inner, Implication) and inner.bound_variables
-        witness_tokens.add(inner.bound_variables[0])
+        witness_tokens.update(_counterexample_witnesses_data(source)[0])
     scope_bound_tokens: set[str] = set()
     for context in chapter.get("scope_contexts", []):
         assert isinstance(context, dict)
@@ -6378,6 +7048,33 @@ def _induction_property(theorem: dict[str, object]) -> Expression:
         )
 
     return remove_binder(body)
+
+
+SOLVE_BY_ELIM_DEFAULT_DEPTH = 6
+
+
+def _hypothesis_premise_search(premise_labels: list[str]) -> str:
+    """
+    @brief Render the tactic that closes an induction hypothesis' premises.
+    @details After `apply <hypothesis>` every premise of the hypothesis is one
+    goal, and `solve_by_elim*` closes them from the assumption's own introduced
+    premises with backtracking across all goals. The search spends one level of
+    its depth on every goal it closes and needs one more to end, so Lean's
+    default depth of 6 serves at most five premises. For a longer list the
+    depth is written out as the premise count plus the default, which keeps
+    the reserve the default leaves a short list. Lean elaborates the written
+    depth against `Lean.Meta.SolveByElim.SolveByElimConfig`, which
+    `ProofSupport.lean` imports.
+    @param premise_labels Lean names of the introduced premises, at least one.
+    @return The tactic text without indentation.
+    """
+
+    assert premise_labels
+    listed = ", ".join(premise_labels)
+    if len(premise_labels) < SOLVE_BY_ELIM_DEFAULT_DEPTH:
+        return f"solve_by_elim* only [{listed}]"
+    depth = len(premise_labels) + SOLVE_BY_ELIM_DEFAULT_DEPTH
+    return f"solve_by_elim* (maxDepth := {depth}) only [{listed}]"
 
 
 def _render_induction_theorem(
@@ -6583,10 +7280,10 @@ def _render_induction_theorem(
             # share a predicate (E3: two power facts), where a greedy
             # `assumption` binds a hypothesis variable to the wrong one.
             assumption_premises, _ = _flatten_implications(expression)
-            premise_labels = ", ".join(
+            premise_labels = [
                 f"{label}_premise_{index}"
                 for index in range(1, len(assumption_premises) + 1)
-            )
+            ]
             proof = [
                 *(
                     "  " + introduction
@@ -6598,8 +7295,8 @@ def _render_induction_theorem(
                 ),
                 f"      apply {hypothesis}",
                 *(
-                    [f"      solve_by_elim* only [{premise_labels}]"]
-                    if assumption_premises
+                    [f"      {_hypothesis_premise_search(premise_labels)}"]
+                    if premise_labels
                     else []
                 ),
             ]
@@ -7188,12 +7885,13 @@ def _render_reformulated_theorem(
         variable_types,
         output_replacements,
     )
-    general_parameters = [
-        argument
-        for argument in defining_expression.arguments
-        if argument not in CONTEXT_TOKENS and argument != output_placeholder
-    ]
-    assert len(general_parameters) == len(set(general_parameters))
+    general_parameters = list(
+        dict.fromkeys(
+            argument
+            for argument in defining_expression.arguments
+            if argument not in CONTEXT_TOKENS and argument != output_placeholder
+        )
+    )
     if general_parameters:
         binders = " ".join(
             f"({replacements.get(argument, lean_name(argument))} : "
@@ -7595,7 +8293,7 @@ def render_gauss_theory(
                 signatures=certificate["types"],
             )
         elif method == "or theorem":
-            assert corpus_kind(corpus_id) == "fta"
+            assert corpus_kind(corpus_id) in ("gauss", "fta")
             theorem_lines, manifest = _render_or_theorem(
                 theorem,
                 anchor_head,
@@ -7603,7 +8301,7 @@ def render_gauss_theory(
                 signatures=certificate["types"],
             )
         elif method == "or elimination":
-            assert corpus_kind(corpus_id) == "fta"
+            assert corpus_kind(corpus_id) in ("gauss", "fta")
             theorem_lines, manifest = _render_or_elimination_theorem(
                 theorem,
                 anchor_head,

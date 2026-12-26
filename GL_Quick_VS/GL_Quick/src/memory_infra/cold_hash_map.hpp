@@ -746,6 +746,59 @@ namespace gl {
             return true;
         }
 
+        /// @brief Test whether stored key `id` begins with `prefix` without
+        ///        materializing the whole key (prefix-pack safe).
+        ///
+        /// @param id        A stored id (`1 <= id <= count()`).
+        /// @param prefix    Prefix bytes (`prefixLen == 0` allows `nullptr`).
+        /// @param prefixLen Number of prefix bytes to check.
+        /// @return `true` when the key has length >= `prefixLen` and its leading
+        ///         `prefixLen` bytes match `prefix`.
+        GL_FORCEINLINE bool startsWith(int32_t id, const char* prefix,
+                         int32_t prefixLen) const {
+            assert(id > 0 && id <= count());
+            assert(prefixLen >= 0);
+            const ColdStringLocation& loc = locations_[id - 1];
+            if (loc.len < prefixLen) return false;
+            if (prefixLen == 0) return true;
+            if (shared_ != nullptr)
+                return std::memcmp(sharedBytesAt(loc.byteStart).ptr, prefix,
+                    static_cast<std::size_t>(prefixLen)) == 0;
+            if (loc.byteStart < 0)
+                return std::memcmp(batchBytesAt(loc).ptr, prefix,
+                    static_cast<std::size_t>(prefixLen)) == 0;
+            if (prefixes_ != nullptr && !prefixes_->rows.empty()) {
+                int32_t needed = prefixLen;
+                int links = 0;
+                int32_t cur = id;
+                while (needed > 0) {
+                    const auto current = locations_[cur - 1];
+                    const auto reference = prefixes_->rows[cur - 1];
+                    assert((current.byteStart >= 0 || reference.prefix == 0)
+                        && "a batch-dictionary reference always holds the whole key");
+                    if (needed > reference.prefix) {
+                        int32_t available = 0;
+                        const char* suffix = storedRun(current, available);
+                        assert(available >= needed - reference.prefix);
+                        if (std::memcmp(suffix, prefix + reference.prefix,
+                                static_cast<std::size_t>(needed - reference.prefix)) != 0)
+                            return false;
+                    }
+                    needed = std::min(needed, reference.prefix);
+                    if (needed > 0) {
+                        assert(reference.predecessor > 0 && ++links < 16);
+                        cur = reference.predecessor;
+                    }
+                }
+                return true;
+            }
+            int32_t run = 0;
+            const char* p = bytePool_.contiguousRun(loc.byteStart, run);
+            assert(run >= loc.len
+                && "BytesKeyStore::startsWith: key straddles a page");
+            return std::memcmp(p, prefix, static_cast<std::size_t>(prefixLen)) == 0;
+        }
+
         /// @brief Decode to a contiguous view of the cold bytes.
         ///
         /// @details
@@ -1874,7 +1927,7 @@ namespace gl {
     /// shift — and a whole key's run CAN be dropped (the owning
     /// `HashMap::eraseSetIf` run-aware compaction). The exposed primitives
     /// (`runStartRaw` / `setRunStartRaw`, `valueRaw` / `setValueRaw`,
-    /// `insertValueAt` / `eraseValueAt`, `truncateRunStarts` / `truncateValues`)
+    /// `insertValueAt` / `eraseValuesAt`, `truncateRunStarts` / `truncateValues`)
     /// are the 0-based raw-column building blocks those owning-map operations
     /// splice with. Two deload tags (the run-start column + the value column),
     /// the same shape `CsrValueStore` deloads — so the bytes are a pure function
@@ -2020,12 +2073,6 @@ namespace gl {
         /// @param v   The value to splice in.
         void insertValueAt(int32_t pos, const V& v) { values_.insertAt(pos, v); }
 
-        /// @brief Remove the value at column position `pos`, shifting the tail
-        ///        left.
-        ///
-        /// @param pos Position in `[0, valueCount())`.
-        void eraseValueAt(int32_t pos) { values_.erase(pos); }
-
         /// @brief Splice `n` values into the value column at `pos` with ONE
         ///        tail shift — the grow half of `assignSet`.
         ///
@@ -2046,7 +2093,7 @@ namespace gl {
         ///        tail shift — the shrink half of `assignSet`.
         ///
         /// @details
-        /// Equivalent to `n` successive `eraseValueAt(pos)` calls, including
+        /// Equivalent to removing `n` values at `pos`, including
         /// the tail pages freed; the value tail moves once.
         ///
         /// @param pos First removed position; `pos + n <= valueCount()`.
@@ -3901,11 +3948,11 @@ namespace gl {
         /// @return `true` when `k` has been minted.
         bool contains(const KeyView& k) const { return lookup(k) != 0; }
 
-        // ---- Erase surface (POD-key set + single-value map) ----------------
-        // Both call `KeyStore::eraseAt` + `ValueStore::eraseValueAt`, so they
-        // instantiate only where both exist (POD-key set / map). A byte-key or
-        // multimap erase is deliberately deferred — naming it there is a compile
-        // error, the intended "not supported yet" signal.
+        // ---- Erase surface (POD-key / byte-key set + single-value map) ----
+        // `erase` routes through `eraseIf`, which compacts via `KeyStore::moveKeyTo` /
+        // `truncate` and `ValueStore::moveValue` / `truncateValues` (`EmptyValueStore`
+        // / `SingleValueStore`); `CsrValueStore` omits per-key `moveValue` and erases
+        // through run-aware `eraseSetIf` instead.
 
         /// @brief Remove key `k` if present — the per-key erase.
         ///
@@ -3973,6 +4020,10 @@ namespace gl {
             }
             ks_.endStableErase();
             if (removed != 0) rebuildIndex();
+            if (removed != 0) {
+                ++writeEpoch_;
+                ++eraseEpoch_;
+            }
             return removed;
         }
 
@@ -4002,6 +4053,7 @@ namespace gl {
                 && "HashMap::insert on an existing key (set-once — an in-place "
                    "value replace needs a reviewed PagedVector change)");
             ValueStore::appendValue(v);
+            ++writeEpoch_;
             return id;
         }
 
@@ -4024,6 +4076,7 @@ namespace gl {
             assert(id == before + 1
                 && "HashMap::insertAt on an existing key");
             ValueStore::appendValue(v);
+            ++writeEpoch_;
             return id;
         }
 
@@ -4076,6 +4129,7 @@ namespace gl {
             assert(id >= 1 && id <= ks_.count()
                 && "HashMap::setValueAt on an unset id");
             ValueStore::setValueAt(id, v);
+            ++writeEpoch_;
         }
 
         /// @brief Overwrite key `id`'s value in place WITHOUT escalating the
@@ -4090,8 +4144,10 @@ namespace gl {
         /// dirty state is meaningless (it produces no deload image) — the
         /// pull-model mail cursor, advanced disjointly in the parallel phase-1
         /// pull. On a deloadable map it would silently skip the rewrite — a
-        /// Rule-8/19 violation. A member template via the defaulted `VS`, so a
-        /// set never names it.
+        /// Rule-8/19 violation. Intentionally leaves `writeEpoch_` untouched
+        /// for the same reason it skips `dirty_`, so concurrent Phase-1 disjoint
+        /// cursor updates (`MailLog::mailCursor`) remain race-free. A member
+        /// template via the defaulted `VS`, so a set never names it.
         ///
         /// @tparam VS The value store (defaulted; do not pass explicitly).
         /// @param id A minted id; `1 <= id <= count()`.
@@ -4130,7 +4186,29 @@ namespace gl {
                        "(append-to-tail only — interior insert is deferred)");
             }
             ValueStore::appendValue(v);
+            ++writeEpoch_;
             return id;
+        }
+
+        /// @brief Append one value directly to the current tail key's run without re-hashing the key.
+        ///
+        /// @details Requires @p expectedTailId to equal `count()` (asserted) so
+        /// callers appending contiguous values to the most recently opened key
+        /// skip redundant key hashing while maintaining identical CSR layout and
+        /// `writeEpoch_` progression as `appendToTail`.
+        ///
+        /// @tparam VV Value type (deduced).
+        /// @param expectedTailId Identifier of the current tail key (`count()`, asserted).
+        /// @param v              Value to append to the tail key's run.
+        /// @return Nothing.
+        /// @invariant `expectedTailId >= 1 && expectedTailId == count()` (asserted).
+        /// @see appendToTail.
+        template <typename VV>
+        void appendValueToTailKey(int32_t expectedTailId, const VV& v) {
+            assert(expectedTailId >= 1 && expectedTailId == ks_.count()
+                && "HashMap::appendValueToTailKey requires the active tail key id");
+            ValueStore::appendValue(v);
+            ++writeEpoch_;
         }
 
         /// @brief Total number of values across every run (multi-value map).
@@ -4200,6 +4278,7 @@ namespace gl {
             if (id == before + 1) {          // brand-new key: open run + 1 value
                 ValueStore::openRun();
                 ValueStore::appendValue(v);
+                ++writeEpoch_;
                 return id;
             }
             const int32_t rs = ValueStore::runStartRaw(id - 1);
@@ -4214,6 +4293,7 @@ namespace gl {
                 return id;                   // cmp-equal -> already present
             ValueStore::insertValueAt(rs + lo, v);
             ValueStore::shiftRunStartsRaw(id, ks_.count(), 1);   // later runs move +1
+            ++writeEpoch_;
             return id;
         }
 
@@ -4253,6 +4333,7 @@ namespace gl {
             if (id == before + 1) {          // brand-new key
                 ValueStore::openRun();
                 for (int32_t j = 0; j < m; ++j) ValueStore::appendValue(vals[j]);
+                ++writeEpoch_;
                 return id;
             }
             const int32_t rs = ValueStore::runStartRaw(id - 1);
@@ -4268,6 +4349,7 @@ namespace gl {
                 ValueStore::eraseValuesAt(rs + m, rl - m);
                 ValueStore::shiftRunStartsRaw(id, n, m - rl);
             }
+            ++writeEpoch_;
             return id;
         }
 
@@ -4374,6 +4456,8 @@ namespace gl {
                 ValueStore::truncateRunStarts(writeKey);
                 ValueStore::truncateValues(writeVal);
                 rebuildIndex();
+                ++writeEpoch_;
+                ++eraseEpoch_;
             }
             return removed;
         }
@@ -4450,6 +4534,7 @@ namespace gl {
                     ValueStore::appendBlob(bytes + off, lens[j]);
                     off += lens[j];
                 }
+                ++writeEpoch_;
                 return id;
             }
             return assignRunAtId(id, bytes, lens, M);
@@ -4501,11 +4586,33 @@ namespace gl {
                 assert(emitted == M && bytesEmitted == newBytes
                     && "HashMap::assignRunGenerated new-run emitter shape "
                        "mismatch");
+                ++writeEpoch_;
                 return id;
             }
             return assignRunGeneratedAtId(id, M, newBytes, emit);
         }
 
+        private:
+        /// @brief Shift run-start offsets of keys strictly after @p id when @p countDelta is non-zero.
+        /// @details Preserves the `CSR_RUNSTARTS_SHIFT` runtime scope and iteration note verbatim across
+        ///          `assignRunAtId`, `assignRunGeneratedAtId`, `appendBlobToRun`, and `eraseBlobFromRun`.
+        /// @tparam VS Value-store selector; instantiated only for `BlobCsrValueStore`.
+        /// @param id         Modified key identifier (`1 <= id <= keyCount`).
+        /// @param keyCount   Total stored key count before shifting.
+        /// @param countDelta Signed change in blob count for key @p id (zero is a no-op).
+        /// @return Nothing.
+        /// @invariant Zero heap allocation; leaves `runStarts_` unchanged when @p countDelta is zero.
+        /// @see assignRunAtId, assignRunGeneratedAtId, appendBlobToRun, eraseBlobFromRun.
+        template <typename VS = ValueStore>
+        GL_FORCEINLINE void rebaseRunStartsSuffix(int32_t id, int32_t keyCount, int32_t countDelta) {
+            if (countDelta != 0) {
+                RT_SCOPE_HERE("CSR_RUNSTARTS_SHIFT");
+                RT_NOTE_ITERATIONS_HERE(keyCount - id);   // later keys renumbered
+                ValueStore::addToRunStartsSuffix(id, countDelta);
+            }
+        }
+
+        public:
         /// @brief Replace an EXISTING key id's blob run without probing its key
         ///        again.
         ///
@@ -4540,12 +4647,8 @@ namespace gl {
                 RT_SCOPE_HERE("CSR_REPLACE_RUN");
                 ValueStore::replaceRun(b0, oldCount, bytes, lens, M);
             }
-            const int32_t countDelta = M - oldCount;
-            if (countDelta != 0) {
-                RT_SCOPE_HERE("CSR_RUNSTARTS_SHIFT");
-                RT_NOTE_ITERATIONS_HERE(keyCount - id);   // later keys renumbered
-                ValueStore::addToRunStartsSuffix(id, countDelta);
-            }
+            rebaseRunStartsSuffix(id, keyCount, M - oldCount);
+            ++writeEpoch_;
             return id;
         }
 
@@ -4583,12 +4686,8 @@ namespace gl {
                 RT_SCOPE_HERE("CSR_REPLACE_RUN");
                 ValueStore::replaceRunGenerated(b0, oldCount, M, newBytes, emit);
             }
-            const int32_t countDelta = M - oldCount;
-            if (countDelta != 0) {
-                RT_SCOPE_HERE("CSR_RUNSTARTS_SHIFT");
-                RT_NOTE_ITERATIONS_HERE(keyCount - id);   // later keys renumbered
-                ValueStore::addToRunStartsSuffix(id, countDelta);
-            }
+            rebaseRunStartsSuffix(id, keyCount, M - oldCount);
+            ++writeEpoch_;
             return id;
         }
 
@@ -4627,12 +4726,8 @@ namespace gl {
                 RT_SCOPE_HERE("CSR_REPLACE_RUN");
                 ValueStore::replaceRun(b0 + oldCount, 0, blob, &len, 1);
             }
-            // One blob was inserted before every later key's run -> +1 each.
-            {
-                RT_SCOPE_HERE("CSR_RUNSTARTS_SHIFT");
-                RT_NOTE_ITERATIONS_HERE(kc - id);   // later keys renumbered
-                ValueStore::addToRunStartsSuffix(id, 1);
-            }
+            rebaseRunStartsSuffix(id, kc, 1);
+            ++writeEpoch_;
         }
 
         /// @brief Remove the `j`-th blob of an existing key `id`'s run WITHOUT
@@ -4681,12 +4776,53 @@ namespace gl {
                 RT_SCOPE_HERE("CSR_REPLACE_RUN");
                 ValueStore::replaceRun(b0 + j, 1, nullptr, nullptr, 0);
             }
-            // One blob left before every later key's run -> -1 each.
+            rebaseRunStartsSuffix(id, kc, -1);
+            ++writeEpoch_;
+        }
+
+        /// @brief Replace the `j`-th blob of an existing key `id`'s run WITHOUT
+        ///        touching the other blobs or rebasing later keys' `runStarts_`.
+        ///
+        /// @details
+        /// The in-place replacement twin of @ref eraseBlobFromRun: replaces
+        /// exactly one blob at `(id, j)` with `(bytes, len)` through
+        /// `ValueStore::replaceRun(b0 + j, 1, bytes, &len, 1)`. Because the
+        /// key's run length is unchanged (one blob replaced by one blob), every
+        /// other blob in key `id`'s run keeps its stored bytes or shared-pool
+        /// identifier untouched and `runStarts_` needs no suffix shift. The
+        /// caller must ensure @p bytes does not alias this store's own byte
+        /// pool. Single-threaded write side only (I-83). A member template,
+        /// instantiated only when called.
+        ///
+        /// @tparam VS   Value-store selector; instantiated only for
+        ///              `BlobCsrValueStore`.
+        /// @param id    An existing key's id; `1 <= id <= count()`.
+        /// @param j     The blob's position inside the key's run;
+        ///              `0 <= j < runLen(id)`.
+        /// @param bytes Pointer to the replacement blob bytes (non-null when @p len > 0).
+        /// @param len   Byte length of the replacement blob (`>= 0`).
+        /// @return Nothing.
+        /// @invariant The logical value columns equal `assignRunAtId(id, <run
+        ///            with blob j replaced>)`, byte for byte; no sibling blob
+        ///            is re-copied or re-interned.
+        /// @see eraseBlobFromRun, appendBlobToRun, assignRunAtId,
+        ///      BlobCsrValueStore::replaceRunGenerated.
+        template <typename VS = ValueStore>
+        void replaceBlobInRun(int32_t id, int32_t j, const char* bytes, int32_t len) {
+            const int32_t kc = ks_.count();
+            assert(id >= 1 && id <= kc
+                && "HashMap::replaceBlobInRun on a non-existent key");
+            assert(len >= 0 && (len == 0 || bytes != nullptr)
+                && "HashMap::replaceBlobInRun: positive length requires non-null bytes");
+            const int32_t b0 = ValueStore::runStartRaw(id - 1);
+            const int32_t oldCount = ValueStore::runLen(id, kc);
+            assert(j >= 0 && j < oldCount
+                && "HashMap::replaceBlobInRun outside the key's run");
             {
-                RT_SCOPE_HERE("CSR_RUNSTARTS_SHIFT");
-                RT_NOTE_ITERATIONS_HERE(kc - id);   // later keys renumbered
-                ValueStore::addToRunStartsSuffix(id, -1);
+                RT_SCOPE_HERE("CSR_REPLACE_RUN");
+                ValueStore::replaceRun(b0 + j, 1, bytes, &len, 1);
             }
+            ++writeEpoch_;
         }
 
         /// @brief Replace EVERY key's run at once from a per-key record emitter
@@ -4727,6 +4863,7 @@ namespace gl {
             assert(keyCount >= ks_.count()
                 && "assignAllRunsGenerated: fewer runs than stored keys");
             ValueStore::rebuildRunsInPlace(keyCount, emitAll, scratch);
+            ++writeEpoch_;
         }
 
         /// @brief The scratch-rebuild twin of @ref assignAllRunsGenerated —
@@ -4746,6 +4883,7 @@ namespace gl {
             assert(keyCount >= ks_.count()
                 && "assignAllRunsViaScratch: fewer runs than stored keys");
             ValueStore::rebuildRunsGenerated(keyCount, emitAll, scratch);
+            ++writeEpoch_;
         }
 
         /// @brief Copy blob `j` of key `id`'s run into `out` (blob map).
@@ -5012,6 +5150,8 @@ namespace gl {
                 ValueStore::truncateBlobStarts(writeBlob);
                 ValueStore::truncatePool(writeByte);
                 rebuildIndex();
+                ++writeEpoch_;
+                ++eraseEpoch_;
             }
             return removed;
         }
@@ -5031,6 +5171,7 @@ namespace gl {
         /// @param rowCount Blob starts to append; >= 0.
         void bulkLoadBlobStartBytes(const char* bytes, int64_t rowCount) {
             ValueStore::bulkLoadBlobStartBytes(bytes, rowCount);
+            ++writeEpoch_;
         }
 
         /// @brief Dump the dense blob-pool bytes from byte offset `fromByte` —
@@ -5048,6 +5189,7 @@ namespace gl {
         /// @param rowCount Bytes to append; >= 0.
         void bulkLoadBlobPoolBytes(const char* bytes, int64_t rowCount) {
             ValueStore::bulkLoadBlobPoolBytes(bytes, rowCount);
+            ++writeEpoch_;
         }
 
         // ---- Value-column deload (SingleValueStore / CsrValueStore) --------
@@ -5066,6 +5208,7 @@ namespace gl {
         /// @param rowCount Values to append; >= 0.
         void bulkLoadValueBytes(const char* bytes, int64_t rowCount) {
             ValueStore::bulkLoadValueBytes(bytes, rowCount);
+            ++writeEpoch_;
         }
 
         /// @brief Dump the dense run-start column from `fromRow` — the runs tag.
@@ -5082,6 +5225,7 @@ namespace gl {
         /// @param rowCount Run starts to append; >= 0.
         void bulkLoadRunStartBytes(const char* bytes, int64_t rowCount) {
             ValueStore::bulkLoadRunStartBytes(bytes, rowCount);
+            ++writeEpoch_;
         }
 
         /// @brief Cross-arena deep copy — the LB-clone path.
@@ -5096,6 +5240,8 @@ namespace gl {
             ks_.copyKeysFrom(other.ks_);
             ValueStore::copyValuesFrom(other);
             rebuildIndex();
+            ++writeEpoch_;
+            ++eraseEpoch_;
         }
 
         /// @brief Wholesale reset to a fresh empty set — the `destroyGrid` path.
@@ -5109,6 +5255,8 @@ namespace gl {
             buckets_.clear();
             ValueStore::clearValues();
             ++insertEpoch_;
+            ++writeEpoch_;
+            ++eraseEpoch_;
             // Consistency: a fresh container is fully empty.
             assert(ks_.count() == 0 && buckets_.empty()
                 && "cold-index desync: resetToFresh left state non-empty");
@@ -5138,6 +5286,8 @@ namespace gl {
             ks_.release();
             buckets_.clear();
             ValueStore::releaseValues();
+            ++writeEpoch_;
+            ++eraseEpoch_;
         }
 
         /// @brief Rebuild the derived hash index from the stored keys — the
@@ -5236,6 +5386,8 @@ namespace gl {
             ks_.bulkLoadKeys(lengths, bytes, byteLen, rowCount);
             rebuildIndex();
             ++insertEpoch_;
+            ++writeEpoch_;
+            ++eraseEpoch_;
         }
 
         /// @brief Key-set generation counter: bumped by every operation that
@@ -5255,6 +5407,36 @@ namespace gl {
         /// @return The current key-set epoch.
         uint32_t insertEpoch() const { return insertEpoch_; }
 
+        /// @brief Transient key-and-value mutation counter: bumped by every operation
+        ///        that modifies keys or values (`mint` on a miss, value writes, run
+        ///        splices, erases, resets, reloads).
+        ///
+        /// @details
+        /// Unlike `insertEpoch()`, erases and in-place value or run mutations bump
+        /// `writeEpoch()` as well, allowing derived summaries to detect whether a
+        /// cold map changed in any way since their last read with an O(1) check.
+        /// `setValueAtRelaxed` intentionally leaves `writeEpoch_` untouched for the
+        /// same reason it skips `dirty_` (race-free concurrent disjoint cursor
+        /// updates such as `MailLog::mailCursor`). Process-lifetime monotonic,
+        /// never deloaded, never a proof input.
+        ///
+        /// @return The current mutation epoch.
+        uint64_t writeEpoch() const { return writeEpoch_; }
+
+        /// @brief Transient key-removal and key-renumbering counter: bumped whenever
+        ///        existing keys may disappear, shift IDs, or be replaced.
+        ///
+        /// @details
+        /// Unlike `writeEpoch()`, appends (`mint` / `insert`) and in-place value
+        /// writes leave `eraseEpoch()` unchanged so incremental consumers indexed
+        /// by dense key ID (`1..count()`) can resume from their high-water mark
+        /// across appends and rebuild only on removal, compaction, copy, reset,
+        /// release, or reload. Process-lifetime monotonic, never deloaded, never
+        /// a proof input.
+        ///
+        /// @return The current erase/renumber epoch.
+        uint64_t eraseEpoch() const { return eraseEpoch_; }
+
         /// @brief Stage one file set's lengths column (reload handshake).
         ///
         /// @param bytes    `rowCount * 4` bytes of int32 lengths.
@@ -5271,6 +5453,8 @@ namespace gl {
         void consumeStagedLengths(const char* bytes, int64_t byteCount) {
             ks_.consumeStagedLengthsKeys(bytes, byteCount);
             rebuildIndex();
+            ++writeEpoch_;
+            ++eraseEpoch_;
         }
 
         /// @brief Content dump from a BYTE offset (bytes tag tail window).
@@ -5474,6 +5658,7 @@ namespace gl {
                 // timer read never lands on a fast path.
                 const auto rebuildStart = std::chrono::steady_clock::now();
                 owner_->rebuildIndex();
+                ++owner_->writeEpoch_;
                 deloadStats().recordIndexRebuild(
                     owner_->count(),
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -5850,6 +6035,7 @@ namespace gl {
                 buckets_.set(emptySlot, id);
             }
             ++insertEpoch_;
+            ++writeEpoch_;
             // Consistency: the just-minted key must resolve to its own id
             // through the index (a cheap per-mint round-trip tripwire).
             assert(lookup(k) == id
@@ -5900,6 +6086,8 @@ namespace gl {
         // (I-117, throw-away-paged-hash form).
         PagedHashIndex buckets_;
         uint32_t insertEpoch_ = 0;   // key-set generation (see insertEpoch())
+        uint64_t writeEpoch_ = 0;    // full key/value mutation counter (see writeEpoch())
+        uint64_t eraseEpoch_ = 0;    // key-removal/renumber counter (see eraseEpoch())
     };
 
     /// @brief The cold hash SET — keys only (the interner shape), the value
@@ -6641,6 +6829,7 @@ namespace gl {
         /// @return The negative reference, or 0 when the dictionary misses.
         int32_t referenceOf(StrSpan bytes, uint64_t hash) const {
             assert(bytes.len > 0);
+            if (contents_.empty()) return 0;
             const int32_t id = contents_.lookupHashed(bytes, hash);
             if (id == 0) return 0;
             const int32_t start = contents_.keyStore().locations_[id - 1].byteStart;

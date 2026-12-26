@@ -208,8 +208,9 @@ test("hwEvaluateArray: a module of bits, a missing input and cells that wait on 
 
 test("hwSvRows: an array port that is no word throws; hwEvaluate computes no array", () => {
   const stranger = arraySv.replace("input  logic C_0,", "input  logic D_0,");
-  assert.throws(() => hw.hwSvRows(stranger, arrayDesign, arrayTexts), /the port D_0 is no word and no element 0 of a word/);
-  assert.throws(() => hw.hwEvaluate(arrayDesign, {}), /rippleCarry is an array of cells over words/);
+  assert.throws(() => hw.hwSvRows(stranger, arrayDesign, arrayTexts),
+    /the port D_0 is no word, no element 0 of a word and no bit of the cells/);
+  assert.throws(() => hw.hwEvaluate(arrayDesign, {}), /rippleCarry is a module of words; the live view computes modules of bits/);
   assert.deepEqual(hw.hwEvaluateModule(hw.hwModuleMap(arrayDesign), "fullAdder", { a: 1, b: 1, c: 0 }).outputs, { x: 0, y: 1 });
 });
 
@@ -303,6 +304,292 @@ test("hwCompileStatus: a specification is said to be one, read from the compiler
     ["Compiled rippleCarry to hardware: 1 module, drawn at 4 cells", "ok"]);
   assert.deepEqual(hw.hwCompileStatus("xorGate", compiled(1, null, false)),
     ["Compiled xorGate to hardware: 1 module — the drawings need the tools named below", "error"]);
+});
+
+// Ladder 2's multiplexer word as the compiler writes it: a muxGate per index, its select q one input every cell reads.
+const muxDesign = JSON.parse(read("muxWord.hw.json"));
+const muxSv = read("muxWord.sv");
+const muxTexts = Object.fromEntries(["muxGate", "muxWord"].map((n) => [n, fs.readFileSync(path.join(root, "files",
+  "definitions", `${n}.mpl`), "utf8").replace(/\r\n/g, "\n")]));
+
+test("hwArrayEntries, hwArrayInputs: the select q stands in port order before the words, once", () => {
+  const top = hw.hwModuleMap(muxDesign).get("muxWord");
+  assert.deepEqual(hw.hwArrayEntries(top).map((e) => e.bit || e.word.name), ["q", "A", "B", "C"]);
+  assert.deepEqual(hw.hwArrayInputs(top, 1), ["q", "A[0]", "A[1]", "B[0]", "B[1]"]);
+  const ripple = hw.hwModuleMap(arrayDesign).get("rippleCarry");
+  assert.deepEqual(hw.hwArrayEntries(ripple).map((e) => e.bit || e.word.name), ["A", "B", "C", "S"]);
+  const stranger = copy(top);
+  stranger.ports.push({ name: "z", direction: "input" });
+  assert.throws(() => hw.hwArrayEntries(stranger), /muxWord: the port z is no word and no bit of the array/);
+});
+
+test("hwEvaluateArray: every cell of the multiplexer word reads the one select q", () => {
+  const modules = hw.hwModuleMap(muxDesign);
+  for (let k = 0; k < 32; k++) {
+    const inputs = { q: (k >> 4) & 1, "A[0]": (k >> 3) & 1, "A[1]": (k >> 2) & 1, "B[0]": (k >> 1) & 1, "B[1]": k & 1 };
+    const result = hw.hwEvaluateArray(modules, "muxWord", 1, inputs);
+    for (const i of [0, 1]) assert.equal(result.values[`C[${i}]`], inputs.q ? inputs[`B[${i}]`] : inputs[`A[${i}]`]);
+    assert.deepEqual(result.cells.map((state) => state.inputs.q), [inputs.q, inputs.q]);
+  }
+  assert.throws(() => hw.hwEvaluateArray(modules, "muxWord", 0, { "A[0]": 0, "B[0]": 1 }), /muxWord: the input q has no value 0 or 1/);
+});
+
+test("hwSvRows: the multiplexer word's select stands beside its parameter, the cell beside its application", () => {
+  const rows = hw.hwSvRows(muxSv, muxDesign, muxTexts).filter((r) => r.file === "muxWord");
+  assert.equal(rows.find((r) => /^\s+input  logic q,$/.test(r.sv)).mpl, "parameter q, an input bit every cell reads");
+  assert.equal(rows.find((r) => /muxGate muxGate_1 \(\.q\(q\)/.test(r.sv)).mpl, "(muxGate[i0,i1,q,a,b,c])");
+  // The gate's own select is a port of a module of bits, read as such.
+  const gate = hw.hwSvRows(muxSv, muxDesign, muxTexts).filter((r) => r.file === "muxGate");
+  assert.equal(gate.find((r) => /^\s+input  logic q,$/.test(r.sv)).mpl, "parameter q, an input");
+});
+
+// Ladder 2's subtractor as the compiler writes it: a structure of arrays, NOT B into the inner word E, then the ripple
+// carry of A and E with its carry in tied to 1.
+const subDesign = JSON.parse(read("subtractor.hw.json"));
+const subSv = read("subtractor.sv");
+const subTexts = Object.fromEntries(["subtractor", "notWord", "notGate", "rippleCarry", "fullAdder", "xorGate", "andGate",
+  "orGate"].map((n) => [n, fs.readFileSync(path.join(root, "files", "definitions", `${n}.mpl`), "utf8").replace(/\r\n/g, "\n")]));
+
+test("hwEvaluateWords: the subtractor gives A - B and its carry out, through its inner word", () => {
+  const modules = hw.hwModuleMap(subDesign), top = modules.get("subtractor");
+  assert.ok(hw.hwWordModule(top) && hw.hwWordModule(modules.get("notWord")) && !hw.hwWordModule(modules.get("notGate")));
+  // The carry in, element 0 of C, is tied to 1: no switch.
+  assert.deepEqual(hw.hwArrayInputs(top, 1), ["A[0]", "A[1]", "B[0]", "B[1]"]);
+  for (let a = 0; a < 4; a++) {
+    for (let b = 0; b < 4; b++) {
+      const inputs = { "A[0]": a & 1, "A[1]": a >> 1, "B[0]": b & 1, "B[1]": b >> 1 };
+      const result = hw.hwEvaluateWords(modules, "subtractor", 1, inputs);
+      assert.equal(result.values["D[0]"] + 2 * result.values["D[1]"], (a - b + 4) % 4, `${a} - ${b}`);
+      assert.equal(result.values["C[2]"], a >= b ? 1 : 0, `${a} >= ${b}`);
+      assert.deepEqual([result.values["E[0]"], result.values["E[1]"], result.values["C[0]"]], [1 - (b & 1), 1 - (b >> 1), 1]);
+      assert.deepEqual(Object.keys(result.instances), ["notWord_1", "rippleCarry_1"]);
+      assert.equal(result.cells, null);
+    }
+  }
+  const array = hw.hwEvaluateWords(modules, "rippleCarry", 0, { "A[0]": 1, "B[0]": 1, "C[0]": 1 });
+  assert.deepEqual([array.values["S[0]"], array.values["C[1]"], array.instances], [1, 1, null]);
+  assert.throws(() => hw.hwEvaluateWords(modules, "notGate", 1, {}), /notGate is no module of words/);
+  assert.throws(() => hw.hwEvaluateWords(modules, "subtractor", 1, { "A[0]": 0 }), /subtractor: the input A\[1\] has no value/);
+  const stuck = copy(subDesign);
+  stuck.modules.find((m) => m.name === "subtractor").instances[0].connections.A = "E";
+  const inputs = { "A[0]": 0, "A[1]": 0, "B[0]": 0, "B[1]": 0 };
+  assert.throws(() => hw.hwEvaluateWords(hw.hwModuleMap(stuck), "subtractor", 1, inputs), /the instances notWord_1, rippleCarry_1 wait/);
+});
+
+test("hwSvRows: a structure of arrays' top index, inner word and instances stand beside the MPL", () => {
+  const rows = hw.hwSvRows(subSv, subDesign, subTexts).filter((r) => r.file === "subtractor");
+  assert.equal(rows.find((r) => /parameter int n = 0/.test(r.sv)).mpl, "parameter n, the top index, passed on to every instance");
+  assert.equal(rows.find((r) => /logic \[n:0\] E;/.test(r.sv)).element, "(>[E]");
+  assert.equal(rows.find((r) => /rippleCarry #\(\.n\(n\)\) rippleCarry_1/.test(r.sv)).mpl, "(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])");
+  assert.equal(rows.find((r) => /output logic \[n\+1:1\] C,/.test(r.sv)).mpl, "parameter C, an output word: its elements n+1:1");
+  const ghost = subSv.replace("notWord_1 (", "notWord_9 (");
+  assert.throws(() => hw.hwSvRows(ghost, subDesign, subTexts), /subtractor has no instance notWord_9/);
+});
+
+// Ladder 2's left shift and barrel-shifter stage as the compiler writes them: a wiring array, and a structure of the
+// shift and the multiplexer word.
+const bsDesign = JSON.parse(read("bsStage.hw.json"));
+const bsSv = read("bsStage.sv");
+const bsTexts = Object.fromEntries(["bsStage", "shiftLeft", "muxWord", "muxGate"].map((n) =>
+  [n, fs.readFileSync(path.join(root, "files", "definitions", `${n}.mpl`), "utf8").replace(/\r\n/g, "\n")]));
+
+test("hwEvaluateWiring: the left shift moves A up by k and fills zeros, at every shift amount", () => {
+  const modules = hw.hwModuleMap(bsDesign), shift = modules.get("shiftLeft");
+  assert.ok(hw.hwWordModule(shift));
+  assert.deepEqual(hw.hwArrayInputs(shift, 3), ["A[0]", "A[1]", "A[2]", "A[3]"]);
+  for (let k = 0; k <= 5; k++) {
+    for (let a = 0; a < 16; a++) {
+      const inputs = Object.fromEntries([0, 1, 2, 3].map((j) => [`A[${j}]`, (a >> j) & 1]));
+      const result = hw.hwEvaluateWords(modules, "shiftLeft", 3, inputs, k);
+      const s = [0, 1, 2, 3].reduce((sum, j) => sum + (result.values[`S[${j}]`] << j), 0);
+      assert.equal(s, (a << k) & 15, `${a} << ${k}`);
+      assert.equal(result.clauses.length, 2);
+    }
+  }
+  const one = hw.hwEvaluateWiring(modules, "shiftLeft", 3, 1, { "A[0]": 1, "A[1]": 0, "A[2]": 0, "A[3]": 1 });
+  assert.deepEqual(one.clauses, [["S[0] = 0"], ["S[1] = A[0]", "S[2] = A[1]", "S[3] = A[2]"]]);
+  assert.throws(() => hw.hwEvaluateWiring(modules, "muxWord", 3, 1, {}), /muxWord is no wiring array/);
+  const twice = copy(bsDesign);
+  twice.modules.find((m) => m.name === "shiftLeft").clauses[0].conditions = [];
+  assert.throws(() => hw.hwEvaluateWiring(hw.hwModuleMap(twice), "shiftLeft", 3, 1, one.values), /S\[1\] is set twice/);
+});
+
+test("hwEvaluateWords: the barrel-shifter stage gives A or A << k by its select q", () => {
+  const modules = hw.hwModuleMap(bsDesign), top = modules.get("bsStage");
+  assert.deepEqual(hw.hwArrayInputs(top, 3), ["q", "A[0]", "A[1]", "A[2]", "A[3]"]);
+  for (const q of [0, 1]) {
+    for (let a = 0; a < 16; a++) {
+      const inputs = Object.assign({ q }, Object.fromEntries([0, 1, 2, 3].map((j) => [`A[${j}]`, (a >> j) & 1])));
+      const result = hw.hwEvaluateWords(modules, "bsStage", 3, inputs, 2);
+      const t = [0, 1, 2, 3].reduce((sum, j) => sum + (result.values[`T[${j}]`] << j), 0);
+      const muxGate = modules.get("muxGate");
+      const shifted = (a << 2) & 15;
+      // The multiplexer word's cells give, per element, a when q is 0 and b when q is 1 (its truth table decides).
+      const pick = hw.hwEvaluateModule(modules, "muxGate", { q: 1, a: 0, b: 1 }).outputs.c;
+      assert.equal(t, (q === pick ? shifted : a), `q = ${q}, A = ${a}`);
+      assert.ok(muxGate && result.instances.shiftLeft_1 && result.instances.muxWord_1);
+    }
+  }
+});
+
+test("hwSvRows: a wiring array's loops, conditions and assigns stand beside its clauses", () => {
+  const rows = hw.hwSvRows(bsSv, bsDesign, bsTexts).filter((r) => r.file === "shiftLeft");
+  const clauses = bsDesign.modules.find((m) => m.name === "shiftLeft").clauses;
+  assert.equal(rows.find((r) => /parameter int k = 0/.test(r.sv)).mpl, "parameter k, the shift amount");
+  assert.equal(rows.find((r) => /parameter int n = 0/.test(r.sv)).mpl, "parameter n, the top index: each clause's loop runs over 0..n");
+  assert.equal(rows.find((r) => /gen_S_2$/.test(r.sv)).mpl, clauses[1].mpl);
+  assert.equal(rows.find((r) => /if \(i \+ k <= n\) begin/.test(r.sv)).mpl, "(preorder[N,+,j,n])");
+  assert.equal(rows.find((r) => /assign S\[i\] = 1'b0;/.test(r.sv)).mpl, "(in2[i,i0,S])");
+  assert.equal(rows.find((r) => /assign S\[i \+ k\] = A\[i\];/.test(r.sv)).element, "(in2[j,a,S])");
+  const ghost = bsSv.replace("gen_S_2", "gen_S_7");
+  assert.throws(() => hw.hwSvRows(ghost, bsDesign, bsTexts), /shiftLeft has no clause 7/);
+});
+
+test("hwLabelInstances: each instance box of the structure drawing shows its module and its MPL", () => {
+  const top = hw.hwModuleMap(bsDesign).get("bsStage");
+  global.document = { createElementNS: (ns, tag) => ({ tag, attrs: {}, textContent: "",
+    setAttribute(k, v) { this.attrs[k] = v; } }) };
+  try {
+    const boxes = {};
+    for (const instance of top.instances) {
+      const label = { textContent: "$paramod$0a1b\\" + instance.module };
+      boxes[`cell_${instance.name}`] = { attrs: {}, children: [], label,
+        querySelector: (selector) => selector === "text.nodelabel" ? label : null,
+        setAttribute(k, v) { this.attrs[k] = v; }, prepend(element) { this.children.unshift(element); } };
+    }
+    const svg = { querySelector: (selector) => boxes[/^\[id="(.*)"\]$/.exec(selector)[1]] || null };
+    hw.hwLabelInstances(svg, top);
+    assert.equal(boxes.cell_shiftLeft_1.label.textContent, "shiftLeft");
+    assert.equal(boxes.cell_muxWord_1.attrs["data-id"], "hw-instancebox-muxWord_1");
+    assert.equal(boxes.cell_shiftLeft_1.children[0].textContent, "shiftLeft_1: (shiftLeft[N,+,i0,n,k,A,S])");
+    assert.throws(() => hw.hwLabelInstances({ querySelector: () => null }, top), /has no box shiftLeft_1/);
+  } finally {
+    delete global.document;
+  }
+});
+
+test("hwWordModule and hwEvaluateGuardedArray: guarded arrays evaluate clauses with div and lower_div", () => {
+  assert.equal(hw.hwWordModule({ kind: "guarded_array" }), true);
+  const guardedDesign = {
+    top: "downLevel",
+    modules: [
+      design.modules[1], // andGate
+      design.modules[2], // orGate
+      {
+        name: "carryCell", kind: "structural",
+        ports: [{ name: "g", direction: "input" }, { name: "p", direction: "input" },
+          { name: "c", direction: "input" }, { name: "y", direction: "output" }],
+        wires: ["t"],
+        instances: [
+          { name: "andGate_1", module: "andGate", connections: { a: "p", b: "c", c: "t" }, mpl: "(andGate[i0,i1,p,c,t])" },
+          { name: "orGate_1", module: "orGate", connections: { a: "g", b: "t", c: "y" }, mpl: "(orGate[i0,i1,g,t,y])" },
+        ],
+      },
+      {
+        name: "downLevel", kind: "guarded_array", parameter: "n", shift: "k", modulus: "e",
+        ports: [{ name: "X", direction: "input", range: "[n:0]" }, { name: "Z", direction: "input", range: "[n:0]" },
+          { name: "G", direction: "input", range: "[n:0]" }, { name: "H", direction: "output", range: "[n:0]" }],
+        words: [{ name: "X", high: 0, direction: "input", split: false }, { name: "Z", high: 0, direction: "input", split: false },
+          { name: "G", high: 0, direction: "input", split: false }, { name: "H", high: 0, direction: "output", split: false }],
+        clauses: [
+          { index: "i", label: "gen_H_1", conditions: [{ kind: "div", modulus: "e", mpl: "(preorder[N,*,e,i])" }],
+            target: { word: "H", shift: 0 }, value: { word: "G", shift: 0 }, mpl: "(>[i,h](in2[i,h,H])(>[](in[i,N])(>[](preorder[N,*,e,i])(in2[i,h,G]))))" },
+          { index: "i", label: "gen_H_2", conditions: [{ kind: "lower_div", shift: "k", modulus: "e", mpl: "(lowerInClass[N,+,*,k,e,i])" }],
+            calls: [{ name: "carryCell_1", module: "carryCell",
+              connections: { g: { word: "X", shift: 0 }, p: { word: "Z", shift: 0 }, c: { word: "G", shift: -1 }, y: { word: "H", shift: 0 } },
+              mpl: "(carryCell[i0,i1,x,z,g,h])" }],
+            mpl: "(>[i,h](in2[i,h,H])(>[](lowerInClass[N,+,*,k,e,i])(finCell[N,i0,i1,+,*,k,e,i,X,Z,G,h])))" },
+        ],
+      },
+    ],
+  };
+  const inputs = { "X[0]": 0, "X[1]": 0, "X[2]": 1, "X[3]": 0, "Z[0]": 1, "Z[1]": 1, "Z[2]": 0, "Z[3]": 1,
+    "G[0]": 1, "G[1]": 0, "G[2]": 1, "G[3]": 0 };
+  const result = hw.hwEvaluateWords(hw.hwModuleMap(guardedDesign), "downLevel", 3, inputs, 1, 2);
+  // i=0 (div 2): H[0]=G[0]=1; i=1 (lower_div): carryCell(X[1]=0, Z[1]=1, G[0]=1)=1; i=2: H[2]=G[2]=1; i=3: carryCell(0, 1, 1)=1
+  assert.deepEqual([result.values["H[0]"], result.values["H[1]"], result.values["H[2]"], result.values["H[3]"]], [1, 1, 1, 1]);
+  assert.equal(result.clauses[0].length, 2);
+  assert.equal(result.clauses[1].length, 2);
+});
+
+test("hwEvaluateWords, hwWordBits, hwSvRows: ladder 3 prefix networks and fast adders (ks1, ksAdder3, classLevel, bk2, bkAdder3)", () => {
+  const { execFileSync } = require("node:child_process");
+  const os = require("node:os");
+  const defs = path.join(root, "files", "definitions");
+  const exeWin = path.join(root, "GL_Quick_VS", "GL_Quick", "gl_quick.exe");
+  const exe = fs.existsSync(exeWin) ? exeWin : path.join(root, "GL_Quick_VS", "GL_Quick", "gl_quick");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gl_hw_view_l3_"));
+  try {
+    const compile = (name) => {
+      const out = path.join(tmp, name);
+      execFileSync(exe, ["--compile-hardware", defs, name, out], { cwd: root });
+      return {
+        design: JSON.parse(fs.readFileSync(path.join(out, `${name}.hw.json`), "utf8")),
+        sv: fs.readFileSync(path.join(out, `${name}.sv`), "utf8").replace(/\r\n/g, "\n"),
+      };
+    };
+
+    // ks1: localparam int e = 1 + 1 must parse cleanly as 2 (never NaN).
+    const ks1 = compile("ks1");
+    const ks1In = Object.fromEntries([0, 1, 2, 3].flatMap((j) => [[`X[${j}]`, j === 0 ? 1 : 0], [`Z[${j}]`, 1]]));
+    const ks1Res = hw.hwEvaluateWords(hw.hwModuleMap(ks1.design), "ks1", 3, ks1In);
+    assert.equal(ks1Res.values["H[0]"], 1);
+    assert.equal(ks1Res.values["H[1]"], 1);
+
+    // classLevel: partial coverage produces undefined bits that hwWordBits renders as "-".
+    const cls = compile("classLevel");
+    const clsMap = hw.hwModuleMap(cls.design);
+    const clsIn = Object.fromEntries([0, 1, 2, 3].flatMap((j) => [[`X[${j}]`, j & 1], [`Z[${j}]`, 1]]));
+    const clsRes = hw.hwEvaluateWords(clsMap, "classLevel", 3, clsIn, 1, 2);
+    assert.equal(clsRes.values["H[1]"], undefined);
+    assert.equal(hw.hwWordBits(clsMap.get("classLevel").words.find((w) => w.name === "H"), 3, clsRes.values), "-1-0");
+
+    // bk2: multi-stage Brent-Kung network with partial inner words schedules cleanly without waiting-cycle error.
+    const bk2 = compile("bk2");
+    const bk2In = Object.fromEntries([0, 1, 2, 3].flatMap((j) => [[`X[${j}]`, j === 0 ? 1 : 0], [`Z[${j}]`, 1], [`G[${j}]`, j === 0 ? 1 : 0]]));
+    const bk2Res = hw.hwEvaluateWords(hw.hwModuleMap(bk2.design), "bk2", 3, bk2In, 1);
+    assert.deepEqual([0, 1, 2, 3].map((j) => bk2Res.values[`H[${j}]`]), [1, 1, 1, 1]);
+
+    // ksAdder3/6 and bkAdder3/6: exact arithmetic A + B + c == T + 2^(n+1) * H[n+1] across n=3 and sample inputs.
+    for (const adderName of ["ksAdder3", "bkAdder3", "ksAdder6", "bkAdder6"]) {
+      const compiled = compile(adderName);
+      const map = hw.hwModuleMap(compiled.design);
+      const stageName = adderName.startsWith("ks") ? `ks${adderName.slice(-1)}_1` : `bk${adderName.slice(-1)}_1`;
+      for (const [a, b, c] of [[0, 0, 0], [5, 7, 0], [13, 11, 1], [15, 15, 1], [9, 6, 1]]) {
+        const inputs = { c };
+        for (let j = 0; j < 4; j++) {
+          inputs[`A[${j}]`] = (a >> j) & 1;
+          inputs[`B[${j}]`] = (b >> j) & 1;
+        }
+        const res = hw.hwEvaluateWords(map, adderName, 3, inputs);
+        const s = [0, 1, 2, 3].reduce((acc, j) => {
+          const bit = res.values[`T[${j}]`];
+          assert.ok(bit === 0 || bit === 1, `${adderName}: T[${j}] = ${bit}`);
+          return acc + (bit << j);
+        }, 0);
+        const carryOut = res.values["H[4]"];
+        assert.ok(carryOut === 0 || carryOut === 1, `${adderName}: H[4] = ${carryOut}`);
+        assert.equal(s + 16 * carryOut, a + b + c, `${adderName}: ${a} + ${b} + ${c}`);
+        // Inner prefix stage stores its own top m = n + 1 = 4 so hwPaintArray displays all 5 bits.
+        const stageInst = res.instances[stageName];
+        assert.equal(stageInst.top, 4);
+      }
+      // hwSvRows links assign U[0] = c and assign V[0] = 1'b0 to their MPL facts.
+      const mplTexts = Object.fromEntries(compiled.design.modules.map((m) => [
+        m.name, fs.readFileSync(path.join(defs, `${m.name}.mpl`), "utf8").replace(/\r\n/g, "\n"),
+      ]));
+      const svRows = hw.hwSvRows(compiled.sv, compiled.design, mplTexts).filter((r) => r.file === adderName);
+      assert.equal(svRows.find((r) => /assign U\[0\] = c;/.test(r.sv)).mpl, "(in2[i0,c,U])");
+      assert.equal(svRows.find((r) => /assign V\[0\] = 1'b0;/.test(r.sv)).mpl, "(in2[i0,i0,V])");
+    }
+
+    // Unrecognized localparam expression throws rather than silently yielding NaN.
+    const badLp = copy(ks1.design);
+    badLp.modules.find((m) => m.name === "ks1").localparams[0].expression = "foo - bar";
+    assert.throws(() => hw.hwEvaluateWords(hw.hwModuleMap(badLp), "ks1", 3, ks1In), /unsupported localparam expression/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 let failed = 0;

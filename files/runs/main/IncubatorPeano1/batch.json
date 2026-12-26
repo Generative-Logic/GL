@@ -1,17 +1,17 @@
 {
   "batch": "IncubatorPeano1",
-  "built_at": "2026-12-02 08:00:00",
+  "built_at": "2026-12-26 10:33:54",
   "generates": true,
-  "id": "39dcec9eff2f399ec96a553052ac61279439f603a71736e13385c6dab7f882b2",
+  "id": "08a658c8cf3ae457b04b4a05b4cbef888a04e64376f6d56960a959934006b13d",
   "inputs": {
-    "config": "d3ca2ddd35112964aa7936ae5292c434de19634f17deac5801ca43ae238fe574",
+    "config": "173b1bfab203148f30356653882cadabc4aec7ec81f5f521ca3cb2e153e5895e",
     "conjectures": null,
-    "definitions": "fd14e057abb9ac0b6d3afdfe99ada88569bb2502ac152fbac7f3b3bf31c58978",
-    "visu": "5d39834a2aae1abc983e31713145c17a7df517269232be3974da55621c21265a"
+    "definitions": "9c49c861e7b650b146a115606c08f44d89a94b2f9fb2a78157d7dd5d0792bff6",
+    "visu": "6658e872c8ca442559aaefb8174c9f712f10206538e4b1793f4d1fe50d240cc5"
   },
   "outputs": {
-    "GL_binaries/GL_binary_IncubatorPeano1.json": "ae6565a1d3e85005b1910e24af05b46128a0580e9ec4cbc6feba09b85ac79357",
-    "GL_binaries/GL_binary_shared.json": "a4832341188d81c65016d4b9bbfffa54880a6cad4c556696eda1b7c018f5b6d7",
+    "GL_binaries/GL_binary_IncubatorPeano1.json": "503453f5e52a2127f7adfc62b9edee603d95bed1b77cd1b57d640fdc3a89eae6",
+    "GL_binaries/GL_binary_shared.json": "f894bc5378698ccc705d731585996f651e003f3e45fd0cfb88573b068d3dea34",
     "GL_binaries/GL_compilation_state_IncubatorPeano1.json": "587e1fc8755c935f48da5475170b08ff2c744e9f7a1e66060b33fda707ed8e52",
     "GL_binaries/GL_compilation_state_shared.json": "587e1fc8755c935f48da5475170b08ff2c744e9f7a1e66060b33fda707ed8e52",
     "incubator/raw_proof_graph/global_theorem_list.txt": "e1f050b48a515d7b74111d85865546f76411fdd17b7cf861d6149b8eb238aa75",

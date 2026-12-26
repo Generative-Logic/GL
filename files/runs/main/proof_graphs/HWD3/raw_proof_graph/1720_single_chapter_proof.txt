@@ -1,0 +1,11 @@
+(in2[13,14,12])	main	contradiction	(in2[13,14,11])	main	!(in2[13,14,11])	main	!(in2[13,14,12])	main
+(in2[13,14,11])	main	task formulation
+!(in2[13,14,11])	main	disintegration	(&!(in2[13,14,11])!(and23[13,9,14,10]))	main
+(&!(in2[13,14,11])!(and23[13,9,14,10]))	main	expansion	!(or13[13,14,11,9,10])	main
+!(or13[13,14,11,9,10])	main	implication	(>[1,2]!(in2[1,2,u_12])!(or13[1,2,u_11,u_9,u_10]))	main	!(in2[13,14,12])	main
+(>[1,2]!(in2[1,2,u_12])!(or13[1,2,u_11,u_9,u_10]))	main	contraposition	(>[1,2](or13[1,2,u_11,u_9,u_10])(in2[1,2,u_12]))	main
+(>[1,2](or13[1,2,u_11,u_9,u_10])(in2[1,2,u_12]))	main	expansion	(implication6547[11,9,10,12])	main
+(implication6547[11,9,10,12])	main	disintegration	(&(implication6546[12,11,9,10])(implication6547[11,9,10,12]))	main
+(&(implication6546[12,11,9,10])(implication6547[11,9,10,12]))	main	expansion	(appendToSequence[9,10,11,12])	main
+(appendToSequence[9,10,11,12])	main	task formulation
+!(in2[13,14,12])	main	task formulation

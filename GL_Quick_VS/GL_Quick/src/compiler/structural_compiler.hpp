@@ -198,6 +198,26 @@ void compileSupportingFamilies();
 /// @see precompileStructuralOperators, compileExpression,
 ///      ProofGridBuilder::prepareBatch, ProofGridBuilder::canonicalConjecture.
 void compileConjecture(std::string& conjecture);
+
+/// @brief Resolve a single-witness existence head against already-compiled existence definitions for counterexample checking.
+///
+/// @details
+/// Performs a strictly read-only lookup for conjectures whose conclusion is
+/// a single-witness negated implication `!(>[w](left)!(right))` with simple
+/// atomic sides. Encodes both sides identically to `compileExpression`'s
+/// existence branch (marking free variables unchangeable via `root->arguments`
+/// and using a collision-free local `comp_<k>` witness name) and queries
+/// `CompilationReuse::tryLookupRepetition` under `"existence"`. On hit, rebuilds
+/// the implication chain with the resolved `(existence<N>[args])` compact as
+/// the conclusion; on miss or non-matching shape, returns `@p conjecture`
+/// unchanged without minting any registry name or incrementing any counter.
+///
+/// @param conjecture Raw candidate conjecture text.
+/// @return Rewritten conjecture with compact existence head on hit, or
+///         `@p conjecture` unchanged on miss.
+/// @invariant Strictly `const`; mutates no definition registry, reuse map, or counter.
+/// @see CompilationReuse::tryLookupRepetition, compileConjecture.
+std::string tryResolveExistenceHeadForCe(const std::string& conjecture) const;
 /// @brief Compile the head of a loaded theorem to the compact its proving
 ///        batch installed.
 ///

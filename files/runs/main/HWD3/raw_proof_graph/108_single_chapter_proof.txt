@@ -1,0 +1,10 @@
+(in2[9,10,11])	main	equality1	(in2[9_copy,10_copy,11])	main	(=[10_copy,10])	main	(=[9_copy,9])	main
+(in2[9_copy,10_copy,11])	main	implication	(>[1](=[1,u_9])(>[2](=[2,u_10])(in2[1,2,u_11])))	main	(=[10_copy,10])	main	(=[9_copy,9])	main
+(>[1](=[1,u_9])(>[2](=[2,u_10])(in2[1,2,u_11])))	main	expansion	(implication6533[9,10,11])	main
+(implication6533[9,10,11])	main	disintegration	(&(&(implication6531[11,9])(implication6532[11,10]))(implication6533[9,10,11]))	main
+(&(&(implication6531[11,9])(implication6532[11,10]))(implication6533[9,10,11]))	main	expansion	(EnumerationRelationSet1[9,10,11])	main
+(EnumerationRelationSet1[9,10,11])	main	task formulation
+(=[10_copy,10])	main	symmetry of equality	(=[10,10_copy])	main
+(=[10,10_copy])	main	variable copy
+(=[9_copy,9])	main	symmetry of equality	(=[9,9_copy])	main
+(=[9,9_copy])	main	variable copy

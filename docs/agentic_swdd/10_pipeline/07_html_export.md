@@ -12,9 +12,9 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 # Pipeline · Stage 7 — HTML export `[DRAFT]`
 
-> **Input:** `processed_proof_graph/*.txt` and `batch_sections.json` of the views `files/runs/<run>/proof_graphs/<tip>/` of every branch in the books (from stage 6); the books are written to the run's folder (`run_tree.book_dirs`).
-> **Output:** `files/runs/main/full_proof_graph/index.html`, `files/runs/main/full_proof_graph/tags.html`, `files/runs/main/full_proof_graph/chapter<N>.html` — a navigable, hyperlinked HTML proof-graph export with a section per batch and the run's tree on the index; the same for `files/runs/main/incubator/full_proof_graph/`.
-> **Owner:** `tree_books.py` (the run's books, `write_book`), `generate_full_proof_graph.py` (pages) and `visu_helpers.py`.
+> **Input:** `processed_proof_graph/*.txt` and `batch_sections.json` of the views `files/runs/<run>/proof_graphs/<tip>/` of every branch in the books (from stage 6); each branch's self-contained books are written to `files/runs/<run>/books/<tip>/` (`run_tree.book_dirs`) alongside the Proof Library at `files/runs/<run>/books/index.html` (`run_tree.library_file`).
+> **Output:** `files/runs/<run>/books/index.html`, `files/runs/<run>/books/<tip>/index.html`, `tags.html`, `chapter<N>.html` — self-contained per-branch navigable, hyperlinked HTML proof-graph exports numbered from `0` per branch with configurable `book_title`, inter-book sibling navigation, and run-tree links; optional `files/runs/<run>/books/<tip>/incubator/` when incubator batches keep history.
+> **Owner:** `tree_books.py` (`write_books`, `write_book`, `write_library`), `generate_full_proof_graph.py` (pages) and `visu_helpers.py`.
 
 ---
 
@@ -37,16 +37,20 @@ This stage is treated as a first-class output: the customer-facing deliverable o
 
 ## The artefact layout
 
-From `files/runs/main/full_proof_graph/` after a run:
+From `files/runs/main/books/` after a run:
 
 ```
-index.html                  top-level theorem index
-tags.html                   tag glossary page
-chapter0.html               first theorem's proof
-chapter1.html
-...
-chapter<N>.html
-favicon.png                 (optional asset)
+index.html                  Proof Library listing all branch books and the clickable run tree
+<tip>/
+  index.html                branch theorem index with sibling bar and run tree
+  tags.html                 tag glossary page
+  chapter0.html             first theorem's proof in this branch's numbering
+  chapter1.html
+  ...
+  chapter<N>.html
+  lean_export/              connected Lean 4 export and kernel check for this branch
+  incubator/                optional branch incubator book when incubator batches keep history
+  favicon.png / gl-logo.png brand assets
 ```
 
 `chapter<N>.html` is named by the **book chapter number** N: in a run's book, the chapter's position in the book's one numbering across the run's tree, section after section (see *Tree books*); in a book of one graph (`generate_proof_graph_pages` without a part), the theorem's position in `global_theorem_list.txt` from 0 (`book_chapter_numbers`, [D-591](../40_decisions.md#d-591)); headings, navigation, citations, "used by" lists, row identifiers and the Lean twin page use the same N. If theorem 42 is an induction, its three source files (for example `61_induction_typing`, `62_check_zero`, `63_check_induction_condition`) render into the **single page `chapter42.html`**, whose sections `#sub0`, `#sub1`, `#sub2` read 42.1 to 42.3, and the next theorem is `chapter43.html`. The processed files keep their own numbers, which the verifier and the Lean code (`chapter_<k>_line_<j>`) use. HTML page count = theorem count.
@@ -95,29 +99,23 @@ A `processText(input)` JavaScript function (embedded in every generated page) pr
 
 ## Lean twin pages — `chapter<N>_lean.html`
 
-A run with a Lean toolchain leaves each branch's Lean export in the main book:
-`<out_dir>/lean_export/` for the run's first branch and `<out_dir>/lean_export_<tip>/`
-for every other (`tree_books.lean_folder`; written by `python/proof_export/live.py`,
-`write_main_export(..., folder=...)`, in the branch's finalization; the book's writer
-`tree_books.write_book` empties the folder but the exports of the branches in the books). [`lean_pages.py`](../../lean_pages.py) reads it —
+A run with a Lean toolchain leaves each branch's Lean export inside its own main book:
+`<out_dir>/lean_export/` (`tree_books.lean_folder`; written by `python/proof_export/live.py`,
+`write_main_export`, in the branch's finalization; `tree_books.write_book` empties the book folder while preserving `lean_export/` and `incubator/`). [`lean_pages.py`](../../../python/lean_pages.py) reads it —
 `load_lean_export(out_dir, proc_dir)` takes every corpus whose certificate
 was built from exactly this graph (its `source.theorem_list_sha256` equals the
 hash of `<proc_dir>/global_theorem_list.txt`; an export folder can also hold
 corpora of other graphs, whose indices would otherwise collide),
-reads the named folder (`folder`; a book part passes its branch's), requires a green `kernel_check.log` (while the pipeline's own kernel check still
-runs beside the main HTML stage: the command line and no exit code yet;
-[D-540](../40_decisions.md#d-540)), and slices each theorem's declarations
-(`slice_theorem_source`: the public `theorem <id>` and its private
-`<id>_…` induction helpers) out of the generated module. Every exported chapter
+reads the named folder (`folder`; a book part passes its branch's), verifies the green `kernel_check.log` (or running command without exit code while the kernel check is still running;
+[D-540](../40_decisions.md#d-540)), reads each corpus's `certificate["source"]["theorem_list_sha256"]` without decoding its multi-megabyte theorem array (`_read_certificate_theorem_list_sha256`), indexes each matching `.lean` module's declarations in one pass (`_index_module_declarations`, prefix lookup on underscore boundaries), and slices every theorem's declarations (`_ModuleIndex.slice`, same public API via `slice_theorem_source`) out of the module. Every exported chapter
 gets `chapter<N>_lean.html` (N the page's book chapter number) in the chapter style: the theorem statement and
 readable caption, a card (Lean identifier, method, chapters with row-fact
 counts, toolchain), links to the raw module, certificate, manifest and
-kernel-check log, and the highlighted source (`highlight_lean`: comments and
-keywords marked, everything escaped). The chapter page's navigation gains
+kernel-check log, and the highlighted source (`highlight_lean`: single-pass HTML escaping plus comment/keyword highlighting). The chapter page's navigation gains
 `Lean 4 proof`, the index entry a `[Lean 4]` link and the index a one-line
 export summary per branch (`render_index_summary(export, branch)`: "Lean 4 export of
 branch <tip>"). A chapter links the export of the branch its section was drawn from. Without an export (no toolchain) none of this appears —
-`load_lean_export` returns None and every hook renders the empty string.
+[`lean_pages.py`](../../../python/lean_pages.py) (`load_lean_export`) returns None and every hook renders the empty string.
 Regression: `tests/test_lean_pages.py`.
 
 ## Page structure — `chapter<N>.html`
@@ -169,7 +167,7 @@ A nested namespace is one long token without spaces. `_format_validity_tag` puts
 
 Theorem citations split into three styles depending on resolution:
 
-- **Same-batch internal** (mint green): the cited theorem has a chapter in this pipeline's `files/runs/main/full_proof_graph/`. Standard same-tab link, no decoration.
+- **Same-batch internal** (mint green): the cited theorem has a chapter in this branch book (`files/runs/<run>/books/<tip>/`). Standard same-tab link, no decoration.
 - **Cross-batch external** (lavender, `↗` superscript, opens in new tab): the cited theorem is registered in this pipeline's `external_theorems.txt` AND a sibling pipeline (e.g. main-pipeline citing incubator output, or vice versa) has a chapter for it. Resolved via `sibling_graphs` parameter passed into `generate_proof_graph_pages` (`run_modes.py` plumbs main + incubator dirs in both directions)..
 - **Orphan external** (lavender, dashed underline, no `↗`, `cursor: help`): registered as external in this pipeline but no chapter exists locally or in any sibling. Right-click reveals a popup with the explanation `"This theorem is external — registered for this pipeline but no chapter exists here or in any sibling pipeline."` Commit.
 
@@ -322,11 +320,11 @@ other than its own, retaining duplicate-identity and self-citation behavior whil
 avoiding a full theorem-list scan for every reference. Chapter numbers and all
 rendered links remain unchanged.
 
-The public `generate_proof_graph_pages` entry confines clickable-string and
+The public `generate_proof_graph_pages` entry reads `GL_binary_shared.json` once per graph render (passing the registry to `build_gl_binary_map`, `visu_helpers.load_compiled_definitions`, and `or_entity_names`) and confines clickable-string and
 parsed-chapter caches to one render via a context-local token. Chapter reads
 return independent mutable rows; cached payloads are immutable tuples. Success,
 exceptions, and nested calls restore the previous cache. Pure alpha-normalization,
-index-prefix formatting, and readable HTML formatting use bounded value caches.
+index-prefix formatting, `_extract_expr_parts`, `_format_validity_tag`, and `_mpl_clickable_html` use bounded value caches. `proof_reader_html.render_reader_proof` invokes `proof_hierarchy.resolved_citations` once to derive both `edges` and `citation_sources`, and `resolved_citations` precomputes scoped row keys, alpha aliases, and reflexivity flags before resolving pending rows. `ReadableForm` caches parsed compiled-definition templates (`_parsed_compiled_entry`), pre-analyzed notation templates (`_analyze_template`, `_compile_piece`), `_rule_binding_cached`, token display (`_display_token_cached`), pure rule templates (`rule_tpl` vs `rule_tpl_taken`), pure popup hashes, and per-presentation-setting caption caches (`_presentation_caches`).
 No link cache is retained across graphs.
 
 ## Single-chapter proof heading
@@ -344,7 +342,7 @@ Local proof links name only rows actually rendered by `format_stack_entries` in 
 
 ## Inline main-book subproof cards
 
-`is_main_theorem` in `proof_hierarchy.py` selects only Peano, Gauss and FTA theorem anchors. The proof-section wrappers pass that selection to `render_stack_with_subproofs`. `_render_scope_contents` emits ordinary rows and complete child cards in the processed expanded order, recursively. Each child stays collapsed initially; expand/collapse-all acts on every card inside the main proof section. Existing cross-scope row links still open every collapsed ancestor.
+`is_reader_theorem` in `proof_hierarchy.py` selects main and ordered incubator theorem anchors (`ORDERED_BOOK_ANCHORS`). The proof-section wrappers pass that selection to `render_stack_with_subproofs`. `_render_scope_contents` emits ordinary rows and complete child cards in the processed expanded order, recursively. Each child stays collapsed initially; expand/collapse-all acts on every card inside the main proof section. Existing cross-scope row links still open every collapsed ancestor.
 
 `format_stack_entries` accepts preserved per-scope entry indices, the scope's selected goal highlight and its complete local anchor map when rendering fragments between child cards. The shared expanded line counter is not restarted at a card boundary. Goal labels describe targets and are not new proof steps. Main and incubator use the same recursive scope placement. The processed graph, verifier and connected Lean remain the mathematical source; the renderer introduces no new inference.
 
@@ -376,7 +374,7 @@ A row whose expression reads in common notation exactly like a row shown before 
 
 ### Browser tests
 
-Every HTML-affecting change must pass `.scripts/html_browser_tests.py` (AGENTS.md, *Proof HTML browser tests*), run through the shared queue as a test step after the HTML is regenerated. It serves the book on localhost, drives headless Chrome over the DevTools protocol with real mouse and keyboard input (`.scripts/html_browser_cdp.py`, every click hit-tested), selects its examples from the book's own markers (proof-step counts, block kinds, citations) and checks the cases of [html_browser_acceptance.md](../../testing/html_browser_acceptance.md) that a script can decide; `--list` prints which cases each test covers. A run of the 22 tests on run `main`'s two books takes about six minutes (343 s on 2026-11-21) and writes `report.json` and screenshots under . Structural Python unit tests of the generator remain separate.
+Every HTML-affecting change must pass `.scripts/html_browser_tests.py` (AGENTS.md, *Proof HTML browser tests*), which the release preparation runs through the shared queue as a test step after its full run (Rule 47; a landing on `main` does not run it). It serves the book on localhost, drives headless Chrome over the DevTools protocol with real mouse and keyboard input (`.scripts/html_browser_cdp.py`, every click hit-tested), selects its examples from the book's own markers (proof-step counts, block kinds, citations) and checks the cases of [html_browser_acceptance.md](../../testing/html_browser_acceptance.md) that a script can decide; `--list` prints which cases each test covers. A run of the 22 tests on run `main`'s two books takes about six minutes (343 s on 2026-11-21) and writes `report.json` and screenshots under . Structural Python unit tests of the generator remain separate.
 
 ### Common-notation assurance boundary
 
@@ -480,16 +478,16 @@ Common-definition popups attach only to named compact readings. Numbered forms a
 
 ## Tree books
 
-A run's two books are assembled from the views of its branches ([D-818](../40_decisions.md#d-818), [I-397](../30_invariants.md#i-397)). `python/tree_books.py`:
+A run's per-branch proof books are assembled from the views of its branches ([D-1060](../40_decisions.md#d-1060), [D-818](../40_decisions.md#d-818), [I-397](../30_invariants.md#i-397)). `python/tree_books.py`:
 
-- **Branches in the books** (`branch_states`). A branch is in the books when every batch of its root path has a build record built on exactly the current records of its precursors (`run_tree.stale_reason`) and its view's main graph was processed from exactly those records (its `batch_sections.json` names the path's main batches with their current record ids). A view's incubator graph counts when it was processed from the current records of the path's incubator batches; a view may hold none, when another branch's view holds it (a full run processes one incubator graph per incubator set).
-- **The plan of a book** (`book_plan`). The sections are the family's batches on the paths of the branches in the books, in tree order; each is drawn from the first such branch in tree order whose view holds the family's graph with that section, and takes the book's next numbers. Every graph in the book maps its rows to book numbers by (batch, position inside the batch's section). A section several graphs hold must hold the same theorem rows in the same order in each (asserted, naming the batch and both branches). A batch of the family on no current branch, or held by no current view, is left out with its reason. A section's anchor comes from its batch's compiled config in the folder the caller names: the pipeline's config folder (`write_book`, `config_directory`), or the run's compiled configs (`model.compiled_dir`) for the MPL editor's hardware view, which links a checked theorem to its chapter through the same plan (`configurator/hardware.py`, `book_pages`).
-- **Writing a book** (`write_book`). The folder is emptied but the Lean exports of the branches in the book (`_clear`); the "used by" lists of every graph are joined in the book's numbering (`generate_full_proof_graph.tree_used_by`); the other book's graphs are the peers citations link into, numbered as that book numbers them (sibling entries carry `numbers`). Each source branch renders its sections as one `generate_full_proof_graph.BookPart` (`generate_proof_graph_pages(..., part=...)`): pages and index entries for its own rows only, every row numbered and linked by the book's numbers, the view's own registries for the popups. The part rendered last writes the index (`write_tree_index`): the tree figure, then each section with its heading (`section_heading`) and entries, the definition and common-definition popups of every part embedded. Every chapter number of the book has exactly one entry (asserted).
-- **The tree picture** (`tree_figure`, `tree_layout`). An inline SVG laid out as the run page lays out the tree (`app.js`, `treeLayout`): the root on top, children below, siblings left to right, a parent over the middle of its children. Every batch of the run is a node with its name and chapter count; a node of the book links its section, a node of the other book that book's index at the section (dashed), a left-out batch is grey without a link, its `<title>` the reason (`out of date: <tip> was built on an earlier <batch>; run branch <tip>`). The styles are `proof_theme.THEME_SKIN_CSS` roles only, so both themes apply; the figure is a `<details open>` that folds away.
-- **When the books are written.** The finalization's last branch writes them (`run_modes._finalize_tips`, `_finalize_path(..., book_families=...)`): the main book in the parent while this branch's kernel check runs (`_write_main_book`, which also prints the `[books]` line naming the branches shown and those left out), the incubator book in the incubator child (`_finalize_incubator_worker`), which verifies the view's incubator graph only when this finalization processed it. A shortcut processes its branch's incubator graph when an incubator batch ran again or no other branch in the books holds those sections (`tree_books.incubator_available`). Rendering each section once keeps the second branch's cost to its own section.
-- **Command line.** `python python/tree_books.py <run>` rebuilds both books from the current views; `--finalize` first finishes every branch whose path is one build (`run_modes.finalize_branches`: views, processing, verifier, Lean and kernel check), then writes the books. No batch runs.
+- **Branches in the books** (`branch_states`). A branch is in the books when every batch of its root path has a build record built on exactly the current records of its precursors (`run_tree.stale_reason`) and its view's main graph was processed from exactly those records (its `batch_sections.json` names the path's main batches with their current record ids). A view's incubator graph counts when it was processed from the current records of the path's incubator batches; another branch holding the identical incubator batches can supply that graph.
+- **The plan of a book** (`book_plan`). Each branch `tip` and family (`main` or `incubator`) has its own plan over the batches on `tip`'s root path belonging to that family, numbered contiguously `0.. total - 1`. Each book is self-contained over its branch's own theorems, titled with its configured `book_title` (default `<tip>`). A section's anchor comes from its batch's compiled config in the folder the caller names (`write_book`, `config_directory`, or `model.compiled_dir` for the MPL editor's hardware view `configurator/hardware.py::book_pages`, which resolves theorems across all branch books).
+- **Writing the books and library** (`write_books`, `write_book`, `write_library`). `_clear` empties each branch book folder while keeping `lean_export/` and (for main books) `incubator/`; `generate_proof_graph_pages(..., part=...)` renders the branch's sections once with sibling-family links (`sibling_graphs`), `.book-siblings` navigation (`sibling_books_bar`, prepended by a `Library` link to `../index.html` or `../../index.html`), and interactive SVG (`tree_figure`). After writing a family's books, `write_books` calls `write_library` to emit `files/runs/<run>/books/index.html` (`run_tree.library_file`) with cards for every branch in tree order, Lean 4 verification badges, section links, and the clickable batch tree (`_library_tree_figure`). `run_tree.remove_leftovers` preserves `run_tree.LIBRARY_FILES` (`index.html`, `gl-logo.png`, `favicon.png`) in `books/`.
+- **The tree picture** (`_render_tree_svg`, `tree_figure`, `tree_layout`). An inline SVG laid out as the run page lays out the tree (`app.js`, `treeLayout`): the root on top, children below, siblings left to right, a parent over the middle of its children. On a branch book, nodes on the branch link to local `#section-<batch>` anchors (or the branch's incubator book dashed), while nodes exclusive to sibling branches jump directly to the sibling branch's book (`../<tip>/index.html#section-<batch>`); out-of-date batches are grey without a link and carry a tooltip explaining why. On the Proof Library page, every up-to-date node jumps directly to its branch book section.
+- **When the books are written.** Each branch's finalization writes its processed graph and Lean export (`files/runs/<run>/books/<tip>/lean_export/`); the run writes the per-branch books and `books/index.html` cleanly with the `[books]` log line naming the shown and left-out branches (`run_modes._finalize_tips`).
+- **Command line.** `python python/tree_books.py <run>` rebuilds all branch books and the Proof Library from the current views; `--finalize` first finishes every branch whose path is one build (`run_modes.finalize_branches`), then writes the books. No batch runs.
 
-Measured on run main (the batch folders of the full tree run of 2026-11-21, `tree_books.py main --finalize`, 139.6 s for both branches and both books): main book 474 chapters in six sections (Peano 0–68, Gauss 69–107, FTA1 108–340, FTA2 341–429, ENT1 430–467, HWD1 468–473), every chapter with its Lean twin, 252.9 MB without Lake caches; incubator book 1,703 chapters in six sections, 391.3 MB; verifier 377,972 checks, 0 failures; both kernel checks passed. Unit tests: `tests/test_tree_books.py`, `tests/test_book_chapter_numbers.py` (`tree_used_by`, `TreeIndexTest`), `tests/test_lean_pages.py`, `tests/test_proof_export_live.py`; browser case B100 (`.scripts/html_browser_tests.py`, `book_sections`).
+Each branch tip (`ENT2`, `HWD3`, `FTAD` in the 17-batch run `main`) produces its own self-contained proof book under `books/<tip>/` (with its Lean export inside `books/<tip>/lean_export/`), alongside the Proof Library `books/index.html`, verified with `0` verifier failures and passing Lean 4 kernel checks (`exit 0`). Unit tests: `tests/test_tree_books.py`, `tests/test_run_tree.py`, `tests/test_configurator.py`, `tests/test_proof_export_lean.py`; browser suite case B100 (`.scripts/html_browser_tests.py`, `book_sections`).
 
 ---
 

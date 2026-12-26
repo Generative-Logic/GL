@@ -1,0 +1,39 @@
+(in2[i,e,P])	main	or convergence	(or286[x,i0,y,z,e,i1])	main	(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	equality1	(in2[i,z,P])	main	(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))
+(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	equality2	(=[z,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	(=[i0,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))
+(=[i0,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	symmetry of equality	(=[e,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))
+(=[z,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	disintegration	(&(&(&(=[x,i0])(=[y,i0]))(=[z,i0]))(=[e,i0]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))
+(=[e,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	disintegration	(&(&(&(=[x,i0])(=[y,i0]))(=[z,i0]))(=[e,i0]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))
+(&(&(&(=[x,i0])(=[y,i0]))(=[z,i0]))(=[e,i0]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	expansion	(and37[x,i0,y,z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))
+(and37[x,i0,y,z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and37[x,i0,y,z,e]))	or disintegration	(or286[x,i0,y,z,e,i1])	main
+(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	equality1	(in2[i,z,P])	main	(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))
+(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	equality2	(=[z,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	(=[i1,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))
+(=[i1,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	symmetry of equality	(=[e,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))
+(=[z,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	disintegration	(&(&(&(=[x,i0])(=[z,i1]))(=[y,i0]))(=[e,i1]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))
+(=[e,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	disintegration	(&(&(&(=[x,i0])(=[z,i1]))(=[y,i0]))(=[e,i1]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))
+(&(&(&(=[x,i0])(=[z,i1]))(=[y,i0]))(=[e,i1]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	expansion	(and38[x,i0,z,i1,y,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))
+(and38[x,i0,z,i1,y,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and38[x,i0,z,i1,y,e]))	or disintegration	(or286[x,i0,y,z,e,i1])	main
+(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	equality1	(in2[i,z,P])	main	(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))
+(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	equality2	(=[z,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	(=[i1,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))
+(=[i1,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	symmetry of equality	(=[e,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))
+(=[z,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	disintegration	(&(&(&(=[x,i1])(=[z,i1]))(=[e,i1]))(=[y,i0]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))
+(=[e,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	disintegration	(&(&(&(=[x,i1])(=[z,i1]))(=[e,i1]))(=[y,i0]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))
+(&(&(&(=[x,i1])(=[z,i1]))(=[e,i1]))(=[y,i0]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	expansion	(and39[x,i1,z,e,y,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))
+(and39[x,i1,z,e,y,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[x,i1,z,e,y,i0]))	or disintegration	(or286[x,i0,y,z,e,i1])	main
+(in2[i,e,P])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	equality1	(in2[i,z,P])	main	(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(=[z,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	equality2	(=[z,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	(=[i0,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(=[i0,e])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	symmetry of equality	(=[e,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(=[z,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	disintegration	(&(&(&(=[y,i0])(=[z,i0]))(=[e,i0]))(=[x,i1]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(=[e,i0])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	disintegration	(&(&(&(=[y,i0])(=[z,i0]))(=[e,i0]))(=[x,i1]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(&(&(&(=[y,i0])(=[z,i0]))(=[e,i0]))(=[x,i1]))	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	expansion	(and39[y,i0,z,e,x,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))
+(and39[y,i0,z,e,x,i1])	main_boundary_ordis_(or286[x,i0,y,z,e,i1])_((and39[y,i0,z,e,x,i1]))	or disintegration	(or286[x,i0,y,z,e,i1])	main
+(or286[x,i0,y,z,e,i1])	main	table join	(andGate[i0,i1,x,i0,y])	main	(orGate[i0,i1,z,y,e])	main
+(andGate[i0,i1,x,i0,y])	main	disintegration	!(>[y](andGate[i0,i1,x,i0,y])!(orGate[i0,i1,z,y,e]))	main
+(orGate[i0,i1,z,y,e])	main	disintegration	!(>[y](andGate[i0,i1,x,i0,y])!(orGate[i0,i1,z,y,e]))	main
+!(>[y](andGate[i0,i1,x,i0,y])!(orGate[i0,i1,z,y,e]))	main	expansion	(carryCell[i0,i1,z,x,i0,e])	main
+(carryCell[i0,i1,z,x,i0,e])	main	disintegration	!(>[x](in2[i,x,Q])!(carryCell[i0,i1,z,x,i0,e]))	main
+!(>[x](in2[i,x,Q])!(carryCell[i0,i1,z,x,i0,e]))	main	expansion	(existence84[i,Q,i0,i1,z,e])	main
+(existence84[i,Q,i0,i1,z,e])	main	disintegration	!(>[z](in2[i,z,P])!(existence84[i,Q,i0,i1,z,e]))	main
+(in2[i,z,P])	main	disintegration	!(>[z](in2[i,z,P])!(existence84[i,Q,i0,i1,z,e]))	main
+!(>[z](in2[i,z,P])!(existence84[i,Q,i0,i1,z,e]))	main	expansion	(loCell[i0,i1,i,P,Q,e])	main
+(loCell[i0,i1,i,P,Q,e])	main	task formulation

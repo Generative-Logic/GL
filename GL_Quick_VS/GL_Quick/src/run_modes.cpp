@@ -844,17 +844,28 @@ namespace run_modes {
             expressionAnalyzer.results().saveProvedTheoremsFiltered(survivingTheorems, survivingExternalSet,
                                                                    THEOREMS_FOLDER);
 
-            // Append OR theorems to both proved_theorems files.
+            // Append newly constructed OR theorems to both proved_theorems files,
+            // skipping in-run OR theorems already written by
+            // saveProvedTheoremsFiltered as surviving non-external theorems.
             // theorems.txt: expanded form for inter-batch communication.
             // compiled_theorems.txt: compiled form for proof graph pruning.
-            if (!orTheorems.empty()) {
+            const std::vector<std::string> unsavedOrTheorems =
+                gl::OrTheoremBuilder::filterUnsavedOrTheorems(
+                    orTheorems, survivingTheorems, survivingExternalSet);
+            if (!unsavedOrTheorems.empty()) {
                 std::ofstream ofs(PROVED_THEOREMS_FILE, std::ios::app);
                 std::ofstream ofsCompiled(THEOREMS_FOLDER / "compiled_theorems.txt", std::ios::app);
-                for (const auto& ot : orTheorems) {
-                    if (ofsCompiled.is_open()) ofsCompiled << ot << "\n";
+                assert(ofs.is_open() && ofsCompiled.is_open()
+                    && "fullRun: proved theorem files open for OR append");
+                for (const auto& ot : unsavedOrTheorems) {
+                    ofsCompiled << ot << "\n";
                     std::string expanded = expressionAnalyzer.expressionExpansion().expandToBaseForm(ot);
                     ofs << expanded << "\n";
                 }
+                ofs.flush();
+                ofsCompiled.flush();
+                assert(ofs.good() && ofsCompiled.good()
+                    && "fullRun: OR append to proved theorem files succeeded");
             }
 
             // Append OR-consumed parents to compressed_out_theorems.txt — they

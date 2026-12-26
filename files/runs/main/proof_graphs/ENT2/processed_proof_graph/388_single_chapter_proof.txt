@@ -1,0 +1,10 @@
+!(=[c,m])	main	contradiction	!(preorder[N,*,b,c])	main	(preorder[N,*,b,c])	main	(=[c,m])	main
+!(preorder[N,*,b,c])	main	equality1	!(preorder[N,*,b,m])	main	(=[m,c])	main
+(preorder[N,*,b,c])	main	equality1	(preorder[N,*,b,m])	main	(=[m,c])	main
+(=[m,c])	main	symmetry of equality	(=[c,m])	main
+(preorder[N,*,b,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(preorder[N,*,b̃,c̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b,m,*])	main
+(in3[a,b,m,*])	main	equality1	(in3[a,b,c,*])	main	(=[c,m])	main
+(=[c,m])	main	task formulation
+!(preorder[N,*,b,m])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

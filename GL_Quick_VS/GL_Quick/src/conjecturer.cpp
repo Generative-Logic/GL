@@ -9,6 +9,8 @@
 #include "project_paths.hpp"
 #include "conjecturer.hpp"
 #include "infra/diagnostics_log.hpp"
+#include "infra/memory_census.hpp"
+#include "memory_infra/ram_budget.hpp"
 #include <json.hpp>
 #include <cctype>
 #include <fstream>
@@ -23,8 +25,10 @@
 #include <sstream>
 #include <iterator>
 #include <mutex>
+#include <condition_variable>
 #include <atomic>
 #include <cstring>
+#include <array>
 #include <cstdio>
 #include <climits>
 #include <string_view>
@@ -123,6 +127,320 @@ namespace prof {
 } // namespace prof
 
 // ============================================================================
+// PackedGrowingPool implementation
+// ============================================================================
+
+/// @brief Compute 32-bit folded FNV-1a + SplitMix64 digest for an `IntConjBuf` payload.
+///
+/// @details
+/// Hashes `len` followed by every `int16_t` word in `data[0..len)` and applies a
+/// SplitMix64 avalanche before folding to 32 bits.
+///
+/// @param data Word pointer (may be null only if @p len == 0).
+/// @param len  Word count (`0 <= len <= MAX_CONJ_BUF`).
+/// @return 32-bit folded hash digest.
+/// @invariant Asserts @p len is in `[0, MAX_CONJ_BUF]` and @p data non-null when `len > 0` (Rule 19).
+uint32_t PackedGrowingPool::hashBuf32(const int16_t* data, int16_t len) {
+    assert(len >= 0 && len <= MAX_CONJ_BUF && "PackedGrowingPool::hashBuf32: length out of range");
+    assert((len == 0 || data != nullptr) && "PackedGrowingPool::hashBuf32: null buffer for non-empty length");
+    uint64_t h = 14695981039346656037ULL;
+    h ^= static_cast<uint64_t>(len);
+    h *= 1099511628211ULL;
+    for (int i = 0; i < len; ++i) {
+        h ^= static_cast<uint16_t>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    h ^= h >> 33;
+    return static_cast<uint32_t>(h ^ (h >> 32));
+}
+
+/// @brief Validate entry inputs and append payload slices into slabs, returning zero-based index.
+///
+/// @details
+/// Shared writer for `appendSeed` and `tryInsert` so input validation and slab
+/// encoding are never duplicated.
+///
+/// @param nse     Simple-expression count (`0..255`).
+/// @param buf     Flat encoded conjecture buffer.
+/// @param defSets Definition-set map of open arguments.
+/// @return Zero-based index of the newly appended `EntryHeader`.
+/// @invariant Asserts all range preconditions on @p nse, @p buf, and @p defSets (Rule 19).
+uint32_t PackedGrowingPool::appendEntryRaw(int nse, const IntConjBuf& buf, const IntDefSetMap& defSets) {
+    assert(nse >= 0 && nse <= 255 && "PackedGrowingPool::appendEntryRaw: nse out of uint8_t range");
+    assert(buf.len >= 0 && buf.len <= MAX_CONJ_BUF && "PackedGrowingPool::appendEntryRaw: buf.len out of range");
+    assert(defSets.count >= 0 && defSets.count <= MAX_CONJ_ARGS
+           && "PackedGrowingPool::appendEntryRaw: defSets.count out of range");
+    assert(entries_.size() < static_cast<std::size_t>(UINT32_MAX)
+           && "PackedGrowingPool::appendEntryRaw: entry count overflow");
+
+    const uint32_t idx = static_cast<uint32_t>(entries_.size());
+    EntryHeader hdr;
+    hdr.bufOffset = static_cast<uint64_t>(bufSlab_.size());
+    hdr.defOffset = static_cast<uint64_t>(defSetSlab_.size());
+    hdr.bufLen = static_cast<uint16_t>(buf.len);
+    hdr.defCount = static_cast<uint8_t>(defSets.count);
+    hdr.nse = static_cast<uint8_t>(nse);
+    entries_.push_back(hdr);
+
+    if (buf.len > 0) {
+        bufSlab_.insert(bufSlab_.end(), buf.data, buf.data + buf.len);
+    }
+    for (int i = 0; i < defSets.count; ++i) {
+        assert(defSets.argId[i] >= 0 && defSets.argId[i] <= 255
+               && "PackedGrowingPool::appendEntryRaw: argId out of uint8_t range");
+        assert((defSets.combinable[i] == 0 || defSets.combinable[i] == 1)
+               && "PackedGrowingPool::appendEntryRaw: combinable flag must be 0 or 1");
+        assert((defSets.connectable[i] == 0 || defSets.connectable[i] == 1)
+               && "PackedGrowingPool::appendEntryRaw: connectable flag must be 0 or 1");
+        PackedDefSetItem item;
+        item.argId = static_cast<uint8_t>(defSets.argId[i]);
+        item.flags = static_cast<uint8_t>(
+            (defSets.combinable[i] != 0 ? 1u : 0u) | (defSets.connectable[i] != 0 ? 2u : 0u));
+        item.defSetId = defSets.defSetId[i];
+        defSetSlab_.push_back(item);
+    }
+    return idx;
+}
+
+/// @brief Rebuild `hashTable_` to power-of-two size @p newCap using stored `hash32` values.
+///
+/// @details
+/// Re-inserts every occupied slot directly from its cached `hash32` without
+/// touching `bufSlab_`.
+///
+/// @param newCap Target slot count (power of two `>= 64` and `> entries_.size()`).
+/// @invariant Asserts power-of-two capacity and `newCap > entries_.size()` (Rule 19).
+void PackedGrowingPool::rehash(std::size_t newCap) {
+    assert(newCap >= 64 && (newCap & (newCap - 1)) == 0
+           && "PackedGrowingPool::rehash: newCap must be a power of two >= 64");
+    assert(newCap > entries_.size()
+           && "PackedGrowingPool::rehash: newCap must exceed stored entry count");
+    std::vector<HashSlot> next(newCap);
+    const std::size_t mask = newCap - 1;
+    for (const HashSlot& slot : hashTable_) {
+        if (slot.entryIdxPlusOne == 0) continue;
+        std::size_t pos = static_cast<std::size_t>(slot.hash32) & mask;
+        while (next[pos].entryIdxPlusOne != 0) pos = (pos + 1) & mask;
+        next[pos] = slot;
+    }
+    hashTable_.swap(next);
+}
+
+/// @brief Grow `hashTable_` to maintain <= 60% load factor before inserting another entry.
+///
+/// @details
+/// Allocates power-of-two capacity (minimum 64) when empty or when
+/// `(entries_.size() + 1) * 10 > hashTable_.size() * 6`.
+void PackedGrowingPool::maybeGrowHash() {
+    if (hashTable_.empty() || (entries_.size() + 1) * 10 > hashTable_.size() * 6) {
+        const std::size_t newCap = hashTable_.empty() ? 64 : (hashTable_.size() * 2);
+        rehash(newCap);
+    }
+}
+
+/// @brief Exact content comparison between stored entry @p entryIdx and @p buf.
+///
+/// @details
+/// Checks `bufLen == buf.len` and compares the raw `int16_t` slice with `std::memcmp`.
+///
+/// @param entryIdx Zero-based index of existing entry.
+/// @param buf      Candidate `IntConjBuf`.
+/// @return `true` when lengths and words match identically.
+/// @invariant Asserts @p entryIdx < `entries_.size()` (Rule 19).
+bool PackedGrowingPool::bufEquals(std::size_t entryIdx, const IntConjBuf& buf) const {
+    assert(entryIdx < entries_.size() && "PackedGrowingPool::bufEquals: entryIdx out of range");
+    assert(buf.len >= 0 && buf.len <= MAX_CONJ_BUF && "PackedGrowingPool::bufEquals: buf.len out of range");
+    const EntryHeader& hdr = entries_[entryIdx];
+    if (hdr.bufLen != static_cast<uint16_t>(buf.len)) return false;
+    if (buf.len == 0) return true;
+    return std::memcmp(&bufSlab_[hdr.bufOffset], buf.data,
+                       static_cast<std::size_t>(buf.len) * sizeof(int16_t)) == 0;
+}
+
+/// @brief Pre-allocate slab and hash-table capacity for at least @p entryCapacity entries.
+///
+/// @details
+/// Reserves storage in `entries_`, `bufSlab_`, and `defSetSlab_` and grows
+/// `hashTable_` to a power-of-two size meeting the 60% load ceiling. No-op when
+/// @p entryCapacity is zero.
+///
+/// @param entryCapacity Expected total entries before reallocation.
+/// @invariant Asserts @p entryCapacity fits within 32-bit entry indexing (Rule 19).
+void PackedGrowingPool::reserve(std::size_t entryCapacity) {
+    if (entryCapacity == 0) return;
+    assert(entryCapacity < static_cast<std::size_t>(UINT32_MAX)
+           && "PackedGrowingPool::reserve: entryCapacity exceeds uint32_t limit");
+    entries_.reserve(entryCapacity);
+    bufSlab_.reserve(entryCapacity * 40);
+    defSetSlab_.reserve(entryCapacity * 8);
+    std::size_t targetCap = 64;
+    while (targetCap * 6 < entryCapacity * 10 && targetCap < (static_cast<std::size_t>(1) << 31)) {
+        targetCap *= 2;
+    }
+    if (targetCap > hashTable_.size()) rehash(targetCap);
+}
+
+/// @brief Append an initial seed entry and register its buffer in `hashTable_` if absent.
+///
+/// @details
+/// Validates and appends `(nse, buf, defSets)` unconditionally so initial seed
+/// indexing matches `exprList` indices in `Conjecturer::run()`, then records the
+/// index in `hashTable_` only when no equal buffer is already registered.
+///
+/// @param nse     Simple-expression count (`0..255`).
+/// @param buf     Flat encoded conjecture buffer (`len <= MAX_CONJ_BUF`).
+/// @param defSets Definition-set map of open arguments (`count <= MAX_CONJ_ARGS`).
+/// @invariant Asserts valid bounds on @p nse, @p buf, and @p defSets (Rule 19).
+void PackedGrowingPool::appendSeed(int nse, const IntConjBuf& buf, const IntDefSetMap& defSets) {
+    maybeGrowHash();
+    const uint32_t idx = appendEntryRaw(nse, buf, defSets);
+    const uint32_t h = hashBuf32(buf.data, buf.len);
+    const std::size_t mask = hashTable_.size() - 1;
+    std::size_t pos = static_cast<std::size_t>(h) & mask;
+    while (hashTable_[pos].entryIdxPlusOne != 0) {
+        if (hashTable_[pos].hash32 == h && bufEquals(hashTable_[pos].entryIdxPlusOne - 1, buf)) {
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+    hashTable_[pos] = {idx + 1, h};
+}
+
+/// @brief Deduplicate and append a newly generated growing theorem candidate.
+///
+/// @details
+/// Computes the 32-bit folded FNV-1a + SplitMix64 digest of @p buf and linearly
+/// probes `hashTable_`. If an entry with byte-identical words is present, returns
+/// `false` without mutating the slabs; otherwise appends the entry to the slabs
+/// and registers it in `hashTable_`.
+///
+/// @param nse     Combined simple-expression count (`0..255`).
+/// @param buf     Canonical flat encoded conjecture buffer (`len <= MAX_CONJ_BUF`).
+/// @param defSets Canonical definition-set map (`count <= MAX_CONJ_ARGS`).
+/// @return `true` if the candidate was novel and inserted; `false` if duplicate.
+/// @invariant Asserts valid bounds on @p nse, @p buf, and @p defSets (Rule 19).
+bool PackedGrowingPool::tryInsert(int nse, const IntConjBuf& buf, const IntDefSetMap& defSets) {
+    assert(nse >= 0 && nse <= 255 && "PackedGrowingPool::tryInsert: nse out of uint8_t range");
+    assert(buf.len >= 0 && buf.len <= MAX_CONJ_BUF && "PackedGrowingPool::tryInsert: buf.len out of range");
+    assert(defSets.count >= 0 && defSets.count <= MAX_CONJ_ARGS
+           && "PackedGrowingPool::tryInsert: defSets.count out of range");
+    maybeGrowHash();
+    const uint32_t h = hashBuf32(buf.data, buf.len);
+    const std::size_t mask = hashTable_.size() - 1;
+    std::size_t pos = static_cast<std::size_t>(h) & mask;
+    while (hashTable_[pos].entryIdxPlusOne != 0) {
+        if (hashTable_[pos].hash32 == h && bufEquals(hashTable_[pos].entryIdxPlusOne - 1, buf)) {
+            return false;
+        }
+        pos = (pos + 1) & mask;
+    }
+    const uint32_t idx = appendEntryRaw(nse, buf, defSets);
+    hashTable_[pos] = {idx + 1, h};
+    return true;
+}
+
+/// @brief Check read-only whether a buffer identical to @p buf is already stored.
+///
+/// @details
+/// Computes `hashBuf32` and linearly probes `hashTable_` without mutating any
+/// slab or table slot. Safe to call concurrently from worker threads while
+/// `Conjecturer::run()` holds `growingPool` immutable during
+/// `PersistentPool::dispatch()`. Returns `false` when the pool is empty.
+///
+/// @param buf Candidate flat encoded conjecture buffer (`0 <= len <= MAX_CONJ_BUF`).
+/// @return `true` if a byte-identical buffer is registered in `hashTable_`.
+/// @invariant Asserts @p buf.len in `[0, MAX_CONJ_BUF]` and power-of-two table size when non-empty (Rule 19).
+bool PackedGrowingPool::contains(const IntConjBuf& buf) const {
+    assert(buf.len >= 0 && buf.len <= MAX_CONJ_BUF && "PackedGrowingPool::contains: buf.len out of range");
+    if (hashTable_.empty()) return false;
+    assert((hashTable_.size() & (hashTable_.size() - 1)) == 0
+           && "PackedGrowingPool::contains: hashTable_ size must be power of two");
+    const uint32_t h = hashBuf32(buf.data, buf.len);
+    const std::size_t mask = hashTable_.size() - 1;
+    std::size_t pos = static_cast<std::size_t>(h) & mask;
+    while (hashTable_[pos].entryIdxPlusOne != 0) {
+        if (hashTable_[pos].hash32 == h && bufEquals(hashTable_[pos].entryIdxPlusOne - 1, buf)) {
+            return true;
+        }
+        pos = (pos + 1) & mask;
+    }
+    return false;
+}
+
+/// @brief Decode entry @p idx into stack-owned `IntConjBuf` and `IntDefSetMap` structs.
+///
+/// @details
+/// Read-only operation safe across concurrent worker threads while `Conjecturer::run()`
+/// holds `growingPool` immutable during `PersistentPool::dispatch()`.
+///
+/// @param idx        Zero-based entry index (`idx < size()`).
+/// @param nseOut     Out: stored simple-expression count.
+/// @param bufOut     Out: reconstructed `IntConjBuf`.
+/// @param defSetsOut Out: reconstructed `IntDefSetMap`.
+/// @invariant Asserts @p idx < `entries_.size()` and valid header lengths (Rule 19).
+void PackedGrowingPool::unpack(std::size_t idx, int& nseOut, IntConjBuf& bufOut, IntDefSetMap& defSetsOut) const {
+    assert(idx < entries_.size() && "PackedGrowingPool::unpack: idx out of range");
+    const EntryHeader& hdr = entries_[idx];
+    assert(hdr.bufLen <= static_cast<uint16_t>(MAX_CONJ_BUF)
+           && "PackedGrowingPool::unpack: bufLen exceeds MAX_CONJ_BUF");
+    assert(hdr.defCount <= static_cast<uint8_t>(MAX_CONJ_ARGS)
+           && "PackedGrowingPool::unpack: defCount exceeds MAX_CONJ_ARGS");
+    nseOut = static_cast<int>(hdr.nse);
+    bufOut.len = static_cast<int16_t>(hdr.bufLen);
+    if (bufOut.len > 0) {
+        std::memcpy(bufOut.data, &bufSlab_[hdr.bufOffset],
+                    static_cast<std::size_t>(bufOut.len) * sizeof(int16_t));
+    }
+    defSetsOut.count = static_cast<int16_t>(hdr.defCount);
+    for (int i = 0; i < defSetsOut.count; ++i) {
+        const PackedDefSetItem& item = defSetSlab_[hdr.defOffset + static_cast<std::size_t>(i)];
+        defSetsOut.argId[i] = static_cast<int16_t>(item.argId);
+        defSetsOut.defSetId[i] = item.defSetId;
+        defSetsOut.combinable[i] = static_cast<int16_t>(item.flags & 1u);
+        defSetsOut.connectable[i] = static_cast<int16_t>((item.flags >> 1) & 1u);
+    }
+}
+
+/// @brief Read the stored `nse` wave depth for entry @p idx without unpacking slabs.
+///
+/// @details
+/// Used by `Conjecturer::run()` for post-chunk memory diagnostics.
+///
+/// @param idx Zero-based entry index (`idx < size()`).
+/// @return Stored simple-expression count.
+/// @invariant Asserts @p idx < `entries_.size()` (Rule 19).
+int PackedGrowingPool::entryNse(std::size_t idx) const {
+    assert(idx < entries_.size() && "PackedGrowingPool::entryNse: idx out of range");
+    return static_cast<int>(entries_[idx].nse);
+}
+
+/// @brief Return total stored entries (seeds plus admitted growing candidates).
+///
+/// @details
+/// Constant-time accessor backed by `entries_.size()`.
+///
+/// @return Number of entries in the pool.
+std::size_t PackedGrowingPool::size() const noexcept {
+    return entries_.size();
+}
+
+/// @brief Free all slab and hash-table heap allocations immediately.
+///
+/// @details
+/// Swaps `entries_`, `bufSlab_`, `defSetSlab_`, and `hashTable_` with empty
+/// vectors so peak growth memory is returned before sorting and post-processing.
+void PackedGrowingPool::clearAndRelease() noexcept {
+    std::vector<EntryHeader>().swap(entries_);
+    std::vector<int16_t>().swap(bufSlab_);
+    std::vector<PackedDefSetItem>().swap(defSetSlab_);
+    std::vector<HashSlot>().swap(hashTable_);
+}
+
+// ============================================================================
 // Helper: strip whitespace (like Python's _normalize_mpl)
 // ============================================================================
 
@@ -134,6 +452,15 @@ static std::string stripWs(const std::string& s) {
     }
     return out;
 }
+
+// ============================================================================
+// The table argument of the integer anchor step
+// ============================================================================
+
+/// @brief Passed as `makeAllConnectionMapsInt`'s table at the integer
+///        anchor step, which builds its entries from the slot domains and
+///        reads no table (D-911).
+static const MappingsMap kNoAnchorTable;
 
 // ============================================================================
 // Helper: identity map (like Python's global `identity`)
@@ -256,16 +583,38 @@ std::string ConfigurationData::getAnchorName() const {
 /// @brief Check whether any integer arg id appears more than once
 ///        in `s`. See header declaration for the full contract.
 bool repetitionsExist(const std::string& s) {
-    std::regex pat(R"(\([^()]*\))");
-    std::sregex_iterator it(s.begin(), s.end(), pat);
-    std::sregex_iterator end;
-    std::set<std::string> seen;
-    int count = 0;
-    for (; it != end; ++it) {
-        seen.insert(it->str());
-        ++count;
+    std::string_view sv(s);
+    std::string_view small[16];
+    int smallCount = 0;
+    std::unordered_set<std::string_view> large;
+    size_t i = 0;
+    const size_t n = sv.size();
+    while (i < n) {
+        const size_t open = sv.find('(', i);
+        if (open == std::string_view::npos) break;
+        size_t j = open + 1;
+        bool nested = false;
+        while (j < n) {
+            const char c = sv[j];
+            if (c == '(') { i = j; nested = true; break; }
+            if (c == ')') break;
+            ++j;
+        }
+        if (nested) continue;
+        if (j >= n) break;
+        const std::string_view tok = sv.substr(open, j - open + 1);
+        if (smallCount < 16) {
+            for (int k = 0; k < smallCount; ++k) {
+                if (small[k] == tok) return true;
+            }
+            small[smallCount++] = tok;
+        } else {
+            if (large.empty()) large.insert(small, small + smallCount);
+            if (!large.insert(tok).second) return true;
+        }
+        i = j + 1;
     }
-    return count != (int)seen.size();
+    return false;
 }
 
 /// @brief Append the reverse-direction mirror conjectures into the prove
@@ -298,7 +647,9 @@ bool repetitionsExist(const std::string& s) {
 /// @see D-112 — the decision this helper implements.
 int mergeMirrorConjecturesIntoPool(std::vector<std::string>& pool,
                                    const std::vector<std::string>& mirrors) {
-    std::set<std::string> present(pool.begin(), pool.end());
+    std::unordered_set<std::string> present;
+    present.reserve(pool.size() + mirrors.size());
+    for (const std::string& row : pool) present.insert(row);
     int added = 0;
     for (const std::string& mirror : mirrors) {
         if (mirror.empty()) continue;
@@ -790,31 +1141,37 @@ bool mappingGood(const std::map<std::string,std::string>& mapping) {
 ///        `ConfigurationData` record.
 ///
 /// @details
-/// Uses `nlohmann::ordered_json` for the first parse so the JSON key
-/// order in `expressionOrder` survives — downstream enumeration walks
-/// expressions in author order for deterministic conjecture sequences.
-/// The same JSON is re-parsed via plain `json::parse(oj.dump())` to
-/// pick up the rest of the schema.
+/// Resolves `gl::batchConfigPath(anchorId)` and delegates to
+/// `loadConfigurationFromPath`.
 ///
-/// Compiles every `patterns_to_exclude_raw` and `only_in_head_raw`
-/// regex; failure is reported but does not abort the load (the
-/// affected pattern is dropped). Anchor expression description is
-/// looked up by name once the loop has populated `data`.
-///
-/// @param anchorId Short anchor name (e.g. `"Peano"`, `"Gauss"`,
-///                 `"IncubatorPeano"`) used to assemble the config
-///                 file path `gl::batchConfigPath(anchorId)`
-///                 (default `files/runs/main/configs/Config<anchorId>.json`).
-/// @return Fully populated `ConfigurationData`. Invalid path /
-///         malformed JSON yields a default-constructed record with
-///         `anchor_id` set but `data` empty (caller should treat
-///         that as a hard error).
+/// @param anchorId Short anchor name.
+/// @return Populated `ConfigurationData`.
 /// @see Header declaration for the contract.
 ConfigurationData Conjecturer::loadConfiguration(const std::string& anchorId) {
+    return loadConfigurationFromPath(gl::batchConfigPath(anchorId), anchorId);
+}
+
+/// @brief Parse one compiled batch configuration JSON file into
+///        `ConfigurationData`.
+///
+/// @details
+/// Builds the full `ConfigurationData` record including regex compilation for
+/// `patterns_to_exclude` and `only_in_head_patterns`, plus `slot_values`,
+/// `uniform_slots`, and per-expression usage flags (`allow_special_shapes`,
+/// `allow_as_domain`, `incubator_equality_head`, negation flags). Uses `nlohmann::ordered_json` for the
+/// first parse so the JSON key order in `expressionOrder` survives — downstream
+/// enumeration walks expressions in author order for deterministic conjecture
+/// sequences.
+///
+/// @param configPath Path to the compiled batch config JSON file.
+/// @param anchorId   Short anchor name (e.g. `"Peano"`, `"FTA1"`).
+/// @return Fully populated `ConfigurationData`. Invalid path yields a
+///         default-constructed record with `anchor_id` set and `data` empty.
+/// @see Header declaration for the contract.
+ConfigurationData Conjecturer::loadConfigurationFromPath(const std::filesystem::path& configPath,
+                                                         const std::string& anchorId) {
     ConfigurationData config;
     config.anchor_id = anchorId;
-
-    auto configPath = gl::batchConfigPath(anchorId);
 
     std::ifstream in(configPath);
     if (!in) {
@@ -841,6 +1198,13 @@ ConfigurationData Conjecturer::loadConfiguration(const std::string& anchorId) {
         cp.max_size_mapping_def_set = p.value("max_size_mapping_def_set", 0);
         cp.max_number_args_expr = p.value("max_number_args_expr", 0);
         cp.operator_threshold = p.value("operator_threshold", 0);
+        if (p.contains("max_operator_output_uses")) {
+            assert(p["max_operator_output_uses"].is_number_integer()
+                   && "loadConfiguration: max_operator_output_uses must be an integer");
+            cp.max_operator_output_uses = p["max_operator_output_uses"].get<int>();
+            assert(cp.max_operator_output_uses >= 1
+                   && "loadConfiguration: max_operator_output_uses must be at least 1");
+        }
         cp.max_size_binary_list = p.value("max_size_binary_list", 0);
         cp.incubator_mode = p.value("incubator_mode", false);
         if (p.contains("equivalence_round")) {
@@ -934,6 +1298,146 @@ ConfigurationData Conjecturer::loadConfiguration(const std::string& anchorId) {
         j.erase("prohibited_combinations");
     }
 
+    // --- prohibited_premise_combinations ---
+    if (j.contains("prohibited_premise_combinations")) {
+        assert(j["prohibited_premise_combinations"].is_array()
+               && "prohibited_premise_combinations is an array of MPL arrays");
+        for (auto& item : j["prohibited_premise_combinations"]) {
+            assert(item.is_array() && item.size() >= 2
+                   && "prohibited_premise_combinations: each entry has at least 2 MPL names");
+            std::vector<std::string> combo;
+            combo.reserve(item.size());
+            for (auto& v : item) combo.push_back(v.get<std::string>());
+            config.prohibited_premise_combinations.push_back(std::move(combo));
+        }
+        j.erase("prohibited_premise_combinations");
+    }
+
+    // --- disjoint_slot_groups ---
+    if (j.contains("disjoint_slot_groups")) {
+        assert(j["disjoint_slot_groups"].is_array()
+               && "disjoint_slot_groups is an array of rule objects");
+        auto parseCondList = [](const nlohmann::ordered_json& arr, std::vector<std::pair<int, int>>& dst) {
+            assert(arr.is_array() && !arr.empty()
+                   && "disjoint_slot_groups: when/when_not must be non-empty [slot, anchor] arrays");
+            for (const auto& pairJson : arr) {
+                assert(pairJson.is_array() && pairJson.size() == 2
+                       && "disjoint_slot_groups: condition entry must be [slot, anchor]");
+                const int s = pairJson[0].get<int>();
+                const int a = pairJson[1].get<int>();
+                assert(s >= 1 && a >= 1 && "disjoint_slot_groups: condition slots and anchors count from 1");
+                dst.emplace_back(s, a);
+            }
+        };
+        auto parseRefList = [&](const nlohmann::ordered_json& arr) {
+            assert(arr.is_array() && !arr.empty()
+                   && "disjoint_slot_groups: group_a and group_b must be non-empty arrays");
+            std::vector<DisjointSlotRef> out;
+            out.reserve(arr.size());
+            for (const auto& r : arr) {
+                assert(r.is_object() && r.contains("mpl") && r.contains("slot")
+                       && "disjoint_slot_groups: each selector holds mpl and slot");
+                DisjointSlotRef ref;
+                ref.mpl = r["mpl"].get<std::string>();
+                ref.slot = r["slot"].get<int>();
+                assert(!ref.mpl.empty() && ref.slot >= 1
+                       && "disjoint_slot_groups: slot counts from 1");
+                if (r.contains("when")) parseCondList(r["when"], ref.when);
+                if (r.contains("when_not")) parseCondList(r["when_not"], ref.whenNot);
+                out.push_back(std::move(ref));
+            }
+            return out;
+        };
+        auto parsePropList = [&](const nlohmann::ordered_json& arr) {
+            assert(arr.is_array() && !arr.empty()
+                   && "disjoint_slot_groups: propagate_a/propagate_b must be non-empty arrays when present");
+            std::vector<DisjointSlotPropEdge> out;
+            out.reserve(arr.size());
+            for (const auto& r : arr) {
+                assert(r.is_object() && r.contains("mpl") && r.contains("slots")
+                       && "disjoint_slot_groups: each propagation edge holds mpl and slots");
+                assert(r["mpl"].is_string() && r["slots"].is_array() && r["slots"].size() == 2
+                       && "disjoint_slot_groups: propagation edge mpl must be string and slots a 2-element array");
+                DisjointSlotPropEdge edge;
+                edge.mpl = r["mpl"].get<std::string>();
+                assert(!edge.mpl.empty()
+                       && "disjoint_slot_groups: propagation edge mpl must be non-empty");
+                assert(r["slots"][0].is_number_integer() && r["slots"][1].is_number_integer()
+                       && "disjoint_slot_groups: propagation slots must be integers");
+                edge.slotA = r["slots"][0].get<int>();
+                edge.slotB = r["slots"][1].get<int>();
+                assert(edge.slotA >= 1 && edge.slotB >= 1 && edge.slotA != edge.slotB
+                       && "disjoint_slot_groups: propagation slots count from 1 and must differ");
+                if (r.contains("when")) parseCondList(r["when"], edge.when);
+                if (r.contains("when_not")) parseCondList(r["when_not"], edge.whenNot);
+                out.push_back(std::move(edge));
+            }
+            return out;
+        };
+        for (const auto& grp : j["disjoint_slot_groups"]) {
+            assert(grp.is_object() && grp.contains("group_a") && grp.contains("group_b")
+                   && "disjoint_slot_groups: each rule holds group_a and group_b");
+            DisjointSlotGroupRule rule;
+            rule.groupA = parseRefList(grp["group_a"]);
+            rule.groupB = parseRefList(grp["group_b"]);
+            if (grp.contains("propagate_a")) rule.propagateA = parsePropList(grp["propagate_a"]);
+            if (grp.contains("propagate_b")) rule.propagateB = parsePropList(grp["propagate_b"]);
+            config.disjoint_slot_groups.push_back(std::move(rule));
+        }
+        j.erase("disjoint_slot_groups");
+    }
+
+    // --- required_premises ---
+    if (j.contains("required_premises")) {
+        assert(j["required_premises"].is_array()
+               && "required_premises is an array of rule objects");
+        auto parseSharedSlots = [](const nlohmann::json& arr, std::vector<std::pair<int, int>>& out) {
+            assert(arr.is_array() && !arr.empty()
+                   && "required_premises: shared_slots must be a non-empty array");
+            for (const auto& pairJson : arr) {
+                assert(pairJson.is_array() && pairJson.size() == 2
+                       && "required_premises: shared_slots entries are [pSlot, rSlot]");
+                assert(pairJson[0].is_number_integer() && pairJson[1].is_number_integer()
+                       && "required_premises: shared_slots indices must be integers");
+                const int ps = pairJson[0].get<int>();
+                const int rs = pairJson[1].get<int>();
+                assert(ps >= 1 && rs >= 1 && "required_premises: shared slot indices count from 1");
+                out.emplace_back(ps, rs);
+            }
+        };
+        for (const auto& rp : j["required_premises"]) {
+            assert(rp.is_object() && rp.contains("premise") && rp.contains("requires")
+                   && rp.contains("shared_slots")
+                   && "required_premises: each rule holds premise, requires, shared_slots");
+            assert(rp["premise"].is_string() && rp["requires"].is_string()
+                   && "required_premises: premise/requires must be strings");
+            RequiredPremiseRule rule;
+            rule.premise = rp["premise"].get<std::string>();
+            rule.requires = rp["requires"].get<std::string>();
+            assert(!rule.premise.empty() && !rule.requires.empty() && rule.premise != rule.requires
+                   && "required_premises: premise and requires must be distinct non-empty MPLs");
+            parseSharedSlots(rp["shared_slots"], rule.sharedSlots);
+            if (rp.contains("conclusion_requires")) {
+                assert(rp["conclusion_requires"].is_array() && !rp["conclusion_requires"].empty()
+                       && "required_premises: conclusion_requires must be a non-empty array when present");
+                for (const auto& altJson : rp["conclusion_requires"]) {
+                    assert(altJson.is_object() && altJson.contains("requires") && altJson.contains("shared_slots")
+                           && "required_premises: conclusion_requires entry holds requires and shared_slots");
+                    assert(altJson["requires"].is_string()
+                           && "required_premises: conclusion_requires requires must be a string");
+                    RequiredPremiseAlt alt;
+                    alt.requires = altJson["requires"].get<std::string>();
+                    assert(!alt.requires.empty() && alt.requires != rule.premise
+                           && "required_premises: conclusion_requires requires must be non-empty and differ from premise");
+                    parseSharedSlots(altJson["shared_slots"], alt.sharedSlots);
+                    rule.conclusionRequires.push_back(std::move(alt));
+                }
+            }
+            config.required_premises.push_back(std::move(rule));
+        }
+        j.erase("required_premises");
+    }
+
     // --- prohibited_heads ---
     if (j.contains("prohibited_heads") && j["prohibited_heads"].is_array()) {
         for (auto& v : j["prohibited_heads"]) config.prohibited_heads.push_back(v.get<std::string>());
@@ -977,6 +1481,124 @@ ConfigurationData Conjecturer::loadConfiguration(const std::string& anchorId) {
             }
         }
         j.erase("uniform_slots");
+    }
+
+    // --- slot_tuples: MPL -> {"slots": [1-based slot, ...], "tuples": [[anchorArg, ...], ...]} ---
+    if (j.contains("slot_tuples")) {
+        assert(j["slot_tuples"].is_object() && "slot_tuples is an object of MPL names");
+        for (auto& [mpl, entry] : j["slot_tuples"].items()) {
+            assert(entry.is_object() && entry.contains("slots") && entry.contains("tuples")
+                   && "slot_tuples: each entry holds slots and tuples");
+            SlotTupleRule parsed;
+            assert(entry["slots"].is_array() && !entry["slots"].empty()
+                   && "slot_tuples.slots must be a non-empty array");
+            for (auto& v : entry["slots"]) {
+                const int slotNumber = v.get<int>();
+                assert(slotNumber >= 1 && "slot_tuples: slots count from one");
+                parsed.slots.push_back(slotNumber);
+            }
+            assert(entry["tuples"].is_array() && !entry["tuples"].empty()
+                   && "slot_tuples.tuples must be a non-empty array");
+            for (auto& rowJson : entry["tuples"]) {
+                assert(rowJson.is_array() && rowJson.size() == parsed.slots.size()
+                       && "slot_tuples: each tuple length must match slots length");
+                std::vector<int> row;
+                row.reserve(parsed.slots.size());
+                for (auto& v : rowJson) row.push_back(v.get<int>());
+                parsed.tuples.push_back(std::move(row));
+            }
+            config.slot_tuples[mpl] = std::move(parsed);
+        }
+        j.erase("slot_tuples");
+    }
+
+    // --- allowed_producer_pairs: headMpl -> {"slots": [slotA, slotB], "allow_same": bool, "pairs": [[pA, pB], ...]} ---
+    if (j.contains("allowed_producer_pairs")) {
+        assert(j["allowed_producer_pairs"].is_object()
+               && "allowed_producer_pairs is an object of concluding MPL names");
+        for (auto& [mpl, entry] : j["allowed_producer_pairs"].items()) {
+            assert(entry.is_object() && entry.contains("slots") && entry.contains("allow_same")
+                   && entry.contains("pairs")
+                   && "allowed_producer_pairs: each entry holds slots, allow_same, and pairs");
+            AllowedProducerPairRule parsed;
+            assert(entry["slots"].is_array() && entry["slots"].size() == 2
+                   && "allowed_producer_pairs.slots must hold 2 slot numbers");
+            parsed.slotA = entry["slots"][0].get<int>();
+            parsed.slotB = entry["slots"][1].get<int>();
+            assert(parsed.slotA >= 1 && parsed.slotB >= 1 && parsed.slotA != parsed.slotB
+                   && "allowed_producer_pairs.slots must be distinct 1-based slots");
+            assert(entry["allow_same"].is_boolean()
+                   && "allowed_producer_pairs.allow_same must be boolean");
+            parsed.allowSame = entry["allow_same"].get<bool>();
+            assert(entry["pairs"].is_array() && !entry["pairs"].empty()
+                   && "allowed_producer_pairs.pairs must be a non-empty array");
+            for (auto& pairJson : entry["pairs"]) {
+                assert(pairJson.is_array() && pairJson.size() == 2
+                       && "allowed_producer_pairs: each pair has 2 producer MPL names");
+                parsed.pairs.emplace_back(pairJson[0].get<std::string>(), pairJson[1].get<std::string>());
+            }
+            const bool hasContainment = entry.contains("containment");
+            const bool hasElementArity = entry.contains("element_arity");
+            assert(hasContainment == hasElementArity
+                   && "allowed_producer_pairs: containment and element_arity must appear together");
+            if (hasContainment) {
+                assert(entry["containment"].is_string()
+                       && "allowed_producer_pairs.containment must be a string");
+                const std::string mode = entry["containment"].get<std::string>();
+                if (mode == "sub") {
+                    parsed.containment = ProducerPairContainment::Subset;
+                } else if (mode == "sup") {
+                    parsed.containment = ProducerPairContainment::Superset;
+                } else {
+                    assert(false && "allowed_producer_pairs.containment must be 'sub' or 'sup'");
+                }
+                assert(entry["element_arity"].is_number_integer()
+                       && "allowed_producer_pairs.element_arity must be an integer");
+                parsed.elementArity = entry["element_arity"].get<int>();
+                assert(parsed.elementArity >= 1 && parsed.elementArity <= gl::ExecutionParameters::MAX_ARITY
+                       && "allowed_producer_pairs.element_arity must be in [1, MAX_ARITY]");
+            }
+            config.allowed_producer_pairs[mpl] = std::move(parsed);
+        }
+        j.erase("allowed_producer_pairs");
+    }
+
+    // --- producer_contains_slot: headMpl -> {"producer_slot": int, "value_slot": int, "producers": [...], "element_arity": int, "coord_offset": int} ---
+    if (j.contains("producer_contains_slot")) {
+        assert(j["producer_contains_slot"].is_object()
+               && "producer_contains_slot is an object of concluding MPL names");
+        for (auto& [mpl, entry] : j["producer_contains_slot"].items()) {
+            assert(entry.is_object() && entry.contains("producer_slot") && entry.contains("value_slot")
+                   && entry.contains("producers") && entry.contains("element_arity")
+                   && entry.contains("coord_offset")
+                   && "producer_contains_slot: each entry holds producer_slot, value_slot, producers, element_arity, and coord_offset");
+            ProducerContainsSlotRule parsed;
+            assert(entry["producer_slot"].is_number_integer() && entry["value_slot"].is_number_integer()
+                   && "producer_contains_slot: producer_slot and value_slot must be integers");
+            parsed.producerSlot = entry["producer_slot"].get<int>();
+            parsed.valueSlot = entry["value_slot"].get<int>();
+            assert(parsed.producerSlot >= 1 && parsed.valueSlot >= 1
+                   && parsed.producerSlot != parsed.valueSlot
+                   && "producer_contains_slot: slots must be distinct 1-based integers");
+            assert(entry["producers"].is_array() && !entry["producers"].empty()
+                   && "producer_contains_slot.producers must be a non-empty array");
+            for (auto& prodJson : entry["producers"]) {
+                assert(prodJson.is_string() && "producer_contains_slot: producer names must be strings");
+                parsed.producers.push_back(prodJson.get<std::string>());
+            }
+            assert(entry["element_arity"].is_number_integer()
+                   && "producer_contains_slot.element_arity must be an integer");
+            parsed.elementArity = entry["element_arity"].get<int>();
+            assert(parsed.elementArity >= 1 && parsed.elementArity <= gl::ExecutionParameters::MAX_ARITY
+                   && "producer_contains_slot.element_arity must be in [1, MAX_ARITY]");
+            assert(entry["coord_offset"].is_number_integer()
+                   && "producer_contains_slot.coord_offset must be an integer");
+            parsed.coordOffset = entry["coord_offset"].get<int>();
+            assert(parsed.coordOffset >= 0 && parsed.coordOffset < parsed.elementArity
+                   && "producer_contains_slot.coord_offset must be in [0, element_arity)");
+            config.producer_contains_slot[mpl] = std::move(parsed);
+        }
+        j.erase("producer_contains_slot");
     }
 
     // --- folder overrides ---
@@ -1063,6 +1685,26 @@ ConfigurationData Conjecturer::loadConfiguration(const std::string& anchorId) {
         desc.allow_negation = spec.value("allow_negation", false);
         desc.allow_negated_conclusion = spec.value("allow_negated_conclusion", false);
         desc.allow_positive_premise = spec.value("allow_positive_premise", true);
+        if (spec.contains("allow_special_shapes")) {
+            assert(spec["allow_special_shapes"].is_boolean()
+                   && "loadConfiguration: allow_special_shapes must be boolean");
+            desc.allow_special_shapes = spec["allow_special_shapes"].get<bool>();
+        }
+        if (spec.contains("allow_as_domain")) {
+            assert(spec["allow_as_domain"].is_boolean()
+                   && "loadConfiguration: allow_as_domain must be boolean");
+            desc.allow_as_domain = spec["allow_as_domain"].get<bool>();
+        }
+        if (spec.contains("incubator_equality_head")) {
+            assert(spec["incubator_equality_head"].is_boolean()
+                   && "loadConfiguration: incubator_equality_head must be boolean");
+            desc.incubator_equality_head = spec["incubator_equality_head"].get<bool>();
+        }
+        if (spec.contains("incubator_back_reformulation")) {
+            assert(spec["incubator_back_reformulation"].is_boolean()
+                   && "loadConfiguration: incubator_back_reformulation must be boolean");
+            desc.incubator_back_reformulation = spec["incubator_back_reformulation"].get<bool>();
+        }
 
         // input_args, output_args
         if (spec.contains("input_args") && spec["input_args"].is_array())
@@ -1078,6 +1720,14 @@ ConfigurationData Conjecturer::loadConfiguration(const std::string& anchorId) {
         desc.indices_input_args = indInput;
         desc.output_args = sortedOutput;
         desc.indices_output_args = indOutput;
+
+        // uniquely_definable: the positions of the arguments the definition
+        // determines (an entry that is no definition has no such list).
+        if (spec.contains("uniquely_definable") && spec["uniquely_definable"].is_array()) {
+            std::vector<std::string> definableNames;
+            for (auto& v : spec["uniquely_definable"]) definableNames.push_back(v.get<std::string>());
+            desc.indices_uniquely_definable = alignAndSortArgs(definableNames, orderedArgs).second;
+        }
 
         // Every relation (two inputs, no output) states whether it is
         // symmetric; the compiled-definition loader asserts the same.
@@ -1120,6 +1770,8 @@ void Conjecturer::buildCoreExprMapAdapter() {
         cfg.inputIndices = desc.indices_input_args;
         cfg.outputIndices = desc.indices_output_args;
         cfg.symmetric = desc.symmetric;
+        cfg.incubatorEqualityHead = desc.incubator_equality_head;
+        cfg.incubatorBackReformulation = desc.incubator_back_reformulation;
         cfg.definition = desc.full_mpl;
         coreExprMap_[name] = cfg;
     }
@@ -1155,8 +1807,9 @@ void Conjecturer::buildNameMap() {
 /// loop can answer every per-expression / per-def-set query with a
 /// single indexed read.
 void Conjecturer::buildIntExprConfigs() {
-    // Size to cover all nameIds
-    intExprConfigs_.resize(nameMap_.nextId);
+    assert(nameMap_.nextId <= MAX_NAME_IDS && "buildIntExprConfigs: nameMap exceeds MAX_NAME_IDS");
+    // Reset densely to cover all nameIds cleanly on repeated calls.
+    intExprConfigs_.assign(nameMap_.nextId, IntExprConfig{});
     const std::string& anchorHandle = config_.data.at(config_.getAnchorName()).handle;
     for (auto& [name, desc] : config_.data) {
         int16_t nid = nameMap_.lookup(name);
@@ -1184,7 +1837,7 @@ void Conjecturer::buildIntExprConfigs() {
             const auto dsIt = desc.definition_sets.find(std::to_string(i + 1));
             if (dsIt == desc.definition_sets.end()) continue;
             const int16_t dsId = nameMap_.lookup(std::get<0>(dsIt->second));
-            assert(dsId > 0 && dsId < 256
+            assert(dsId > 0 && dsId < MAX_NAME_IDS
                    && "definition-set texts are registered and fit the int-path count tables");
             ic.positionPresent = ic.positionPresent | (1u << i);
             ic.positionDefSetId[i] = dsId;
@@ -1229,12 +1882,145 @@ void Conjecturer::buildIntExprConfigs() {
                 ic.slotUniform[slotNumber - 1] = true;
             }
         }
+        const auto tuplesIt = config_.slot_tuples.find(name);
+        if (tuplesIt != config_.slot_tuples.end()) {
+            const SlotTupleRule& rule = tuplesIt->second;
+            assert(rule.slots.size() <= gl::ExecutionParameters::MAX_ARITY
+                   && "slot_tuples: slot count exceeds MAX_ARITY");
+            ic.slotTupleSlots.reserve(rule.slots.size());
+            std::vector<bool> seenSlot(desc.arity + 1, false);
+            for (int slotNumber : rule.slots) {
+                assert(slotNumber >= 1 && slotNumber <= desc.arity && !seenSlot[slotNumber]
+                       && "slot_tuples: slots must be distinct and within MPL arity");
+                seenSlot[slotNumber] = true;
+                ic.slotTupleSlots.push_back((int16_t)slotNumber);
+            }
+            std::vector<uint32_t> colMasks(rule.slots.size(), 0);
+            ic.slotTuples.reserve(rule.tuples.size());
+            for (const auto& row : rule.tuples) {
+                assert(row.size() == rule.slots.size()
+                       && "slot_tuples: tuple width must match slot count");
+                std::array<int16_t, gl::ExecutionParameters::MAX_ARITY> packed{};
+                for (size_t c = 0; c < rule.slots.size(); ++c) {
+                    const int v = row[c];
+                    assert(v >= 1 && v <= anchorArity && "slot_tuples: anchor value out of range");
+                    packed[c] = (int16_t)v;
+                    colMasks[c] |= (1u << v);
+                }
+                ic.slotTuples.push_back(packed);
+            }
+            const int tupleK = (int)ic.slotTupleSlots.size();
+            auto tupleLess = [tupleK](const std::array<int16_t, gl::ExecutionParameters::MAX_ARITY>& a,
+                                      const std::array<int16_t, gl::ExecutionParameters::MAX_ARITY>& b) {
+                return std::lexicographical_compare(a.begin(), a.begin() + tupleK,
+                                                    b.begin(), b.begin() + tupleK);
+            };
+            std::sort(ic.slotTuples.begin(), ic.slotTuples.end(), tupleLess);
+            ic.slotTuples.erase(std::unique(ic.slotTuples.begin(), ic.slotTuples.end(),
+                                            [tupleK](const auto& a, const auto& b) {
+                                                return std::equal(a.begin(), a.begin() + tupleK, b.begin());
+                                            }),
+                                ic.slotTuples.end());
+            for (size_t c = 0; c < rule.slots.size(); ++c) {
+                const int idx = rule.slots[c] - 1;
+                ic.slotAnchorValues[idx] &= colMasks[c];
+                assert(ic.slotAnchorValues[idx] != 0
+                       && "slot_tuples: empty domain after intersecting slot_values");
+                ic.slotVariableAllowed[idx] = false;
+            }
+        }
+        const auto pairIt = config_.allowed_producer_pairs.find(name);
+        if (pairIt != config_.allowed_producer_pairs.end()) {
+            const AllowedProducerPairRule& rule = pairIt->second;
+            assert(rule.slotA >= 1 && rule.slotA <= desc.arity
+                   && rule.slotB >= 1 && rule.slotB <= desc.arity
+                   && rule.slotA != rule.slotB
+                   && "allowed_producer_pairs: slots must be distinct and within MPL arity");
+            ic.hasAllowedProducerPairRule = true;
+            ic.allowedPairSlotA = (int16_t)rule.slotA;
+            ic.allowedPairSlotB = (int16_t)rule.slotB;
+            ic.allowedPairAllowSame = rule.allowSame;
+            ic.allowedPairContainment = rule.containment;
+            ic.allowedPairElementArity = static_cast<int16_t>(rule.elementArity);
+            assert((ic.allowedPairContainment == ProducerPairContainment::None)
+                   == (ic.allowedPairElementArity == 0)
+                   && "allowed_producer_pairs: containment and element_arity must both be set or both unset");
+            for (const auto& [prodAName, prodBName] : rule.pairs) {
+                assert(config_.data.count(prodAName) == 1 && config_.data.count(prodBName) == 1
+                       && "allowed_producer_pairs: producers must belong to batch");
+                if (ic.allowedPairContainment != ProducerPairContainment::None) {
+                    assert(ic.allowedPairElementArity >= 1
+                           && ic.allowedPairElementArity <= gl::ExecutionParameters::MAX_ARITY
+                           && "allowed_producer_pairs: element_arity must be in [1, MAX_ARITY]");
+                    const int arA = config_.data.at(prodAName).arity;
+                    const int arB = config_.data.at(prodBName).arity;
+                    assert(arA >= 1 && ((arA - 1) % ic.allowedPairElementArity) == 0
+                           && arB >= 1 && ((arB - 1) % ic.allowedPairElementArity) == 0
+                           && "allowed_producer_pairs: producer non-output count must be divisible by element_arity");
+                }
+                const int16_t prodAId = nameMap_.lookup(prodAName);
+                const int16_t prodBId = nameMap_.lookup(prodBName);
+                assert(prodAId > 0 && prodBId > 0);
+                ic.allowedProducerPairs.emplace_back(prodAId, prodBId);
+                ic.allowedProducerIds.push_back(prodAId);
+                ic.allowedProducerIds.push_back(prodBId);
+            }
+            std::sort(ic.allowedProducerPairs.begin(), ic.allowedProducerPairs.end());
+            ic.allowedProducerPairs.erase(
+                std::unique(ic.allowedProducerPairs.begin(), ic.allowedProducerPairs.end()),
+                ic.allowedProducerPairs.end());
+            std::sort(ic.allowedProducerIds.begin(), ic.allowedProducerIds.end());
+            ic.allowedProducerIds.erase(
+                std::unique(ic.allowedProducerIds.begin(), ic.allowedProducerIds.end()),
+                ic.allowedProducerIds.end());
+        }
+        const auto containsIt = config_.producer_contains_slot.find(name);
+        if (containsIt != config_.producer_contains_slot.end()) {
+            const ProducerContainsSlotRule& rule = containsIt->second;
+            assert(rule.producerSlot >= 1 && rule.producerSlot <= desc.arity
+                   && rule.valueSlot >= 1 && rule.valueSlot <= desc.arity
+                   && rule.producerSlot != rule.valueSlot
+                   && "producer_contains_slot: slots must be distinct and within MPL arity");
+            assert(rule.elementArity >= 1 && rule.elementArity <= gl::ExecutionParameters::MAX_ARITY
+                   && rule.coordOffset >= 0 && rule.coordOffset < rule.elementArity
+                   && "producer_contains_slot: element_arity or coord_offset out of range");
+            ic.hasProducerContainsSlotRule = true;
+            ic.producerContainsProducerSlot = static_cast<int16_t>(rule.producerSlot);
+            ic.producerContainsValueSlot = static_cast<int16_t>(rule.valueSlot);
+            ic.producerContainsElementArity = static_cast<int16_t>(rule.elementArity);
+            ic.producerContainsCoordOffset = static_cast<int16_t>(rule.coordOffset);
+            for (const std::string& prodName : rule.producers) {
+                assert(config_.data.count(prodName) == 1
+                       && "producer_contains_slot: producers must belong to batch");
+                const int ar = config_.data.at(prodName).arity;
+                assert(ar >= 1 && ((ar - 1) % ic.producerContainsElementArity) == 0
+                       && "producer_contains_slot: producer non-output count must be divisible by element_arity");
+                const int16_t prodId = nameMap_.lookup(prodName);
+                assert(prodId > 0);
+                ic.producerContainsProducerIds.push_back(prodId);
+            }
+            std::sort(ic.producerContainsProducerIds.begin(), ic.producerContainsProducerIds.end());
+            ic.producerContainsProducerIds.erase(
+                std::unique(ic.producerContainsProducerIds.begin(), ic.producerContainsProducerIds.end()),
+                ic.producerContainsProducerIds.end());
+        }
     }
     for (const auto& [mpl, rules] : config_.slot_values) {
         assert(config_.data.count(mpl) == 1 && !rules.empty() && "slot_values: an MPL of the batch with rules");
     }
     for (const auto& [mpl, slots] : config_.uniform_slots) {
         assert(config_.data.count(mpl) == 1 && !slots.empty() && "uniform_slots: an MPL of the batch with slots");
+    }
+    for (const auto& [mpl, rule] : config_.slot_tuples) {
+        assert(config_.data.count(mpl) == 1 && !rule.tuples.empty() && "slot_tuples: an MPL of the batch with tuples");
+    }
+    for (const auto& [mpl, rule] : config_.allowed_producer_pairs) {
+        assert(config_.data.count(mpl) == 1 && !rule.pairs.empty()
+               && "allowed_producer_pairs: an MPL of the batch with pairs");
+    }
+    for (const auto& [mpl, rule] : config_.producer_contains_slot) {
+        assert(config_.data.count(mpl) == 1 && !rule.producers.empty()
+               && "producer_contains_slot: an MPL of the batch with producers");
     }
 
     // Build defSetId-indexed config param limit arrays
@@ -1256,14 +2042,16 @@ void Conjecturer::buildIntExprConfigs() {
         int16_t id = nameMap_.lookup(ds);
         if (id > 0) maxForDefSetsPrior_[id] = (int16_t)val;
     }
-    // The int-path dense lookup mirrors only the caps while building — the
-    // check of the finished conjecture runs on the string path via passesComplexityFinished.
+    // Per-defSetId complexity caps while building (`maxComplexityAnchorConn_`)
+    // and finished (`maxComplexityFinishedCap_`, read by `passesComplexityFinishedInt`).
     for (auto& [ds, val] : config_.parameters.max_complexity_if_anchor_parameter_connected_building) {
         int16_t id = nameMap_.lookup(ds);
         if (id > 0) maxComplexityAnchorConn_[id] = (int16_t)val;
     }
 
     // Build operator/relation nameId lists
+    operatorNameIds_.clear();
+    relationNameIds_.clear();
     for (auto& op : operators_) {
         int16_t id = nameMap_.lookup(op);
         if (id > 0) operatorNameIds_.push_back(id);
@@ -1271,6 +2059,1118 @@ void Conjecturer::buildIntExprConfigs() {
     for (auto& rel : relations_) {
         int16_t id = nameMap_.lookup(rel);
         if (id > 0) relationNameIds_.push_back(id);
+    }
+
+    // Extended dense integer tables
+    anchorNameId_ = nameMap_.lookup(config_.getAnchorName());
+    eqNameId_ = nameMap_.lookup("=");
+    inNameId_ = nameMap_.lookup("in");
+
+    defSetIsPType_.assign(maxDsId, 0);
+    defSetIsElement_.assign(maxDsId, 0);
+    defSetLexRank_.assign(maxDsId, 0);
+    {
+        std::vector<int16_t> ids(maxDsId);
+        std::iota(ids.begin(), ids.end(), (int16_t)0);
+        std::sort(ids.begin(), ids.end(), [this](int16_t a, int16_t b) {
+            return nameMap_.decode(a) < nameMap_.decode(b);
+        });
+        for (int r = 0; r < (int)ids.size(); ++r) defSetLexRank_[ids[r]] = (int16_t)r;
+        for (int16_t id = 1; id < maxDsId; ++id) {
+            const std::string& text = nameMap_.decode(id);
+            if (!text.empty() && text[0] == 'P') defSetIsPType_[id] = 1;
+            if (text == "(1)") defSetIsElement_[id] = 1;
+        }
+    }
+    {
+        std::vector<int> vals(256);
+        std::iota(vals.begin(), vals.end(), 0);
+        std::vector<std::string> decStrings(256);
+        for (int v = 0; v < 256; ++v) decStrings[v] = std::to_string(v);
+        std::sort(vals.begin(), vals.end(), [&decStrings](int a, int b) {
+            return decStrings[a] < decStrings[b];
+        });
+        for (int r = 0; r < 256; ++r) decRank_[vals[r]] = (int16_t)r;
+    }
+
+    for (auto& [name, desc] : config_.data) {
+        int16_t nid = nameMap_.lookup(name);
+        if (nid == 0 || nid >= (int16_t)intExprConfigs_.size()) continue;
+        auto& ic = intExprConfigs_[nid];
+        ic.isOperator = (!desc.input_args.empty() && !desc.output_args.empty());
+        if (ic.isOperator) {
+            const std::vector<int> prodInputs = operatorProducerInputIndices(desc);
+            ic.numProducerInputArgs = static_cast<int16_t>(prodInputs.size());
+            assert(ic.numProducerInputArgs <= gl::ExecutionParameters::MAX_ARITY
+                   && "buildIntExprConfigs: operator producer input count fits MAX_ARITY");
+            for (int i = 0; i < ic.numProducerInputArgs; ++i)
+                ic.indicesProducerInputArgs[i] = static_cast<int16_t>(prodInputs[i]);
+        } else {
+            ic.numProducerInputArgs = 0;
+        }
+        ic.isRelation = (desc.input_args.size() == 2 && desc.output_args.empty());
+        ic.isProperty = (desc.input_args.size() == 1 && desc.output_args.empty());
+        ic.symmetric = desc.symmetric;
+        ic.hasExpansion = (desc.short_mpl_normalized != desc.full_mpl);
+        ic.allowNegation = desc.allow_negation;
+        ic.allowNegatedConclusion = desc.allow_negated_conclusion;
+        ic.onlyInHead = std::find(config_.only_in_head_raw.begin(),
+                                  config_.only_in_head_raw.end(),
+                                  desc.handle) != config_.only_in_head_raw.end();
+        ic.prohibitedHead = std::find(config_.prohibited_heads.begin(),
+                                      config_.prohibited_heads.end(),
+                                      name) != config_.prohibited_heads.end();
+        ic.numUniquelyDefinable = (int16_t)desc.indices_uniquely_definable.size();
+        assert(ic.numUniquelyDefinable <= gl::ExecutionParameters::MAX_ARITY
+               && "buildIntExprConfigs: uniquely_definable fits MAX_ARITY");
+        for (int i = 0; i < ic.numUniquelyDefinable; ++i)
+            ic.indicesUniquelyDefinable[i] = (int16_t)desc.indices_uniquely_definable[i];
+        for (int i = 0; i < ic.arity && i < gl::ExecutionParameters::MAX_ARITY; ++i) {
+            const int16_t dsId = ic.positionDefSetId[i];
+            ic.slotIsElement[i] = (dsId > 0 && dsId < (int16_t)defSetIsElement_.size() && defSetIsElement_[dsId] != 0);
+        }
+        int opSlot = -1;
+        if (ic.isOperator && ce::twoInputOperationSlot(ic.arity, ic.indicesInputArgs, ic.numInputArgs,
+                                                        ic.indicesOutputArgs, ic.numOutputArgs, opSlot)) {
+            ic.twoInputOpSlot = (int16_t)opSlot;
+        }
+    }
+
+    std::memset(anchorPosDefSet_, 0, sizeof(anchorPosDefSet_));
+    for (const auto& [posStr, tpl] : anchor_.definition_sets) {
+        const int pos1b = std::stoi(posStr);
+        assert(pos1b >= 1 && pos1b <= gl::ExecutionParameters::MAX_ARITY
+               && "buildIntExprConfigs: anchor slot fits MAX_ARITY");
+        const int16_t dsId = nameMap_.lookup(std::get<0>(tpl));
+        assert(dsId > 0 && "buildIntExprConfigs: anchor defSet valid");
+        anchorPosDefSet_[pos1b - 1] = dsId;
+    }
+
+    maxDistinctAnchorCap_.assign(maxDsId, -1);
+    for (const auto& [ds, cap] : config_.parameters.max_distinct_anchor_values_per_type) {
+        const int16_t id = nameMap_.lookup(ds);
+        if (id > 0) maxDistinctAnchorCap_[id] = (int16_t)cap;
+    }
+    maxComplexityFinishedCap_.assign(maxDsId, {-1, -1});
+    for (const auto& [ds, capPair] : config_.parameters.max_complexity_if_anchor_parameter_connected_finished) {
+        const int16_t id = nameMap_.lookup(ds);
+        if (id > 0) maxComplexityFinishedCap_[id] = {(int16_t)capPair.first, (int16_t)capPair.second};
+    }
+
+    auto indexComboList = [&](const auto& rawCombos,
+                              std::vector<std::vector<int16_t>>& outIds,
+                              std::vector<uint64_t>& outMasks) {
+        outIds.clear();
+        outMasks.clear();
+        for (const auto& combo : rawCombos) {
+            std::vector<int16_t> ids;
+            uint64_t mask = 0;
+            bool valid = !combo.empty();
+            bool fits64 = true;
+            for (const auto& s : combo) {
+                const int16_t id = nameMap_.lookup(s);
+                if (id <= 0) { valid = false; break; }
+                ids.push_back(id);
+                if (id < 64) mask |= (1ULL << id);
+                else fits64 = false;
+            }
+            if (valid) {
+                outIds.push_back(std::move(ids));
+                outMasks.push_back(fits64 ? mask : 0ULL);
+            }
+        }
+    };
+    indexComboList(config_.prohibited_combinations, prohibitedCombosInt_, prohibitedComboMasks_);
+    prohibitedPremiseCombosInt_.clear();
+    prohibitedPremiseComboMasks_.clear();
+    for (const auto& combo : config_.prohibited_premise_combinations) {
+        assert(combo.size() >= 2 && "prohibited_premise_combinations: each entry needs >= 2 MPLs");
+        std::vector<int16_t> ids;
+        ids.reserve(combo.size());
+        uint64_t mask = 0;
+        bool fits64 = true;
+        for (const auto& s : combo) {
+            assert(config_.data.count(s) == 1 && "prohibited_premise_combinations: MPL must belong to batch");
+            const int16_t id = nameMap_.lookup(s);
+            assert(id > 0 && id < MAX_NAME_IDS && "prohibited_premise_combinations: nameId out of range");
+            assert(std::find(ids.begin(), ids.end(), id) == ids.end()
+                   && "prohibited_premise_combinations: duplicate MPL within entry");
+            ids.push_back(id);
+            if (id < 64) mask |= (1ULL << id);
+            else fits64 = false;
+        }
+        prohibitedPremiseCombosInt_.push_back(std::move(ids));
+        prohibitedPremiseComboMasks_.push_back(fits64 ? mask : 0ULL);
+    }
+
+    intDisjointSlotGroups_.clear();
+    const int disjointAnchorArity = config_.data.at(config_.getAnchorName()).arity;
+    auto lookupDisjointMpl = [&](const std::string& mpl, int& arityOut) -> int16_t {
+        assert(config_.data.count(mpl) == 1 && "disjoint_slot_groups: MPL must belong to batch");
+        const int16_t nid = nameMap_.lookup(mpl);
+        assert(nid > 0 && nid < (int16_t)intExprConfigs_.size());
+        arityOut = intExprConfigs_[nid].arity;
+        return nid;
+    };
+    auto indexConds = [&](const std::vector<std::pair<int, int>>& srcConds, int arity,
+                          std::vector<std::pair<int16_t, int16_t>>& dstConds) {
+        for (const auto& [cs, av] : srcConds) {
+            assert(cs >= 1 && cs <= arity && av >= 1 && av <= disjointAnchorArity
+                   && "disjoint_slot_groups: condition out of range");
+            dstConds.emplace_back((int16_t)(cs - 1), (int16_t)av);
+        }
+    };
+    auto indexDisjointRef = [&](const DisjointSlotRef& src) {
+        int arity = 0;
+        const int16_t nid = lookupDisjointMpl(src.mpl, arity);
+        assert(src.slot >= 1 && src.slot <= arity && "disjoint_slot_groups: slot out of MPL range");
+        IntDisjointSlotRef out;
+        out.nameId = nid;
+        out.slot0 = (int16_t)(src.slot - 1);
+        indexConds(src.when, arity, out.when);
+        indexConds(src.whenNot, arity, out.whenNot);
+        return out;
+    };
+    auto indexDisjointPropEdge = [&](const DisjointSlotPropEdge& src) {
+        int arity = 0;
+        const int16_t nid = lookupDisjointMpl(src.mpl, arity);
+        assert(src.slotA >= 1 && src.slotA <= arity && src.slotB >= 1 && src.slotB <= arity
+               && src.slotA != src.slotB && "disjoint_slot_groups: propagation slots out of range");
+        IntDisjointSlotPropEdge out;
+        out.nameId = nid;
+        out.slotA0 = (int16_t)(src.slotA - 1);
+        out.slotB0 = (int16_t)(src.slotB - 1);
+        indexConds(src.when, arity, out.when);
+        indexConds(src.whenNot, arity, out.whenNot);
+        return out;
+    };
+    for (const auto& rule : config_.disjoint_slot_groups) {
+        IntDisjointSlotGroupRule compiled;
+        compiled.groupA.reserve(rule.groupA.size());
+        compiled.groupB.reserve(rule.groupB.size());
+        compiled.propagateA.reserve(rule.propagateA.size());
+        compiled.propagateB.reserve(rule.propagateB.size());
+        for (const auto& r : rule.groupA) compiled.groupA.push_back(indexDisjointRef(r));
+        for (const auto& r : rule.groupB) compiled.groupB.push_back(indexDisjointRef(r));
+        for (const auto& e : rule.propagateA) compiled.propagateA.push_back(indexDisjointPropEdge(e));
+        for (const auto& e : rule.propagateB) compiled.propagateB.push_back(indexDisjointPropEdge(e));
+        intDisjointSlotGroups_.push_back(std::move(compiled));
+    }
+
+    intRequiredPremises_.clear();
+    for (const auto& rule : config_.required_premises) {
+        assert(config_.data.count(rule.premise) == 1 && "required_premises: premise MPL must belong to batch");
+        assert(rule.premise != config_.getAnchorName() && "required_premises: cannot name anchor");
+        const int16_t pId = nameMap_.lookup(rule.premise);
+        assert(pId > 0 && pId < (int16_t)intExprConfigs_.size());
+        const int pArity = intExprConfigs_[pId].arity;
+
+        auto compileTarget = [&](const std::string& reqName,
+                                 const std::vector<std::pair<int, int>>& slots,
+                                 int16_t& outReqId,
+                                 std::vector<std::pair<int16_t, int16_t>>& outSlots0) {
+            assert(config_.data.count(reqName) == 1 && "required_premises: requires MPL must belong to batch");
+            assert(rule.premise != reqName && "required_premises: premise and requires must differ");
+            assert(reqName != config_.getAnchorName() && "required_premises: cannot name anchor");
+            assert(!slots.empty() && "required_premises: shared_slots must be non-empty");
+            const int16_t rId = nameMap_.lookup(reqName);
+            assert(rId > 0 && rId < (int16_t)intExprConfigs_.size());
+            const int rArity = intExprConfigs_[rId].arity;
+            outReqId = rId;
+            outSlots0.reserve(slots.size());
+            for (const auto& [ps, rs] : slots) {
+                assert(ps >= 1 && ps <= pArity && "required_premises: premise slot out of MPL range");
+                assert(rs >= 1 && rs <= rArity && "required_premises: requires slot out of MPL range");
+                outSlots0.emplace_back((int16_t)(ps - 1), (int16_t)(rs - 1));
+            }
+        };
+
+        IntRequiredPremiseRule compiled;
+        compiled.premiseId = pId;
+        compileTarget(rule.requires, rule.sharedSlots, compiled.requiresId, compiled.sharedSlots0);
+        compiled.conclusionRequires.reserve(rule.conclusionRequires.size());
+        for (const auto& alt : rule.conclusionRequires) {
+            IntRequiredPremiseAlt cAlt;
+            compileTarget(alt.requires, alt.sharedSlots, cAlt.requiresId, cAlt.sharedSlots0);
+            compiled.conclusionRequires.push_back(std::move(cAlt));
+        }
+        intRequiredPremises_.push_back(std::move(compiled));
+    }
+}
+
+/// @brief Compile `config_.patterns_to_exclude_raw` into integer-native
+///        matchers paired with sound fallback prechecks.
+///
+/// @details
+/// Rewrites supported regex forms into 10 structural matcher kinds over
+/// `ParsedChainInt` (`SingleAtomBranch`, `SameArgTwoSlots`, `MinNameSetCount`,
+/// `TwoPosEqWithAnyName`, `ExactlyTwoPosEqLastArgNot`, `TwoPosEqFirstEqBranch`,
+/// `TwoSameAtomsSlotDiff`, `TailAtomMatchesEarlierPrefixDiffSlot`,
+/// `AtomPairCrossEq`, `NonFinalOrAfterSetAtom`), covering all Peano (4/4)
+/// and FTA1 (11/11) exclusion patterns with zero regex fallback, and equips
+/// remaining `FallbackRegex` entries with sound necessary-condition guards so
+/// regex search runs only when preconditions hold.
+void Conjecturer::compileExclusionPatterns() {
+    assert(config_.patterns_to_exclude.size() == config_.patterns_to_exclude_raw.size()
+           && "compileExclusionPatterns: regex/raw pattern count mismatch");
+    compiledExcludePatterns_.clear();
+    compiledExcludePatterns_.reserve(config_.patterns_to_exclude_raw.size());
+
+    auto splitTopLevel = [](const std::string& body, char sep, std::vector<std::string>& out) -> bool {
+        out.clear();
+        int pDepth = 0;
+        int bDepth = 0;
+        size_t start = 0;
+        for (size_t i = 0; i < body.size(); ++i) {
+            const char c = body[i];
+            if (c == '\\' && i + 1 < body.size()) { ++i; continue; }
+            if (bDepth > 0) {
+                if (c == ']') --bDepth;
+                continue;
+            }
+            if (c == '(') ++pDepth;
+            else if (c == ')') { if (--pDepth < 0) return false; }
+            else if (c == '[' && pDepth == 0) ++bDepth;
+            else if (c == sep && pDepth == 0 && bDepth == 0) {
+                out.push_back(body.substr(start, i - start));
+                start = i + 1;
+            }
+        }
+        if (pDepth != 0 || bDepth != 0) return false;
+        out.push_back(body.substr(start));
+        return true;
+    };
+
+    auto outerNonCapturingGroup = [](const std::string& s) -> bool {
+        if (s.rfind("(?:", 0) != 0 || s.empty() || s.back() != ')') return false;
+        int pDepth = 0;
+        int bDepth = 0;
+        for (size_t i = 0; i < s.size(); ++i) {
+            const char c = s[i];
+            if (c == '\\' && i + 1 < s.size()) { ++i; continue; }
+            if (bDepth > 0) {
+                if (c == ']') --bDepth;
+                continue;
+            }
+            if (c == '(') ++pDepth;
+            else if (c == ')') {
+                --pDepth;
+                if (pDepth < 0) return false;
+                if (pDepth == 0) return i + 1 == s.size();
+            } else if (c == '[') {
+                ++bDepth;
+            }
+        }
+        return false;
+    };
+
+    auto parseSingleSlotToken = [](const std::string& tok, int slot, bool isLastSlot,
+                                   CompiledExcludePattern::Branch& br) -> bool {
+        if (tok == R"(\d+)" || tok == "[0-9]+") {
+            br.wildMask |= (1ULL << slot);
+            return true;
+        }
+        if (!tok.empty() && std::all_of(tok.begin(), tok.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            br.eqMask |= (1ULL << slot);
+            br.eqVals[slot] = (int16_t)std::stoi(tok);
+            return true;
+        }
+        if (tok.size() >= 3 && tok.front() == '[' && tok.back() == ']') {
+            uint32_t mask = 0;
+            for (size_t i = 1; i + 1 < tok.size(); ++i) {
+                if (tok[i] < '0' || tok[i] > '9') return false;
+                mask |= (1u << (tok[i] - '0'));
+            }
+            br.charClassUsed |= (1u << slot);
+            br.charClassMask[slot] = mask;
+            return true;
+        }
+        // Negative lookaheads: `(?!v1,)(?!v2,)...\d+` (non-last slot) or `(?!v1\])...\d+` (last slot)
+        if (tok.rfind("(?!", 0) == 0) {
+            size_t p = 0;
+            int count = 0;
+            int16_t vals[16] = {};
+            while (p + 3 <= tok.size() && tok.compare(p, 3, "(?!") == 0) {
+                p += 3;
+                const size_t numStart = p;
+                while (p < tok.size() && tok[p] >= '0' && tok[p] <= '9') ++p;
+                if (p == numStart || count >= 16) return false;
+                const int val = std::stoi(tok.substr(numStart, p - numStart));
+                if (p < tok.size() && tok[p] == ',') {
+                    if (isLastSlot) return false;
+                    ++p;
+                } else if (p + 1 < tok.size() && tok[p] == '\\' && tok[p + 1] == ']') {
+                    if (!isLastSlot) return false;
+                    p += 2;
+                } else {
+                    return false;
+                }
+                if (p >= tok.size() || tok[p] != ')') return false;
+                ++p;
+                vals[count++] = (int16_t)val;
+            }
+            const std::string rest = tok.substr(p);
+            if ((rest == R"(\d+)" || rest == "[0-9]+") && count > 0) {
+                br.neqMask |= (1ULL << slot);
+                br.neqListCount[slot] = (int16_t)count;
+                for (int k = 0; k < count; ++k) br.neqVals[slot][k] = vals[k];
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (int idx = 0; idx < (int)config_.patterns_to_exclude_raw.size(); ++idx) {
+        const std::string& raw = config_.patterns_to_exclude_raw[idx];
+        CompiledExcludePattern cp;
+        cp.rawIndex = idx;
+
+        // Try SingleAtomSlotRule: [!] \( <name> \[ <body> \] \)
+        {
+            std::string body = raw;
+            bool reqNeg = false;
+            if (!body.empty() && body[0] == '!') { reqNeg = true; body.erase(0, 1); }
+            if (body.size() >= 6 && body.compare(0, 2, R"(\()") == 0 &&
+                body.compare(body.size() - 4, 4, R"(\]\))") == 0) {
+                const size_t openBr = body.find(R"(\[)", 2);
+                if (openBr != std::string::npos && openBr + 2 <= body.size() - 4) {
+                    const std::string exprName = body.substr(2, openBr - 2);
+                    const int16_t nid = nameMap_.lookup(exprName);
+                    if (nid > 0 && nid < (int16_t)intExprConfigs_.size()) {
+                        const int expectedArity = intExprConfigs_[nid].arity;
+                        const std::string inner = body.substr(openBr + 2, body.size() - 4 - (openBr + 2));
+
+                        std::vector<std::string> topSlots;
+                        if (splitTopLevel(inner, ',', topSlots) && expectedArity <= gl::ExecutionParameters::MAX_ARITY) {
+                            // Either direct single-branch OR contains one `(?:...|...)` group.
+                            int groupPos = -1;
+                            int numGroups = 0;
+                            for (int s = 0; s < (int)topSlots.size(); ++s) {
+                                if (outerNonCapturingGroup(topSlots[s])) {
+                                    groupPos = s;
+                                    ++numGroups;
+                                }
+                            }
+
+                            if (numGroups == 0 && (int)topSlots.size() == expectedArity) {
+                                // Check SameArgTwoSlots first (`[^,\]]+`, `([^,\]]+)`, `\1`).
+                                int capSlot = -1, refSlot = -1;
+                                bool isSameArg = true;
+                                for (int s = 0; s < expectedArity; ++s) {
+                                    if (topSlots[s] == R"([^,\]]+)") continue;
+                                    if (topSlots[s] == R"(([^,\]]+))" && capSlot < 0) { capSlot = s; continue; }
+                                    if (topSlots[s] == R"(\1)" && refSlot < 0) { refSlot = s; continue; }
+                                    isSameArg = false;
+                                    break;
+                                }
+                                if (isSameArg && capSlot >= 0 && refSlot >= 0 && !reqNeg) {
+                                    cp.kind = CompiledExcludePattern::Kind::SameArgTwoSlots;
+                                    cp.nameId = nid;
+                                    cp.arity = (int16_t)expectedArity;
+                                    cp.slotA = (int16_t)capSlot;
+                                    cp.slotB = (int16_t)refSlot;
+                                    compiledExcludePatterns_.push_back(std::move(cp));
+                                    continue;
+                                }
+
+                                CompiledExcludePattern::Branch br;
+                                br.arity = (int16_t)expectedArity;
+                                bool ok = true;
+                                for (int s = 0; s < expectedArity; ++s) {
+                                    if (!parseSingleSlotToken(topSlots[s], s, s == expectedArity - 1, br)) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if (ok) {
+                                    cp.kind = CompiledExcludePattern::Kind::SingleAtomBranch;
+                                    cp.nameId = nid;
+                                    cp.requireNegated = reqNeg;
+                                    cp.arity = (int16_t)expectedArity;
+                                    cp.branches.push_back(br);
+                                    compiledExcludePatterns_.push_back(std::move(cp));
+                                    continue;
+                                }
+                            } else if (numGroups == 1) {
+                                const std::string& grp = topSlots[groupPos];
+                                std::vector<std::string> alts;
+                                if (splitTopLevel(grp.substr(3, grp.size() - 4), '|', alts) && !alts.empty()) {
+                                    std::vector<CompiledExcludePattern::Branch> branches;
+                                    bool allOk = true;
+                                    for (const std::string& alt : alts) {
+                                        std::vector<std::string> altSlots;
+                                        if (!splitTopLevel(alt, ',', altSlots)) { allOk = false; break; }
+                                        std::vector<std::string> fullSlots;
+                                        for (int s = 0; s < groupPos; ++s) fullSlots.push_back(topSlots[s]);
+                                        for (const auto& as : altSlots) fullSlots.push_back(as);
+                                        for (int s = groupPos + 1; s < (int)topSlots.size(); ++s) fullSlots.push_back(topSlots[s]);
+                                        if ((int)fullSlots.size() != expectedArity) { allOk = false; break; }
+                                        CompiledExcludePattern::Branch br;
+                                        br.arity = (int16_t)expectedArity;
+                                        for (int s = 0; s < expectedArity; ++s) {
+                                            if (!parseSingleSlotToken(fullSlots[s], s, s == expectedArity - 1, br)) {
+                                                allOk = false;
+                                                break;
+                                            }
+                                        }
+                                        if (!allOk) break;
+                                        branches.push_back(br);
+                                    }
+                                    if (allOk) {
+                                        cp.kind = CompiledExcludePattern::Kind::SingleAtomBranch;
+                                        cp.nameId = nid;
+                                        cp.requireNegated = reqNeg;
+                                        cp.arity = (int16_t)expectedArity;
+                                        cp.branches = std::move(branches);
+                                        compiledExcludePatterns_.push_back(std::move(cp));
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        const bool eqUniqueInNames = (eqNameId_ > 0) && [&]() {
+            for (const auto& [nm, d] : config_.data) {
+                (void)d;
+                if (nm != "=" && nm.find('=') != std::string::npos) return false;
+            }
+            return true;
+        }();
+        auto isRegexMetaChar = [](char ch) -> bool {
+            return ch == '*' || ch == '?' || ch == '+' || ch == '{' || ch == '}' ||
+                   ch == '|' || ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
+                   ch == '^' || ch == '$' || ch == '.' || ch == '\\';
+        };
+        auto parseNameAltList = [&](const std::string& exprList, int16_t* outIds, int16_t& outCount) -> bool {
+            std::vector<std::string> parts;
+            if (!splitTopLevel(exprList, '|', parts) || parts.empty() || parts.size() > 16) return false;
+            outCount = 0;
+            for (const std::string& nm : parts) {
+                if (nm.empty() || std::any_of(nm.begin(), nm.end(), isRegexMetaChar)) return false;
+                const int16_t id = nameMap_.lookup(nm);
+                if (id <= 0) return false;
+                outIds[outCount++] = id;
+            }
+            return true;
+        };
+        auto parseEqAltBranches = [&](const std::string& altsBody,
+                                      bool requireAltBracket,
+                                      std::vector<CompiledExcludePattern::Branch>& outBranches) -> bool {
+            std::vector<std::string> alts;
+            if (!splitTopLevel(altsBody, '|', alts) || alts.empty()) return false;
+            outBranches.clear();
+            for (std::string alt : alts) {
+                if (alt.size() >= 2 && alt.compare(alt.size() - 2, 2, R"(\])") == 0) {
+                    alt.resize(alt.size() - 2);
+                } else if (requireAltBracket) {
+                    return false;
+                }
+                std::vector<std::string> slots;
+                if (!splitTopLevel(alt, ',', slots) || slots.size() != 2) return false;
+                CompiledExcludePattern::Branch br;
+                br.arity = 2;
+                if (!parseSingleSlotToken(slots[0], 0, false, br) ||
+                    !parseSingleSlotToken(slots[1], 1, true, br)) {
+                    return false;
+                }
+                outBranches.push_back(br);
+            }
+            return true;
+        };
+
+        // Try 1: Exact MinNameSetCount: `(?:\((?:a|b|...)\[[^\]]*\]\).*?){K}` (or single name without `(?:...)`)
+        {
+            const std::string rp = R"((?:\()";
+            const std::string mid = R"(\[[^\]]*\]\).*?){)";
+            if (raw.rfind(rp, 0) == 0 && raw.size() >= 3 && raw.back() == '}') {
+                const size_t midPos = raw.find(mid, rp.size());
+                if (midPos != std::string::npos) {
+                    std::string namesStr = raw.substr(rp.size(), midPos - rp.size());
+                    if (namesStr.rfind("(?:", 0) == 0 && namesStr.back() == ')') {
+                        namesStr = namesStr.substr(3, namesStr.size() - 4);
+                    }
+                    const std::string numS = raw.substr(midPos + mid.size(), raw.size() - 1 - (midPos + mid.size()));
+                    int16_t ids[16] = {};
+                    int16_t cnt = 0;
+                    if (!numS.empty() && std::all_of(numS.begin(), numS.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) &&
+                        parseNameAltList(namesStr, ids, cnt)) {
+                        const int k = std::stoi(numS);
+                        if (k >= 1) {
+                            cp.kind = CompiledExcludePattern::Kind::MinNameSetCount;
+                            cp.altNameCount = cnt;
+                            for (int i = 0; i < cnt; ++i) cp.altNameIds[i] = ids[i];
+                            cp.minAltSumCount = (int16_t)k;
+                            compiledExcludePatterns_.push_back(std::move(cp));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Try 2: `^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[)[)]?...` patterns
+        {
+            const std::string pfx2 = R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[)";
+            if (eqUniqueInNames && raw.rfind(pfx2, 0) == 0) {
+                std::string tail = raw.substr(pfx2.size());
+                if (!tail.empty() && tail[0] == ')') tail.erase(0, 1);
+                // 2a: `.*\((?:n1|n2|...)\[` or `.*\(<name>\[`
+                if (tail.rfind(R"(.*\()", 0) == 0 && tail.size() >= 5 && tail.compare(tail.size() - 2, 2, R"(\[)") == 0) {
+                    std::string nm = tail.substr(4, tail.size() - 6);
+                    if (nm.rfind("(?:", 0) == 0 && nm.back() == ')') nm = nm.substr(3, nm.size() - 4);
+                    int16_t ids[16] = {};
+                    int16_t cnt = 0;
+                    if (parseNameAltList(nm, ids, cnt)) {
+                        cp.kind = CompiledExcludePattern::Kind::TwoPosEqWithAnyName;
+                        cp.altNameCount = cnt;
+                        for (int i = 0; i < cnt; ++i) cp.altNameIds[i] = ids[i];
+                        compiledExcludePatterns_.push_back(std::move(cp));
+                        continue;
+                    }
+                }
+                // 2b: `[^=]*\(=\[(?:<alts>\]?)`
+                const std::string pfx2b = R"([^=]*\(=\[)";
+                if (tail.rfind(pfx2b, 0) == 0) {
+                    std::string body = tail.substr(pfx2b.size());
+                    if (outerNonCapturingGroup(body)) {
+                        std::vector<CompiledExcludePattern::Branch> brs;
+                        if (parseEqAltBranches(body.substr(3, body.size() - 4), true, brs)) {
+                            cp.kind = CompiledExcludePattern::Kind::TwoPosEqFirstEqBranch;
+                            cp.branches = std::move(brs);
+                            compiledExcludePatterns_.push_back(std::move(cp));
+                            continue;
+                        }
+                    } else if (body.size() >= 2 && body.compare(body.size() - 2, 2, R"(\])") == 0) {
+                        std::vector<CompiledExcludePattern::Branch> brs;
+                        if (parseEqAltBranches(body.substr(0, body.size() - 2), false, brs)) {
+                            cp.kind = CompiledExcludePattern::Kind::TwoPosEqFirstEqBranch;
+                            cp.branches = std::move(brs);
+                            compiledExcludePatterns_.push_back(std::move(cp));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Try 3: `^[^=]*[^!]\(=\[[^=]*[^!]\(=\[(?!V,)[0-9]+,[0-9]+\]\)+$`
+        if (eqUniqueInNames && raw.rfind(R"(^[^=]*[^!]\(=\[[^=]*[^!]\(=\[(?!)", 0) == 0) {
+            const size_t pfxLen = std::string(R"(^[^=]*[^!]\(=\[[^=]*[^!]\(=\[(?!)").size();
+            const size_t commaPos = raw.find(',', pfxLen);
+            const std::string expectedTail = R"(,)[0-9]+,[0-9]+\]\)+$)";
+            if (commaPos != std::string::npos && commaPos > pfxLen &&
+                raw.compare(commaPos, expectedTail.size(), expectedTail) == 0 &&
+                commaPos + expectedTail.size() == raw.size()) {
+                const std::string numS = raw.substr(pfxLen, commaPos - pfxLen);
+                if (std::all_of(numS.begin(), numS.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+                    cp.kind = CompiledExcludePattern::Kind::ExactlyTwoPosEqLastArgNot;
+                    cp.reqNotVal = (int16_t)std::stoi(numS);
+                    compiledExcludePatterns_.push_back(std::move(cp));
+                    continue;
+                }
+            }
+        }
+
+        // Try 4: `.*\(<name>\[([^,]+),...,([^,\]]+)\]\).*\(<name>\[\1,...,(?!\k\])[^,\]]+\]\)\)*$`
+        {
+            const std::string pfx4 = R"(.*\()";
+            const std::string sfx4 = R"(\)\)*$)";
+            const std::string mid4 = R"(\]\).*\()";
+            if (raw.rfind(pfx4, 0) == 0 && raw.size() > pfx4.size() + sfx4.size() &&
+                raw.compare(raw.size() - sfx4.size(), sfx4.size(), sfx4) == 0) {
+                const size_t ob1 = raw.find(R"(\[)", pfx4.size());
+                const size_t mp = (ob1 != std::string::npos) ? raw.find(mid4, ob1 + 2) : std::string::npos;
+                if (mp != std::string::npos) {
+                    const std::string name1 = raw.substr(pfx4.size(), ob1 - pfx4.size());
+                    const std::string inner1 = raw.substr(ob1 + 2, mp - (ob1 + 2));
+                    const size_t name2Start = mp + mid4.size();
+                    const size_t ob2 = raw.find(R"(\[)", name2Start);
+                    if (ob2 != std::string::npos && ob2 + 4 <= raw.size() - sfx4.size() &&
+                        raw.compare(raw.size() - sfx4.size() - 2, 2, R"(\])") == 0) {
+                        const std::string name2 = raw.substr(name2Start, ob2 - name2Start);
+                        const std::string inner2 = raw.substr(ob2 + 2, raw.size() - sfx4.size() - 2 - (ob2 + 2));
+                        const int16_t nid = (name1 == name2) ? nameMap_.lookup(name1) : 0;
+                        if (nid > 0 && nid < (int16_t)intExprConfigs_.size()) {
+                            const int expectedArity = intExprConfigs_[nid].arity;
+                            std::vector<std::string> s1, s2;
+                            if (expectedArity >= 2 && splitTopLevel(inner1, ',', s1) && splitTopLevel(inner2, ',', s2) &&
+                                (int)s1.size() == expectedArity && (int)s2.size() == expectedArity) {
+                                bool ok = true;
+                                for (int i = 0; i < expectedArity - 1; ++i) {
+                                    if (s1[i] != "([^,]+)" || s2[i] != ("\\" + std::to_string(i + 1))) {
+                                        ok = false; break;
+                                    }
+                                }
+                                if (ok && s1.back() == R"(([^,\]]+))" &&
+                                    s2.back() == ("(?!\\" + std::to_string(expectedArity) + R"(\])[^,\]]+)")) {
+                                    cp.kind = CompiledExcludePattern::Kind::TailAtomMatchesEarlierPrefixDiffSlot;
+                                    cp.nameId = nid;
+                                    cp.arity = (int16_t)expectedArity;
+                                    cp.slotA = (int16_t)(expectedArity - 1);
+                                    compiledExcludePatterns_.push_back(std::move(cp));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Helper for `<singleTwoAtomPair>`: `\(<name>\[<slots1>\]\).*\(<name>\[<slots2>\]\)`
+        auto parseTwoAtomPairCore = [&](const std::string& seg, int& captureCounter,
+                                        int16_t& outNid, int16_t& outArity,
+                                        bool& outIsDiffSameSlot, int16_t& outSlotA, int16_t& outSlotB) -> bool {
+            const std::string sep = R"(\]\).*\()";
+            if (seg.size() < 12 || seg.compare(0, 2, R"(\()") != 0 ||
+                seg.compare(seg.size() - 4, 4, R"(\]\))") != 0) {
+                return false;
+            }
+            const size_t ob1 = seg.find(R"(\[)", 2);
+            const size_t sp = (ob1 != std::string::npos) ? seg.find(sep, ob1 + 2) : std::string::npos;
+            if (sp == std::string::npos) return false;
+            const std::string name1 = seg.substr(2, ob1 - 2);
+            const std::string inner1 = seg.substr(ob1 + 2, sp - (ob1 + 2));
+            const size_t ob2 = seg.find(R"(\[)", sp + sep.size());
+            if (ob2 == std::string::npos || ob2 + 2 > seg.size() - 4) return false;
+            const std::string name2 = seg.substr(sp + sep.size(), ob2 - (sp + sep.size()));
+            const std::string inner2 = seg.substr(ob2 + 2, seg.size() - 4 - (ob2 + 2));
+            if (name1 != name2) return false;
+            const int16_t nid = nameMap_.lookup(name1);
+            if (nid <= 0 || nid >= (int16_t)intExprConfigs_.size()) return false;
+            const int arity = intExprConfigs_[nid].arity;
+            std::vector<std::string> s1, s2;
+            if (!splitTopLevel(inner1, ',', s1) || !splitTopLevel(inner2, ',', s2) ||
+                (int)s1.size() != arity || (int)s2.size() != arity) {
+                return false;
+            }
+            int capSlot = -1;
+            for (int k = 0; k < arity; ++k) {
+                if (s1[k] == R"(([^,\]]+))" && capSlot < 0) { capSlot = k; continue; }
+                if (s1[k] != R"([^,\]]+)") return false;
+            }
+            if (capSlot < 0) return false;
+            ++captureCounter;
+            const std::string refTok = "\\" + std::to_string(captureCounter);
+            const std::string diffLast = "(?!" + refTok + R"(\])[^,\]]+)";
+            const std::string diffMid = "(?!" + refTok + R"(,)[^,\]]+)";
+            int refSlot = -1;
+            bool isDiff = false;
+            for (int k = 0; k < arity; ++k) {
+                if (s2[k] == R"([^,\]]+)") continue;
+                if (refSlot >= 0) return false;
+                if (s2[k] == refTok) {
+                    refSlot = k;
+                    isDiff = false;
+                } else if (s2[k] == (k == arity - 1 ? diffLast : diffMid)) {
+                    refSlot = k;
+                    isDiff = true;
+                } else {
+                    return false;
+                }
+            }
+            if (refSlot < 0) return false;
+            outNid = nid;
+            outArity = (int16_t)arity;
+            outIsDiffSameSlot = isDiff;
+            outSlotA = (int16_t)capSlot;
+            outSlotB = (int16_t)refSlot;
+            return !(isDiff && capSlot != refSlot);
+        };
+
+        // Try 5: `TwoSameAtomsSlotDiff` (`\(name[...]\)` .* `\(name[...]\)` single pair)
+        {
+            int capCounter = 0;
+            int16_t nid = 0, ar = 0, sa = -1, sb = -1;
+            bool isDiff = false;
+            if (parseTwoAtomPairCore(raw, capCounter, nid, ar, isDiff, sa, sb)) {
+                if (isDiff) {
+                    cp.kind = CompiledExcludePattern::Kind::TwoSameAtomsSlotDiff;
+                    cp.nameId = nid;
+                    cp.arity = ar;
+                    cp.slotA = sa;
+                    compiledExcludePatterns_.push_back(std::move(cp));
+                    continue;
+                } else {
+                    cp.kind = CompiledExcludePattern::Kind::AtomPairCrossEq;
+                    cp.nameId = nid;
+                    cp.arity = ar;
+                    cp.slotPairs.push_back({sa, sb});
+                    compiledExcludePatterns_.push_back(std::move(cp));
+                    continue;
+                }
+            }
+        }
+
+        // Try 6 & Try 7: Top-level `(?:alt0|alt1|...)`
+        if (outerNonCapturingGroup(raw)) {
+            std::vector<std::string> alts;
+            if (splitTopLevel(raw.substr(3, raw.size() - 4), '|', alts) && alts.size() >= 2) {
+                // 6: AtomPairCrossEq multi-alternative (`(?:<pair0>|<pair1>|...)`)
+                {
+                    int capCounter = 0;
+                    int16_t commonNid = 0, commonArity = 0;
+                    bool allCrossEq = true;
+                    std::vector<CompiledExcludePattern::SlotPair> pairs;
+                    for (const std::string& alt : alts) {
+                        int16_t nid = 0, ar = 0, sa = -1, sb = -1;
+                        bool isDiff = false;
+                        if (!parseTwoAtomPairCore(alt, capCounter, nid, ar, isDiff, sa, sb) || isDiff) {
+                            allCrossEq = false; break;
+                        }
+                        if (commonNid == 0) { commonNid = nid; commonArity = ar; }
+                        else if (commonNid != nid || commonArity != ar) { allCrossEq = false; break; }
+                        pairs.push_back({sa, sb});
+                    }
+                    if (allCrossEq && commonNid > 0) {
+                        cp.kind = CompiledExcludePattern::Kind::AtomPairCrossEq;
+                        cp.nameId = commonNid;
+                        cp.arity = commonArity;
+                        cp.slotPairs = std::move(pairs);
+                        compiledExcludePatterns_.push_back(std::move(cp));
+                        continue;
+                    }
+                }
+
+                // 7: NonFinalOrAfterSetAtom:
+                // `(?:\(<name>\[<slots>\]\)!?\(|\((?:n1|n2|...)\[[^\]]*\]\).*\(<name>\[<slots>\]\)\)*$)`
+                if (alts.size() == 2) {
+                    const std::string& a0 = alts[0];
+                    const std::string& a1 = alts[1];
+                    const std::string nfSfx = R"(\]\)!?\()";
+                    const std::string setMid = R"(\[[^\]]*\]\).*\()";
+                    const std::string tlSfx = R"(\]\)\)*$)";
+                    if (a0.size() > 8 && a0.rfind(R"(\()", 0) == 0 &&
+                        a0.compare(a0.size() - nfSfx.size(), nfSfx.size(), nfSfx) == 0 &&
+                        a1.rfind(R"(\()", 0) == 0 &&
+                        a1.size() > tlSfx.size() &&
+                        a1.compare(a1.size() - tlSfx.size(), tlSfx.size(), tlSfx) == 0) {
+                        const size_t ob0 = a0.find(R"(\[)", 2);
+                        const size_t sm = a1.find(setMid, 2);
+                        if (ob0 != std::string::npos && sm != std::string::npos) {
+                            const std::string name0 = a0.substr(2, ob0 - 2);
+                            const std::string slots0 = a0.substr(ob0 + 2, a0.size() - nfSfx.size() - (ob0 + 2));
+                            std::string setStr = a1.substr(2, sm - 2);
+                            if (setStr.rfind("(?:", 0) == 0 && setStr.back() == ')') {
+                                setStr = setStr.substr(3, setStr.size() - 4);
+                            }
+                            const size_t name1Start = sm + setMid.size();
+                            const size_t ob1 = a1.find(R"(\[)", name1Start);
+                            int16_t setIds[16] = {};
+                            int16_t setCnt = 0;
+                            if (ob1 != std::string::npos && parseNameAltList(setStr, setIds, setCnt)) {
+                                const std::string name1 = a1.substr(name1Start, ob1 - name1Start);
+                                const std::string slots1 = a1.substr(ob1 + 2, a1.size() - tlSfx.size() - (ob1 + 2));
+                                const int16_t nid = (name0 == name1) ? nameMap_.lookup(name0) : 0;
+                                std::vector<std::string> toks;
+                                if (nid > 0 && nid < (int16_t)intExprConfigs_.size() && slots0 == slots1 &&
+                                    splitTopLevel(slots0, ',', toks) && (int)toks.size() == intExprConfigs_[nid].arity) {
+                                    CompiledExcludePattern::Branch br;
+                                    br.arity = (int16_t)toks.size();
+                                    bool ok = true;
+                                    for (int s = 0; s < br.arity; ++s) {
+                                        if (!parseSingleSlotToken(toks[s], s, s == br.arity - 1, br)) {
+                                            ok = false; break;
+                                        }
+                                    }
+                                    if (ok) {
+                                        cp.kind = CompiledExcludePattern::Kind::NonFinalOrAfterSetAtom;
+                                        cp.nameId = nid;
+                                        cp.arity = br.arity;
+                                        cp.altNameCount = setCnt;
+                                        for (int k = 0; k < setCnt; ++k) cp.altNameIds[k] = setIds[k];
+                                        cp.branches.push_back(br);
+                                        compiledExcludePatterns_.push_back(std::move(cp));
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // FallbackRegex: extract sound necessary-condition prechecks
+        cp.kind = CompiledExcludePattern::Kind::FallbackRegex;
+        if (raw.rfind(R"(^(?=[^=]*[^!]\(=\[[^=]*[^!]\(=\[)", 0) == 0 ||
+            raw.rfind(R"(^[^=]*[^!]\(=\[[^=]*[^!]\(=\[)", 0) == 0) {
+            cp.reqTwoEqPositive = true;
+        }
+        {
+            // Sound necessary-condition literal counter: only counts top-level (pDepth==0,
+            // bDepth==0, no top-level `|`) `\(name\[...\)` occurrences that cannot be
+            // skipped by optional quantifiers (`?`, `*`, `{0`, `{,`).
+            auto countMandatoryExprLiterals = [&](const std::string& sub) {
+                std::unordered_map<int16_t, int> freq;
+                int pDepth = 0;
+                int bDepth = 0;
+                for (size_t i = 0; i < sub.size(); ++i) {
+                    const char c = sub[i];
+                    if (c == '\\' && i + 1 < sub.size()) { ++i; continue; }
+                    if (bDepth > 0) {
+                        if (c == ']') --bDepth;
+                        continue;
+                    }
+                    if (c == '(') ++pDepth;
+                    else if (c == ')') { if (--pDepth < 0) return std::unordered_map<int16_t, int>{}; }
+                    else if (c == '[') ++bDepth;
+                    else if (c == '|' && pDepth == 0) return std::unordered_map<int16_t, int>{};
+                }
+                if (pDepth != 0 || bDepth != 0) return std::unordered_map<int16_t, int>{};
+
+                auto isRegexMeta = [](char ch) -> bool {
+                    return ch == '*' || ch == '?' || ch == '+' || ch == '{' || ch == '}' ||
+                           ch == '|' || ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
+                           ch == '^' || ch == '$' || ch == '.' || ch == '\\';
+                };
+
+                pDepth = 0;
+                bDepth = 0;
+                for (size_t i = 0; i < sub.size(); ++i) {
+                    const char c = sub[i];
+                    if (bDepth > 0) {
+                        if (c == '\\' && i + 1 < sub.size()) { ++i; continue; }
+                        if (c == ']') --bDepth;
+                        continue;
+                    }
+                    if (pDepth == 0 && c == '\\' && i + 1 < sub.size() && sub[i + 1] == '(') {
+                        const size_t nameStart = i + 2;
+                        size_t p = nameStart;
+                        while (p + 1 < sub.size() && !(sub[p] == '\\' && sub[p + 1] == '[')) {
+                            if (isRegexMeta(sub[p])) break;
+                            ++p;
+                        }
+                        if (p > nameStart && p + 1 < sub.size() && sub[p] == '\\' && sub[p + 1] == '[' &&
+                            !(p + 2 < sub.size() && (sub[p + 2] == '?' || sub[p + 2] == '*' || sub[p + 2] == '{'))) {
+                            const std::string seg = sub.substr(nameStart, p - nameStart);
+                            size_t q = p + 2;
+                            int innerP = 0;
+                            int innerB = 0;
+                            bool foundClose = false;
+                            while (q < sub.size()) {
+                                if (sub[q] == '\\' && q + 1 < sub.size()) {
+                                    if (innerP == 0 && innerB == 0 && sub[q + 1] == ')') {
+                                        q += 2;
+                                        foundClose = true;
+                                        break;
+                                    }
+                                    q += 2;
+                                    continue;
+                                }
+                                if (innerB > 0) {
+                                    if (sub[q] == ']') --innerB;
+                                    ++q;
+                                    continue;
+                                }
+                                if (sub[q] == '(') ++innerP;
+                                else if (sub[q] == ')' && innerP > 0) --innerP;
+                                else if (sub[q] == '[') ++innerB;
+                                ++q;
+                            }
+                            bool quantifiedOptional = !foundClose;
+                            if (foundClose && q < sub.size()) {
+                                if (sub[q] == '?' || sub[q] == '*' ||
+                                    (sub[q] == '{' && q + 1 < sub.size() && (sub[q + 1] == '0' || sub[q + 1] == ','))) {
+                                    quantifiedOptional = true;
+                                }
+                            }
+                            if (!quantifiedOptional) {
+                                const int16_t id = nameMap_.lookup(seg);
+                                if (id > 0) freq[id]++;
+                            }
+                        }
+                        ++i;
+                        continue;
+                    }
+                    if (c == '\\' && i + 1 < sub.size()) { ++i; continue; }
+                    if (c == '(') ++pDepth;
+                    else if (c == ')') --pDepth;
+                    else if (c == '[') ++bDepth;
+                }
+                return freq;
+            };
+
+            if (!cp.reqTwoEqPositive && !outerNonCapturingGroup(raw)) {
+                // Case A: top-level literal occurrences outside groups/lookaheads/char-classes.
+                std::unordered_map<int16_t, int> freq = countMandatoryExprLiterals(raw);
+                for (auto [id, cnt] : freq) {
+                    if (cnt > cp.minReqNameCount) {
+                        cp.reqNameId = id;
+                        cp.minReqNameCount = (int16_t)cnt;
+                    }
+                }
+            } else if (!cp.reqTwoEqPositive && outerNonCapturingGroup(raw)) {
+                // Case B: single top-level `(?:branch0|branch1|...)`. A name is necessary
+                // only if every top-level branch has mandatory top-level count >= minCount.
+                std::vector<std::string> alts;
+                if (splitTopLevel(raw.substr(3, raw.size() - 4), '|', alts) && alts.size() >= 2) {
+                    std::unordered_map<int16_t, int> minFreq = countMandatoryExprLiterals(alts[0]);
+                    for (size_t bi = 1; bi < alts.size() && !minFreq.empty(); ++bi) {
+                        std::unordered_map<int16_t, int> bFreq = countMandatoryExprLiterals(alts[bi]);
+                        for (auto it = minFreq.begin(); it != minFreq.end(); ) {
+                            auto bit = bFreq.find(it->first);
+                            if (bit == bFreq.end() || bit->second <= 0) {
+                                it = minFreq.erase(it);
+                            } else {
+                                if (bit->second < it->second) it->second = bit->second;
+                                ++it;
+                            }
+                        }
+                    }
+                    for (auto [id, cnt] : minFreq) {
+                        if (cnt > cp.minReqNameCount) {
+                            cp.reqNameId = id;
+                            cp.minReqNameCount = (int16_t)cnt;
+                        }
+                    }
+                }
+            }
+        }
+        compiledExcludePatterns_.push_back(std::move(cp));
+    }
+}
+
+/// @brief Flatten `mappingsMap_` into contiguous lookup arrays for O(1)
+///        pair-connection access.
+///
+/// @details
+/// Populates `flatMappings_`, `flatMappingMaxN_`, and `flatMappingLookup_`
+/// from the completed `mappingsMap_` table so `makeAllConnectionMapsInt`
+/// indexes contiguous `int8_t` target slices directly instead of probing
+/// nested `std::map` containers.
+void Conjecturer::buildFlatMappings() {
+    flatMappings_.clear();
+    int maxN = 0;
+    for (const auto& [n, inner] : mappingsMap_) {
+        (void)inner;
+        if (n > maxN) maxN = n;
+    }
+    flatMappingMaxN_ = maxN;
+    const int stride = maxN + 1;
+    flatMappingLookup_.assign((size_t)(stride * stride * stride), -1);
+    for (const auto& [totalSize, byPair] : mappingsMap_) {
+        for (const auto& [pq, vec] : byPair) {
+            const int p = pq.first;
+            const int q = pq.second;
+            assert(totalSize <= maxN && p <= maxN && q <= maxN);
+            const int bIdx = (int)flatMappings_.size();
+            FlatMappingBlock blk;
+            blk.numMappings = (int)vec.size();
+            blk.data.reserve(vec.size() * (size_t)totalSize);
+            for (const auto& m : vec) {
+                for (int i = 0; i < totalSize; ++i) {
+                    blk.data.push_back((int8_t)(m.at(i + 1) - 1));
+                }
+            }
+            flatMappings_.push_back(std::move(blk));
+            flatMappingLookup_[(size_t)((totalSize * stride + p) * stride + q)] = bIdx;
+        }
+    }
+}
+
+/// @brief Directly build `flatMappings_` and `flatMappingLookup_` for every
+///        group total size `2..maxSize` without materializing `MappingsMap`.
+///
+/// @details
+/// Iterates every `(n, p, q)` with `2 <= n <= maxSize` and `p + q = n` (`p, q >= 1`)
+/// and enumerates all subsets of `q` via `cIdx` combinations combined with
+/// `itertools.permutations`-equivalent cycle counters (`cycles`/`indices`) over `p`,
+/// producing the identical contiguous `FlatMappingBlock::data` byte layout as
+/// `createMap(maxSize)` + `buildFlatMappings()` without `std::map` allocations.
+///
+/// @param maxSize Maximum sum of `(p + q)` per def-set group (`max_size_mapping_def_set`).
+void Conjecturer::buildFlatMappingsDirect(int maxSize) {
+    flatMappings_.clear();
+    if (maxSize < 2) {
+        flatMappingMaxN_ = 0;
+        flatMappingLookup_.assign(1, -1);
+        return;
+    }
+    assert(maxSize <= MAX_PER_GROUP && "buildFlatMappingsDirect: maxSize exceeds MAX_PER_GROUP");
+    flatMappingMaxN_ = maxSize;
+    const int stride = maxSize + 1;
+    flatMappingLookup_.assign((size_t)(stride * stride * stride), -1);
+
+    for (int n = 2; n <= maxSize; ++n) {
+        for (int p = 1; p < n; ++p) {
+            const int q = n - p;
+            int64_t totalEntries64 = 0;
+            for (int r = 0; r <= std::min(p, q); ++r) {
+                int64_t comb = 1;
+                for (int k = 0; k < r; ++k) comb = comb * (q - k) / (k + 1);
+                int64_t perm = 1;
+                for (int k = 0; k < r; ++k) perm *= (p - k);
+                totalEntries64 += comb * perm;
+            }
+            assert(totalEntries64 <= INT_MAX && "buildFlatMappingsDirect: totalEntries overflows int");
+            const int totalEntries = static_cast<int>(totalEntries64);
+            const int bIdx = (int)flatMappings_.size();
+            FlatMappingBlock blk;
+            blk.numMappings = totalEntries;
+            blk.data.reserve((size_t)totalEntries * (size_t)n);
+
+            int8_t identityRow[MAX_PER_GROUP];
+            for (int i = 0; i < n; ++i) identityRow[i] = (int8_t)i;
+
+            for (int r = 0; r <= std::min(p, q); ++r) {
+                if (r == 0) {
+                    blk.data.insert(blk.data.end(), identityRow, identityRow + n);
+                    continue;
+                }
+                int cIdx[MAX_PER_GROUP];
+                for (int i = 0; i < r; ++i) cIdx[i] = i;
+                while (true) {
+                    int indices[MAX_PER_GROUP];
+                    int cycles[MAX_PER_GROUP];
+                    for (int i = 0; i < p; ++i) indices[i] = i;
+                    for (int i = 0; i < r; ++i) cycles[i] = p - i;
+
+                    auto emitRow = [&]() {
+                        int8_t row[MAX_PER_GROUP];
+                        std::memcpy(row, identityRow, (size_t)n);
+                        for (int k = 0; k < r; ++k) {
+                            row[p + cIdx[k]] = (int8_t)indices[k];
+                        }
+                        blk.data.insert(blk.data.end(), row, row + n);
+                    };
+
+                    emitRow();
+                    while (true) {
+                        bool advanced = false;
+                        for (int i = r - 1; i >= 0; --i) {
+                            --cycles[i];
+                            if (cycles[i] == 0) {
+                                const int tmp = indices[i];
+                                for (int j = i; j < p - 1; ++j) indices[j] = indices[j + 1];
+                                indices[p - 1] = tmp;
+                                cycles[i] = p - i;
+                            } else {
+                                const int j = p - cycles[i];
+                                std::swap(indices[i], indices[j]);
+                                emitRow();
+                                advanced = true;
+                                break;
+                            }
+                        }
+                        if (!advanced) break;
+                    }
+
+                    int i = r - 1;
+                    while (i >= 0 && cIdx[i] == i + q - r) --i;
+                    if (i < 0) break;
+                    ++cIdx[i];
+                    for (int j = i + 1; j < r; ++j) cIdx[j] = cIdx[j - 1] + 1;
+                }
+            }
+            assert((int)blk.data.size() == blk.numMappings * n && "buildFlatMappingsDirect: size mismatch");
+            flatMappings_.push_back(std::move(blk));
+            flatMappingLookup_[(size_t)((n * stride + p) * stride + q)] = bIdx;
+        }
     }
 }
 
@@ -1707,18 +3607,22 @@ MappingsMap Conjecturer::createMap(int N) {
 ///
 /// @details
 /// Cartesian product over `T \subseteq S` with `targets^|T|` images
-/// per subset. For `AnchorIncubator` with its 7 `(1)`-typed slots
-/// `leftMax = 7`; `rightMax` is the max over def-sets of
+/// per subset. For `AnchorIncubator15` with its 16 `(1)`-typed slots
+/// `leftMax = 16`; `rightMax` is the max over def-sets of
 /// `(uncomb + comb)` values from the per-batch config.
 ///
-/// @warning `rightMax > 3` causes RAM explosion: millions of
-///          permutation dicts materialise. There is no assert
-///          currently — see SwDD `OPEN-8`. Keep
-///          `parameters.max_values_for_def_sets` plus
-///          `parameters.max_values_for_uncomb_def_sets` so that
-///          their per-type maximum sum stays at most 3. Adding the
-///          assert is recommended; it is a Rule-8 architectural
-///          touch and currently deferred.
+/// @warning The table holds `(p + 1)^q` maps for every pair
+///          `p <= leftMax`, `q <= rightMax`, so its memory grows
+///          exponentially in `rightMax` (`IncubatorFTA2`, `leftMax` 4
+///          and `rightMax` 8, would hold 586,010 maps). No assert
+///          bounds it (SwDD `OPEN-8`). `run()` builds it only for the
+///          template add-on's string lane; the integer anchor step
+///          reads no table (D-911).
+///
+/// @param leftMax  Anchor-side slot count.
+/// @param rightMax Candidate-side slot count.
+/// @return `MappingsMap[p + q][(p, q)]` -> the assignments, in the
+///         order `admissibleAnchorAssignments` reproduces.
 MappingsMap Conjecturer::createMapAnchor(int leftMax, int rightMax) {
     MappingsMap outer;
     if (leftMax < 1 || rightMax < 1) return outer;
@@ -1800,8 +3704,142 @@ MappingsMap Conjecturer::createMapAnchor(int leftMax, int rightMax) {
     return outer;
 }
 
+/// @brief The admissible assignments of one definition-set group at
+///        the anchor step, in the order of the anchor table.
+///
+/// @details
+/// The group has `p` anchor arguments (the targets `1..p`, in the
+/// group's argument order) and `q` chain arguments (the positions
+/// `0..q-1`). For the pair `(p, q)` the anchor table (`createMapAnchor`)
+/// lists every subset `T` of the positions, by size and within one size
+/// in lexicographic order, and for each `T` every assignment of its
+/// members to the targets, the first member slowest. An entry is
+/// admissible when every member of `T` takes one of its allowed targets
+/// and every position outside `T` may stay open.
+///
+/// This function writes exactly the admissible entries, in that order,
+/// without building the table. A position that may not stay open is in
+/// every admissible `T`; a position without an allowed target is in
+/// none; the remaining positions form the subsets, by size and then
+/// lexicographically. Two subsets of one size compare at the smallest
+/// position in which they differ, which the fixed members do not change,
+/// so the order of the subsets is the table's. Each member runs over its
+/// own allowed targets in ascending order, the first member slowest. No
+/// bound on `q` other than `MAX_PER_GROUP` applies.
+///
+/// @param p              Number of anchor arguments of the group, 1 to
+///                       31.
+/// @param q              Number of chain arguments of the group, 1 to
+///                       `MAX_PER_GROUP`.
+/// @param allowedTargets Per position, bit `t` set when the position may
+///                       take target `t` (`1..p`); no other bit.
+/// @param mayStayOpen    Per position, whether it may stay a variable.
+/// @param out            Cleared, then receives `q` values per entry: 0
+///                       for a position that stays open, else its target.
+/// @return Number of entries written. It is 0 when a position that may
+///         not stay open has no allowed target: no admissible entry
+///         exists.
+/// @invariant The entries are the admissible entries of
+///            `createMapAnchor(p, q)[p + q][{p, q}]`, in that order.
+/// @see makeAllConnectionMapsInt
+int Conjecturer::admissibleAnchorAssignments(int p, int q, const uint32_t* allowedTargets,
+                                             const bool* mayStayOpen, std::vector<int8_t>& out) {
+    assert(p >= 1 && p < 32 && "admissibleAnchorAssignments: a target fits the bit set");
+    assert(q >= 1 && q <= MAX_PER_GROUP && "admissibleAnchorAssignments: a group of at most MAX_PER_GROUP arguments");
+    out.clear();
+    const uint32_t targetBits = (uint32_t)(((uint64_t)1 << (p + 1)) - 2);
+    auto lowestTarget = [](uint32_t bits) {
+        int t = 1;
+        while (((bits >> t) & 1u) == 0) ++t;
+        return t;
+    };
+
+    // Positions in every admissible subset, and positions that may join one.
+    int fixed[MAX_PER_GROUP];
+    int numFixed = 0;
+    int optional[MAX_PER_GROUP];
+    int numOptional = 0;
+    for (int j = 0; j < q; ++j) {
+        assert((allowedTargets[j] & ~targetBits) == 0 && "admissibleAnchorAssignments: only targets 1..p are allowed");
+        if (!mayStayOpen[j]) {
+            if (allowedTargets[j] == 0) return 0;
+            fixed[numFixed++] = j;
+        } else if (allowedTargets[j] != 0) {
+            optional[numOptional++] = j;
+        }
+    }
+
+    int count = 0;
+    int chosen[MAX_PER_GROUP];
+    int members[MAX_PER_GROUP];
+    int target[MAX_PER_GROUP];
+    for (int r = 0; r <= numOptional; ++r) {
+        for (int i = 0; i < r; ++i) chosen[i] = i;
+        while (true) {
+            // The subset: the fixed positions and the chosen optional ones, ascending.
+            int numMembers = 0;
+            int f = 0;
+            int o = 0;
+            while (f < numFixed || o < r) {
+                if (o == r || (f < numFixed && fixed[f] < optional[chosen[o]])) members[numMembers++] = fixed[f++];
+                else members[numMembers++] = optional[chosen[o++]];
+            }
+            for (int k = 0; k < numMembers; ++k) target[k] = lowestTarget(allowedTargets[members[k]]);
+
+            // Every assignment of the members to their allowed targets, the last member fastest.
+            while (true) {
+                const size_t base = out.size();
+                out.resize(base + (size_t)q, 0);
+                for (int k = 0; k < numMembers; ++k) out[base + (size_t)members[k]] = (int8_t)target[k];
+                ++count;
+                int k = numMembers - 1;
+                for (; k >= 0; --k) {
+                    const uint32_t bits = allowedTargets[members[k]];
+                    const uint32_t higher = bits & ~((2u << target[k]) - 1u);
+                    if (higher != 0) {
+                        target[k] = lowestTarget(higher);
+                        break;
+                    }
+                    target[k] = lowestTarget(bits);
+                }
+                if (k < 0) break;
+            }
+
+            // The next subset of r optional positions, lexicographically.
+            int i = r - 1;
+            while (i >= 0 && chosen[i] == i + numOptional - r) --i;
+            if (i < 0) break;
+            ++chosen[i];
+            for (int j = i + 1; j < r; ++j) chosen[j] = chosen[j - 1] + 1;
+        }
+    }
+    return count;
+}
+
+/// @brief The largest group size `p + q` the anchor table holds: the
+///        guard value of the `nse = 1` anchor attachment.
+///
+/// @details
+/// `createMapAnchor(leftMax, rightMax)` holds the sizes `2` to
+/// `leftMax + rightMax` when both bounds are at least 1 and nothing
+/// otherwise. `singleExprAnchorConnectionInt` drops an expression when a
+/// definition set's expression and anchor arguments together exceed this
+/// value; it computes the value from the bounds, so it needs no table.
+///
+/// @param leftMax  The table's anchor-side bound
+///                 (`determineLeftSideBoundary`).
+/// @param rightMax The table's chain-side bound
+///                 (`determineRightSideBoundary`).
+/// @return `leftMax + rightMax` when both are at least 1, else 0.
+/// @invariant Equals the largest key of
+///            `createMapAnchor(leftMax, rightMax)`, 0 for an empty table.
+int Conjecturer::largestAnchorGroupSize(int leftMax, int rightMax) {
+    return (leftMax >= 1 && rightMax >= 1) ? leftMax + rightMax : 0;
+}
+
 /// @brief Compute the maximum anchor-slot id over the loaded
-///        config; used as `leftMax` for `createMapAnchor`.
+///        config; used as `leftMax` for `createMapAnchor` and for the
+///        guard of `singleExprAnchorConnectionInt`.
 int Conjecturer::determineLeftSideBoundary() const {
     std::string anchorName = config_.getAnchorName();
     auto& sets = config_.data.at(anchorName).definition_sets;
@@ -1821,8 +3859,8 @@ int Conjecturer::determineLeftSideBoundary() const {
 
 /// @brief Compute the maximum candidate-slot id (sum of `uncomb +
 ///        comb` per type) over the loaded config; used as `rightMax`
-///        for `createMapAnchor`. Result must stay <= 3 to avoid RAM
-///        explosion (SwDD `OPEN-8`).
+///        for `createMapAnchor` and for the guard of
+///        `singleExprAnchorConnectionInt` (SwDD `OPEN-8`).
 int Conjecturer::determineRightSideBoundary() const {
     int boundary = -1;
     for (auto& [defSet, val] : config_.parameters.max_values_for_def_sets) {
@@ -2343,6 +4381,860 @@ int Conjecturer::getNumberRemovableArgsInt(const IntConnMap& connMap) const {
 /// Outputs are written into `outExpr` / `outMap` (caller-owned) to
 /// avoid per-call allocation; this keeps the hot loop allocation-free.
 ///
+namespace {
+
+/// @brief Canonicalize surviving argument IDs in `outExpr` and `outMap` to `1..N`
+///        in first-occurrence order across block arguments.
+void renumberConnectedExprInt(IntConjBuf& outExpr, IntDefSetMap& outMap) {
+    int16_t renumber[MAX_CONJ_ARGS * 2] = {};
+    int16_t nextId = 1;
+
+    // Pass 1: collect argIds from atom args in block order.
+    int pos = 0;
+    while (pos < outExpr.len) {
+        const int16_t bc = outExpr.data[pos++];
+        pos += bc;  // skip bvs
+        pos++;      // skip nameId
+        const int16_t ar = outExpr.data[pos++];
+        for (int i = 0; i < ar; ++i) {
+            const int16_t arg = outExpr.data[pos++];
+            assert(arg > 0 && arg < MAX_CONJ_ARGS * 2 && "renumberConnectedExprInt: arg out of range");
+            if (renumber[arg] == 0) renumber[arg] = nextId++;
+        }
+    }
+    // Absorb any bv that wasn't seen in atoms (valid conjectures use every bv in downstream atoms).
+    pos = 0;
+    while (pos < outExpr.len) {
+        const int16_t bc = outExpr.data[pos++];
+        for (int i = 0; i < bc; ++i) {
+            const int16_t bv = outExpr.data[pos++];
+            assert(bv > 0 && bv < MAX_CONJ_ARGS * 2 && "renumberConnectedExprInt: bv out of range");
+            if (renumber[bv] == 0) renumber[bv] = nextId++;
+        }
+        pos++;  // skip nameId
+        const int16_t ar = outExpr.data[pos++];
+        pos += ar;
+    }
+
+    // Pass 2: rewrite bvs and args in place.
+    pos = 0;
+    while (pos < outExpr.len) {
+        const int16_t bc = outExpr.data[pos++];
+        for (int i = 0; i < bc; ++i) {
+            outExpr.data[pos] = renumber[outExpr.data[pos]];
+            ++pos;
+        }
+        pos++;  // skip nameId
+        const int16_t ar = outExpr.data[pos++];
+        for (int i = 0; i < ar; ++i) {
+            outExpr.data[pos] = renumber[outExpr.data[pos]];
+            ++pos;
+        }
+    }
+
+    // Rewrite outMap.argId via the same renumber.
+    for (int i = 0; i < outMap.count; ++i) {
+        const int16_t oldId = outMap.argId[i];
+        if (oldId > 0 && oldId < MAX_CONJ_ARGS * 2 && renumber[oldId] != 0)
+            outMap.argId[i] = renumber[oldId];
+    }
+}
+
+/// @brief Run read-only pool evaluation across worker threads when
+///        `n >= 256` and hardware concurrency > 1.
+///
+/// @details
+/// Splits `[0, n)` into contiguous chunks processed concurrently by
+/// `min(hardware_concurrency, n / 64)` threads, joining all spawned workers
+/// before returning so the caller can compact or tally results deterministically
+/// in index order.
+///
+/// @tparam Fn Callable matching `void(std::size_t start, std::size_t end)`.
+/// @param n   Total number of elements in the index range `[0, n)`.
+/// @param fn  Worker callable invoked once per disjoint `[start, end)` slice.
+template <typename Fn>
+void parallelForPool(std::size_t n, Fn&& fn) {
+    parallelForPoolIndexed(n, [&](std::size_t, std::size_t start, std::size_t end) {
+        fn(start, end);
+    });
+}
+
+} // namespace
+
+/// @brief Int-path: compute the `subMap`-invariant portion of a non-anchor
+///        connection once before iterating `binaryList`.
+///
+/// @details
+/// Builds `leftMap`/`rightMap`, enforces Check 1 (def-set equality on overlapping
+/// argIds), rejects identical substituted leaf bodies (`newExpr1 == newExpr2`),
+/// computes `sortedRemovable` and Check 2 per-slot P-type flags, builds
+/// `baseOutMap`, and materializes substituted block-0 head bvs and `bodyBuf`.
+///
+/// @param expr1  First encoded expression.
+/// @param expr2  Second encoded expression.
+/// @param map1   Encoded def-set map of `expr1`.
+/// @param map2   Encoded def-set map of `expr2`.
+/// @param subMap Connection substitution map from `forEachConnectionMapInt`.
+/// @param out    Populated `PreparedConnectionInt` on `true` return.
+/// @return `true` when Check 1 and distinctness pass; `false` otherwise.
+/// @see finalizeConnectionInt, connectExpressionsInt
+bool Conjecturer::prepareConnectionInt(
+    const IntConjBuf& expr1, const IntConjBuf& expr2,
+    const IntDefSetMap& map1, const IntDefSetMap& map2,
+    const IntConnMap& subMap,
+    PreparedConnectionInt& out) const
+{
+    int16_t shiftNum = 0;
+    for (int i = 0; i < map1.count; ++i)
+        if (map1.argId[i] > shiftNum) shiftNum = map1.argId[i];
+
+    // Build leftMap: apply subMap to map1's arg IDs.
+    IntDefSetMap leftMap;
+    leftMap.count = 0;
+    for (int i = 0; i < map1.count; ++i) {
+        const int16_t arg = map1.argId[i];
+        const int16_t newArg = (arg <= subMap.maxArg && subMap.map[arg] != 0) ? subMap.map[arg] : arg;
+        const int idx = leftMap.count++;
+        leftMap.argId[idx] = newArg;
+        leftMap.defSetId[idx] = map1.defSetId[i];
+        leftMap.combinable[idx] = map1.combinable[i];
+        leftMap.connectable[idx] = map1.connectable[i];
+    }
+
+    // Build rightMap: shift map2's args by shiftNum, then apply subMap, collecting removable args.
+    IntDefSetMap rightMap;
+    rightMap.count = 0;
+    int16_t removableArgs[MAX_CONJ_ARGS];
+    int numRemovable = 0;
+    for (int i = 0; i < map2.count; ++i) {
+        const int16_t arg = map2.argId[i];
+        const int16_t shiftedArg = (int16_t)(arg + shiftNum);
+        const int16_t newArg = (shiftedArg <= subMap.maxArg && subMap.map[shiftedArg] != 0)
+                                 ? subMap.map[shiftedArg]
+                                 : shiftedArg;
+        const int idx = rightMap.count++;
+        rightMap.argId[idx] = newArg;
+        rightMap.defSetId[idx] = map2.defSetId[i];
+        rightMap.combinable[idx] = map2.combinable[i];
+        rightMap.connectable[idx] = map2.connectable[i];
+
+        for (int j = 0; j < map1.count; ++j) {
+            if (map1.argId[j] == newArg) {
+                bool found = false;
+                for (int k = 0; k < numRemovable; ++k) {
+                    if (removableArgs[k] == newArg) { found = true; break; }
+                }
+                if (!found) {
+                    assert(numRemovable < MAX_CONJ_ARGS && "prepareConnectionInt: removableArgs overflow");
+                    removableArgs[numRemovable++] = newArg;
+                }
+                break;
+            }
+        }
+    }
+
+    // Check 1 (map-invariant): overlapping args in leftMap and rightMap must share defSetId.
+    for (int i = 0; i < leftMap.count; ++i) {
+        for (int j = 0; j < rightMap.count; ++j) {
+            if (leftMap.argId[i] == rightMap.argId[j] && leftMap.defSetId[i] != rightMap.defSetId[j])
+                return false;
+        }
+    }
+
+    // Reject identical substituted leaf bodies before enumerating any binaryList.
+    {
+        int e1Blocks = 0;
+        { int p = 0; while (p < expr1.len) { const int16_t bc = expr1.data[p++]; p += bc; p++; const int16_t ar = expr1.data[p++]; p += ar; e1Blocks++; } }
+        int e2Blocks = 0;
+        { int p = 0; while (p < expr2.len) { const int16_t bc = expr2.data[p++]; p += bc; p++; const int16_t ar = expr2.data[p++]; p += ar; e2Blocks++; } }
+        if (e1Blocks == e2Blocks) {
+            bool equal = true;
+            int p1 = 0, p2 = 0;
+            for (int b = 0; b < e1Blocks && equal; ++b) {
+                const int16_t bc1 = expr1.data[p1++]; p1 += bc1;
+                const int16_t bc2 = expr2.data[p2++]; p2 += bc2;
+                const int16_t n1 = expr1.data[p1++];
+                const int16_t n2 = expr2.data[p2++];
+                if (n1 != n2) { equal = false; break; }
+                const int16_t ar1 = expr1.data[p1++];
+                const int16_t ar2 = expr2.data[p2++];
+                if (ar1 != ar2) { equal = false; break; }
+                for (int a = 0; a < ar1; ++a) {
+                    const int16_t v1 = expr1.data[p1++];
+                    const int16_t mv1 = (v1 <= subMap.maxArg && subMap.map[v1] != 0) ? subMap.map[v1] : v1;
+                    const int16_t v2 = (int16_t)(expr2.data[p2++] + shiftNum);
+                    const int16_t mv2 = (v2 <= subMap.maxArg && subMap.map[v2] != 0) ? subMap.map[v2] : v2;
+                    if (mv1 != mv2) { equal = false; break; }
+                }
+            }
+            if (equal) return false;
+        }
+    }
+
+    out.numRemovable = numRemovable;
+    sortByOccurrenceInt(expr1, removableArgs, numRemovable, out.sortedRemovable);
+
+    // Precompute Check 2 flags per removable slot (P-type args require combinability on both sides).
+    for (int k = 0; k < numRemovable; ++k) {
+        const int16_t arg = out.sortedRemovable[k];
+        bool blocked = false;
+        for (int i = 0; i < leftMap.count; ++i) {
+            if (leftMap.argId[i] == arg) {
+                const int16_t dsId = leftMap.defSetId[i];
+                if (dsId > 0 && dsId < (int16_t)defSetIsPType_.size() && defSetIsPType_[dsId] != 0) {
+                    for (int j = 0; j < rightMap.count; ++j) {
+                        if (rightMap.argId[j] == arg && !(leftMap.combinable[i] && rightMap.combinable[j])) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        out.removableBlocked[k] = blocked;
+    }
+
+    // Build baseOutMap = leftMap + rightMap (rightMap overwrites matching argIds).
+    out.baseOutMap.count = 0;
+    for (int i = 0; i < leftMap.count; ++i) {
+        assert(out.baseOutMap.count < MAX_CONJ_ARGS && "prepareConnectionInt: baseOutMap overflow");
+        const int idx = out.baseOutMap.count++;
+        out.baseOutMap.argId[idx] = leftMap.argId[i];
+        out.baseOutMap.defSetId[idx] = leftMap.defSetId[i];
+        out.baseOutMap.combinable[idx] = leftMap.combinable[i];
+        out.baseOutMap.connectable[idx] = leftMap.connectable[i];
+    }
+    for (int i = 0; i < rightMap.count; ++i) {
+        int existing = -1;
+        for (int j = 0; j < out.baseOutMap.count; ++j) {
+            if (out.baseOutMap.argId[j] == rightMap.argId[i]) { existing = j; break; }
+        }
+        if (existing >= 0) {
+            out.baseOutMap.defSetId[existing] = rightMap.defSetId[i];
+            out.baseOutMap.combinable[existing] = rightMap.combinable[i];
+            out.baseOutMap.connectable[existing] = rightMap.connectable[i];
+        } else {
+            assert(out.baseOutMap.count < MAX_CONJ_ARGS && "prepareConnectionInt: baseOutMap overflow");
+            const int idx = out.baseOutMap.count++;
+            out.baseOutMap.argId[idx] = rightMap.argId[i];
+            out.baseOutMap.defSetId[idx] = rightMap.defSetId[i];
+            out.baseOutMap.combinable[idx] = rightMap.combinable[i];
+            out.baseOutMap.connectable[idx] = rightMap.connectable[i];
+        }
+    }
+
+    // Materialize substituted block 0 head bvs + bodyBuf ([b0_nameId..], remaining expr1 blocks, expr2 blocks).
+    out.bodyBuf.len = 0;
+    {
+        int pos = 0;
+        bool firstBlock = true;
+        while (pos < expr1.len) {
+            const int16_t bc = expr1.data[pos++];
+            if (firstBlock) {
+                assert(bc >= 0 && bc <= MAX_CONJ_ARGS && "prepareConnectionInt: firstBlockBc overflow");
+                out.firstBlockBc = bc;
+                for (int i = 0; i < bc; ++i) {
+                    const int16_t bv = expr1.data[pos++];
+                    out.firstBlockBvs[i] = (bv <= subMap.maxArg && subMap.map[bv] != 0) ? subMap.map[bv] : bv;
+                }
+                firstBlock = false;
+            } else {
+                assert(out.bodyBuf.len + 1 + bc <= MAX_CONJ_BUF && "prepareConnectionInt: bodyBuf overflow");
+                out.bodyBuf.data[out.bodyBuf.len++] = bc;
+                for (int i = 0; i < bc; ++i) {
+                    const int16_t bv = expr1.data[pos++];
+                    out.bodyBuf.data[out.bodyBuf.len++] =
+                        (bv <= subMap.maxArg && subMap.map[bv] != 0) ? subMap.map[bv] : bv;
+                }
+            }
+            const int16_t nameId = expr1.data[pos++];
+            const int16_t ar = expr1.data[pos++];
+            assert(out.bodyBuf.len + 2 + ar <= MAX_CONJ_BUF && "prepareConnectionInt: bodyBuf overflow");
+            out.bodyBuf.data[out.bodyBuf.len++] = nameId;
+            out.bodyBuf.data[out.bodyBuf.len++] = ar;
+            for (int i = 0; i < ar; ++i) {
+                const int16_t argVal = expr1.data[pos++];
+                out.bodyBuf.data[out.bodyBuf.len++] =
+                    (argVal <= subMap.maxArg && subMap.map[argVal] != 0) ? subMap.map[argVal] : argVal;
+            }
+        }
+    }
+    {
+        int pos = 0;
+        while (pos < expr2.len) {
+            const int16_t bc = expr2.data[pos++];
+            assert(out.bodyBuf.len + 1 + bc <= MAX_CONJ_BUF && "prepareConnectionInt: bodyBuf overflow");
+            out.bodyBuf.data[out.bodyBuf.len++] = bc;
+            for (int i = 0; i < bc; ++i) {
+                const int16_t bv = (int16_t)(expr2.data[pos++] + shiftNum);
+                out.bodyBuf.data[out.bodyBuf.len++] =
+                    (bv <= subMap.maxArg && subMap.map[bv] != 0) ? subMap.map[bv] : bv;
+            }
+            const int16_t nameId = expr2.data[pos++];
+            const int16_t ar = expr2.data[pos++];
+            assert(out.bodyBuf.len + 2 + ar <= MAX_CONJ_BUF && "prepareConnectionInt: bodyBuf overflow");
+            out.bodyBuf.data[out.bodyBuf.len++] = nameId;
+            out.bodyBuf.data[out.bodyBuf.len++] = ar;
+            for (int i = 0; i < ar; ++i) {
+                const int16_t argVal = (int16_t)(expr2.data[pos++] + shiftNum);
+                out.bodyBuf.data[out.bodyBuf.len++] =
+                    (argVal <= subMap.maxArg && subMap.map[argVal] != 0) ? subMap.map[argVal] : argVal;
+            }
+        }
+    }
+    return true;
+}
+
+/// @brief Int-path: extract the `subMap`-invariant subset-independent
+///        block chain from `prep.bodyBuf` once before iterating `binaryList`.
+///
+/// @details
+/// Populates `out` with block 0 starting directly at `(nameId, arity, args)`
+/// (`boundCount = 0`, omitting `firstBlockBvs`) and subsequent blocks in
+/// `[bc, bvs..., nameId, arity, args]` layout. The resulting `nameId`s and
+/// argument-equality relations are invariant across every `binaryList`
+/// choice and across bijective `renumberConnectedExprInt`.
+///
+/// @param prep Precomputed `PreparedConnectionInt` whose `bodyBuf` is non-empty.
+/// @param out  Destination decoded chain buffer.
+/// @invariant Asserts non-empty `prep.bodyBuf`, valid `nameId`, `arity`,
+///            positive argument bounds, and exact consumption of `bodyBuf`.
+/// @see prepareConnectionInt, checkPreparedConnectionInvariantInt
+void Conjecturer::parsePreparedBodyInt(const PreparedConnectionInt& prep, ParsedChainInt& out) {
+    assert(prep.bodyBuf.len > 0 && "parsePreparedBodyInt: empty bodyBuf");
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    out.numBlocks = 0;
+
+    int pos = 0;
+    {
+        ParsedChainInt::Block& b0 = out.blocks[out.numBlocks++];
+        b0.boundCount = 0;
+        b0.bvOffset = 0;
+        b0.negated = 0;
+        assert(pos + 2 <= prep.bodyBuf.len && "parsePreparedBodyInt: truncated block 0 header");
+        b0.nameId = prep.bodyBuf.data[pos++];
+        assert(b0.nameId > 0 && b0.nameId < MAX_NAME_IDS && "parsePreparedBodyInt: invalid block 0 nameId");
+        b0.arity = prep.bodyBuf.data[pos++];
+        assert(b0.arity >= 0 && b0.arity <= gl::ExecutionParameters::MAX_ARITY
+               && "parsePreparedBodyInt: block 0 arity out of range");
+        assert(pos + b0.arity <= prep.bodyBuf.len && "parsePreparedBodyInt: truncated block 0 args");
+        for (int a = 0; a < b0.arity; ++a) {
+            const int16_t arg = prep.bodyBuf.data[pos + a];
+            assert(arg > 0 && arg < kMaxVal && "parsePreparedBodyInt: block 0 arg out of range");
+            b0.args[a] = arg;
+        }
+        pos += b0.arity;
+    }
+
+    while (pos < prep.bodyBuf.len) {
+        assert(out.numBlocks < MAX_CONJ_ARGS && "parsePreparedBodyInt: chain exceeds MAX_CONJ_ARGS");
+        ParsedChainInt::Block& blk = out.blocks[out.numBlocks++];
+        blk.boundCount = prep.bodyBuf.data[pos++];
+        assert(blk.boundCount >= 0 && blk.boundCount <= MAX_CONJ_ARGS
+               && "parsePreparedBodyInt: boundCount out of range");
+        blk.bvOffset = static_cast<int16_t>(pos);
+        assert(pos + blk.boundCount <= prep.bodyBuf.len && "parsePreparedBodyInt: truncated bvs");
+        for (int k = 0; k < blk.boundCount; ++k) {
+            const int16_t bv = prep.bodyBuf.data[pos + k];
+            assert(bv > 0 && bv < kMaxVal && "parsePreparedBodyInt: bound variable out of range");
+        }
+        pos += blk.boundCount;
+        assert(pos + 2 <= prep.bodyBuf.len && "parsePreparedBodyInt: truncated block header");
+        blk.nameId = prep.bodyBuf.data[pos++];
+        assert(blk.nameId > 0 && blk.nameId < MAX_NAME_IDS && "parsePreparedBodyInt: invalid nameId");
+        blk.arity = prep.bodyBuf.data[pos++];
+        assert(blk.arity >= 0 && blk.arity <= gl::ExecutionParameters::MAX_ARITY
+               && "parsePreparedBodyInt: arity out of range");
+        assert(pos + blk.arity <= prep.bodyBuf.len && "parsePreparedBodyInt: truncated block args");
+        for (int a = 0; a < blk.arity; ++a) {
+            const int16_t arg = prep.bodyBuf.data[pos + a];
+            assert(arg > 0 && arg < kMaxVal && "parsePreparedBodyInt: arg out of range");
+            blk.args[a] = arg;
+        }
+        pos += blk.arity;
+        blk.negated = 0;
+    }
+    assert(pos == prep.bodyBuf.len && "parsePreparedBodyInt: malformed bodyBuf");
+}
+
+/// @brief Int-path: evaluate all `binaryList`-invariant checks once per
+///        `PreparedConnectionInt` before looping over `binarySeqsMap_`.
+///
+/// @details
+/// Evaluates duplicate-leaf absence (matching `repetitionsExistInt`),
+/// closure-law eligibility when `closureCandidate` is true, operator
+/// output/input producer checks, operator fan-out rules (`opFanoutOk`,
+/// reporting via `needZeroSizeArgs` when `numOps == operator_threshold - 1`
+/// fails fan-out so only zero-`sizeArgs` subsets pass), and
+/// `evaluateOperatorExprs2Parsed(baseChain, false)`.
+///
+/// @param baseChain        Decoded pre-finalization block chain from `parsePreparedBodyInt`.
+/// @param closureCandidate True when `passesPairPrecheckInt` allowed this pair
+///                         only as a closure-law candidate.
+/// @param needZeroSizeArgs Out: true when `numOps == operator_threshold - 1`
+///                         failed the fan-out check and requires `sizeArgs == 0`
+///                         in `outMap`.
+/// @return `true` when invariant gates pass (or only depend on `needZeroSizeArgs` /
+///         `outMap`); `false` to skip all `binaryList` entries for this map.
+/// @see parsePreparedBodyInt, exprGood2Int, singleThreadCalculationInt
+bool Conjecturer::checkPreparedConnectionInvariantInt(const ParsedChainInt& baseChain,
+                                                      bool closureCandidate,
+                                                      bool& needZeroSizeArgs) const {
+    assert(baseChain.numBlocks >= 1 && "checkPreparedConnectionInvariantInt: empty baseChain");
+    needZeroSizeArgs = false;
+    const int nCfg = static_cast<int>(intExprConfigs_.size());
+
+    if (closureCandidate && closureLawRelationInt(baseChain, false) == 0) return false;
+
+    // Duplicate-leaf check (identical to repetitionsExistInt; equality is invariant under renumber).
+    for (int i = 0; i < baseChain.numBlocks; ++i) {
+        const ParsedChainInt::Block& a = baseChain.blocks[i];
+        for (int j = i + 1; j < baseChain.numBlocks; ++j) {
+            const ParsedChainInt::Block& b = baseChain.blocks[j];
+            if (a.nameId == b.nameId && a.arity == b.arity) {
+                bool same = true;
+                for (int k = 0; k < a.arity; ++k) {
+                    if (a.args[k] != b.args[k]) { same = false; break; }
+                }
+                if (same) return false;
+            }
+        }
+    }
+
+    int opIndices[MAX_CONJ_ARGS];
+    int numOps = 0;
+    for (int i = 0; i < baseChain.numBlocks; ++i) {
+        const int16_t nid = baseChain.blocks[i].nameId;
+        if (nid > 0 && nid < nCfg && intExprConfigs_[nid].isOperator)
+            opIndices[numOps++] = i;
+    }
+    if (numOps > 0) {
+        const ParsedChainInt::Block& lastBlk = baseChain.blocks[opIndices[numOps - 1]];
+        const IntExprConfig& lastCfg = intExprConfigs_[lastBlk.nameId];
+        const int16_t lastOut = lastBlk.args[lastCfg.indicesOutputArgs[0]];
+
+        for (int oi = 0; oi < numOps - 1; ++oi) {
+            const ParsedChainInt::Block& blk = baseChain.blocks[opIndices[oi]];
+            const IntExprConfig& cfg = intExprConfigs_[blk.nameId];
+            for (int ii = 0; ii < cfg.numInputArgs; ++ii) {
+                if (blk.args[cfg.indicesInputArgs[ii]] == lastOut) return false;
+            }
+        }
+
+        if (numOps >= config_.parameters.operator_threshold - 1) {
+            const int maxOutUses = config_.parameters.max_operator_output_uses;
+            assert(maxOutUses >= 1 && "checkPreparedConnectionInvariantInt: max_operator_output_uses must be >= 1");
+            bool opFanoutOk = true;
+            for (int ii = 0; ii < lastCfg.numInputArgs && opFanoutOk; ++ii) {
+                const int16_t targetIn = lastBlk.args[lastCfg.indicesInputArgs[ii]];
+                int prodCounter = 0;
+                int consCounter = 0;
+                for (int oi = 0; oi < numOps - 1; ++oi) {
+                    const ParsedChainInt::Block& blk = baseChain.blocks[opIndices[oi]];
+                    const IntExprConfig& cfg = intExprConfigs_[blk.nameId];
+                    bool found = false;
+                    for (int a = 0; a < blk.arity; ++a) {
+                        if (blk.args[a] == targetIn) { found = true; break; }
+                    }
+                    if (!found) continue;
+                    if (blk.args[cfg.indicesOutputArgs[0]] == targetIn) {
+                        ++prodCounter;
+                    } else {
+                        ++consCounter;
+                    }
+                }
+                if (prodCounter > 1) opFanoutOk = false;
+                else if (consCounter > 0 && (prodCounter == 0 || consCounter + 1 > maxOutUses)) opFanoutOk = false;
+            }
+            if (!opFanoutOk) {
+                if (numOps >= config_.parameters.operator_threshold) return false;
+                needZeroSizeArgs = true;
+            }
+        }
+    }
+
+    if (!evaluateOperatorExprs2Parsed(baseChain, false)) return false;
+    return true;
+}
+
+/// @brief Int-path: filter `prep.baseOutMap` and check Check 2 P-type
+///        removal rules for one `binaryList` without materializing `outExpr`.
+///
+/// @details
+/// Scans `binaryList[0..binaryLen)`, rejecting immediately when any active
+/// bit corresponds to `prep.removableBlocked[i]`. Otherwise writes the
+/// selected arguments into `argsToRemove[0..numToRemove)` and copies
+/// unremoved entries of `prep.baseOutMap` into `outMap` (without
+/// renumbering `argId`).
+///
+/// @param prep         Precomputed invariant state from `prepareConnectionInt`.
+/// @param binaryList   Binary flags (`0` or `1`) of length `binaryLen`.
+/// @param binaryLen    Number of removable entries (`<= prep.numRemovable`).
+/// @param outMap       Destination pre-renumbered def-set map.
+/// @param argsToRemove Caller-owned array of length `>= MAX_CONJ_ARGS`.
+/// @param numToRemove  Out: count of removed arguments written to `argsToRemove`.
+/// @return `true` when Check 2 permits removing the selected slots; `false` otherwise.
+/// @see materializeConnectionExprInt, finalizeConnectionInt
+bool Conjecturer::buildSubsetOutMapInt(
+    const PreparedConnectionInt& prep,
+    const int16_t* binaryList, int binaryLen,
+    IntDefSetMap& outMap,
+    int16_t* argsToRemove, int& numToRemove) const
+{
+    assert(binaryLen >= 0 && "buildSubsetOutMapInt: negative binaryLen");
+    assert(argsToRemove != nullptr && "buildSubsetOutMapInt: null argsToRemove");
+
+    numToRemove = 0;
+    uint8_t isRemoved[MAX_CONJ_ARGS * 2] = {};
+    for (int i = 0; i < binaryLen; ++i) {
+        if (binaryList[i]) {
+            assert(i < prep.numRemovable && "buildSubsetOutMapInt: active bit past numRemovable");
+            if (prep.removableBlocked[i]) return false;
+            const int16_t arg = prep.sortedRemovable[i];
+            assert(numToRemove < MAX_CONJ_ARGS && "buildSubsetOutMapInt: numToRemove exceeds MAX_CONJ_ARGS");
+            argsToRemove[numToRemove++] = arg;
+            assert(arg > 0 && arg < MAX_CONJ_ARGS * 2 && "buildSubsetOutMapInt: removable arg out of range");
+            isRemoved[arg] = 1;
+        }
+    }
+
+    outMap.count = 0;
+    for (int i = 0; i < prep.baseOutMap.count; ++i) {
+        const int16_t arg = prep.baseOutMap.argId[i];
+        assert(arg > 0 && arg < MAX_CONJ_ARGS * 2 && "buildSubsetOutMapInt: baseOutMap argId out of range");
+        if (isRemoved[arg]) continue;
+        const int idx = outMap.count++;
+        outMap.argId[idx] = arg;
+        outMap.defSetId[idx] = prep.baseOutMap.defSetId[i];
+        outMap.combinable[idx] = prep.baseOutMap.combinable[i];
+        outMap.connectable[idx] = prep.baseOutMap.connectable[i];
+    }
+    return true;
+}
+
+/// @brief Branchless 32-bit population count used by bitmask subset enumeration.
+///
+/// @details
+/// Counts the number of set bits in @p x using parallel SWAR bit-pairwise
+/// horizontal additions in constant time with no lookup table or branch.
+///
+/// @param x Unsigned 32-bit bitmask.
+/// @return Number of set bits in `[0, 32]`.
+int Conjecturer::popcount32(uint32_t x) noexcept {
+    x = x - ((x >> 1) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+    x = (x + (x >> 4)) & 0x0F0F0F0Fu;
+    return static_cast<int>((x * 0x01010101u) >> 24);
+}
+
+/// @brief Int-path: compute forced-0 / forced-1 / free subset bitmasks once per
+///        `PreparedConnectionInt` before enumerating removable-slot subsets.
+///
+/// @details
+/// Analyzes `prep` and `baseChain` against Check-2 P-type blocking,
+/// `!slotVariableAllowed`, multi-block `slotUniform`, `needZeroSizeArgs`,
+/// and `!mayGrow` complexity and per-type caps (`maxComplexityAnchorConn_`,
+/// `maxForDefSets_`, `maxForUncombDefSets_`, `max_number_args_expr`). Rejects
+/// infeasible `connMap`s outright (returns `false`) before iterating any
+/// subset mask. Bit `prep.numRemovable - 1 - b` represents slot `b`.
+///
+/// @param prep                Precomputed invariant state from `prepareConnectionInt`.
+/// @param baseChain           Decoded chain from `parsePreparedBodyInt`.
+/// @param needZeroSizeArgs    True when operator fanout requires `sizeArgs == 0`.
+/// @param mayGrow             Whether candidate may still grow further.
+/// @param baseComplexityLevel Implication complexity (`baseChain.numBlocks`).
+/// @param plan                Out: populated `SubsetFilterPlanInt` on `true`.
+/// @return `true` when at least one subset mask may survive; `false` to skip all.
+/// @see buildSubsetOutMapMaskInt, singleThreadCalculationInt
+bool Conjecturer::buildSubsetFilterPlanInt(
+    const PreparedConnectionInt& prep,
+    const ParsedChainInt& baseChain,
+    bool needZeroSizeArgs,
+    bool mayGrow,
+    int baseComplexityLevel,
+    SubsetFilterPlanInt& plan) const
+{
+    assert(prep.numRemovable >= 0 && prep.numRemovable < MAX_CONJ_ARGS
+        && "buildSubsetFilterPlanInt: numRemovable out of bitmask bounds");
+    constexpr int kIds = MAX_CONJ_ARGS * 2;
+    const int nCfg = static_cast<int>(intExprConfigs_.size());
+
+    int8_t remBit[kIds];
+    std::memset(remBit, -1, sizeof(remBit));
+    uint8_t inBase[kIds] = {};
+
+    uint32_t mustBeZeroMask = 0u;
+    uint32_t mustBeOneMask = 0u;
+    uint32_t removableCombMask = 0u;
+    int baseCombinable = 0;
+
+    for (int b = 0; b < prep.numRemovable; ++b) {
+        const int16_t arg = prep.sortedRemovable[b];
+        assert(arg > 0 && arg < kIds && "buildSubsetFilterPlanInt: removable arg out of range");
+        const int bit = prep.numRemovable - 1 - b;
+        remBit[arg] = static_cast<int8_t>(bit);
+        if (prep.removableBlocked[b]) {
+            mustBeZeroMask |= (1u << bit);
+        }
+    }
+
+    int nonRemComb = 0;
+    int16_t fixedDs[MAX_CONJ_ARGS];
+    int16_t fixedCombCnt[MAX_CONJ_ARGS];
+    int16_t fixedUncombCnt[MAX_CONJ_ARGS];
+    int nFixedDs = 0;
+
+    for (int i = 0; i < prep.baseOutMap.count; ++i) {
+        const int16_t arg = prep.baseOutMap.argId[i];
+        const int16_t dsId = prep.baseOutMap.defSetId[i];
+        assert(arg > 0 && arg < kIds && "buildSubsetFilterPlanInt: baseOutMap argId out of range");
+        assert(dsId > 0 && dsId < MAX_NAME_IDS && "buildSubsetFilterPlanInt: baseOutMap defSetId out of range");
+        inBase[arg] = 1;
+        const bool isComb = prep.baseOutMap.combinable[i] != 0;
+        const int8_t rb = remBit[arg];
+        if (isComb) {
+            ++baseCombinable;
+            if (rb >= 0) removableCombMask |= (1u << rb);
+        }
+        if (needZeroSizeArgs && isComb
+            && dsId < static_cast<int16_t>(defSetIsPType_.size()) && defSetIsPType_[dsId] == 0) {
+            if (rb < 0) return false;
+            mustBeOneMask |= (1u << rb);
+        }
+        if (!mayGrow) {
+            if (dsId < static_cast<int16_t>(maxComplexityAnchorConn_.size())
+                && maxComplexityAnchorConn_[dsId] >= 0
+                && maxComplexityAnchorConn_[dsId] < baseComplexityLevel) {
+                if (rb < 0) return false;
+                mustBeOneMask |= (1u << rb);
+            }
+            if (rb < 0) {
+                if (isComb) {
+                    ++nonRemComb;
+                    if (nonRemComb > config_.parameters.max_number_args_expr) return false;
+                }
+                int slot = -1;
+                for (int s = 0; s < nFixedDs; ++s) {
+                    if (fixedDs[s] == dsId) { slot = s; break; }
+                }
+                if (slot < 0) {
+                    assert(nFixedDs < MAX_CONJ_ARGS);
+                    slot = nFixedDs++;
+                    fixedDs[slot] = dsId;
+                    fixedCombCnt[slot] = 0;
+                    fixedUncombCnt[slot] = 0;
+                }
+                if (isComb) {
+                    const int16_t c = ++fixedCombCnt[slot];
+                    if (dsId < static_cast<int16_t>(maxForDefSets_.size())
+                        && maxForDefSets_[dsId] >= 0 && c > maxForDefSets_[dsId]) return false;
+                } else {
+                    const int16_t c = ++fixedUncombCnt[slot];
+                    if (dsId < static_cast<int16_t>(maxForUncombDefSets_.size())
+                        && maxForUncombDefSets_[dsId] >= 0 && c > maxForUncombDefSets_[dsId]) return false;
+                }
+            }
+        }
+    }
+
+    int16_t uniqueNames[MAX_CONJ_ARGS];
+    int16_t uniqueNameCounts[MAX_CONJ_ARGS];
+    int numUniqueNames = 0;
+    bool hasUniformRule = false;
+
+    for (int b = 0; b < baseChain.numBlocks; ++b) {
+        const ParsedChainInt::Block& blk = baseChain.blocks[b];
+        assert(blk.nameId > 0 && blk.nameId < nCfg && blk.nameId < MAX_NAME_IDS
+            && "buildSubsetFilterPlanInt: block nameId out of range");
+        int uIdx = -1;
+        for (int u = 0; u < numUniqueNames; ++u) {
+            if (uniqueNames[u] == blk.nameId) { uIdx = u; break; }
+        }
+        if (uIdx < 0) {
+            assert(numUniqueNames < MAX_CONJ_ARGS && "buildSubsetFilterPlanInt: uniqueNames overflow");
+            uIdx = numUniqueNames++;
+            uniqueNames[uIdx] = blk.nameId;
+            uniqueNameCounts[uIdx] = 1;
+        } else {
+            ++uniqueNameCounts[uIdx];
+        }
+        const IntExprConfig& ic = intExprConfigs_[blk.nameId];
+        assert(blk.arity == ic.arity && "buildSubsetFilterPlanInt: block arity mismatch");
+        for (int slot = 0; slot < blk.arity; ++slot) {
+            if (ic.slotUniform[slot]) hasUniformRule = true;
+            if (!ic.slotVariableAllowed[slot]) {
+                const int16_t arg = blk.args[slot];
+                assert(arg > 0 && arg < kIds && "buildSubsetFilterPlanInt: block arg out of range");
+                if (inBase[arg] == 0) return false;
+                if (remBit[arg] >= 0) mustBeZeroMask |= (1u << remBit[arg]);
+            }
+        }
+    }
+
+    if (hasUniformRule) {
+        for (int u = 0; u < numUniqueNames; ++u) {
+            if (uniqueNameCounts[u] < 2) continue;
+            const int16_t nid = uniqueNames[u];
+            const IntExprConfig& ic = intExprConfigs_[nid];
+            for (int slot = 0; slot < ic.arity; ++slot) {
+                if (!ic.slotUniform[slot]) continue;
+                int16_t distinctArgs[MAX_CONJ_ARGS];
+                int nDistinct = 0;
+                for (int b = 0; b < baseChain.numBlocks; ++b) {
+                    const ParsedChainInt::Block& blk = baseChain.blocks[b];
+                    if (blk.nameId != nid) continue;
+                    const int16_t arg = blk.args[slot];
+                    bool seen = false;
+                    for (int d = 0; d < nDistinct; ++d) {
+                        if (distinctArgs[d] == arg) { seen = true; break; }
+                    }
+                    if (!seen) {
+                        assert(nDistinct < MAX_CONJ_ARGS && "buildSubsetFilterPlanInt: uniform distinctArgs overflow");
+                        distinctArgs[nDistinct++] = arg;
+                    }
+                }
+                if (nDistinct >= 2) {
+                    for (int d = 0; d < nDistinct; ++d) {
+                        const int16_t v = distinctArgs[d];
+                        assert(v > 0 && v < kIds);
+                        if (inBase[v] == 0) return false;
+                        if (remBit[v] >= 0) mustBeZeroMask |= (1u << remBit[v]);
+                    }
+                }
+            }
+        }
+    }
+
+    if ((mustBeZeroMask & mustBeOneMask) != 0u) return false;
+    const uint32_t allBitsMask = (prep.numRemovable == 0) ? 0u : ((1u << prep.numRemovable) - 1u);
+    plan.mustBeZeroMask = mustBeZeroMask;
+    plan.mustBeOneMask = mustBeOneMask;
+    plan.freeMask = allBitsMask & ~(mustBeZeroMask | mustBeOneMask);
+    plan.removableCombMask = removableCombMask;
+    plan.baseCombinable = baseCombinable;
+    plan.numRemovable = prep.numRemovable;
+
+    if (!mayGrow
+        && baseCombinable - popcount32((mustBeOneMask | plan.freeMask) & removableCombMask)
+               > config_.parameters.max_number_args_expr) {
+        return false;
+    }
+    return true;
+}
+
+/// @brief Int-path: filter `prep.baseOutMap` for one 32-bit MSB-first removal
+///        bitmask without materializing `outExpr`.
+///
+/// @details
+/// Reads bits `(mask >> (prep.numRemovable - 1 - b)) & 1u`, asserting no
+/// active bit targets a blocked slot, collects `argsToRemove`, and copies
+/// surviving `prep.baseOutMap` entries into `outMap`.
+///
+/// @param prep         Precomputed invariant state from `prepareConnectionInt`.
+/// @param mask         MSB-first bitmask (`bit = prep.numRemovable - 1 - b`).
+/// @param outMap       Destination pre-renumbered def-set map.
+/// @param argsToRemove Caller-owned array of length `>= MAX_CONJ_ARGS`.
+/// @param numToRemove  Out: count of removed arguments written to `argsToRemove`.
+/// @return `true` always when bits exclude blocked slots (asserted).
+/// @see buildSubsetFilterPlanInt, buildSubsetOutMapInt
+bool Conjecturer::buildSubsetOutMapMaskInt(
+    const PreparedConnectionInt& prep,
+    uint32_t mask,
+    IntDefSetMap& outMap,
+    int16_t* argsToRemove, int& numToRemove) const
+{
+    assert(prep.numRemovable >= 0 && prep.numRemovable < MAX_CONJ_ARGS
+        && "buildSubsetOutMapMaskInt: numRemovable out of bounds");
+    assert(argsToRemove != nullptr && "buildSubsetOutMapMaskInt: null argsToRemove");
+
+    numToRemove = 0;
+    uint8_t isRemoved[MAX_CONJ_ARGS * 2] = {};
+    for (int b = 0; b < prep.numRemovable; ++b) {
+        const int bit = prep.numRemovable - 1 - b;
+        if (((mask >> bit) & 1u) == 0u) continue;
+        assert(!prep.removableBlocked[b] && "buildSubsetOutMapMaskInt: blocked removable bit set in mask");
+        const int16_t arg = prep.sortedRemovable[b];
+        assert(numToRemove < MAX_CONJ_ARGS && "buildSubsetOutMapMaskInt: numToRemove exceeds MAX_CONJ_ARGS");
+        argsToRemove[numToRemove++] = arg;
+        assert(arg > 0 && arg < MAX_CONJ_ARGS * 2 && "buildSubsetOutMapMaskInt: removable arg out of range");
+        isRemoved[arg] = 1;
+    }
+
+    outMap.count = 0;
+    for (int i = 0; i < prep.baseOutMap.count; ++i) {
+        const int16_t arg = prep.baseOutMap.argId[i];
+        assert(arg > 0 && arg < MAX_CONJ_ARGS * 2 && "buildSubsetOutMapMaskInt: baseOutMap argId out of range");
+        if (isRemoved[arg]) continue;
+        const int idx = outMap.count++;
+        outMap.argId[idx] = arg;
+        outMap.defSetId[idx] = prep.baseOutMap.defSetId[i];
+        outMap.combinable[idx] = prep.baseOutMap.combinable[i];
+        outMap.connectable[idx] = prep.baseOutMap.connectable[i];
+    }
+    return true;
+}
+
+/// @brief Int-path: materialize `outExpr` from `prep` and `argsToRemove`,
+///        then canonically renumber both `outExpr` and `outMap`.
+///
+/// @details
+/// Writes block 0's `boundCount = numToRemove + prep.firstBlockBc`, appends
+/// `argsToRemove` and `prep.firstBlockBvs`, copies `prep.bodyBuf`, and calls
+/// `renumberConnectedExprInt(outExpr, outMap)`.
+///
+/// @param prep         Precomputed invariant state from `prepareConnectionInt`.
+/// @param argsToRemove Array of `numToRemove` removed argument IDs.
+/// @param numToRemove  Count of entries in `argsToRemove`.
+/// @param outExpr      Destination encoded merged conjecture.
+/// @param outMap       In/out def-set map renumbered to match `outExpr`.
+/// @return None.
+/// @see buildSubsetOutMapInt, finalizeConnectionInt
+void Conjecturer::materializeConnectionExprInt(
+    const PreparedConnectionInt& prep,
+    const int16_t* argsToRemove, int numToRemove,
+    IntConjBuf& outExpr, IntDefSetMap& outMap) const
+{
+    assert(numToRemove >= 0 && numToRemove <= MAX_CONJ_ARGS && "materializeConnectionExprInt: invalid numToRemove");
+    int pos = 0;
+    outExpr.data[pos++] = static_cast<int16_t>(numToRemove + prep.firstBlockBc);
+    for (int i = 0; i < numToRemove; ++i) outExpr.data[pos++] = argsToRemove[i];
+    for (int i = 0; i < prep.firstBlockBc; ++i) outExpr.data[pos++] = prep.firstBlockBvs[i];
+    assert(pos + prep.bodyBuf.len <= MAX_CONJ_BUF && "materializeConnectionExprInt: output exceeds MAX_CONJ_BUF");
+    std::memcpy(outExpr.data + pos, prep.bodyBuf.data, static_cast<size_t>(prep.bodyBuf.len) * sizeof(int16_t));
+    outExpr.len = static_cast<int16_t>(pos + prep.bodyBuf.len);
+
+    renumberConnectedExprInt(outExpr, outMap);
+}
+
+/// @brief Int-path: complete one non-anchor connection for `binaryList`
+///        using a precomputed `PreparedConnectionInt`.
+///
+/// @details
+/// Filters `prep.baseOutMap` and verifies Check 2 via `buildSubsetOutMapInt`,
+/// then materializes `outExpr` and canonically renumbers `outExpr` / `outMap`
+/// via `materializeConnectionExprInt`.
+///
+/// @param prep       Precomputed invariant state from `prepareConnectionInt`.
+/// @param binaryList Binary flags (`0` or `1`) of length `binaryLen`.
+/// @param binaryLen  Number of removable entries inspected (`<= MAX_CONJ_ARGS`).
+/// @param outExpr    Destination encoded merged conjecture.
+/// @param outMap     Destination encoded def-set map.
+/// @return `true` on acceptance; `false` when Check 2 rejects.
+/// @see prepareConnectionInt, buildSubsetOutMapInt, materializeConnectionExprInt
+bool Conjecturer::finalizeConnectionInt(
+    const PreparedConnectionInt& prep,
+    const int16_t* binaryList, int binaryLen,
+    IntConjBuf& outExpr, IntDefSetMap& outMap) const
+{
+    int16_t argsToRemove[MAX_CONJ_ARGS];
+    int numToRemove = 0;
+    if (!buildSubsetOutMapInt(prep, binaryList, binaryLen, outMap, argsToRemove, numToRemove))
+        return false;
+    materializeConnectionExprInt(prep, argsToRemove, numToRemove, outExpr, outMap);
+    return true;
+}
+
 /// @return `true` on a successful merge; `false` on rejection.
 bool Conjecturer::connectExpressionsInt(
     const IntConjBuf& expr1, const IntConjBuf& expr2,
@@ -2368,6 +5260,13 @@ bool Conjecturer::connectExpressionsInt(
                  anchorInt_.data[1 + anchorInt_.data[0]]))
            && "connectExpressionsInt: connectToAnchor=true requires expr1 to "
               "be the anchor (first block must be the Anchor atom)");
+
+    if (!connectToAnchor) {
+        PreparedConnectionInt prep;
+        if (!prepareConnectionInt(expr1, expr2, map1, map2, subMap, prep))
+            return false;
+        return finalizeConnectionInt(prep, binaryList, binaryLen, outExpr, outMap);
+    }
 
     // Find shiftNum = max argId in map1
     int16_t shiftNum = 0;
@@ -2490,9 +5389,8 @@ bool Conjecturer::connectExpressionsInt(
             // Find in leftMap
             for (int i = 0; i < leftMap.count; ++i) {
                 if (leftMap.argId[i] == arg) {
-                    // Check if defSet starts with 'P'
-                    const std::string& dsText = nameMap_.decode(leftMap.defSetId[i]);
-                    if (!dsText.empty() && dsText[0] == 'P') {
+                    const int16_t dsId = leftMap.defSetId[i];
+                    if (dsId > 0 && dsId < (int16_t)defSetIsPType_.size() && defSetIsPType_[dsId] != 0) {
                         // Find in rightMap
                         for (int j = 0; j < rightMap.count; ++j) {
                             if (rightMap.argId[j] == arg) {
@@ -2649,62 +5547,7 @@ bool Conjecturer::connectExpressionsInt(
     // holes in the shifted range; this pass closes them so downstream
     // consumers (conjectures.txt, anchor-connect inputs) see a contiguous
     // arg-ID space.
-    {
-        std::map<int16_t, int16_t> renumber;
-        int16_t nextId = 1;
-
-        // Pass 1: collect argIds from atom args in block order.
-        int pos = 0;
-        while (pos < outExpr.len) {
-            int16_t bc = outExpr.data[pos++];
-            pos += bc;  // skip bvs
-            pos++;      // skip nameId
-            int16_t ar = outExpr.data[pos++];
-            for (int i = 0; i < ar; ++i) {
-                int16_t arg = outExpr.data[pos++];
-                if (renumber.find(arg) == renumber.end()) {
-                    renumber[arg] = nextId++;
-                }
-            }
-        }
-        // Absorb any bv that wasn't seen in atoms (defensive; valid
-        // conjectures always use every bv in some downstream atom).
-        pos = 0;
-        while (pos < outExpr.len) {
-            int16_t bc = outExpr.data[pos++];
-            for (int i = 0; i < bc; ++i) {
-                int16_t bv = outExpr.data[pos++];
-                if (renumber.find(bv) == renumber.end()) {
-                    renumber[bv] = nextId++;
-                }
-            }
-            pos++;  // skip nameId
-            int16_t ar = outExpr.data[pos++];
-            pos += ar;
-        }
-
-        // Pass 2: rewrite bvs and args in place.
-        pos = 0;
-        while (pos < outExpr.len) {
-            int16_t bc = outExpr.data[pos++];
-            for (int i = 0; i < bc; ++i) {
-                outExpr.data[pos] = renumber[outExpr.data[pos]];
-                ++pos;
-            }
-            pos++;  // skip nameId
-            int16_t ar = outExpr.data[pos++];
-            for (int i = 0; i < ar; ++i) {
-                outExpr.data[pos] = renumber[outExpr.data[pos]];
-                ++pos;
-            }
-        }
-
-        // Rewrite outMap.argId via the same renumber.
-        for (int i = 0; i < outMap.count; ++i) {
-            auto it = renumber.find(outMap.argId[i]);
-            if (it != renumber.end()) outMap.argId[i] = it->second;
-        }
-    }
+    renumberConnectedExprInt(outExpr, outMap);
 
     return true;
 }
@@ -2859,22 +5702,27 @@ Conjecturer::makeAllConnectionMaps(const DefSetMap& argsMap1, const DefSetMap& a
 ///        `makeAllConnectionMaps`.
 ///
 /// @details
-/// Walks the precomputed `mappingsMap` (or `mappingsMapAnchor_` when
-/// `withAnchor` is true), generating every valid bijection between
-/// the two arg sets. Output appended to `outMaps`. With `domains` (the
-/// anchor step only), a per-type block entry in which an argument of
-/// `argsMap1` takes an anchor argument its slot rules bar, or stays a
-/// variable where they forbid it, is dropped before the cartesian
-/// product; the surviving maps keep the order of the unrestricted
-/// enumeration, so the candidates built from them arrive in the same
-/// order. A block left without an entry yields no map at all.
+/// Without `domains`, walks the precomputed `mappingsMap`, generating
+/// every valid bijection between the two arg sets; a definition-set
+/// group whose size pair the table does not hold gets no block. With
+/// `domains` (the anchor step only), the block of every group the chain
+/// and the anchor share is built from the slot domains
+/// (`admissibleAnchorAssignments`), for any group size, and `mappingsMap`
+/// is not read (D-911): the block holds
+/// exactly the anchor-table entries in which no argument of `argsMap1`
+/// takes an anchor argument its slot rules bar or stays a variable where
+/// they forbid it, in the table's order, so the candidates built from
+/// them arrive in the order of the unrestricted enumeration. A chain-only
+/// group's identity entry is dropped the same way. A block left without
+/// an entry yields no map at all. Output appended to `outMaps`.
 ///
 /// @param argsMap1    Def-set map of the first input (the chain at the
 ///                    anchor step).
 /// @param argsMap2    Def-set map of the second input (the anchor at the
 ///                    anchor step).
 /// @param withAnchor  `true` at the anchor step.
-/// @param mappingsMap Precomputed mapping tables.
+/// @param mappingsMap Precomputed mapping tables; not read when `domains`
+///                    is given.
 /// @param outMaps     Receives the maps.
 /// @param domains     Admissible anchor arguments per argument of
 ///                    `argsMap1` (`anchorSlotDomainsInt`), or nullptr.
@@ -2920,6 +5768,7 @@ void Conjecturer::makeAllConnectionMapsInt(
             if (!argsMap1.combinable[i]) continue;
         }
         int gi = findOrAddGroup(srcGroups, numSrcGroups, argsMap1.defSetId[i]);
+        assert(srcGroups[gi].count < MAX_PER_GROUP && "makeAllConnectionMapsInt: srcGroup exceeds MAX_PER_GROUP");
         srcGroups[gi].args[srcGroups[gi].count++] = argsMap1.argId[i];
     }
     // Build dstGroups from argsMap2
@@ -2930,20 +5779,15 @@ void Conjecturer::makeAllConnectionMapsInt(
             if (!argsMap2.connectable[i]) continue;
         }
         int gi = findOrAddGroup(dstGroups, numDstGroups, argsMap2.defSetId[i]);
+        assert(dstGroups[gi].count < MAX_PER_GROUP && "makeAllConnectionMapsInt: dstGroup exceeds MAX_PER_GROUP");
         dstGroups[gi].args[dstGroups[gi].count++] = argsMap2.argId[i];
     }
 
-    // Sort args within each group by STRING comparison (match std::set<string>)
+    // Sort args within each group by STRING comparison (precomputed decRank_)
     // "1" < "10" < "11" < "2" < "3" etc.
-    auto strLess = [](int16_t a, int16_t b) -> bool {
-        // Compare std::to_string(a) < std::to_string(b)
-        // Optimization: same digit count → numeric comparison works
-        // Different digit counts → fewer digits < more digits only if first chars agree
-        // Simplest correct approach: compare string representations
-        char sa[8], sb[8];
-        int la = snprintf(sa, sizeof(sa), "%d", (int)a);
-        int lb = snprintf(sb, sizeof(sb), "%d", (int)b);
-        return std::string_view(sa, la) < std::string_view(sb, lb);
+    auto strLess = [this](int16_t a, int16_t b) -> bool {
+        assert(a >= 0 && a < 256 && b >= 0 && b < 256);
+        return decRank_[a] < decRank_[b];
     };
     auto sortGroup = [&strLess](Group& g) {
         for (int i = 1; i < g.count; ++i) {
@@ -2956,13 +5800,13 @@ void Conjecturer::makeAllConnectionMapsInt(
     for (int i = 0; i < numSrcGroups; ++i) sortGroup(srcGroups[i]);
     for (int i = 0; i < numDstGroups; ++i) sortGroup(dstGroups[i]);
 
-    // Sort groups by defset TEXT (match std::map<string,...> iteration order)
-    auto sortGroups = [&](Group* groups, int count) {
+    // Sort groups by defset TEXT rank (match std::map<string,...> iteration order)
+    auto sortGroups = [this](Group* groups, int count) {
         for (int i = 1; i < count; ++i) {
             Group key = groups[i];
-            const std::string& keyText = nameMap_.decode(key.defSetId);
+            const int16_t keyRank = defSetLexRank_[key.defSetId];
             int j = i - 1;
-            while (j >= 0 && nameMap_.decode(groups[j].defSetId) > keyText) {
+            while (j >= 0 && defSetLexRank_[groups[j].defSetId] > keyRank) {
                 groups[j + 1] = groups[j]; j--;
             }
             groups[j + 1] = key;
@@ -2986,9 +5830,11 @@ void Conjecturer::makeAllConnectionMapsInt(
     blocks.resize(MAX_DEFSET_GROUPS * 2);
     int numBlocks = 0;
 
-    // Slot rules at the anchor step: every argument of the group takes an
-    // anchor argument its slots admit, or stays a variable where they allow
-    // it. The group's arguments are argsMap1 ids, shifted in the entry.
+    // Slot rules at the anchor step for an entry built outside the slot
+    // domains (a chain-only group's identity entry): every argument of the
+    // group takes an anchor argument its slots admit, or stays a variable
+    // where they allow it. The group's arguments are argsMap1 ids, shifted
+    // in the entry.
     auto slotRulesAdmit = [&](const MapEntry& me, const Group& group) {
         for (int i = 0; i < group.count; ++i) {
             const int16_t arg = group.args[i];
@@ -3033,7 +5879,8 @@ void Conjecturer::makeAllConnectionMapsInt(
             if (dstGroups[d].defSetId == dsId) { dstIdx = d; break; }
 
         if (dstIdx >= 0) {
-            // Overlapping: use MappingsMap permutations
+            // Overlapping: entries from the slot domains at the anchor
+            // step, else from the MappingsMap table.
             auto& sg = srcGroups[s];
             auto& dg = dstGroups[dstIdx];
 
@@ -3042,6 +5889,74 @@ void Conjecturer::makeAllConnectionMapsInt(
             int totalSize = dg.count + sg.count;
             for (int i = 0; i < dg.count; ++i) allArgs[i] = dg.args[i];
             for (int i = 0; i < sg.count; ++i) allArgs[dg.count + i] = sg.args[i] + shiftNum;
+
+            if (domains != nullptr) {
+                // Anchor step: the slot domains give the admissible entries
+                // in the anchor table's order, for any group size, and no
+                // table is read (D-911).
+                // Target t is the anchor argument dg.args[t - 1].
+                uint32_t allowedTargets[MAX_PER_GROUP];
+                bool mayStayOpen[MAX_PER_GROUP];
+                for (int j = 0; j < sg.count; ++j) {
+                    const int16_t arg = sg.args[j];
+                    assert(arg > 0 && arg < MAX_CONJ_ARGS * 2 && allArgs[dg.count + j] < MAX_CONJ_ARGS * 2);
+                    allowedTargets[j] = 0;
+                    for (int t = 1; t <= dg.count; ++t) {
+                        assert(dg.args[t - 1] > 0 && dg.args[t - 1] < 32 && "an anchor argument has a slot-domain bit");
+                        if ((domains->anchorValues[arg] >> dg.args[t - 1]) & 1u) allowedTargets[j] |= 1u << t;
+                    }
+                    mayStayOpen[j] = domains->mayStayOpen[arg];
+                }
+                static thread_local std::vector<int8_t> assignments;
+                const int numEntries =
+                    admissibleAnchorAssignments(dg.count, sg.count, allowedTargets, mayStayOpen, assignments);
+
+                int16_t maxArg = 0;
+                for (int i = 0; i < totalSize; ++i)
+                    if (allArgs[i] > maxArg) maxArg = allArgs[i];
+                auto& block = blocks[numBlocks++];
+                block.maps.clear();
+                block.maps.reserve(numEntries);
+                for (int e = 0; e < numEntries; ++e) {
+                    block.maps.emplace_back();
+                    auto& me = block.maps.back();
+                    std::memset(me.map, 0, sizeof(me.map));
+                    me.maxArg = maxArg;
+                    for (int i = 0; i < dg.count; ++i) me.map[dg.args[i]] = dg.args[i];
+                    const int8_t* entry = assignments.data() + (size_t)e * (size_t)sg.count;
+                    for (int j = 0; j < sg.count; ++j) {
+                        const int16_t fromArg = allArgs[dg.count + j];
+                        me.map[fromArg] = entry[j] == 0 ? fromArg : dg.args[entry[j] - 1];
+                    }
+                }
+                continue;
+            }
+
+            if (&mappingsMap == &mappingsMap_ && !flatMappings_.empty()) {
+                const int stride = flatMappingMaxN_ + 1;
+                if (totalSize > flatMappingMaxN_ || dg.count > flatMappingMaxN_ || sg.count > flatMappingMaxN_)
+                    continue;
+                const int bIdx = flatMappingLookup_[(size_t)((totalSize * stride + dg.count) * stride + sg.count)];
+                if (bIdx < 0) continue;
+                const FlatMappingBlock& fmb = flatMappings_[bIdx];
+                auto& block = blocks[numBlocks++];
+                block.maps.clear();
+                block.maps.reserve((size_t)fmb.numMappings);
+                for (int mi = 0; mi < fmb.numMappings; ++mi) {
+                    block.maps.emplace_back();
+                    auto& me = block.maps.back();
+                    std::memset(me.map, 0, sizeof(me.map));
+                    me.maxArg = 0;
+                    const int8_t* row = fmb.data.data() + (size_t)mi * (size_t)totalSize;
+                    for (int i = 0; i < totalSize; ++i) {
+                        const int16_t fromArg = allArgs[i];
+                        const int16_t toArg = allArgs[row[i]];
+                        me.map[fromArg] = toArg;
+                        if (fromArg > me.maxArg) me.maxArg = fromArg;
+                    }
+                }
+                continue;
+            }
 
             auto key = std::make_pair((int)dg.count, (int)sg.count);
             auto it1 = mappingsMap.find(totalSize);
@@ -3063,7 +5978,6 @@ void Conjecturer::makeAllConnectionMapsInt(
                     me.map[fromArg] = toArg;
                     if (fromArg > me.maxArg) me.maxArg = fromArg;
                 }
-                if (domains != nullptr && !slotRulesAdmit(me, sg)) block.maps.pop_back();
             }
         } else {
             // Src-only: identity mapping for shifted args
@@ -3197,7 +6111,8 @@ bool Conjecturer::anchorSlotDomainsInt(const IntConjBuf& chain, const IntDefSetM
             }
         }
         domains.anchorValues[arg] = sameType;
-        domains.mayStayOpen[arg] = nameMap_.decode(chainDefSets.defSetId[i]) == "(1)";
+        const int16_t dsId = chainDefSets.defSetId[i];
+        domains.mayStayOpen[arg] = (dsId > 0 && dsId < (int16_t)defSetIsElement_.size() && defSetIsElement_[dsId] != 0);
     }
 
     int pos = 0;
@@ -3286,6 +6201,664 @@ bool Conjecturer::uniformSlotsAgreeInt(const IntConjBuf& chain, const IntConnMap
     return true;
 }
 
+/// @brief Locate the concluding atom and producer premise atoms matching its
+///        constrained `allowed_producer_pairs` slots.
+///
+/// @details
+/// Walks `chain` (head atom last) to identify the concluding atom's
+/// `IntExprConfig` and scans preceding premise atoms whose trailing slot
+/// outputs match `allowedPairSlotA` and `allowedPairSlotB` while belonging to
+/// `allowedProducerIds`.
+///
+/// @param chain         Reshuffled connected chain (head atom last).
+/// @param headConfigOut Out: concluding atom's `IntExprConfig` (or null if empty).
+/// @param prodAOut      Out: matched producer atom feeding `allowedPairSlotA`.
+/// @param prodBOut      Out: matched producer atom feeding `allowedPairSlotB`.
+/// @return `true` if unconstrained or both producer atoms were found.
+bool Conjecturer::findHeadProducersInt(
+    const IntConjBuf& chain,
+    const IntExprConfig*& headConfigOut,
+    MatchedProducerAtom& prodAOut,
+    MatchedProducerAtom& prodBOut) const {
+    struct AtomPos {
+        int16_t nameId;
+        int16_t arity;
+        int32_t argsPos;
+    };
+    AtomPos atoms[64];
+    int nAtoms = 0;
+    int pos = 0;
+    while (pos < chain.len) {
+        const int16_t bc = chain.data[pos++];
+        pos += bc;
+        const int16_t nameId = chain.data[pos++];
+        const int16_t ar = chain.data[pos++];
+        assert(nAtoms < 64 && "findHeadProducersInt: chain exceeds 64 atoms");
+        atoms[nAtoms++] = {nameId, ar, pos};
+        pos += ar;
+    }
+    if (nAtoms == 0) {
+        headConfigOut = nullptr;
+        return false;
+    }
+    const AtomPos& head = atoms[nAtoms - 1];
+    assert(head.nameId > 0 && head.nameId < (int16_t)intExprConfigs_.size());
+    const IntExprConfig& ic = intExprConfigs_[head.nameId];
+    headConfigOut = &ic;
+    if (!ic.hasAllowedProducerPairRule) return true;
+    assert(ic.allowedPairSlotA <= head.arity && ic.allowedPairSlotB <= head.arity);
+    const int16_t argA = chain.data[head.argsPos + (ic.allowedPairSlotA - 1)];
+    const int16_t argB = chain.data[head.argsPos + (ic.allowedPairSlotB - 1)];
+    prodAOut = {};
+    prodBOut = {};
+    for (int i = 0; i < nAtoms - 1; ++i) {
+        const AtomPos& prem = atoms[i];
+        if (prem.arity < 1) continue;
+        if (!std::binary_search(ic.allowedProducerIds.begin(), ic.allowedProducerIds.end(), prem.nameId)) {
+            continue;
+        }
+        const int16_t outArg = chain.data[prem.argsPos + (prem.arity - 1)];
+        if (outArg == argA && prodAOut.nameId == 0) prodAOut = {prem.nameId, prem.arity, prem.argsPos};
+        if (outArg == argB && prodBOut.nameId == 0) prodBOut = {prem.nameId, prem.arity, prem.argsPos};
+    }
+    return prodAOut.nameId != 0 && prodBOut.nameId != 0;
+}
+
+/// @brief Precheck `allowed_producer_pairs` before anchor enumeration.
+///
+/// @details
+/// Walks preceding atoms in `chain` before `anchorMap` enumeration, matching
+/// each producer candidate whose trailing argument equals `argA` or `argB`
+/// of the head atom. Rejects immediately when either argument lacks a listed
+/// producer or the `(prodA, prodB)` pair is outside `allowedProducerPairs`
+/// (unless `allowedPairAllowSame && prodA == prodB`, whose coordinate match is
+/// verified post-anchor in `allowedProducerPairsAgreeInt`).
+///
+/// @param chain Reshuffled connected chain (head atom last).
+/// @return `true` when unconstrained or compatible at the MPL-pair level.
+bool Conjecturer::allowedProducerPairsPrecheckInt(const IntConjBuf& chain) const {
+    const IntExprConfig* headIc = nullptr;
+    MatchedProducerAtom prodA, prodB;
+    if (!findHeadProducersInt(chain, headIc, prodA, prodB)) return false;
+    if (headIc == nullptr || !headIc->hasAllowedProducerPairRule) return true;
+    if (std::binary_search(headIc->allowedProducerPairs.begin(), headIc->allowedProducerPairs.end(),
+                           std::make_pair(prodA.nameId, prodB.nameId))) {
+        return true;
+    }
+    return headIc->allowedPairAllowSame && prodA.nameId == prodB.nameId;
+}
+
+/// @brief Check whether every mapped element tuple of `subAtom` occurs in `supAtom`.
+///
+/// @details
+/// Treats the non-output arguments of each producer atom (all slots except
+/// its trailing output slot) as a contiguous sequence of fixed-width tuples
+/// of length `elementArity` (`1` for finite sets, `2` for binary relations).
+/// Each slot is resolved through `anchorMap` after shifting by `shift`;
+/// unmapped arguments retain their shifted chain identifier. Uses zero heap
+/// allocations and no recursion. An empty `subAtom` (`arity == 1`) is
+/// vacuously contained in any `supAtom`.
+///
+/// @param chain        Connected chain in block encoding holding both atoms.
+/// @param anchorMap    Anchor map of `chain` (chain ids shifted by `shift`).
+/// @param shift        Anchor definition-set count added to chain ids.
+/// @param subAtom      Candidate subset producer atom.
+/// @param supAtom      Candidate superset producer atom.
+/// @param elementArity Positive width of each tuple dividing both atoms'
+///                     non-output argument counts.
+/// @return `true` if every mapped `elementArity`-tuple of `subAtom` matches
+///         at least one mapped `elementArity`-tuple of `supAtom`.
+/// @invariant `elementArity >= 1`, both producer arities are `>= 1`, both
+///            non-output counts are divisible by `elementArity`, and all
+///            shifted argument ids satisfy `0 <= shifted < MAX_CONJ_ARGS * 2`.
+bool Conjecturer::producerTuplesContainedInt(
+    const IntConjBuf& chain,
+    const IntConnMap& anchorMap,
+    int16_t shift,
+    const MatchedProducerAtom& subAtom,
+    const MatchedProducerAtom& supAtom,
+    int16_t elementArity) {
+    assert(elementArity >= 1 && subAtom.arity >= 1 && supAtom.arity >= 1
+           && "producerTuplesContainedInt: positive element arity and producer arities required");
+    const int subNonOut = subAtom.arity - 1;
+    const int supNonOut = supAtom.arity - 1;
+    assert((subNonOut % elementArity) == 0 && (supNonOut % elementArity) == 0
+           && "producerTuplesContainedInt: producer non-output argument counts must be divisible by elementArity");
+    auto mappedObj = [&](int32_t pos) -> int16_t {
+        const int16_t shifted = static_cast<int16_t>(chain.data[pos] + shift);
+        assert(shifted >= 0 && shifted < MAX_CONJ_ARGS * 2);
+        const int16_t mapped = (shifted <= anchorMap.maxArg) ? anchorMap.map[shifted] : 0;
+        return (mapped != 0) ? mapped : shifted;
+    };
+    for (int i = 0; i < subNonOut; i += elementArity) {
+        bool found = false;
+        for (int j = 0; j < supNonOut; j += elementArity) {
+            bool match = true;
+            for (int k = 0; k < elementArity; ++k) {
+                if (mappedObj(subAtom.argsPos + i + k) != mappedObj(supAtom.argsPos + j + k)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+/// @brief Verify post-anchor `allowed_producer_pairs` containment and
+///        `allow_same` coordinate identity.
+///
+/// @details
+/// Chains permitted directly by `(prodA, prodB) in allowedProducerPairs`
+/// pass immediately when `allowedPairContainment == None`; otherwise they
+/// must satisfy `producerTuplesContainedInt` with `(prodA, prodB)` for
+/// `Subset` or `(prodB, prodA)` for `Superset`. When `prodA == prodB`
+/// passes via `allow_same`, checks that all mapped non-output arguments of
+/// the two producer atoms agree identically under `anchorMap` (representing
+/// the `P = Q` diagonal).
+///
+/// @param chain     Reshuffled connected chain (head atom last).
+/// @param anchorMap An anchor map of the chain (`chain` ids shifted by
+///                  `anchorDefSetsInt_.count`).
+/// @return `true` when unconstrained or the mapped producer pair satisfies
+///         the rule.
+bool Conjecturer::allowedProducerPairsAgreeInt(const IntConjBuf& chain, const IntConnMap& anchorMap) const {
+    const IntExprConfig* headIc = nullptr;
+    MatchedProducerAtom prodA, prodB;
+    if (!findHeadProducersInt(chain, headIc, prodA, prodB)) return false;
+    if (headIc == nullptr || !headIc->hasAllowedProducerPairRule) return true;
+    if (std::binary_search(headIc->allowedProducerPairs.begin(), headIc->allowedProducerPairs.end(),
+                           std::make_pair(prodA.nameId, prodB.nameId))) {
+        const int16_t shift = static_cast<int16_t>(anchorDefSetsInt_.count);
+        if (headIc->allowedPairContainment == ProducerPairContainment::Subset) {
+            return producerTuplesContainedInt(chain, anchorMap, shift, prodA, prodB,
+                                              headIc->allowedPairElementArity);
+        }
+        if (headIc->allowedPairContainment == ProducerPairContainment::Superset) {
+            return producerTuplesContainedInt(chain, anchorMap, shift, prodB, prodA,
+                                              headIc->allowedPairElementArity);
+        }
+        return true;
+    }
+    if (!headIc->allowedPairAllowSame || prodA.nameId != prodB.nameId) return false;
+    if (prodA.arity != prodB.arity) return false;
+    const int16_t shift = (int16_t)anchorDefSetsInt_.count;
+    for (int slot = 0; slot < prodA.arity - 1; ++slot) {
+        const int16_t shiftA = (int16_t)(chain.data[prodA.argsPos + slot] + shift);
+        const int16_t shiftB = (int16_t)(chain.data[prodB.argsPos + slot] + shift);
+        assert(shiftA < MAX_CONJ_ARGS * 2 && shiftB < MAX_CONJ_ARGS * 2);
+        const int16_t mapA = (shiftA <= anchorMap.maxArg) ? anchorMap.map[shiftA] : 0;
+        const int16_t mapB = (shiftB <= anchorMap.maxArg) ? anchorMap.map[shiftB] : 0;
+        const int16_t objA = (mapA != 0) ? mapA : shiftA;
+        const int16_t objB = (mapB != 0) ? mapB : shiftB;
+        if (objA != objB) return false;
+    }
+    return true;
+}
+
+/// @brief Verify post-anchor `producer_contains_slot` tuple-coordinate membership.
+///
+/// @details
+/// Walks `chain` (head atom last) using a fixed stack-allocated array (zero
+/// heap allocations, zero recursion). When the concluding atom configures
+/// `producer_contains_slot`, locates the first preceding premise atom whose
+/// `nameId` belongs to `producerContainsProducerIds` and whose trailing
+/// output argument matches `producerContainsProducerSlot`. If no listed
+/// producer feeds that slot, the chain is unconstrained (`true`). Otherwise
+/// resolves `producerContainsValueSlot` and each tuple coordinate at
+/// `producerContainsCoordOffset` (stride `producerContainsElementArity`)
+/// through `anchorMap` after shifting by `anchorDefSetsInt_.count`,
+/// returning `true` iff at least one tuple matches. Empty producers
+/// (`arity == 1`) contain no coordinates and return `false`.
+///
+/// @param chain     Reshuffled connected chain (head atom last).
+/// @param anchorMap An anchor map of the chain (`chain` ids shifted by
+///                  `anchorDefSetsInt_.count`).
+/// @return `true` when unconstrained or the mapped value appears in a tuple
+///         of the matched producer; `false` otherwise.
+/// @invariant Chain holds fewer than 64 atoms; matched producer arity is
+///            `>= 1` with `(arity - 1) % producerContainsElementArity == 0`;
+///            shifted argument ids satisfy `0 <= shifted < MAX_CONJ_ARGS * 2`.
+bool Conjecturer::producerContainsSlotAgreeInt(const IntConjBuf& chain, const IntConnMap& anchorMap) const {
+    struct AtomPos {
+        int16_t nameId;
+        int16_t arity;
+        int32_t argsPos;
+    };
+    AtomPos atoms[64];
+    int nAtoms = 0;
+    int pos = 0;
+    while (pos < chain.len) {
+        const int16_t bc = chain.data[pos++];
+        pos += bc;
+        const int16_t nameId = chain.data[pos++];
+        const int16_t ar = chain.data[pos++];
+        assert(nAtoms < 64 && "producerContainsSlotAgreeInt: chain exceeds 64 atoms");
+        atoms[nAtoms++] = {nameId, ar, pos};
+        pos += ar;
+    }
+    if (nAtoms == 0) return false;
+    const AtomPos& head = atoms[nAtoms - 1];
+    assert(head.nameId > 0 && head.nameId < static_cast<int16_t>(intExprConfigs_.size()));
+    const IntExprConfig& ic = intExprConfigs_[head.nameId];
+    if (!ic.hasProducerContainsSlotRule) return true;
+    assert(ic.producerContainsProducerSlot <= head.arity && ic.producerContainsValueSlot <= head.arity);
+    const int16_t prodArg = chain.data[head.argsPos + (ic.producerContainsProducerSlot - 1)];
+    int matchedIdx = -1;
+    for (int i = 0; i < nAtoms - 1; ++i) {
+        const AtomPos& prem = atoms[i];
+        if (prem.arity < 1) continue;
+        if (!std::binary_search(ic.producerContainsProducerIds.begin(),
+                                ic.producerContainsProducerIds.end(),
+                                prem.nameId)) {
+            continue;
+        }
+        if (chain.data[prem.argsPos + (prem.arity - 1)] == prodArg) {
+            matchedIdx = i;
+            break;
+        }
+    }
+    if (matchedIdx < 0) return true;
+    const AtomPos& prod = atoms[matchedIdx];
+    const int nonOut = prod.arity - 1;
+    assert(prod.arity >= 1 && (nonOut % ic.producerContainsElementArity) == 0
+           && "producerContainsSlotAgreeInt: producer non-output count must be divisible by element_arity");
+    const int16_t shift = static_cast<int16_t>(anchorDefSetsInt_.count);
+    auto mappedObj = [&](int32_t argPos) -> int16_t {
+        const int16_t shifted = static_cast<int16_t>(chain.data[argPos] + shift);
+        assert(shifted >= 0 && shifted < MAX_CONJ_ARGS * 2);
+        const int16_t mapped = (shifted <= anchorMap.maxArg) ? anchorMap.map[shifted] : 0;
+        return (mapped != 0) ? mapped : shifted;
+    };
+    const int16_t valObj = mappedObj(head.argsPos + (ic.producerContainsValueSlot - 1));
+    for (int i = 0; i < nonOut; i += ic.producerContainsElementArity) {
+        if (mappedObj(prod.argsPos + i + ic.producerContainsCoordOffset) == valObj) return true;
+    }
+    return false;
+}
+
+/// @brief Enforce configured `slot_tuples` restrictions on anchor-mapped atoms of `chain`.
+///
+/// @details
+/// For each atom whose MPL configures `slotTuples`, maps the configured
+/// `slotTupleSlots` via `anchorMap` to 1-based anchor argument ids and
+/// checks membership in the sorted `slotTuples` table. Open (unmapped)
+/// tuple slots are rejected.
+///
+/// @param chain     Connected chain in block encoding.
+/// @param anchorMap An anchor map of the chain (`chain` ids shifted by
+///                  `anchorDefSetsInt_.count`).
+/// @return `true` iff every atom satisfies its `slot_tuples` table.
+bool Conjecturer::slotTuplesAgreeInt(const IntConjBuf& chain, const IntConnMap& anchorMap) const {
+    const int16_t shift = (int16_t)anchorDefSetsInt_.count;
+    int pos = 0;
+    while (pos < chain.len) {
+        const int16_t bc = chain.data[pos++];
+        pos += bc;
+        const int16_t nameId = chain.data[pos++];
+        const int16_t ar = chain.data[pos++];
+        assert(nameId > 0 && nameId < (int16_t)intExprConfigs_.size()
+               && ar <= gl::ExecutionParameters::MAX_ARITY
+               && "slotTuplesAgreeInt: an atom of a configured MPL");
+        const IntExprConfig& ic = intExprConfigs_[nameId];
+        if (!ic.slotTuples.empty()) {
+            const int tupleK = (int)ic.slotTupleSlots.size();
+            std::array<int16_t, gl::ExecutionParameters::MAX_ARITY> key{};
+            for (int i = 0; i < tupleK; ++i) {
+                const int16_t slot = ic.slotTupleSlots[i];
+                assert(slot >= 1 && slot <= ar);
+                const int16_t shifted = (int16_t)(chain.data[pos + (slot - 1)] + shift);
+                assert(shifted < MAX_CONJ_ARGS * 2 && "slotTuplesAgreeInt: argument id out of range");
+                const int16_t mapped = (shifted <= anchorMap.maxArg) ? anchorMap.map[shifted] : 0;
+                if (mapped == 0) return false;
+                key[i] = mapped;
+            }
+            const auto it = std::lower_bound(
+                ic.slotTuples.begin(), ic.slotTuples.end(), key,
+                [tupleK](const auto& a, const auto& b) {
+                    return std::lexicographical_compare(a.begin(), a.begin() + tupleK,
+                                                        b.begin(), b.begin() + tupleK);
+                });
+            if (it == ic.slotTuples.end() || !std::equal(it->begin(), it->begin() + tupleK, key.begin())) {
+                return false;
+            }
+        }
+        pos += ar;
+    }
+    return true;
+}
+
+/// @brief Check whether every member of any blocked MPL combination is present.
+///
+/// @details
+/// Evaluates the fast 64-bit bitmask path when every member id is below 64 and
+/// falls back to scanning the integer member id array otherwise, returning
+/// `true` on the first combination whose atoms are all present in `present`.
+///
+/// @param present     Boolean lookup array indexed by integer MPL `nameId`.
+/// @param presentMask Bitmask of present `nameId` values below 64.
+/// @param combos      Compiled blocked combinations of `nameId` values.
+/// @param masks       Precomputed bitmasks aligned with `combos` (0 when any member >= 64).
+/// @return `true` when any blocked combination matches `present`; `false` otherwise.
+static bool anyProhibitedComboPresent(const bool* present,
+                                      uint64_t presentMask,
+                                      const std::vector<std::vector<int16_t>>& combos,
+                                      const std::vector<uint64_t>& masks) {
+    for (size_t c = 0; c < combos.size(); ++c) {
+        const uint64_t mask = masks[c];
+        if (mask != 0ULL) {
+            if ((presentMask & mask) == mask) return true;
+        } else {
+            bool allPresent = true;
+            for (int16_t reqId : combos[c]) {
+                assert(reqId > 0 && reqId < MAX_NAME_IDS);
+                if (!present[reqId]) { allPresent = false; break; }
+            }
+            if (allPresent) return true;
+        }
+    }
+    return false;
+}
+
+/// @brief Reject when all members of any configured `prohibited_premise_combinations`
+///        entry co-occur among the premise atoms of `chain`.
+///
+/// @details
+/// Walks the reshuffled block-encoded chain `chain` (where the last atom is
+/// the concluding atom) and checks only non-final premise blocks against
+/// `prohibitedPremiseCombosInt_`. A rule pair with one member in premises
+/// and the other in the conclusion stays allowed.
+///
+/// @param chain Reshuffled connected chain in block encoding (conclusion last).
+/// @return `true` when no prohibited premise combination occurs; `false` otherwise.
+bool Conjecturer::prohibitedPremiseCombosGoodInt(const IntConjBuf& chain) const {
+    if (prohibitedPremiseCombosInt_.empty()) return true;
+    uint64_t presentMask = 0;
+    bool present[MAX_NAME_IDS] = {};
+    int16_t prevNid = 0;
+    int pos = 0;
+    while (pos < chain.len) {
+        const int16_t bc = chain.data[pos++];
+        pos += bc;
+        const int16_t nid = chain.data[pos++];
+        const int16_t ar = chain.data[pos++];
+        pos += ar;
+        assert(nid > 0 && nid < MAX_NAME_IDS && "prohibitedPremiseCombosGoodInt: nameId out of range");
+        if (prevNid != 0) {
+            present[prevNid] = true;
+            if (prevNid < 64) presentMask |= (1ULL << prevNid);
+        }
+        prevNid = nid;
+    }
+    return !anyProhibitedComboPresent(present, presentMask,
+                                      prohibitedPremiseCombosInt_, prohibitedPremiseComboMasks_);
+}
+
+/// @brief Reject when any configured `disjoint_slot_groups` rule has a common
+///        resolved argument between its `groupA` and `groupB` selectors after
+///        closure along optional `propagateA` / `propagateB` edges.
+///
+/// @details
+/// Evaluates every atom of `chain` under `anchorMap` (`shifted = raw + shift`,
+/// mapped anchor id if nonzero else `shifted`). For each rule, collects the
+/// resolved arguments matching every selector in `groupA` and `groupB`
+/// (respecting optional `when` / `whenNot` anchor-value conditions), closes each
+/// collected set symmetrically to a fixed point along any matching edges in
+/// `propagateA` and `propagateB`, and returns `false` if the two closed sets
+/// intersect.
+///
+/// @param chain     Connected chain in block encoding.
+/// @param anchorMap An anchor map of the chain (`chain` ids shifted by
+///                  `anchorDefSetsInt_.count`).
+/// @return `true` when all disjoint slot-group rules hold; `false` otherwise.
+bool Conjecturer::disjointSlotGroupsAgreeInt(const IntConjBuf& chain, const IntConnMap& anchorMap) const {
+    if (intDisjointSlotGroups_.empty()) return true;
+    const int16_t shift = (int16_t)anchorDefSetsInt_.count;
+    auto resolveArg = [&](int16_t rawArg) -> int16_t {
+        const int16_t shifted = (int16_t)(rawArg + shift);
+        assert(shifted >= 0 && shifted < MAX_CONJ_ARGS * 2 && "disjointSlotGroupsAgreeInt: arg out of range");
+        const int16_t mapped = (shifted <= anchorMap.maxArg) ? anchorMap.map[shifted] : 0;
+        return (mapped != 0) ? mapped : shifted;
+    };
+    struct AtomSpan {
+        int16_t nameId;
+        int16_t arity;
+        int32_t argsPos;
+    };
+    AtomSpan atoms[MAX_CONJ_BUF / 2];
+    int nAtoms = 0;
+    {
+        int pos = 0;
+        while (pos < chain.len) {
+            const int16_t bc = chain.data[pos++];
+            pos += bc;
+            const int16_t nid = chain.data[pos++];
+            const int16_t ar = chain.data[pos++];
+            assert(nAtoms < MAX_CONJ_BUF / 2 && "disjointSlotGroupsAgreeInt: too many atoms");
+            atoms[nAtoms++] = AtomSpan{nid, ar, pos};
+            pos += ar;
+        }
+    }
+    auto matchesConds = [&](int16_t arity, int32_t argsPos,
+                            const std::vector<std::pair<int16_t, int16_t>>& when,
+                            const std::vector<std::pair<int16_t, int16_t>>& whenNot) {
+        for (const auto& [cs, av] : when) {
+            if (cs >= arity || resolveArg(chain.data[argsPos + cs]) != av) return false;
+        }
+        for (const auto& [cs, av] : whenNot) {
+            if (cs < arity && resolveArg(chain.data[argsPos + cs]) == av) return false;
+        }
+        return true;
+    };
+    auto matchesRef = [&](const AtomSpan& atom, const IntDisjointSlotRef& ref) {
+        return atom.nameId == ref.nameId && ref.slot0 < atom.arity
+               && matchesConds(atom.arity, atom.argsPos, ref.when, ref.whenNot);
+    };
+    auto matchesProp = [&](const AtomSpan& atom, const IntDisjointSlotPropEdge& edge) {
+        if (atom.nameId != edge.nameId) return false;
+        assert(edge.slotA0 < atom.arity && edge.slotB0 < atom.arity
+               && "disjointSlotGroupsAgreeInt: propagation slots exceed atom arity");
+        return matchesConds(atom.arity, atom.argsPos, edge.when, edge.whenNot);
+    };
+    auto addUnique = [](int16_t* arr, int& n, int16_t val) -> bool {
+        for (int i = 0; i < n; ++i) {
+            if (arr[i] == val) return false;
+        }
+        assert(n < MAX_CONJ_ARGS * 2 && "disjointSlotGroupsAgreeInt: too many collected arguments");
+        arr[n++] = val;
+        return true;
+    };
+    auto containsVal = [](const int16_t* arr, int n, int16_t val) -> bool {
+        for (int i = 0; i < n; ++i) {
+            if (arr[i] == val) return true;
+        }
+        return false;
+    };
+    auto propagateGroup = [&](int16_t* setArr, int& nSet,
+                              const std::vector<IntDisjointSlotPropEdge>& edges) {
+        if (edges.empty() || nSet == 0) return;
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (int a = 0; a < nAtoms; ++a) {
+                const AtomSpan& atom = atoms[a];
+                for (const auto& edge : edges) {
+                    if (!matchesProp(atom, edge)) continue;
+                    const int16_t va = resolveArg(chain.data[atom.argsPos + edge.slotA0]);
+                    const int16_t vb = resolveArg(chain.data[atom.argsPos + edge.slotB0]);
+                    if (containsVal(setArr, nSet, va) && addUnique(setArr, nSet, vb)) changed = true;
+                    if (containsVal(setArr, nSet, vb) && addUnique(setArr, nSet, va)) changed = true;
+                }
+            }
+        }
+    };
+    for (const auto& rule : intDisjointSlotGroups_) {
+        int16_t setA[MAX_CONJ_ARGS * 2];
+        int nA = 0;
+        int16_t setB[MAX_CONJ_ARGS * 2];
+        int nB = 0;
+        for (int a = 0; a < nAtoms; ++a) {
+            const AtomSpan& atom = atoms[a];
+            for (const auto& ref : rule.groupA) {
+                if (matchesRef(atom, ref)) addUnique(setA, nA, resolveArg(chain.data[atom.argsPos + ref.slot0]));
+            }
+            for (const auto& ref : rule.groupB) {
+                if (matchesRef(atom, ref)) addUnique(setB, nB, resolveArg(chain.data[atom.argsPos + ref.slot0]));
+            }
+        }
+        propagateGroup(setA, nA, rule.propagateA);
+        propagateGroup(setB, nB, rule.propagateB);
+        for (int i = 0; i < nA; ++i) {
+            if (containsVal(setB, nB, setA[i])) return false;
+        }
+    }
+    return true;
+}
+
+/// @brief Require every configured `premise` atom among the chain's premises
+///        to pair with a matching `requires` premise on `sharedSlots`, and
+///        optionally enforce `conclusionRequires` on matching conclusions.
+///
+/// @details
+/// Evaluates every non-final premise block of `chain` under `anchorMap`
+/// (`shifted = raw + shift`, mapped anchor id if nonzero else `shifted`).
+/// For every configured rule and every premise atom whose MPL matches
+/// `premiseId`, verifies that another premise atom with `requiresId`
+/// agrees on every resolved `(pSlot0, rSlot0)` pair in `sharedSlots0`.
+/// When `conclusionRequires` is non-empty and the concluding block's MPL
+/// matches `premiseId`, verifies that at least one premise block satisfies
+/// at least one `conclusionRequires` alternative; rules with empty
+/// `conclusionRequires` leave conclusions unconstrained.
+///
+/// @param chain     Connected chain in block encoding (conclusion last).
+/// @param anchorMap An anchor map of the chain (`chain` ids shifted by
+///                  `anchorDefSetsInt_.count`).
+/// @return `true` when all required domain-premise rules hold; `false` otherwise.
+bool Conjecturer::requiredPremisesAgreeInt(const IntConjBuf& chain, const IntConnMap& anchorMap) const {
+    if (intRequiredPremises_.empty()) return true;
+    ParsedChainInt parsed;
+    parseChainInt(chain, parsed);
+    const int numPrem = parsed.numBlocks - 1;
+    if (numPrem <= 0) return true;
+
+    const int16_t shift = (int16_t)anchorDefSetsInt_.count;
+    auto resolveArg = [&](int16_t rawArg) -> int16_t {
+        const int16_t shifted = (int16_t)(rawArg + shift);
+        assert(shifted >= 0 && shifted < MAX_CONJ_ARGS * 2 && "requiredPremisesAgreeInt: arg out of range");
+        const int16_t mapped = (shifted <= anchorMap.maxArg) ? anchorMap.map[shifted] : 0;
+        return (mapped != 0) ? mapped : shifted;
+    };
+
+    auto hasMatchingPremise = [&](int excludeIdx, const ParsedChainInt::Block& targetBlk,
+                                  int16_t reqId, const std::vector<std::pair<int16_t, int16_t>>& slots0) -> bool {
+        for (int j = 0; j < numPrem; ++j) {
+            if (j == excludeIdx) continue;
+            const auto& rb = parsed.blocks[j];
+            if (rb.nameId != reqId) continue;
+            bool slotsAgree = true;
+            for (const auto& [ps0, rs0] : slots0) {
+                assert(ps0 < targetBlk.arity && rs0 < rb.arity
+                       && "requiredPremisesAgreeInt: slot index out of block arity");
+                if (resolveArg(targetBlk.args[ps0]) != resolveArg(rb.args[rs0])) {
+                    slotsAgree = false;
+                    break;
+                }
+            }
+            if (slotsAgree) return true;
+        }
+        return false;
+    };
+
+    const auto& head = parsed.blocks[numPrem];
+    for (const auto& rule : intRequiredPremises_) {
+        for (int i = 0; i < numPrem; ++i) {
+            const auto& pb = parsed.blocks[i];
+            if (pb.nameId != rule.premiseId) continue;
+            if (!hasMatchingPremise(i, pb, rule.requiresId, rule.sharedSlots0)) return false;
+        }
+        if (!rule.conclusionRequires.empty() && head.nameId == rule.premiseId) {
+            bool matched = false;
+            for (const auto& alt : rule.conclusionRequires) {
+                if (hasMatchingPremise(-1, head, alt.requiresId, alt.sharedSlots0)) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) return false;
+        }
+    }
+    return true;
+}
+
+/// @brief Require every positive configured `premise` atom among `sbuf`'s
+///        premises to pair with a positive matching `requires` premise, and
+///        optionally enforce `conclusionRequires` on positive matching conclusions.
+///
+/// @details
+/// Evaluates every non-final block of `sbuf` (`parseChainInt` with
+/// `sbuf.negated`). For every configured rule and every positive premise
+/// block matching `premiseId`, requires another positive premise block
+/// matching `requiresId` whose raw arguments match on every
+/// `(pSlot0, rSlot0)` pair in `sharedSlots0`. When `conclusionRequires` is
+/// non-empty and the conclusion block is a positive atom matching `premiseId`,
+/// requires at least one positive premise block matching one entry of
+/// `conclusionRequires`. Used on negated-premise variants and operator mirrors.
+///
+/// @param sbuf Signed conjecture buffer (conclusion block last).
+/// @return `true` when all required domain-premise rules hold; `false` otherwise.
+bool Conjecturer::requiredPremisesSignedAgreeInt(const SignedIntConjBuf& sbuf) const {
+    if (intRequiredPremises_.empty()) return true;
+    ParsedChainInt parsed;
+    parseChainInt(sbuf.buf, parsed, sbuf.negated);
+    const int numPrem = parsed.numBlocks - 1;
+    if (numPrem <= 0) return true;
+
+    auto hasMatchingPremise = [&](int excludeIdx, const ParsedChainInt::Block& targetBlk,
+                                  int16_t reqId, const std::vector<std::pair<int16_t, int16_t>>& slots0) -> bool {
+        for (int j = 0; j < numPrem; ++j) {
+            if (j == excludeIdx) continue;
+            const auto& rb = parsed.blocks[j];
+            if (rb.negated || rb.nameId != reqId) continue;
+            bool slotsAgree = true;
+            for (const auto& [ps0, rs0] : slots0) {
+                assert(ps0 < targetBlk.arity && rs0 < rb.arity
+                       && "requiredPremisesSignedAgreeInt: slot index out of block arity");
+                if (targetBlk.args[ps0] != rb.args[rs0]) {
+                    slotsAgree = false;
+                    break;
+                }
+            }
+            if (slotsAgree) return true;
+        }
+        return false;
+    };
+
+    const auto& head = parsed.blocks[numPrem];
+    for (const auto& rule : intRequiredPremises_) {
+        for (int i = 0; i < numPrem; ++i) {
+            const auto& pb = parsed.blocks[i];
+            if (pb.negated || pb.nameId != rule.premiseId) continue;
+            if (!hasMatchingPremise(i, pb, rule.requiresId, rule.sharedSlots0)) return false;
+        }
+        if (!rule.conclusionRequires.empty() && !head.negated && head.nameId == rule.premiseId) {
+            bool matched = false;
+            for (const auto& alt : rule.conclusionRequires) {
+                if (hasMatchingPremise(-1, head, alt.requiresId, alt.sharedSlots0)) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) return false;
+        }
+    }
+    return true;
+}
+
 // ============================================================================
 // Int-path: validation filters
 // ============================================================================
@@ -3345,43 +6918,214 @@ bool Conjecturer::repetitionsExistInt(const IntConjBuf& buf) const {
     return false;
 }
 
-/// @brief Int-path twin of `numbersGood` — per-expression
-///        occurrence-count cap.
+/// @brief Int-path twin of `numbersGood`: the usage count
+///        (`max_count_per_conjecture`) of a connected chain before
+///        the anchor step.
 ///
 /// @details
-/// Companion to string-path `numbersGood`: enforces the same
-/// per-expression `max_count_per_conjecture` cap on the flat
-/// encoded buffer instead of the rendered string. Walks `buf`
-/// block by block, indexing `intExprConfigs_` by nameId to find
-/// each expression's configured cap; rejects when any count
-/// exceeds. Despite the misleading name, this is a count-cap
-/// check — not a contiguity check on arg ids. Returns `true`
-/// when every nameId stays at or below its cap (or when no
-/// nameId has a positive cap, meaning the cap is "unlimited").
+/// Counts how many times each registered nameId appears in `buf` and
+/// rejects when a count exceeds its `maxCountPerConj` (a cap of 0 sets
+/// no limit). The relation atoms of a closure law count as one atom
+/// (`closureLawRelationInt`, its before-the-anchor form): see
+/// `usageCountsHoldInt`, which this function calls with
+/// `anchorAttached = false`. Unlike the string twin, the closure-law
+/// rule applies here.
 ///
-/// @param buf Encoded candidate previously produced by
-///            `encodeExpr` (or by `connectExpressionsInt`).
-/// @return `true` to accept; `false` when any nameId's count
-///         exceeds its configured `maxCountPerConj`.
-/// @see `numbersGood` — string-path twin with identical contract.
+/// @param buf Connected chain before the anchor step (`encodeExpr` or
+///            `connectExpressionsInt` output, no anchor block).
+/// @return `true` when every count stays within its cap.
+/// @see usageCountsHoldInt
 bool Conjecturer::numbersGoodInt(const IntConjBuf& buf) const {
-    // Count occurrences of each nameId, compare against maxCountPerConj
-    int16_t counts[256]; // indexed by nameId — safe since we have ~15 expression names
+    bool closureRelief = false;
+    return usageCountsHoldInt(buf, false, closureRelief);
+}
+
+/// @brief The usage count (`max_count_per_conjecture`) of a chain, with
+///        the atoms of a closure law counting as one atom.
+///
+/// @details
+/// Counts the atoms of every expression in `buf` (the anchor block
+/// included; its cap is 0, no limit) and compares each count with the
+/// expression's `maxCountPerConj` (0 sets no limit). Only when a count
+/// exceeds its cap does the function parse the chain and ask
+/// `closureLawRelationInt` (in the form `anchorAttached` names) whether
+/// it is a closure law; the closure law's relation then counts once and
+/// the counts are compared again. A chain without a count violation is
+/// accepted without the recognizer, so the result differs from a plain
+/// count only for closure laws.
+///
+/// @param buf            Encoded chain, all atoms positive.
+/// @param anchorAttached `true` for a chain after the anchor step (its
+///                       first block is the anchor), `false` for a
+///                       connected chain before it.
+/// @param closureRelief  Out: `true` when the counts hold only because
+///                       the chain is a closure law whose relation
+///                       exceeds its cap; `false` otherwise.
+/// @return `true` when every count, a closure law's relation counted
+///         once, stays within its cap.
+/// @see closureLawRelationInt, numbersGoodInt, emitAnchorConnectedVariantsInt
+bool Conjecturer::usageCountsHoldInt(const IntConjBuf& buf, bool anchorAttached, bool& closureRelief) const {
+    closureRelief = false;
+    int16_t counts[MAX_NAME_IDS];
     std::memset(counts, 0, sizeof(counts));
 
     int pos = 0;
     while (pos < buf.len) {
-        int16_t bc = buf.data[pos++]; pos += bc;
-        int16_t nid = buf.data[pos++];
-        if (nid < 256) counts[nid]++;
-        int16_t ar = buf.data[pos++]; pos += ar;
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        assert(nid > 0 && nid < MAX_NAME_IDS && "usageCountsHoldInt: nameId out of range");
+        counts[nid]++;
+        const int16_t ar = buf.data[pos++]; pos += ar;
     }
 
-    for (int16_t nid = 1; nid < (int16_t)intExprConfigs_.size() && nid < 256; ++nid) {
-        auto& ic = intExprConfigs_[nid];
-        if (ic.maxCountPerConj > 0 && counts[nid] > ic.maxCountPerConj) return false;
-    }
+    const int16_t nCfg = (int16_t)intExprConfigs_.size();
+    const auto withinCaps = [&]() {
+        for (int16_t nid = 1; nid < nCfg; ++nid) {
+            const IntExprConfig& ic = intExprConfigs_[nid];
+            if (ic.maxCountPerConj > 0 && counts[nid] > ic.maxCountPerConj) return false;
+        }
+        return true;
+    };
+    if (withinCaps()) return true;
+
+    ParsedChainInt chain;
+    parseChainInt(buf, chain);
+    const int16_t relation = closureLawRelationInt(chain, anchorAttached);
+    if (relation == 0) return false;
+    counts[relation] = 1;
+    if (!withinCaps()) return false;
+    closureRelief = true;
     return true;
+}
+
+/// @brief The relation of a closure law, or 0 when the chain is no
+///        closure law (integer form).
+///
+/// @details
+/// A closure law states one property of each term of one operator atom:
+/// `a | b, b + c = d, a | d => a | c` says that the multiples of `a`
+/// are closed under the addition `b + c = d`. The atoms of the chain
+/// (after the anchor block when `anchorAttached`; every block before
+/// the anchor step) form a closure law when all of the following hold:
+///
+/// 1. Exactly one atom is an operator atom: its expression has at
+///    least one output argument (`numOutputArgs >= 1`). Its terms are
+///    its arguments at the input and output positions (for
+///    `in3[x,y,z,op]`: x, y, z); they are pairwise different, and after
+///    the anchor step none of them is an anchor argument.
+/// 2. Every other atom is an atom of one and the same relation R: two
+///    input arguments, no output argument, `symmetric == false`. There
+///    are as many of them as the operator atom has terms.
+/// 3. One input position of R, the subject position, holds exactly the
+///    terms across the R atoms, each once. The R atoms agree in every
+///    other position: after the anchor step in every position (the same
+///    number set, operation and partner); before it only in the
+///    positions R's configuration marks combinable
+///    (`IntExprConfig::positionCombinable`), since arguments at
+///    non-combinable positions are separate open variables until the
+///    anchor step maps them. The partner, the argument at R's other
+///    input position, is not a term.
+/// 4. The conclusion (the last block) is an R atom.
+/// 5. Every atom is positive (the block negation flags of `chain`).
+///
+/// Nothing else may be in the chain. The caps on comparisons (the usage
+/// count, group limits, the restated conclusion and relation rule 3)
+/// count the R atoms of a closure law as one atom of R.
+///
+/// @param chain          Parsed chain, with negation flags when signed.
+/// @param anchorAttached `true` when the first block is the anchor
+///                       (asserted), `false` before the anchor step (no
+///                       anchor block, asserted).
+/// @return The nameId of R, or 0 when the chain is no closure law.
+/// @see closureLawRelation (the string form, on pool conjectures)
+int16_t Conjecturer::closureLawRelationInt(const ParsedChainInt& chain, bool anchorAttached) const {
+    const int nCfg = (int)intExprConfigs_.size();
+    const int first = anchorAttached ? 1 : 0;
+    if (anchorAttached) {
+        assert(chain.numBlocks >= 1 && chain.blocks[0].nameId == anchorNameId_
+               && "closureLawRelationInt: a chain after the anchor step starts with the anchor");
+    }
+
+    int operatorIndex = -1;
+    int16_t relation = 0;
+    for (int i = first; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        assert(b.nameId > 0 && b.nameId < nCfg && "closureLawRelationInt: nameId out of range");
+        assert(b.nameId != anchorNameId_ && "closureLawRelationInt: the anchor stands only first, after the anchor step");
+        if (b.negated) return 0;
+        if (intExprConfigs_[b.nameId].numOutputArgs >= 1) {
+            if (operatorIndex >= 0) return 0;
+            operatorIndex = i;
+        } else if (relation == 0) {
+            relation = b.nameId;
+        } else if (relation != b.nameId) {
+            return 0;
+        }
+    }
+    if (operatorIndex < 0 || relation == 0) return 0;
+    const IntExprConfig& rc = intExprConfigs_[relation];
+    if (rc.numInputArgs != 2 || rc.numOutputArgs != 0 || rc.symmetric) return 0;
+    if (chain.blocks[chain.numBlocks - 1].nameId != relation) return 0;
+
+    const ParsedChainInt::Block& op = chain.blocks[operatorIndex];
+    const IntExprConfig& oc = intExprConfigs_[op.nameId];
+    int16_t terms[gl::ExecutionParameters::MAX_ARITY];
+    int numTerms = 0;
+    for (int k = 0; k < oc.numInputArgs; ++k) terms[numTerms++] = op.args[oc.indicesInputArgs[k]];
+    for (int k = 0; k < oc.numOutputArgs; ++k) {
+        assert(numTerms < gl::ExecutionParameters::MAX_ARITY && "closureLawRelationInt: terms fit MAX_ARITY");
+        terms[numTerms++] = op.args[oc.indicesOutputArgs[k]];
+    }
+    if (chain.numBlocks - first - 1 != numTerms) return 0;
+    for (int k = 0; k < numTerms; ++k) {
+        for (int j = k + 1; j < numTerms; ++j) {
+            if (terms[k] == terms[j]) return 0;
+        }
+        if (anchorAttached) {
+            const ParsedChainInt::Block& anchor = chain.blocks[0];
+            for (int a = 0; a < anchor.arity; ++a) {
+                if (anchor.args[a] == terms[k]) return 0;
+            }
+        }
+    }
+    const auto termIndex = [&](int16_t arg) {
+        for (int k = 0; k < numTerms; ++k) {
+            if (terms[k] == arg) return k;
+        }
+        return -1;
+    };
+
+    for (int which = 0; which < 2; ++which) {
+        const int subject = rc.indicesInputArgs[which];
+        const int partner = rc.indicesInputArgs[1 - which];
+        bool termSeen[gl::ExecutionParameters::MAX_ARITY] = {};
+        const ParsedChainInt::Block* reference = nullptr;
+        bool holds = true;
+        for (int i = first; i < chain.numBlocks && holds; ++i) {
+            if (i == operatorIndex) continue;
+            const ParsedChainInt::Block& b = chain.blocks[i];
+            const int k = termIndex(b.args[subject]);
+            if (k < 0 || termSeen[k] || termIndex(b.args[partner]) >= 0) {
+                holds = false;
+                break;
+            }
+            termSeen[k] = true;
+            if (reference == nullptr) {
+                reference = &b;
+                continue;
+            }
+            for (int s = 0; s < b.arity; ++s) {
+                if (s == subject) continue;
+                if (!anchorAttached && rc.positionCombinable[s] == 0) continue;
+                if (b.args[s] != reference->args[s]) {
+                    holds = false;
+                    break;
+                }
+            }
+        }
+        if (holds) return relation;
+    }
+    return 0;
 }
 
 /// @brief Int-path twin of `checkDefSets`.
@@ -3397,24 +7141,34 @@ bool Conjecturer::numbersGoodInt(const IntConjBuf& buf) const {
 /// @param argMap Encoded def-set map of the candidate.
 /// @return `true` to accept; `false` to reject.
 bool Conjecturer::checkDefSetsInt(const IntDefSetMap& argMap) const {
-    int16_t combCounts[256];
-    int16_t uncombCounts[256];
-    std::memset(combCounts, 0, sizeof(combCounts));
-    std::memset(uncombCounts, 0, sizeof(uncombCounts));
+    int16_t seenDs[MAX_CONJ_ARGS];
+    int16_t combCnt[MAX_CONJ_ARGS];
+    int16_t uncombCnt[MAX_CONJ_ARGS];
+    int nSeen = 0;
+    const int16_t maxCombSize = static_cast<int16_t>(maxForDefSets_.size());
+    const int16_t maxUncombSize = static_cast<int16_t>(maxForUncombDefSets_.size());
 
     for (int i = 0; i < argMap.count; ++i) {
-        int16_t dsId = argMap.defSetId[i];
-        if (dsId < 256) {
-            if (argMap.combinable[i]) combCounts[dsId]++;
-            else uncombCounts[dsId]++;
+        const int16_t dsId = argMap.defSetId[i];
+        assert(dsId > 0 && dsId < MAX_NAME_IDS && "checkDefSetsInt: defSetId out of range");
+        int slot = -1;
+        for (int s = 0; s < nSeen; ++s) {
+            if (seenDs[s] == dsId) { slot = s; break; }
         }
-    }
-
-    for (int16_t dsId = 1; dsId < (int16_t)maxForDefSets_.size() && dsId < 256; ++dsId) {
-        if (maxForDefSets_[dsId] >= 0 && combCounts[dsId] > maxForDefSets_[dsId]) return false;
-    }
-    for (int16_t dsId = 1; dsId < (int16_t)maxForUncombDefSets_.size() && dsId < 256; ++dsId) {
-        if (maxForUncombDefSets_[dsId] >= 0 && uncombCounts[dsId] > maxForUncombDefSets_[dsId]) return false;
+        if (slot < 0) {
+            assert(nSeen < MAX_CONJ_ARGS && "checkDefSetsInt: distinct defSetId overflow");
+            slot = nSeen++;
+            seenDs[slot] = dsId;
+            combCnt[slot] = 0;
+            uncombCnt[slot] = 0;
+        }
+        if (argMap.combinable[i]) {
+            const int16_t c = ++combCnt[slot];
+            if (dsId < maxCombSize && maxForDefSets_[dsId] >= 0 && c > maxForDefSets_[dsId]) return false;
+        } else {
+            const int16_t c = ++uncombCnt[slot];
+            if (dsId < maxUncombSize && maxForUncombDefSets_[dsId] >= 0 && c > maxForUncombDefSets_[dsId]) return false;
+        }
     }
     return true;
 }
@@ -3434,54 +7188,80 @@ bool Conjecturer::checkComplexityLevelInt(const IntDefSetMap& argMap, int comple
 }
 
 /// @brief Int-path twin of `checkDefSetsPriorToConnection`. Pre-merge
-///        per-type cap: reject when the union of args from both
-///        sides would exceed the configured prior-connection cap.
+///        per-type cap: reject when the combinable or uncombinable
+///        arguments from both sides would exceed `maxForDefSetsPrior_`
+///        or `maxForUncombDefSets_`.
+///
+/// @param argsStmt Encoded definition-set map of the candidate statement.
+/// @param argsGT   Encoded definition-set map of the partial theorem being grown.
+/// @return `true` when both combinable and uncombinable sums stay within caps;
+///         `false` to skip the pair immediately.
 bool Conjecturer::checkDefSetsPriorInt(const IntDefSetMap& argsStmt, const IntDefSetMap& argsGT) const {
     prof::Scope _p(prof::g_checkDefSetsPriorInt);
-    int16_t counts[256];
-    std::memset(counts, 0, sizeof(counts));
+    constexpr int kCap = MAX_CONJ_ARGS * 2;
+    int16_t seenDs[kCap];
+    int16_t combCnt[kCap];
+    int16_t uncombCnt[kCap];
+    int nSeen = 0;
+    const int16_t maxPriorSize = static_cast<int16_t>(maxForDefSetsPrior_.size());
+    const int16_t maxUncombSize = static_cast<int16_t>(maxForUncombDefSets_.size());
 
-    for (int i = 0; i < argsStmt.count; ++i)
-        if (argsStmt.combinable[i] && argsStmt.defSetId[i] < 256) counts[argsStmt.defSetId[i]]++;
-    for (int i = 0; i < argsGT.count; ++i)
-        if (argsGT.combinable[i] && argsGT.defSetId[i] < 256) counts[argsGT.defSetId[i]]++;
-
-    for (int16_t dsId = 1; dsId < (int16_t)maxForDefSetsPrior_.size() && dsId < 256; ++dsId) {
-        if (maxForDefSetsPrior_[dsId] >= 0 && counts[dsId] > maxForDefSetsPrior_[dsId]) return false;
-    }
-    return true;
+    auto tally = [&](const IntDefSetMap& argMap) -> bool {
+        for (int i = 0; i < argMap.count; ++i) {
+            const int16_t dsId = argMap.defSetId[i];
+            assert(dsId > 0 && dsId < MAX_NAME_IDS && "checkDefSetsPriorInt: defSetId out of range");
+            int slot = -1;
+            for (int s = 0; s < nSeen; ++s) {
+                if (seenDs[s] == dsId) { slot = s; break; }
+            }
+            if (slot < 0) {
+                assert(nSeen < kCap && "checkDefSetsPriorInt: distinct defSetId overflow");
+                slot = nSeen++;
+                seenDs[slot] = dsId;
+                combCnt[slot] = 0;
+                uncombCnt[slot] = 0;
+            }
+            if (argMap.combinable[i]) {
+                const int16_t c = ++combCnt[slot];
+                if (dsId < maxPriorSize && maxForDefSetsPrior_[dsId] >= 0 && c > maxForDefSetsPrior_[dsId]) return false;
+            } else {
+                const int16_t c = ++uncombCnt[slot];
+                if (dsId < maxUncombSize && maxForUncombDefSets_[dsId] >= 0 && c > maxForUncombDefSets_[dsId]) return false;
+            }
+        }
+        return true;
+    };
+    return tally(argsStmt) && tally(argsGT);
 }
 
-/// @brief Int-path twin of `countOperatorOccurrences` — count
-///        quantifier-block headers in an encoded buffer.
+/// @brief Int-path twin of `countOperatorOccurrences` — count all
+///        implication blocks (`numBlocks - 1`, including empty-binder
+///        layers with `boundCount == 0`) in `buf`.
 ///
 /// @details
 /// Companion to string-path `countOperatorOccurrences`:
 /// `countOperatorOccurrencesInt(buf) ==
 /// countOperatorOccurrences(decodeExpr(buf))` for any conjecturer-
-/// emitted buffer. Walks `buf` block by block; each block whose
-/// `boundCount > 0` contributes one operator-block header (the
-/// flat-encoded analogue of a `(>[...]...)` opening). Returns 0
-/// for atom-only buffers (e.g. the encoded anchor or a single
-/// predicate without an outer quantifier).
+/// emitted buffer, including implications with empty bound-variable
+/// brackets `(>[](...)...)` where `boundCount == 0`.
 ///
-/// @param buf Encoded candidate.
-/// @return Number of `boundCount > 0` blocks (operator-layer
-///         count == complexity level).
+/// @param buf Encoded candidate expression buffer.
+/// @return Number of implication layers (`numBlocks - 1`, or `0` when
+///         `buf` has at most one block).
 /// @see `countOperatorOccurrences` — string-path twin with
 ///      identical contract.
 int Conjecturer::countOperatorOccurrencesInt(const IntConjBuf& buf) const {
     prof::Scope _p(prof::g_countOpOccurrences);
-    // Count quantifier layers: blocks whose boundCount > 0 (matches string "(>[" counting)
-    int count = 0;
+    int numBlocks = 0;
     int pos = 0;
     while (pos < buf.len) {
         int16_t bc = buf.data[pos++]; pos += bc;
         pos++; // nameId
         int16_t ar = buf.data[pos++]; pos += ar;
-        if (bc > 0) count++;
+        ++numBlocks;
     }
-    return count;
+    assert(pos == buf.len && "countOperatorOccurrencesInt: malformed buffer");
+    return (numBlocks > 0) ? (numBlocks - 1) : 0;
 }
 
 /// @brief Int-path twin of `onlyInHeadGood` — reject when a
@@ -3506,32 +7286,16 @@ int Conjecturer::countOperatorOccurrencesInt(const IntConjBuf& buf) const {
 ///      contract.
 bool Conjecturer::onlyInHeadGoodInt(const IntConjBuf& buf) const {
     prof::Scope _p(prof::g_onlyInHeadGoodInt);
-    // For each only_in_head expression, check it appears only in the head (last block).
-    // We precompute the nameId for each only_in_head pattern.
-    // only_in_head_raw contains handle strings like "(in2[" — we need the nameId of "in2".
-    // But in the int path, we just check nameIds of leaf blocks.
-
-    // For each config only_in_head handle, extract the expression name and get its nameId
-    for (auto& handle : config_.only_in_head_raw) {
-        // Extract expression name from handle like "(in2["
-        std::string name = handle.substr(1, handle.size() - 2); // strip ( and [
-        int16_t targetId = nameMap_.lookup(name);
-        if (targetId == 0) continue;
-
-        // Count occurrences
-        int count = 0;
-        int pos = 0;
-        int16_t lastNameId = 0;
-        while (pos < buf.len) {
-            int16_t bc = buf.data[pos++]; pos += bc;
-            int16_t nid = buf.data[pos++];
-            int16_t ar = buf.data[pos++]; pos += ar;
-            lastNameId = nid;
-            if (nid == targetId) count++;
+    if (config_.only_in_head_raw.empty()) return true;
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++]; pos += ar;
+        if (pos < buf.len && nid > 0 && nid < (int16_t)intExprConfigs_.size()
+            && intExprConfigs_[nid].onlyInHead) {
+            return false;
         }
-        if (count == 0) continue;
-        if (count > 1) return false;
-        if (count == 1 && lastNameId != targetId) return false;
     }
     return true;
 }
@@ -3544,11 +7308,8 @@ bool Conjecturer::onlyInHeadGoodInt(const IntConjBuf& buf) const {
 /// `prohibitedHeadsGoodInt(buf) ==
 /// prohibitedHeadsGood(decodeExpr(buf))` for any conjecturer-
 /// emitted buffer. Reads the last block's nameId (the head) and
-/// looks it up in `config_.prohibited_heads` (per-batch block
-/// list). Short-circuits to `true` when the prohibited-heads list
-/// is empty — typically the case for Peano / Gauss; some
-/// incubator configs set the list non-empty to suppress
-/// known-pathological head shapes.
+/// checks `IntExprConfig::prohibitedHead`. Short-circuits to `true`
+/// when `config_.prohibited_heads` is empty.
 ///
 /// @param buf Encoded candidate.
 /// @return `true` when the head's nameId is not on the prohibited
@@ -3558,17 +7319,16 @@ bool Conjecturer::onlyInHeadGoodInt(const IntConjBuf& buf) const {
 bool Conjecturer::prohibitedHeadsGoodInt(const IntConjBuf& buf) const {
     prof::Scope _p(prof::g_prohibHeadsGoodInt);
     if (config_.prohibited_heads.empty()) return true;
-    // Find the last block's nameId (the head)
     int16_t headNameId = 0;
     int pos = 0;
     while (pos < buf.len) {
-        int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t bc = buf.data[pos++]; pos += bc;
         headNameId = buf.data[pos++];
-        int16_t ar = buf.data[pos++]; pos += ar;
+        const int16_t ar = buf.data[pos++]; pos += ar;
     }
-    for (auto& ph : config_.prohibited_heads) {
-        int16_t phId = nameMap_.lookup(ph);
-        if (phId != 0 && phId == headNameId) return false;
+    if (headNameId > 0 && headNameId < (int16_t)intExprConfigs_.size()
+        && intExprConfigs_[headNameId].prohibitedHead) {
+        return false;
     }
     return true;
 }
@@ -3579,12 +7339,9 @@ bool Conjecturer::prohibitedHeadsGoodInt(const IntConjBuf& buf) const {
 /// @details
 /// Companion to string-path `checkConjectureComplexityPerOperator`:
 /// answers the same per-operator-complexity question on encoded
-/// inputs. Walks `growingTheorem` to collect per-operator counts,
-/// then conditionally adds `statement`'s contribution; rejects
-/// when any operator's projected count exceeds its
-/// `max_size_expression_building` cap from
-/// `intExprConfigs_`. Returns `true` on the empty-stmt case
-/// (`statement.len == 0`) — there's nothing to add.
+/// inputs. Walks `growingTheorem` and `statement` to compute total
+/// chain length, then checks each block's configured
+/// `max_size_expression_building` cap from `intExprConfigs_`.
 ///
 /// @param growingTheorem Encoded partial theorem being grown.
 /// @param statement      Encoded candidate to merge in.
@@ -3594,16 +7351,14 @@ bool Conjecturer::prohibitedHeadsGoodInt(const IntConjBuf& buf) const {
 ///      with identical contract.
 bool Conjecturer::checkComplexityPerOpInt(const IntConjBuf& growingTheorem, const IntConjBuf& statement) const {
     prof::Scope _p(prof::g_checkComplexityPerOpInt);
-    // Count total expressions in growingTheorem + 1 (for statement)
     int chainLen = 0;
     int pos = 0;
     while (pos < growingTheorem.len) {
         int16_t bc = growingTheorem.data[pos++]; pos += bc;
-        pos++; // nameId
+        pos++;
         int16_t ar = growingTheorem.data[pos++]; pos += ar;
         chainLen++;
     }
-    // Count statement blocks
     pos = 0;
     while (pos < statement.len) {
         int16_t bc = statement.data[pos++]; pos += bc;
@@ -3612,7 +7367,6 @@ bool Conjecturer::checkComplexityPerOpInt(const IntConjBuf& growingTheorem, cons
         chainLen++;
     }
 
-    // Check each expression's max_size_expression_building against chainLen
     pos = 0;
     while (pos < growingTheorem.len) {
         int16_t bc = growingTheorem.data[pos++]; pos += bc;
@@ -3636,68 +7390,576 @@ bool Conjecturer::checkComplexityPerOpInt(const IntConjBuf& growingTheorem, cons
     return true;
 }
 
+/// @brief Decode `buf` into a compact stack-allocated `ParsedChainInt`.
+///
+/// @details
+/// Performs a single linear pass over the flat word stream in `buf`,
+/// asserting block count, bound count, valid `nameId`, arity bounds,
+/// and argument value bounds (`< MAX_CONJ_ARGS * 2`), and attaching
+/// optional per-block negation flags.
+///
+/// @param buf     Encoded implication chain buffer.
+/// @param out     Destination `ParsedChainInt` populated in chain order.
+/// @param negated Optional per-block negation array (length `out.numBlocks`),
+///                or `nullptr` when all blocks are positive.
+void Conjecturer::parseChainInt(const IntConjBuf& buf, ParsedChainInt& out, const uint8_t* negated) {
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    out.numBlocks = 0;
+    int pos = 0;
+    while (pos < buf.len) {
+        assert(out.numBlocks < MAX_CONJ_ARGS && "parseChainInt: chain exceeds MAX_CONJ_ARGS");
+        ParsedChainInt::Block& blk = out.blocks[out.numBlocks];
+        blk.boundCount = buf.data[pos++];
+        assert(blk.boundCount >= 0 && blk.boundCount <= MAX_CONJ_ARGS && "parseChainInt: boundCount out of range");
+        blk.bvOffset = (int16_t)pos;
+        for (int k = 0; k < blk.boundCount; ++k) {
+            const int16_t bv = buf.data[pos + k];
+            assert(bv >= 0 && bv < kMaxVal && "parseChainInt: bound variable out of range");
+        }
+        pos += blk.boundCount;
+        blk.nameId = buf.data[pos++];
+        assert(blk.nameId > 0 && "parseChainInt: invalid nameId");
+        blk.arity = buf.data[pos++];
+        assert(blk.arity >= 0 && blk.arity <= gl::ExecutionParameters::MAX_ARITY);
+        for (int a = 0; a < blk.arity; ++a) {
+            const int16_t arg = buf.data[pos + a];
+            assert(arg >= 0 && arg < kMaxVal && "parseChainInt: arg out of range");
+            blk.args[a] = arg;
+        }
+        pos += blk.arity;
+        blk.negated = (negated != nullptr) ? negated[out.numBlocks] : 0;
+        ++out.numBlocks;
+    }
+    assert(pos == buf.len && "parseChainInt: malformed block encoding");
+}
+
+/// @brief Integer-native twin of `qualifiedForEquality`.
+///
+/// @details
+/// Checks whether `chain` has three non-anchor blocks consisting of two
+/// identical expandable operator applications producing distinct outputs that
+/// are equated by a concluding `=` atom, and enforces shared inputs when an
+/// anchor block is present.
+///
+/// @param chain Pre-decoded implication chain.
+/// @return `true` if `chain` qualifies as an operator-output equality conjecture.
+bool Conjecturer::qualifiedForEqualityInt(const ParsedChainInt& chain) const {
+    const int nCfg = (int)intExprConfigs_.size();
+    const ParsedChainInt::Block* nonAnchor[MAX_CONJ_ARGS];
+    int numNonAnchor = 0;
+    bool anchorPresent = false;
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        if (chain.blocks[i].nameId == anchorNameId_) {
+            anchorPresent = true;
+        } else {
+            nonAnchor[numNonAnchor++] = &chain.blocks[i];
+        }
+    }
+    if (numNonAnchor != 3) return false;
+    const ParsedChainInt::Block& e1 = *nonAnchor[0];
+    const ParsedChainInt::Block& e2 = *nonAnchor[1];
+    const ParsedChainInt::Block& e3 = *nonAnchor[2];
+    if (eqNameId_ == 0 || e3.nameId != eqNameId_) return false;
+    assert(e1.nameId > 0 && e1.nameId < nCfg && "qualifiedForEqualityInt: e1 nameId out of range");
+    assert(e2.nameId > 0 && e2.nameId < nCfg && "qualifiedForEqualityInt: e2 nameId out of range");
+    const IntExprConfig& cfg1 = intExprConfigs_[e1.nameId];
+    const IntExprConfig& cfg2 = intExprConfigs_[e2.nameId];
+    if (!cfg1.isOperator || !cfg2.isOperator) return false;
+    if (!cfg1.hasExpansion || !cfg2.hasExpansion) return false;
+    if (e1.nameId != e2.nameId) return false;
+    if (cfg1.numOutputArgs <= 0) return false;
+    const int outIdx = cfg1.indicesOutputArgs[0];
+    assert(e1.arity == e2.arity);
+    for (int i = 0; i < e1.arity; ++i) {
+        if (i == outIdx) {
+            if (e1.args[i] == e2.args[i]) return false;
+        } else {
+            if (anchorPresent && e1.args[i] != e2.args[i]) return false;
+        }
+    }
+    const int16_t a1 = e1.args[outIdx];
+    const int16_t a2 = e2.args[outIdx];
+    bool seenA1 = false, seenA2 = false;
+    for (int i = 0; i < e3.arity; ++i) {
+        const int16_t v = e3.args[i];
+        if (v == a1) seenA1 = true;
+        else if (v == a2) seenA2 = true;
+        else return false;
+    }
+    return seenA1 && seenA2;
+}
+
+/// @brief Integer-native twin of `evaluateOperatorExprs2`.
+///
+/// @details
+/// Parses `buf` (with optional per-block negation flags) into a
+/// `ParsedChainInt` and evaluates operator-flow connectivity and
+/// end-operator relation constraints via `evaluateOperatorExprs2Parsed`.
+///
+/// @param buf            Encoded implication chain buffer.
+/// @param anchorAttached True when `buf` already carries the anchor premise.
+/// @param negated        Optional per-block negation array, or `nullptr`.
+/// @return `true` when operator-flow and end-operator relation rules hold.
+bool Conjecturer::evaluateOperatorExprs2Int(const IntConjBuf& buf, bool anchorAttached,
+                                            const uint8_t* negated) const {
+    ParsedChainInt chain;
+    parseChainInt(buf, chain, negated);
+    return evaluateOperatorExprs2Parsed(chain, anchorAttached);
+}
+
+/// @brief Evaluate operator-flow connectivity and end-operator rules directly
+///        on an already-parsed `ParsedChainInt`.
+///
+/// @details
+/// Avoids duplicate `parseChainInt` decoding in callers (such as `exprGood2Int`)
+/// that already hold a `ParsedChainInt`. Enforces producer connectivity
+/// (mod positive `=` when anchored), output arity rules, `qualifiedForEqualityInt`,
+/// at most two end operators, and dual-end relation separation.
+///
+/// @param chain          Pre-decoded implication chain.
+/// @param anchorAttached True when `chain` already includes the anchor premise.
+/// @return `true` when all operator-flow and end-operator checks pass.
+bool Conjecturer::evaluateOperatorExprs2Parsed(const ParsedChainInt& chain, bool anchorAttached) const {
+    prof::Scope _p(prof::g_evaluateOperatorExprs2);
+    const int nCfg = (int)intExprConfigs_.size();
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+
+    auto popCount64 = [](uint64_t x) -> int {
+        int c = 0;
+        while (x) { x &= (x - 1); ++c; }
+        return c;
+    };
+
+    bool isOpNode[kMaxVal] = {};
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        assert(b.nameId > 0 && b.nameId < nCfg && "evaluateOperatorExprs2Parsed: block nameId out of range");
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (!cfg.isOperator) continue;
+        for (int k = 0; k < cfg.numProducerInputArgs; ++k) {
+            const int16_t v = b.args[cfg.indicesProducerInputArgs[k]];
+            assert(v >= 0 && v < kMaxVal);
+            isOpNode[v] = true;
+        }
+        for (int k = 0; k < cfg.numOutputArgs; ++k) {
+            const int16_t v = b.args[cfg.indicesOutputArgs[k]];
+            assert(v >= 0 && v < kMaxVal);
+            isOpNode[v] = true;
+        }
+    }
+
+    struct Producer {
+        int numInputs = 0;
+        int numOutputs = 0;
+        int16_t inputs[gl::ExecutionParameters::MAX_ARITY] = {};
+        int16_t outputs[gl::ExecutionParameters::MAX_ARITY] = {};
+    };
+    Producer producers[MAX_CONJ_ARGS];
+    int numProducers = 0;
+
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        assert(cfg.nameId == b.nameId && "evaluateOperatorExprs2Parsed: unconfigured expression nameId");
+        Producer& prod = producers[numProducers];
+        prod.numInputs = 0;
+        prod.numOutputs = 0;
+        if (cfg.isOperator) {
+            for (int k = 0; k < cfg.numProducerInputArgs; ++k)
+                prod.inputs[prod.numInputs++] = b.args[cfg.indicesProducerInputArgs[k]];
+            for (int k = 0; k < cfg.numOutputArgs; ++k)
+                prod.outputs[prod.numOutputs++] = b.args[cfg.indicesOutputArgs[k]];
+        } else {
+            if (b.nameId == anchorNameId_ || b.negated || i + 1 == chain.numBlocks
+                || cfg.numOutputArgs != 0 || cfg.numUniquelyDefinable == 0)
+                continue;
+            bool used = false;
+            for (int k = 0; k < cfg.numUniquelyDefinable; ++k) {
+                const int16_t v = b.args[cfg.indicesUniquelyDefinable[k]];
+                assert(v >= 0 && v < kMaxVal);
+                if (isOpNode[v]) { used = true; break; }
+            }
+            if (!used) continue;
+            for (int idx = 0; idx < b.arity; ++idx) {
+                bool determined = false;
+                for (int k = 0; k < cfg.numUniquelyDefinable; ++k) {
+                    if (cfg.indicesUniquelyDefinable[k] == idx) { determined = true; break; }
+                }
+                if (determined) prod.outputs[prod.numOutputs++] = b.args[idx];
+                else prod.inputs[prod.numInputs++] = b.args[idx];
+            }
+        }
+        assert(prod.numOutputs > 0 && "evaluateOperatorExprs2Int: producer without output");
+        assert(numProducers < MAX_CONJ_ARGS);
+        ++numProducers;
+    }
+
+    const bool headIsOp = (chain.numBlocks > 0
+                           && intExprConfigs_[chain.blocks[chain.numBlocks - 1].nameId].isOperator);
+
+    struct RelEntry {
+        bool isEq = false;
+        int count = 0;
+        int16_t args[gl::ExecutionParameters::MAX_ARITY] = {};
+    };
+    RelEntry relList[MAX_CONJ_ARGS];
+    int numRels = 0;
+    bool isRelArg[kMaxVal] = {};
+    bool isPropArg[kMaxVal] = {};
+    bool isAnchorArg[kMaxVal] = {};
+    bool anchorFound = false;
+
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (cfg.isRelation) {
+            assert(numRels < MAX_CONJ_ARGS);
+            RelEntry& re = relList[numRels++];
+            re.isEq = (b.nameId == eqNameId_);
+            re.count = cfg.numInputArgs;
+            for (int k = 0; k < cfg.numInputArgs; ++k) {
+                const int16_t v = b.args[cfg.indicesInputArgs[k]];
+                assert(v >= 0 && v < kMaxVal);
+                re.args[k] = v;
+                isRelArg[v] = true;
+            }
+        }
+        if (cfg.isProperty && cfg.numInputArgs > 0) {
+            const int16_t v = b.args[cfg.indicesInputArgs[0]];
+            assert(v >= 0 && v < kMaxVal);
+            isPropArg[v] = true;
+        }
+        if (!anchorFound && b.nameId == anchorNameId_) {
+            anchorFound = true;
+            for (int a = 0; a < b.arity; ++a) {
+                const int16_t v = b.args[a];
+                assert(v >= 0 && v < kMaxVal);
+                isAnchorArg[v] = true;
+            }
+        }
+    }
+
+    if (anchorAttached && numProducers >= 2) {
+        int16_t ufParent[kMaxVal];
+        for (int i = 0; i < kMaxVal; ++i) ufParent[i] = (int16_t)i;
+        auto findRep = [&ufParent](int16_t x) -> int16_t {
+            while (ufParent[x] != x) x = ufParent[x];
+            return x;
+        };
+        if (eqNameId_ > 0 && eqNameId_ < nCfg) {
+            const IntExprConfig& eqCfg = intExprConfigs_[eqNameId_];
+            for (int i = 0; i + 1 < chain.numBlocks; ++i) {
+                const ParsedChainInt::Block& b = chain.blocks[i];
+                if (b.negated || b.nameId != eqNameId_) continue;
+                const int16_t ra = findRep(b.args[eqCfg.indicesInputArgs[0]]);
+                const int16_t rb = findRep(b.args[eqCfg.indicesInputArgs[1]]);
+                if (ra != rb) ufParent[ra] = rb;
+            }
+        }
+        bool inGroup[kMaxVal] = {};
+        bool joined[MAX_CONJ_ARGS] = {};
+        joined[0] = true;
+        for (int k = 0; k < producers[0].numInputs; ++k) inGroup[findRep(producers[0].inputs[k])] = true;
+        for (int k = 0; k < producers[0].numOutputs; ++k) inGroup[findRep(producers[0].outputs[k])] = true;
+        bool grew = true;
+        while (grew) {
+            grew = false;
+            for (int p = 1; p < numProducers; ++p) {
+                if (joined[p]) continue;
+                bool shares = false;
+                for (int k = 0; k < producers[p].numInputs; ++k) {
+                    if (inGroup[findRep(producers[p].inputs[k])]) { shares = true; break; }
+                }
+                if (!shares) {
+                    for (int k = 0; k < producers[p].numOutputs; ++k) {
+                        if (inGroup[findRep(producers[p].outputs[k])]) { shares = true; break; }
+                    }
+                }
+                if (!shares) continue;
+                joined[p] = true;
+                for (int k = 0; k < producers[p].numInputs; ++k) inGroup[findRep(producers[p].inputs[k])] = true;
+                for (int k = 0; k < producers[p].numOutputs; ++k) inGroup[findRep(producers[p].outputs[k])] = true;
+                grew = true;
+            }
+        }
+        for (int p = 0; p < numProducers; ++p) {
+            if (!joined[p]) return false;
+        }
+    }
+
+    uint64_t inPosMask[kMaxVal] = {};
+    uint64_t outPosMask[kMaxVal] = {};
+    int16_t activeArgs[kMaxVal];
+    bool seenArg[kMaxVal] = {};
+    int numActive = 0;
+    auto touchArg = [&](int16_t v) {
+        assert(v >= 0 && v < kMaxVal);
+        if (!seenArg[v]) {
+            seenArg[v] = true;
+            activeArgs[numActive++] = v;
+        }
+    };
+    for (int p = 0; p < numProducers; ++p) {
+        const uint64_t bit = 1ULL << p;
+        const int16_t outV = producers[p].outputs[0];
+        assert(outV >= 0 && outV < kMaxVal);
+        outPosMask[outV] |= bit;
+        touchArg(outV);
+        for (int k = 0; k < producers[p].numInputs; ++k) {
+            const int16_t inV = producers[p].inputs[k];
+            assert(inV >= 0 && inV < kMaxVal);
+            inPosMask[inV] |= bit;
+            touchArg(inV);
+        }
+    }
+
+    const int maxUses = config_.parameters.max_operator_output_uses;
+    assert(maxUses >= 1 && "evaluateOperatorExprs2Parsed: max_operator_output_uses must be >= 1");
+
+    for (int idx = 0; idx < numActive; ++idx) {
+        const int16_t arg = activeArgs[idx];
+        if (config_.parameters.incubator_mode && anchorAttached && isAnchorArg[arg]) continue;
+        const uint64_t ins = inPosMask[arg];
+        const uint64_t outs = outPosMask[arg];
+        const int nIn = popCount64(ins);
+        const int nOut = popCount64(outs);
+        if (nIn > 0 && nOut == 0) {
+            continue;
+        } else if (nIn == 0 && nOut <= 2) {
+            const uint64_t lastBit = numProducers > 0 ? (1ULL << (numProducers - 1)) : 0ULL;
+            if ((outs & lastBit) != 0ULL) {
+                if (numProducers == config_.parameters.max_number_simple_expressions || anchorAttached) {
+                    if (nOut < 2 && headIsOp) return false;
+                }
+            } else {
+                if (headIsOp) return false;
+            }
+        } else if (nIn >= 1 && nIn <= maxUses && nOut == 1) {
+            if ((ins & outs) != 0ULL) {
+                if (ins != outs) return false;
+            } else {
+                if (isRelArg[arg]) return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    for (int i = 0; i < numRels; ++i) {
+        if (relList[i].isEq) {
+            int counter = 0;
+            for (int k = 0; k < relList[i].count; ++k) {
+                if (outPosMask[relList[i].args[k]] != 0ULL) ++counter;
+            }
+            if (counter >= 2) {
+                if (!qualifiedForEqualityInt(chain)) return false;
+            }
+        }
+    }
+
+    int numEndOperators = 0;
+    if (anchorAttached) {
+        uint64_t endOpPositions = 0;
+        for (int idx = 0; idx < numActive; ++idx) {
+            const int16_t arg = activeArgs[idx];
+            if (inPosMask[arg] == 0ULL && outPosMask[arg] != 0ULL)
+                endOpPositions |= outPosMask[arg];
+        }
+        numEndOperators = popCount64(endOpPositions);
+        if (numEndOperators > 2) return false;
+    }
+
+    if (numEndOperators > 1) {
+        for (int i = 0; i < numRels; ++i) {
+            const int16_t r0 = relList[i].args[0];
+            const int16_t r1 = relList[i].args[1];
+            const bool in0 = (inPosMask[r0] != 0ULL) || isPropArg[r0] || isAnchorArg[r0];
+            const bool out0 = (outPosMask[r0] != 0ULL);
+            const bool in1 = (inPosMask[r1] != 0ULL) || isPropArg[r1] || isAnchorArg[r1];
+            const bool out1 = (outPosMask[r1] != 0ULL);
+            const bool cond = (out0 && out1 && !in0 && !in1) || (in0 && in1 && !out0 && !out1);
+            if (!cond) return false;
+        }
+    }
+
+    if (numEndOperators == 2) {
+        int endOpIndices[MAX_CONJ_ARGS];
+        int numEndIdx = 0;
+        for (int p = 0; p < numProducers; ++p) {
+            const int16_t outArg = producers[p].outputs[0];
+            if (inPosMask[outArg] == 0ULL && outPosMask[outArg] != 0ULL)
+                endOpIndices[numEndIdx++] = p;
+        }
+        auto computeEntryArgs = [&](int startIdx, bool outSet[kMaxVal]) {
+            bool visited[MAX_CONJ_ARGS] = {};
+            std::memset(outSet, 0, sizeof(bool) * kMaxVal);
+            int stack[MAX_CONJ_ARGS];
+            int sp = 0;
+            visited[startIdx] = true;
+            stack[sp++] = startIdx;
+            while (sp > 0) {
+                const int idx = stack[--sp];
+                for (int k = 0; k < producers[idx].numInputs; ++k) {
+                    const int16_t inArg = producers[idx].inputs[k];
+                    int producerIdx = -1;
+                    for (int p2 = 0; p2 < numProducers; ++p2) {
+                        for (int ok = 0; ok < producers[p2].numOutputs; ++ok) {
+                            if (producers[p2].outputs[ok] == inArg) { producerIdx = p2; break; }
+                        }
+                        if (producerIdx >= 0) break;
+                    }
+                    if (producerIdx >= 0) {
+                        if (!visited[producerIdx]) {
+                            visited[producerIdx] = true;
+                            assert(sp < MAX_CONJ_ARGS && "evaluateOperatorExprs2Parsed: DFS stack overflow");
+                            stack[sp++] = producerIdx;
+                        }
+                    } else {
+                        outSet[inArg] = true;
+                    }
+                }
+            }
+        };
+        bool ea1[kMaxVal];
+        bool ea2[kMaxVal];
+        computeEntryArgs(endOpIndices[0], ea1);
+        computeEntryArgs(endOpIndices[1], ea2);
+
+        for (int i = 0; i < numRels; ++i) {
+            const int16_t r0 = relList[i].args[0];
+            const int16_t r1 = relList[i].args[1];
+            if (isAnchorArg[r0] || isAnchorArg[r1]) continue;
+            if (ea1[r0] && !ea2[r1]) return false;
+            if (ea1[r1] && !ea2[r0]) return false;
+        }
+    }
+
+    return true;
+}
+
+/// @brief Integer-native twin of `checkProhibitedCombinations`.
+///
+/// @details
+/// Rejects when any configured entry in `prohibitedCombosInt_` has all of its
+/// member `nameId` values simultaneously present in `buf`.
+///
+/// @param buf Encoded candidate expression buffer.
+/// @return `true` when no prohibited combination occurs; `false` otherwise.
+bool Conjecturer::checkProhibitedCombinationsInt(const IntConjBuf& buf) const {
+    if (prohibitedCombosInt_.empty()) return true;
+    uint64_t presentMask = 0;
+    bool present[MAX_NAME_IDS] = {};
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < MAX_NAME_IDS && "checkProhibitedCombinationsInt: nameId out of range");
+        present[nid] = true;
+        if (nid < 64) presentMask |= (1ULL << nid);
+    }
+    return !anyProhibitedComboPresent(present, presentMask,
+                                      prohibitedCombosInt_, prohibitedComboMasks_);
+}
+
 /// @brief Int-path twin of `exprGood2`. Final structural-approval
 ///        gate at the int-path level — combines numeric-arg
 ///        contiguity, per-type combinable / uncombinable caps, and
-///        operator-block accounting.
-bool Conjecturer::exprGood2Int(const IntConjBuf& buf, int nse, const IntDefSetMap& connectedMap) const {
+///        operator-block accounting without heap allocation.
+///
+/// @details
+/// Evaluates repetition absence (`repetitionsExistInt`), numeric-argument
+/// contiguity (`numbersGoodInt`), completed-depth definition-set caps
+/// (`checkDefSetsInt`), operator-threshold DAG fan-out bounded by
+/// `max_operator_output_uses` (`D-1086`),
+/// chain connectivity (`evaluateOperatorExprs2Parsed`), and prohibited
+/// predicate combinations (`checkProhibitedCombinationsInt`).
+///
+/// @param buf            Encoded candidate expression buffer.
+/// @param nse            Combined simple-expression count.
+/// @param connectedMap   Connected def-set map of `buf`.
+/// @param pairPrechecked When `true`, caller already checked pair-level rules.
+/// @return `true` when structural checks accept `buf`; `false` otherwise.
+bool Conjecturer::exprGood2Int(const IntConjBuf& buf, int nse, const IntDefSetMap& connectedMap,
+                               bool pairPrechecked) const {
     prof::Scope _prof_eg2(prof::g_exprGood2Int);
     if (repetitionsExistInt(buf)) return false;
-    if (!numbersGoodInt(buf)) return false;
+#ifndef NDEBUG
+    if (pairPrechecked) {
+        assert(numbersGoodInt(buf) && "exprGood2Int: pairPrechecked caller violated numbersGoodInt");
+        assert(checkProhibitedCombinationsInt(buf)
+               && "exprGood2Int: pairPrechecked caller violated checkProhibitedCombinationsInt");
+    }
+#endif
+    if (!pairPrechecked && !numbersGoodInt(buf)) return false;
 
     if (nse == config_.parameters.max_number_simple_expressions && !checkDefSetsInt(connectedMap))
         return false;
 
-    // For evaluateOperatorExprs and evaluateOperatorExprs2, we need string-based chain analysis.
-    // Decode to string and call existing functions.
-    std::string expr = decodeExpr(buf);
-    DefSetMap strMap = decodeDefSetMap(connectedMap);
-
     int sizeArgs = 0;
-    for (auto& [arg, tpl] : strMap)
-        if (std::get<0>(tpl).substr(0, 1) != "P" && std::get<1>(tpl)) sizeArgs++;
-
-    auto opExprs = extractOperatorExpressions(expr);
-    auto evaluateOperatorExprs = [&](const std::vector<std::string>& opExprs2, bool freeArgs) -> bool {
-        if (opExprs2.empty()) return true;
-        std::string lastExpr = opExprs2.back();
-        auto lastArgs = ce::getArgs(lastExpr);
-        std::string lastCore = ce::extractExpression(lastExpr);
-        std::string lastArg = lastArgs[config_.data.at(lastCore).indices_output_args[0]];
-
-        int occCounter = 0;
-        for (int i = 0; i < (int)opExprs2.size() - 1; ++i) {
-            auto args = ce::getArgs(opExprs2[i]);
-            if (std::find(args.begin(), args.end(), lastArg) != args.end()) {
-                occCounter++;
-                int occInd = (int)(std::find(args.begin(), args.end(), lastArg) - args.begin());
-                std::string ce2 = ce::extractExpression(opExprs2[i]);
-                if (occInd != config_.data.at(ce2).indices_output_args[0]) return false;
-            }
+    for (int i = 0; i < connectedMap.count; ++i) {
+        if (!connectedMap.combinable[i]) continue;
+        const int16_t dsId = connectedMap.defSetId[i];
+        if (dsId > 0 && dsId < (int16_t)defSetIsPType_.size() && defSetIsPType_[dsId] == 0) {
+            ++sizeArgs;
         }
+    }
 
-        if ((int)opExprs2.size() >= config_.parameters.operator_threshold ||
-            ((int)opExprs2.size() == config_.parameters.operator_threshold - 1 && freeArgs)) {
-            for (int lastArgInd : config_.data.at(lastCore).indices_input_args) {
-                occCounter = 0;
-                for (int opInd = 0; opInd < (int)opExprs2.size() - 1; ++opInd) {
-                    std::string ce2 = ce::extractExpression(opExprs2[opInd]);
-                    auto args = ce::getArgs(opExprs2[opInd]);
-                    if (std::find(args.begin(), args.end(), lastArgs[lastArgInd]) != args.end()) {
-                        occCounter++;
-                        if (args[config_.data.at(ce2).indices_output_args[0]] != lastArgs[lastArgInd])
-                            return false;
-                    }
+    ParsedChainInt chain;
+    parseChainInt(buf, chain);
+    {
+        int opIndices[MAX_CONJ_ARGS];
+        int numOps = 0;
+        const int nCfg = (int)intExprConfigs_.size();
+        for (int i = 0; i < chain.numBlocks; ++i) {
+            const int16_t nid = chain.blocks[i].nameId;
+            if (nid > 0 && nid < nCfg && intExprConfigs_[nid].isOperator)
+                opIndices[numOps++] = i;
+        }
+        if (numOps > 0) {
+            const ParsedChainInt::Block& lastBlk = chain.blocks[opIndices[numOps - 1]];
+            const IntExprConfig& lastCfg = intExprConfigs_[lastBlk.nameId];
+            const int16_t lastOut = lastBlk.args[lastCfg.indicesOutputArgs[0]];
+
+            for (int oi = 0; oi < numOps - 1; ++oi) {
+                const ParsedChainInt::Block& blk = chain.blocks[opIndices[oi]];
+                const IntExprConfig& cfg = intExprConfigs_[blk.nameId];
+                for (int ii = 0; ii < cfg.numInputArgs; ++ii) {
+                    if (blk.args[cfg.indicesInputArgs[ii]] == lastOut) return false;
                 }
-                if (occCounter > 1) return false;
+            }
+
+            if (numOps >= config_.parameters.operator_threshold
+                || (numOps == config_.parameters.operator_threshold - 1 && sizeArgs > 0)) {
+                const int maxOutUses = config_.parameters.max_operator_output_uses;
+                assert(maxOutUses >= 1 && "exprGood2Int: max_operator_output_uses must be >= 1");
+                for (int ii = 0; ii < lastCfg.numInputArgs; ++ii) {
+                    const int16_t targetIn = lastBlk.args[lastCfg.indicesInputArgs[ii]];
+                    int prodCounter = 0;
+                    int consCounter = 0;
+                    for (int oi = 0; oi < numOps - 1; ++oi) {
+                        const ParsedChainInt::Block& blk = chain.blocks[opIndices[oi]];
+                        const IntExprConfig& cfg = intExprConfigs_[blk.nameId];
+                        bool found = false;
+                        for (int a = 0; a < blk.arity; ++a) {
+                            if (blk.args[a] == targetIn) { found = true; break; }
+                        }
+                        if (!found) continue;
+                        if (blk.args[cfg.indicesOutputArgs[0]] == targetIn) {
+                            ++prodCounter;
+                        } else {
+                            ++consCounter;
+                        }
+                    }
+                    if (prodCounter > 1) return false;
+                    if (consCounter > 0 && (prodCounter == 0 || consCounter + 1 > maxOutUses)) return false;
+                }
             }
         }
-        return true;
-    };
+    }
 
-    if (!evaluateOperatorExprs(opExprs, sizeArgs > 0)) return false;
-    if (!evaluateOperatorExprs2(expr, false)) return false;
-    if (!checkProhibitedCombinations(expr)) return false;
+    if (!evaluateOperatorExprs2Parsed(chain, false)) return false;
+    if (!pairPrechecked && !checkProhibitedCombinationsInt(buf)) return false;
     return true;
 }
 
@@ -3815,7 +8077,8 @@ bool Conjecturer::qualifiedForEquality(const std::string& expr) const {
         else { if (anchorPresent && args1[i] != args2[i]) return false; }
     }
 
-    std::set<std::string> eqArgs(ce::getArgs(e3).begin(), ce::getArgs(e3).end());
+    const auto eqArgList = ce::getArgs(e3);
+    std::set<std::string> eqArgs(eqArgList.begin(), eqArgList.end());
     std::set<std::string> outPair = {args1[outIdx], args2[outIdx]};
     return eqArgs == outPair;
 }
@@ -3883,17 +8146,20 @@ bool Conjecturer::prohibitedHeadsGood(const std::string& conjecture) const {
     return true;
 }
 
-/// @brief Reject repeated digit arguments within an ordinary conjecture atom.
+/// @brief Reject repeated combinable digit arguments within an ordinary conjecture atom.
 ///
-/// @details Digit arguments are exactly the slots whose configured definition
-/// set is `(1)`. Operation and set parameters may repeat after anchor connection.
-/// Incubator atoms retain repeated digit values for ground arithmetic, except
-/// equality, whose identical operands remain excluded in every mode.
+/// @details Checked digit arguments are the slots whose configured definition
+/// set is `(1)` and `combinable` flag is true. Uncombinable `(1)` anchor
+/// parameters (such as the fixed lower bound `n` of `interval`, `sequence`, or
+/// `fold`), as well as operation and set parameters, may repeat after anchor
+/// connection. Incubator atoms retain repeated digit values for ground
+/// arithmetic, except equality, whose identical operands remain excluded in
+/// every mode.
 ///
 /// @param conjecture Candidate implication chain or atom; empty text has no arguments.
-/// @return True when every checked atom satisfies digit-argument uniqueness.
-/// @invariant Definition-set metadata determines eligibility, not token spelling
-/// or the input/output classification used by findDigitArgs.
+/// @return True when every checked atom satisfies combinable digit-argument uniqueness.
+/// @invariant Definition-set metadata and combinable flags determine eligibility,
+/// not token spelling or the input/output classification used by findDigitArgs.
 /// @see controlEquality; I-257.
 bool Conjecturer::countArgumentsFilter(const std::string& conjecture) const {
     using ChainEntry = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
@@ -3914,7 +8180,7 @@ bool Conjecturer::countArgumentsFilter(const std::string& conjecture) const {
         for (std::size_t index = 0; index < args.size(); ++index) {
             const auto slot = definitionSets.find(std::to_string(index + 1));
             assert(slot != definitionSets.end());
-            if (std::get<0>(slot->second) != "(1)") continue;
+            if (std::get<0>(slot->second) != "(1)" || !std::get<1>(slot->second)) continue;
             const bool inserted = digitArguments.insert(args[index]).second;
             if (!inserted && (!config_.parameters.incubator_mode || name == "="))
                 return false;
@@ -4037,31 +8303,34 @@ bool Conjecturer::controlEquality(const std::string& conjecture) const {
 /// @brief Pre-connection per-type cap.
 ///
 /// @details
-/// Reject when the union of candidate args from both sides would
-/// exceed the configured prior-connection cap. Called before
-/// committing to a `connectExpressions` merge so that mergers
-/// guaranteed to fail downstream are dropped early. Consults
-/// `parameters.max_values_for_def_sets_prior_connection`.
-/// String-path twin of `checkDefSetsPriorInt`.
+/// Reject when the combinable or uncombinable candidate arguments from both
+/// sides would exceed the configured `max_values_for_def_sets_prior_connection`
+/// or `max_values_for_uncomb_def_sets` caps before enumerating connection
+/// mappings. String-path twin of `checkDefSetsPriorInt`.
 ///
-/// @param argsStatement       Def-set map of the candidate
-///                            statement.
-/// @param argsGrowingTheorem  Def-set map of the partial theorem
-///                            being grown.
+/// @param argsStatement       Definition-set map of the candidate statement.
+/// @param argsGrowingTheorem  Definition-set map of the partial theorem being grown.
 /// @return `true` to accept; `false` to reject.
 bool Conjecturer::checkDefSetsPriorToConnection(const DefSetMap& argsStatement, const DefSetMap& argsGrowingTheorem) const {
-    std::map<std::string, int> counterMap;
-    for (auto& [arg, tpl] : argsStatement) {
-        if (!std::get<1>(tpl)) continue;
-        counterMap[std::get<0>(tpl)]++;
-    }
-    for (auto& [arg, tpl] : argsGrowingTheorem) {
-        if (!std::get<1>(tpl)) continue;
-        counterMap[std::get<0>(tpl)]++;
-    }
-    for (auto& [defSet, cnt] : counterMap) {
-        auto it = config_.parameters.max_values_for_def_sets_prior_connection.find(defSet);
+    std::map<std::string, int> combCounterMap;
+    std::map<std::string, int> uncombCounterMap;
+    auto tally = [&](const DefSetMap& argMap) {
+        for (const auto& [arg, tpl] : argMap) {
+            (void)arg;
+            if (std::get<1>(tpl)) ++combCounterMap[std::get<0>(tpl)];
+            else ++uncombCounterMap[std::get<0>(tpl)];
+        }
+    };
+    tally(argsStatement);
+    tally(argsGrowingTheorem);
+    for (const auto& [defSet, cnt] : combCounterMap) {
+        const auto it = config_.parameters.max_values_for_def_sets_prior_connection.find(defSet);
         if (it != config_.parameters.max_values_for_def_sets_prior_connection.end() && cnt > it->second)
+            return false;
+    }
+    for (const auto& [defSet, cnt] : uncombCounterMap) {
+        const auto it = config_.parameters.max_values_for_uncomb_def_sets.find(defSet);
+        if (it != config_.parameters.max_values_for_uncomb_def_sets.end() && cnt > it->second)
             return false;
     }
     return true;
@@ -4080,8 +8349,11 @@ bool Conjecturer::checkDefSetsPriorToConnection(const DefSetMap& argsStatement, 
 /// verifies its output binding is well-formed in the current
 /// context. Skipped on the `nse = 1` path when `anchorAttached` is
 /// false — a single expression cannot consume an operator's
-/// output binding so the validity check is meaningless. See SwDD
-/// chapter `02_conjecturer.md` section *Operator head vs relation
+/// output binding so the validity check is meaningless. In
+/// `incubator_mode`, an anchor argument attached at the anchor step
+/// acts as a known constant whose single-producer or repeated input/output
+/// occurrences remain well-formed (`D-940`).
+/// See SwDD chapter `02_conjecturer.md` section *Operator head vs relation
 /// head*.
 ///
 /// @param expression       Expression to validate.
@@ -4100,10 +8372,12 @@ bool Conjecturer::evaluateOperatorExprs2(const std::string& expression, bool anc
     for (auto& e : tempChain) chain.push_back(std::get<0>(e));
     chain.push_back(head);
 
+    // The producer atoms: the operators and the defining premises an
+    // operator atom uses (producerAtoms). Without such a premise they are
+    // the operator atoms.
+    const std::vector<ProducerAtom> producers = producerAtoms(chain);
     std::vector<std::string> opExprs;
-    for (auto& elem : chain)
-        if (std::find(operators_.begin(), operators_.end(), ce::extractExpression(elem)) != operators_.end())
-            opExprs.push_back(elem);
+    for (const ProducerAtom& producer : producers) opExprs.push_back(chain[producer.index]);
 
     bool headIsOp = std::find(operators_.begin(), operators_.end(), ce::extractExpression(head)) != operators_.end();
 
@@ -4161,12 +8435,9 @@ bool Conjecturer::evaluateOperatorExprs2(const std::string& expression, bool anc
     if (anchorAttached) {
         std::vector<std::vector<std::string>> atomNodes;
         atomNodes.reserve(opExprs.size());
-        for (auto& opExpr : opExprs) {
-            const auto& description = config_.data.at(ce::extractExpression(opExpr));
-            auto args = ce::getArgs(opExpr);
-            std::vector<std::string> nodes;
-            for (int idx : description.indices_input_args) nodes.push_back(args[idx]);
-            for (int idx : description.indices_output_args) nodes.push_back(args[idx]);
+        for (const ProducerAtom& producer : producers) {
+            std::vector<std::string> nodes = producer.inputs;
+            nodes.insert(nodes.end(), producer.outputs.begin(), producer.outputs.end());
             atomNodes.push_back(std::move(nodes));
         }
         std::vector<std::pair<std::string, std::string>> identified;
@@ -4180,25 +8451,19 @@ bool Conjecturer::evaluateOperatorExprs2(const std::string& expression, bool anc
     }
 
     int position = 0;
-    for (int exprInd = 0; exprInd < (int)opExprs.size(); ++exprInd) {
-        std::string coreExpr = ce::extractExpression(opExprs[exprInd]);
-        auto argList = ce::getArgs(opExprs[exprInd]);
-        for (int argInd = 0; argInd < (int)argList.size(); ++argInd) {
-            auto& arg = argList[argInd];
-            if (argInd == config_.data.at(coreExpr).indices_output_args[0]) {
-                argMap[arg].second.insert(position);
-            }
-            if (std::find(config_.data.at(coreExpr).indices_input_args.begin(),
-                          config_.data.at(coreExpr).indices_input_args.end(), argInd)
-                != config_.data.at(coreExpr).indices_input_args.end()) {
-                argMap[arg].first.insert(position);
-            }
-        }
+    for (const ProducerAtom& producer : producers) {
+        argMap[producer.outputs[0]].second.insert(position);
+        for (const std::string& arg : producer.inputs) argMap[arg].first.insert(position);
         position++;
     }
 
+    const int maxUses = config_.parameters.max_operator_output_uses;
+    assert(maxUses >= 1 && "evaluateOperatorExprs2: max_operator_output_uses must be >= 1");
+
     bool evalPos = true;
     for (auto& [arg, sets] : argMap) {
+        if (config_.parameters.incubator_mode && anchorAttached && anchorArgs.count(arg) > 0)
+            continue;
         auto& [inputs, outputs] = sets;
         if (!inputs.empty() && outputs.empty()) continue;
         else if (inputs.empty() && outputs.size() <= 2) {
@@ -4211,13 +8476,13 @@ bool Conjecturer::evaluateOperatorExprs2(const std::string& expression, bool anc
                 if (headIsOp) evalPos = false;
                 else continue;
             }
-        } else if (inputs.size() == 1 && outputs.size() == 1) {
-            // Check subset
-            bool isSubset = true;
-            for (int v : inputs) if (outputs.find(v) == outputs.end()) { isSubset = false; break; }
-            if (!isSubset) {
+        } else if (!inputs.empty() && static_cast<int>(inputs.size()) <= maxUses && outputs.size() == 1) {
+            const bool selfLoop = (inputs.find(*outputs.begin()) != inputs.end());
+            if (selfLoop) {
+                if (inputs.size() != 1) evalPos = false;
+            } else {
                 if (relArgs.find(arg) != relArgs.end()) evalPos = false;
-            } else continue;
+            }
         } else {
             evalPos = false;
         }
@@ -4277,23 +8542,16 @@ bool Conjecturer::evaluateOperatorExprs2(const std::string& expression, bool anc
     if (numEndOperators == 2) {
         std::vector<int> endOpIndices;
         for (int index = 0; index < (int)opExprs.size(); ++index) {
-            std::string ce2 = ce::extractExpression(opExprs[index]);
-            auto args = ce::getArgs(opExprs[index]);
-            std::string outArg = args[config_.data.at(ce2).indices_output_args[0]];
+            const std::string& outArg = producers[index].outputs[0];
             auto it = argMap.find(outArg);
             if (it != argMap.end() && it->second.first.empty() && !it->second.second.empty())
                 endOpIndices.push_back(index);
         }
 
         std::vector<std::vector<std::string>> inputArgsList2, outputArgsList2;
-        for (auto& opExpr : opExprs) {
-            std::string ce2 = ce::extractExpression(opExpr);
-            auto args = ce::getArgs(opExpr);
-            std::vector<std::string> ins, outs;
-            for (int idx : config_.data.at(ce2).indices_input_args) ins.push_back(args[idx]);
-            for (int idx : config_.data.at(ce2).indices_output_args) outs.push_back(args[idx]);
-            inputArgsList2.push_back(ins);
-            outputArgsList2.push_back(outs);
+        for (const ProducerAtom& producer : producers) {
+            inputArgsList2.push_back(producer.inputs);
+            outputArgsList2.push_back(producer.outputs);
         }
 
         std::set<int> v1, v2;
@@ -4387,6 +8645,138 @@ bool Conjecturer::operatorTermsConnected(
     return true;
 }
 
+/// @brief All 0-based argument positions through which an operator atom
+///        receives inputs in the producer graph.
+///
+/// @details
+/// Collects every configured input position (`indices_input_args`)
+/// together with every combinable non-output position (`definition_sets`
+/// entry combinable and not in `indices_output_args`), sorted in
+/// ascending slot order. Combinable non-output slots of an operator
+/// (such as the sequence slot `f` of `fold`) may consume a defining
+/// premise's determined output while leaving the operator's `input_args`
+/// untouched for prover and admission rules.
+///
+/// @param desc Configured description of an operator expression.
+/// @return Sorted vector of distinct 0-based producer input slot indices.
+/// @invariant Requires non-empty `indices_input_args` and
+///            `indices_output_args` within `[0, desc.arity)`,
+///            `desc.arity <= MAX_ARITY`, disjoint input and output indices,
+///            and a `definition_sets` entry for every slot `1..arity`;
+///            asserts otherwise.
+/// @see producerAtoms, evaluateOperatorExprs2Parsed,
+///      checkInputVariablesTheoremOperatorHeadInt.
+std::vector<int> Conjecturer::operatorProducerInputIndices(const ExpressionDescription& desc) {
+    assert(!desc.indices_input_args.empty() && !desc.indices_output_args.empty()
+           && "operatorProducerInputIndices: expression must be an operator");
+    assert(desc.arity >= 0 && desc.arity <= gl::ExecutionParameters::MAX_ARITY
+           && "operatorProducerInputIndices: arity out of bounds");
+    bool isInput[gl::ExecutionParameters::MAX_ARITY] = {};
+    bool isOutput[gl::ExecutionParameters::MAX_ARITY] = {};
+    for (int idx : desc.indices_input_args) {
+        assert(idx >= 0 && idx < desc.arity && "operatorProducerInputIndices: input index out of bounds");
+        isInput[idx] = true;
+    }
+    for (int idx : desc.indices_output_args) {
+        assert(idx >= 0 && idx < desc.arity && "operatorProducerInputIndices: output index out of bounds");
+        assert(!isInput[idx] && "operatorProducerInputIndices: slot cannot be both input and output");
+        isOutput[idx] = true;
+    }
+    std::vector<int> result;
+    for (int slot = 0; slot < desc.arity; ++slot) {
+        if (isInput[slot]) {
+            result.push_back(slot);
+            continue;
+        }
+        if (isOutput[slot]) continue;
+        const auto dsIt = desc.definition_sets.find(std::to_string(slot + 1));
+        assert(dsIt != desc.definition_sets.end()
+               && "operatorProducerInputIndices: missing definition_sets entry for slot");
+        if (std::get<1>(dsIt->second)) {
+            result.push_back(slot);
+        }
+    }
+    return result;
+}
+
+/// @brief The atoms of a chain that produce a value: its operators and
+///        the defining premises an operator atom uses.
+///
+/// @details
+/// An operator produces its output argument from its producer input
+/// arguments (`operatorProducerInputIndices`: configured `indices_input_args`
+/// plus combinable non-output slots). A positive premise
+/// that is no operator (empty `output_args`) and whose
+/// config entry lists arguments its definition determines
+/// (`uniquely_definable`) produces those arguments from its other
+/// arguments, but only when an operator atom of the chain has one of
+/// them as a producer input or output argument: the relation an
+/// `EnumerationRelationSet` defines, or the prefix a `limitSequence`
+/// defines, beside an `appendToSequence` or `fold` that reads or gives
+/// it. A defining premise no operator uses
+/// (an interval beside a sum), a negated premise, the anchor and the
+/// chain's last atom when it is no operator are no producers, nor is an
+/// atom that is no configured expression. The operator checks
+/// read the chain through this list, so an operator head may get its
+/// second producer or defining-premise round-trip from a defining
+/// premise (D-910).
+///
+/// @param chain The atoms of a conjecture in order, the conclusion last;
+///              with or without the anchor atom.
+/// @return One entry per producer atom, in chain order, with its
+///         position in @p chain, its input and its output arguments.
+/// @invariant An operator's entry holds its producer input arguments
+///            and its output arguments; every entry has at least one output.
+/// @see operatorProducerInputIndices,
+///      checkInputVariablesTheoremOperatorHead, evaluateOperatorExprs2.
+std::vector<Conjecturer::ProducerAtom> Conjecturer::producerAtoms(const std::vector<std::string>& chain) const {
+    const auto isOperator = [&](const std::string& name) {
+        return std::find(operators_.begin(), operators_.end(), name) != operators_.end();
+    };
+    std::set<std::string> operatorNodes;
+    for (const std::string& element : chain) {
+        const std::string name = ce::extractExpression(element);
+        if (!isOperator(name)) continue;
+        const ExpressionDescription& description = config_.data.at(name);
+        const auto args = ce::getArgs(element);
+        for (int idx : operatorProducerInputIndices(description)) operatorNodes.insert(args[idx]);
+        for (int idx : description.indices_output_args) operatorNodes.insert(args[idx]);
+    }
+    const std::string anchorName = config_.getAnchorName();
+    std::vector<ProducerAtom> producers;
+    for (int index = 0; index < static_cast<int>(chain.size()); ++index) {
+        const std::string& element = chain[index];
+        const std::string name = ce::extractExpression(element);
+        // An atom that is no configured expression (the empty chain of an
+        // empty conjecture) produces nothing.
+        const auto described = config_.data.find(name);
+        if (described == config_.data.end()) continue;
+        const ExpressionDescription& description = described->second;
+        const auto args = ce::getArgs(element);
+        ProducerAtom producer;
+        producer.index = index;
+        if (isOperator(name)) {
+            for (int idx : operatorProducerInputIndices(description)) producer.inputs.push_back(args[idx]);
+            for (int idx : description.indices_output_args) producer.outputs.push_back(args[idx]);
+        } else {
+            const std::vector<int>& definable = description.indices_uniquely_definable;
+            if (name == anchorName || element.front() == '!' || index + 1 == static_cast<int>(chain.size())
+                || !description.indices_output_args.empty() || definable.empty())
+                continue;
+            bool used = false;
+            for (int idx : definable) used = used || operatorNodes.count(args[idx]) > 0;
+            if (!used) continue;
+            for (int idx = 0; idx < static_cast<int>(args.size()); ++idx) {
+                const bool determined = std::find(definable.begin(), definable.end(), idx) != definable.end();
+                (determined ? producer.outputs : producer.inputs).push_back(args[idx]);
+            }
+        }
+        assert(!producer.outputs.empty() && "producerAtoms: a producer without an output argument");
+        producers.push_back(std::move(producer));
+    }
+    return producers;
+}
+
 // ============================================================================
 // checkInputVariablesTheoremOperatorHead
 // ============================================================================
@@ -4401,6 +8791,16 @@ bool Conjecturer::operatorTermsConnected(
 /// chain-introduced bound variables. Distinct from
 /// `evaluateOperatorExprs2` in that it focuses on the head only,
 /// not every operator sub-expression in the chain.
+///
+/// The head's output variable needs either a second producer in the chain
+/// whose non-anchor entry arguments match the head's, an anchor constant
+/// output in `incubator_mode` (`D-940`), or a balanced defining-premise
+/// round-trip in which every producer path from the head returns without
+/// self-loop or multi-producer ambiguity, at least one defining-premise
+/// path reaches `outputVar`, and any auxiliary non-anchor entry arguments
+/// outside `{outputVar}` match between defining-premise paths and
+/// non-defining paths. The producers are the chain's operators and
+/// the defining premises an operator atom uses (`producerAtoms`, `D-910`).
 bool Conjecturer::checkInputVariablesTheoremOperatorHead(const std::string& theorem) const {
     prof::Scope _p(prof::g_checkInputVarsHead);
     using CE = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
@@ -4411,9 +8811,12 @@ bool Conjecturer::checkInputVariablesTheoremOperatorHead(const std::string& theo
     chain.push_back(head);
 
     std::string anchorName = config_.getAnchorName();
-    // Remove anchor element
+    std::set<std::string> anchorArgs;
+    // Remove anchor element and record its constant arguments.
     for (auto it = chain.begin(); it != chain.end(); ++it) {
         if (it->find(config_.data.at(anchorName).handle) != std::string::npos) {
+            auto args = ce::getArgs(*it);
+            anchorArgs.insert(args.begin(), args.end());
             chain.erase(it);
             break;
         }
@@ -4442,15 +8845,88 @@ bool Conjecturer::checkInputVariablesTheoremOperatorHead(const std::string& theo
         inputArgsList.push_back(ins);
         outputArgsList.push_back(outs);
     }
+    // A defining premise that an operator atom uses is a producer too
+    // (producerAtoms, D-910).
+    std::vector<bool> isDefiningProducer(chain.size(), false);
+    for (const ProducerAtom& producer : producerAtoms(chain)) {
+        inputArgsList[producer.index] = producer.inputs;
+        outputArgsList[producer.index] = producer.outputs;
+        if (std::find(operators_.begin(), operators_.end(), ce::extractExpression(chain[producer.index]))
+            == operators_.end()) {
+            isDefiningProducer[producer.index] = true;
+        }
+    }
 
     assert(outputArgsList.back().size() == 1);
     std::string outputVar = outputArgsList.back()[0];
 
+    const int lastIndex = (int)chain.size() - 1;
     int secondLastIndex = -1;
     for (int index = 0; index < (int)outputArgsList.size(); ++index) {
         for (auto& ov : outputArgsList[index]) {
             if (ov == outputVar) {
-                if (index == (int)chain.size() - 1) return false;
+                if (index == lastIndex) {
+                    if (config_.parameters.incubator_mode && anchorArgs.count(outputVar) > 0)
+                        return true;
+                    if (anchorArgs.count(outputVar) > 0)
+                        return false;
+                    // Reject direct self-loops on the head operator before DFS.
+                    for (const std::string& inArg : inputArgsList[lastIndex]) {
+                        if (inArg == outputVar) return false;
+                    }
+                    // Balanced defining-premise round-trip: explore every earlier producer
+                    // (< lastIndex) with cycle detection and path-local `viaDef` tracking.
+                    const auto& anchorDS = config_.data.at(anchorName).definition_sets;
+                    auto isAnchorToken = [&](const std::string& arg) {
+                        return anchorArgs.count(arg) > 0 || anchorDS.count(arg) > 0;
+                    };
+                    std::vector<std::array<bool, 2>> visited(chain.size(), {false, false});
+                    std::vector<bool> onStack(chain.size(), false);
+                    std::set<std::string> defEntry, nonDefEntry;
+                    bool badBranch = false;
+                    auto dfs = [&](auto& self, int idx, bool viaDef) -> void {
+                        if (badBranch) return;
+                        onStack[idx] = true;
+                        for (const std::string& inArg : inputArgsList[idx]) {
+                            int matchCount = 0;
+                            int matchedProdIdx = -1;
+                            for (int prodIdx = 0; prodIdx < lastIndex; ++prodIdx) {
+                                if (std::find(outputArgsList[prodIdx].begin(), outputArgsList[prodIdx].end(), inArg)
+                                    == outputArgsList[prodIdx].end()) {
+                                    continue;
+                                }
+                                ++matchCount;
+                                matchedProdIdx = prodIdx;
+                            }
+                            if (matchCount > 1) {
+                                badBranch = true;
+                                break;
+                            }
+                            if (matchCount == 1) {
+                                if (onStack[matchedProdIdx]) {
+                                    badBranch = true;
+                                    break;
+                                }
+                                const bool nextViaDef = viaDef || isDefiningProducer[matchedProdIdx];
+                                if (!visited[matchedProdIdx][nextViaDef ? 1 : 0]) {
+                                    self(self, matchedProdIdx, nextViaDef);
+                                    if (badBranch) break;
+                                }
+                            } else {
+                                if (isAnchorToken(inArg)) continue;
+                                if (viaDef) defEntry.insert(inArg);
+                                else nonDefEntry.insert(inArg);
+                            }
+                        }
+                        onStack[idx] = false;
+                        visited[idx][viaDef ? 1 : 0] = true;
+                    };
+                    dfs(dfs, lastIndex, false);
+                    if (badBranch || defEntry.count(outputVar) == 0) return false;
+                    defEntry.erase(outputVar);
+                    nonDefEntry.erase(outputVar);
+                    return defEntry == nonDefEntry;
+                }
                 secondLastIndex = index;
                 break;
             }
@@ -4460,7 +8936,7 @@ bool Conjecturer::checkInputVariablesTheoremOperatorHead(const std::string& theo
     assert(secondLastIndex >= 0);
 
     std::set<int> v1, v2;
-    auto entryArgs = findEntryArgs2(inputArgsList, outputArgsList, (int)chain.size() - 1, v1);
+    auto entryArgs = findEntryArgs2(inputArgsList, outputArgsList, lastIndex, v1);
     auto entryArgsSecond = findEntryArgs2(inputArgsList, outputArgsList, secondLastIndex, v2);
 
     // Remove anchor definition_set keys
@@ -4990,8 +9466,9 @@ bool Conjecturer::checkInputVariablesOrder(const std::string& theorem) const {
 /// @details
 /// Combines numeric-arg contiguity (`numbersGood`), per-type
 /// combinable / uncombinable caps (`checkDefSets`), and
-/// operator-block accounting. String-path twin of
-/// `exprGood2Int`. Called after `exprGood` (the cheap first
+/// operator-block accounting (`operator_threshold` DAG fan-out check governed by
+/// `max_operator_output_uses`, `D-1086`).
+/// String-path twin of `exprGood2Int`. Called after `exprGood` (the cheap first
 /// pass) and before the per-cascade filters so cheap rejections
 /// land before expensive filter work runs.
 ///
@@ -5021,31 +9498,34 @@ bool Conjecturer::exprGood2(const std::string& expr, int nse, const DefSetMap& c
         std::string lastCore = ce::extractExpression(lastExpr);
         std::string lastArg = lastArgs[config_.data.at(lastCore).indices_output_args[0]];
 
-        int occCounter = 0;
         for (int i = 0; i < (int)opExprs2.size() - 1; ++i) {
             auto args = ce::getArgs(opExprs2[i]);
-            if (std::find(args.begin(), args.end(), lastArg) != args.end()) {
-                occCounter++;
-                int occInd = (int)(std::find(args.begin(), args.end(), lastArg) - args.begin());
-                std::string ce2 = ce::extractExpression(opExprs2[i]);
-                if (occInd != config_.data.at(ce2).indices_output_args[0]) return false;
+            std::string ce2 = ce::extractExpression(opExprs2[i]);
+            for (int inIdx : config_.data.at(ce2).indices_input_args) {
+                if (args[inIdx] == lastArg) return false;
             }
         }
 
         if ((int)opExprs2.size() >= config_.parameters.operator_threshold ||
             ((int)opExprs2.size() == config_.parameters.operator_threshold - 1 && freeArgs)) {
+            const int maxOutUses = config_.parameters.max_operator_output_uses;
+            assert(maxOutUses >= 1 && "exprGood2: max_operator_output_uses must be >= 1");
             for (int lastArgInd : config_.data.at(lastCore).indices_input_args) {
-                occCounter = 0;
+                int prodCounter = 0;
+                int consCounter = 0;
                 for (int opInd = 0; opInd < (int)opExprs2.size() - 1; ++opInd) {
                     std::string ce2 = ce::extractExpression(opExprs2[opInd]);
                     auto args = ce::getArgs(opExprs2[opInd]);
                     if (std::find(args.begin(), args.end(), lastArgs[lastArgInd]) != args.end()) {
-                        occCounter++;
-                        if (args[config_.data.at(ce2).indices_output_args[0]] != lastArgs[lastArgInd])
-                            return false;
+                        if (args[config_.data.at(ce2).indices_output_args[0]] == lastArgs[lastArgInd]) {
+                            ++prodCounter;
+                        } else {
+                            ++consCounter;
+                        }
                     }
                 }
-                if (occCounter > 1) return false;
+                if (prodCounter > 1) return false;
+                if (consCounter > 0 && (prodCounter == 0 || consCounter + 1 > maxOutUses)) return false;
             }
         }
         return true;
@@ -5448,53 +9928,2378 @@ Conjecturer::reshuffle(const std::string& expr, bool deep) const {
 ///            `encodeDefSetMap` of its definition-set map.
 /// @see reshuffle
 void Conjecturer::reshuffleInt(const IntConjBuf& expr, IntReshuffle& out) const {
-    // Blocks of the chain: [boundCount, bv..., nameId, arity, arg...];
-    // the last block is the head.
-    struct Block {
-        int16_t boundCount;
-        const int16_t* bvs;
-        int16_t nameId;
-        int16_t arity;
-        const int16_t* args;
+    SignedIntConjBuf sbuf;
+    sbuf.buf = expr;
+    const int n = reshuffleSignedInt(sbuf, out.text, MAX_CONJ_TEXT,
+                                     &out.defSets, &out.buf, &out.operatorCount);
+    assert(n > 0 && "reshuffleInt: empty result");
+    out.textLen = (int16_t)n;
+}
+
+/// @brief Decide whether a monotonic pair composition can still grow into
+///        a valid closure law under the batch configuration.
+///
+/// @details
+/// Evaluates whether the combined multiset of expressions described by
+/// @p counts, @p chainLen, @p headNid, @p operatorAtoms, and @p operatorNid
+/// can finish as a closure law (`closureLawRelationInt`) after further
+/// non-anchor growth steps. Growth only prepends premises without changing
+/// @p headNid, so the conclusion must already be a non-symmetric two-input
+/// zero-output relation, at most one operator atom may be present, and every
+/// atom in the chain must belong to either @p headNid or that single operator.
+/// When an operator atom is present, it must fit `max_number_simple_expressions`
+/// and `max_size_expression_building`; when none is present yet, at least one
+/// configured non-head-only usable operator in the batch must fit alongside it,
+/// and adding remaining relation premises must not require a head-only relation
+/// outside the conclusion.
+///
+/// @param counts        Per-expression atom counts indexed by `ConjNameMap` identifier.
+/// @param chainLen      Total number of atoms across statement and growing theorem.
+/// @param headNid       `ConjNameMap` identifier of the conclusion block (0 if empty).
+/// @param operatorAtoms Total count of operator atoms (`numOutputArgs >= 1`).
+/// @param operatorNid   `ConjNameMap` identifier of the operator atom when `operatorAtoms == 1`.
+/// @return `true` when the composition can still complete a valid closure law;
+///         `false` otherwise.
+/// @invariant Asserts valid array pointer, bounds, and identifier ranges (Rule 19).
+/// @see closureLawRelationInt, passesPairPrecheckInt
+bool Conjecturer::canGrowIntoClosureLawInt(const int16_t* counts, int chainLen,
+                                           int16_t headNid, int operatorAtoms,
+                                           int operatorNid) const {
+    const int nCfg = (int)intExprConfigs_.size();
+    assert(counts != nullptr && "canGrowIntoClosureLawInt: counts pointer must be non-null");
+    assert(chainLen >= 1 && "canGrowIntoClosureLawInt: chainLen must be positive");
+    assert(operatorAtoms >= 0 && "canGrowIntoClosureLawInt: operatorAtoms must be non-negative");
+    assert(headNid >= 0 && headNid < nCfg && headNid < MAX_NAME_IDS
+           && "canGrowIntoClosureLawInt: headNid out of range");
+    assert((operatorAtoms != 1 || (operatorNid > 0 && operatorNid < nCfg))
+           && "canGrowIntoClosureLawInt: operatorNid out of range when operatorAtoms == 1");
+    assert((headNid == 0 || counts[headNid] >= 1)
+           && "canGrowIntoClosureLawInt: non-zero headNid must appear in counts");
+    assert((operatorAtoms != 1 || (counts[operatorNid] == 1 && intExprConfigs_[operatorNid].numOutputArgs >= 1))
+           && "canGrowIntoClosureLawInt: operatorNid must match single operator atom in counts");
+
+    if (headNid == 0) return false;
+    const IntExprConfig& rc = intExprConfigs_[headNid];
+    if (rc.numInputArgs != 2 || rc.numOutputArgs != 0 || rc.symmetric) return false;
+    if (operatorAtoms > 1) return false;
+    if (counts[headNid] + operatorAtoms != chainLen) return false;
+
+    auto operatorFits = [&](int opId) -> bool {
+        const IntExprConfig& oc = intExprConfigs_[opId];
+        if (oc.numOutputArgs < 1) return false;
+        const int terms = oc.numInputArgs + oc.numOutputArgs;
+        const int fullLen = 1 + terms;
+        if (counts[headNid] > terms) return false;
+        if (counts[headNid] < terms && rc.onlyInHead) return false;
+        if (fullLen > config_.parameters.max_number_simple_expressions) return false;
+        if (rc.maxSizeExprBuilding > 0 && rc.maxSizeExprBuilding < fullLen) return false;
+        if (oc.maxSizeExprBuilding > 0 && oc.maxSizeExprBuilding < fullLen) return false;
+        return true;
     };
-    Block blocks[MAX_CONJ_ARGS];
+
+    if (operatorAtoms == 1) {
+        return operatorFits(operatorNid);
+    }
+    for (int opId = 1; opId < nCfg; ++opId) {
+        const IntExprConfig& oc = intExprConfigs_[opId];
+        if (oc.maxCountPerConj > 0 && !oc.onlyInHead && operatorFits(opId)) return true;
+    }
+    return false;
+}
+
+/// @brief Validate multiset `required_premises` and `conclusion_requires` presence invariants.
+///
+/// @details
+/// Evaluates whether every non-head occurrence of a rule's `premiseId` has a
+/// companion non-head `requiresId` in `premisePresent` (requiring count `>= 2`
+/// when `requiresId == premiseId`), and whether a concluding `premiseId` with a
+/// non-empty `conclusionRequires` list has at least one matching alternative
+/// present in `premisePresent`. Sound necessary condition for `requiredPremisesAgreeInt`
+/// at the composition level.
+///
+/// @param counts         Per-expression atom counts indexed by `ConjNameMap` id.
+/// @param premisePresent Boolean presence flags across non-head atoms only.
+/// @param headNid        `ConjNameMap` id of the conclusion block (`0` if empty).
+/// @return `true` when all `intRequiredPremises_` multiset requirements hold; `false` otherwise.
+/// @invariant Asserts non-null pointers, valid `headNid`, and valid rule ids (Rule 19).
+/// @see passesCompositionPrecheckInt, passesPairPrecheckInt, requiredPremisesAgreeInt
+bool Conjecturer::requiredPremisesCompositionSatisfiedInt(const int16_t* counts,
+                                                          const bool* premisePresent,
+                                                          int16_t headNid) const {
+    assert(counts != nullptr && premisePresent != nullptr
+           && "requiredPremisesCompositionSatisfiedInt: null array pointer");
+    const int nCfg = (int)intExprConfigs_.size();
+    assert(headNid >= 0 && headNid < nCfg && headNid < MAX_NAME_IDS
+           && "requiredPremisesCompositionSatisfiedInt: headNid out of range");
+    if (intRequiredPremises_.empty()) return true;
+
+    for (const auto& rule : intRequiredPremises_) {
+        assert(rule.premiseId > 0 && rule.premiseId < nCfg && rule.premiseId < MAX_NAME_IDS
+               && "requiredPremisesCompositionSatisfiedInt: premiseId out of range");
+        assert(rule.requiresId > 0 && rule.requiresId < nCfg && rule.requiresId < MAX_NAME_IDS
+               && "requiredPremisesCompositionSatisfiedInt: requiresId out of range");
+        const int premCount = counts[rule.premiseId] - (headNid == rule.premiseId ? 1 : 0);
+        if (premCount > 0) {
+            if (rule.requiresId == rule.premiseId) {
+                if (premCount < 2) return false;
+            } else {
+                if (!premisePresent[rule.requiresId]) return false;
+            }
+        }
+        if (!rule.conclusionRequires.empty() && headNid == rule.premiseId) {
+            bool anyAltPresent = false;
+            for (const auto& alt : rule.conclusionRequires) {
+                assert(alt.requiresId > 0 && alt.requiresId < nCfg && alt.requiresId < MAX_NAME_IDS
+                       && "requiredPremisesCompositionSatisfiedInt: conclusion alternative requiresId out of range");
+                if (premisePresent[alt.requiresId]) {
+                    anyAltPresent = true;
+                    break;
+                }
+            }
+            if (!anyAltPresent) return false;
+        }
+    }
+    return true;
+}
+
+/// @brief Validate combined atom counts, exclusions, and closure-law
+///        eligibility for an assembled composition multiset.
+///
+/// @details
+/// Evaluates per-expression `max_count_per_conjecture` and
+/// `max_size_expression_building` caps (preserving a single non-symmetric
+/// two-input relation above its count cap when it can form a closure law),
+/// `prohibited_combinations`, `prohibited_premise_combinations`, monotonic
+/// compiled exclusion rules (`MinNameSetCount` with closure-law relief and
+/// `TwoPosEqWithAnyName`), and terminal/closure-law `required_premises`
+/// multiset satisfaction (`requiredPremisesCompositionSatisfiedInt`). Shared
+/// between `passesPairPrecheckInt` and `canCompositionGrowFurtherInt` so
+/// current-wave admission and next-wave growth pruning evaluate identical
+/// composition invariants.
+///
+/// @param counts                        Per-expression atom counts indexed by `ConjNameMap` id.
+/// @param present                       Boolean presence flags across the whole composition.
+/// @param presentMask                   Bitmask for `present` ids `< 64`.
+/// @param premisePresent                Boolean presence flags across non-head atoms only.
+/// @param premisePresentMask            Bitmask for `premisePresent` ids `< 64`.
+/// @param chainLen                      Total number of atoms in the composition.
+/// @param headNid                       `ConjNameMap` id of the conclusion block (0 if empty).
+/// @param closureCandidate              Out: `true` when the composition passes only as a
+///                                      closure-law candidate (`overCountNid != 0`).
+/// @param requiredPremisesSatisfiedOut  Optional out: set to `requiredPremisesCompositionSatisfiedInt`
+///                                      when non-null.
+/// @return `true` when the composition multiset passes all static structural
+///         and exclusion caps; `false` otherwise.
+/// @invariant Asserts non-null pointers, `chainLen >= 1`, and valid `headNid` (Rule 19).
+/// @see passesPairPrecheckInt, canCompositionGrowFurtherInt, requiredPremisesCompositionSatisfiedInt
+bool Conjecturer::passesCompositionPrecheckInt(
+    const int16_t* counts,
+    const bool* present, uint64_t presentMask,
+    const bool* premisePresent, uint64_t premisePresentMask,
+    int chainLen, int16_t headNid,
+    bool& closureCandidate,
+    bool* requiredPremisesSatisfiedOut) const
+{
+    closureCandidate = false;
+    const int nCfg = (int)intExprConfigs_.size();
+    assert(counts != nullptr && present != nullptr && premisePresent != nullptr
+           && "passesCompositionPrecheckInt: null array pointer");
+    assert(chainLen >= 1 && "passesCompositionPrecheckInt: chainLen must be positive");
+    assert(headNid >= 0 && headNid < nCfg && headNid < MAX_NAME_IDS
+           && "passesCompositionPrecheckInt: headNid out of range");
+
+    // Check per-expression max_count_per_conjecture and max_size_expression_building.
+    // One relation over its count may still make a closure law (its atoms count once).
+    int overCountNid = 0;
+    int operatorAtoms = 0;
+    int operatorNid = 0;
+    for (int nid = 1; nid < nCfg; ++nid) {
+        assert(counts[nid] >= 0 && "passesCompositionPrecheckInt: negative atom count");
+        if (counts[nid] == 0) continue;
+        const IntExprConfig& ic = intExprConfigs_[nid];
+        if (ic.maxSizeExprBuilding > 0 && ic.maxSizeExprBuilding < chainLen) return false;
+        if (ic.numOutputArgs >= 1) {
+            operatorAtoms += counts[nid];
+            operatorNid = nid;
+        }
+        if (ic.maxCountPerConj > 0 && counts[nid] > ic.maxCountPerConj) {
+            if (overCountNid != 0) return false;
+            overCountNid = nid;
+        }
+    }
+    if (overCountNid != 0) {
+        const IntExprConfig& rc = intExprConfigs_[overCountNid];
+        if (rc.numInputArgs != 2 || rc.numOutputArgs != 0 || rc.symmetric) return false;
+        if (operatorAtoms != 1 || headNid != overCountNid) return false;
+        const IntExprConfig& oc = intExprConfigs_[operatorNid];
+        const int terms = oc.numInputArgs + oc.numOutputArgs;
+        if (counts[overCountNid] != terms || chainLen != 1 + terms) return false;
+    }
+
+    // Check prohibited combinations across union of blocks and premise-only blocks.
+    if (!prohibitedCombosInt_.empty()
+        && anyProhibitedComboPresent(present, presentMask, prohibitedCombosInt_, prohibitedComboMasks_)) {
+        return false;
+    }
+    if (!prohibitedPremiseCombosInt_.empty()
+        && anyProhibitedComboPresent(premisePresent, premisePresentMask,
+                                     prohibitedPremiseCombosInt_, prohibitedPremiseComboMasks_)) {
+        return false;
+    }
+
+    // Monotonic compiled exclusion patterns (preserved across premise prepending).
+    int closureGrowState = -1;
+    for (const CompiledExcludePattern& cp : compiledExcludePatterns_) {
+        if (cp.kind == CompiledExcludePattern::Kind::MinNameSetCount) {
+            int sum = 0;
+            for (int k = 0; k < cp.altNameCount; ++k) {
+                const int16_t id = cp.altNameIds[k];
+                assert(id > 0 && id < MAX_NAME_IDS && "passesCompositionPrecheckInt: altNameId out of range");
+                sum += counts[id];
+            }
+            if (sum >= cp.minAltSumCount) {
+                if (closureGrowState < 0) {
+                    closureGrowState = canGrowIntoClosureLawInt(counts, chainLen, headNid,
+                                                                operatorAtoms, operatorNid)
+                                           ? 1 : 0;
+                }
+                if (closureGrowState == 1) {
+                    for (int k = 0; k < cp.altNameCount; ++k) {
+                        if (cp.altNameIds[k] == headNid) {
+                            sum -= counts[headNid] - 1;
+                            break;
+                        }
+                    }
+                }
+                if (sum >= cp.minAltSumCount) return false;
+            }
+        } else if (cp.kind == CompiledExcludePattern::Kind::TwoPosEqWithAnyName) {
+            if (eqNameId_ > 0 && counts[eqNameId_] >= 2) {
+                for (int k = 0; k < cp.altNameCount; ++k) {
+                    const int16_t id = cp.altNameIds[k];
+                    assert(id > 0 && id < MAX_NAME_IDS && "passesCompositionPrecheckInt: altNameId out of range");
+                    if (counts[id] > 0) return false;
+                }
+            }
+        }
+    }
+
+    const bool reqPremSat = (chainLen < 2 || intRequiredPremises_.empty())
+                                ? true
+                                : requiredPremisesCompositionSatisfiedInt(counts, premisePresent, headNid);
+    if (requiredPremisesSatisfiedOut != nullptr) {
+        *requiredPremisesSatisfiedOut = reqPremSat;
+    }
+    if (!reqPremSat
+        && (chainLen >= config_.parameters.max_number_simple_expressions || overCountNid != 0)) {
+        return false;
+    }
+
+    closureCandidate = (overCountNid != 0);
+    return true;
+}
+
+/// @brief Reject doomed `(statement, growingTheorem)` pairs before mapping
+///        enumeration.
+///
+/// @details
+/// Scans `intStatement` and `intGrowingTheorem`, enforces `only_in_head` on
+/// non-head blocks and `prohibited_heads` on the head block, and delegates the
+/// multiset caps and exclusion checks to `passesCompositionPrecheckInt`.
+///
+/// The atoms of a closure law count as one comparison
+/// (`closureLawRelationInt`). Before the connection the arguments are not
+/// known, only the composition: when the only count violation is one
+/// relation R (two inputs, no output, not symmetric) and the union of the
+/// two parts has the composition of a closure law (exactly one atom with
+/// an output argument, with t terms, its input and output positions;
+/// exactly t atoms of R; no other atom; the head an atom of R), the pair is
+/// not rejected for the count and `closureCandidate` is set. The caller
+/// then keeps a connected chain of the pair only when it is a closure law.
+///
+/// @param intStatement                  Encoded expression to attach.
+/// @param intGrowingTheorem             Encoded theorem chain being grown.
+/// @param closureCandidate              Out: `true` when the pair passes only as a
+///                                      possible closure law (a relation's count above
+///                                      its cap); `false` otherwise.
+/// @param requiredPremisesSatisfiedOut  Optional out: receives whether
+///                                      `required_premises` multiset rules currently hold.
+/// @return `true` when at least one connection could survive these caps;
+///         `false` to skip the pair immediately.
+bool Conjecturer::passesPairPrecheckInt(const IntConjBuf& intStatement,
+                                        const IntConjBuf& intGrowingTheorem,
+                                        bool& closureCandidate,
+                                        bool* requiredPremisesSatisfiedOut) const {
+    closureCandidate = false;
+    if (requiredPremisesSatisfiedOut != nullptr) *requiredPremisesSatisfiedOut = true;
+    const int nCfg = (int)intExprConfigs_.size();
+    int16_t counts[MAX_NAME_IDS] = {};
+    uint64_t presentMask = 0;
+    bool present[MAX_NAME_IDS] = {};
+    uint64_t premisePresentMask = 0;
+    bool premisePresent[MAX_NAME_IDS] = {};
+    int chainLen = 0;
+
+    // 1. Scan intStatement (premises concatenated before intGrowingTheorem -> never head)
+    int pos = 0;
+    while (pos < intStatement.len) {
+        const int16_t bc = intStatement.data[pos++]; pos += bc;
+        const int16_t nid = intStatement.data[pos++];
+        const int16_t ar = intStatement.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < nCfg && nid < MAX_NAME_IDS && "passesPairPrecheckInt: statement nameId out of range");
+        ++chainLen;
+        if (intExprConfigs_[nid].onlyInHead) return false;
+        ++counts[nid];
+        present[nid] = true;
+        premisePresent[nid] = true;
+        if (nid < 64) {
+            presentMask |= (1ULL << nid);
+            premisePresentMask |= (1ULL << nid);
+        }
+    }
+
+    // 2. Scan intGrowingTheorem (all blocks except final block are non-head; final block is head)
+    pos = 0;
+    int16_t headNid = 0;
+    while (pos < intGrowingTheorem.len) {
+        const int16_t bc = intGrowingTheorem.data[pos++]; pos += bc;
+        const int16_t nid = intGrowingTheorem.data[pos++];
+        const int16_t ar = intGrowingTheorem.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < nCfg && nid < MAX_NAME_IDS && "passesPairPrecheckInt: growingTheorem nameId out of range");
+        ++chainLen;
+        headNid = nid;
+        if (pos < intGrowingTheorem.len) {
+            if (intExprConfigs_[nid].onlyInHead) return false;
+            premisePresent[nid] = true;
+            if (nid < 64) premisePresentMask |= (1ULL << nid);
+        }
+        ++counts[nid];
+        present[nid] = true;
+        if (nid < 64) presentMask |= (1ULL << nid);
+    }
+    if (headNid > 0 && intExprConfigs_[headNid].prohibitedHead) return false;
+
+    return passesCompositionPrecheckInt(
+        counts, present, presentMask, premisePresent, premisePresentMask,
+        chainLen, headNid, closureCandidate, requiredPremisesSatisfiedOut);
+}
+
+/// @brief Decide whether `(statement + growingTheorem)` can pass `passesPairPrecheckInt`
+///        with at least one seed in a later growth wave.
+///
+/// @details
+/// Prevents un-growable "dead zombie" chains (for example chains containing an
+/// expression at its `max_size_expression_building` ceiling, closure-law
+/// candidates already at target length, or chains saturated against
+/// `max_count_per_conjecture`, `prohibited_combinations`, or `group_limits`)
+/// from forcing pre-anchor `reshuffleInt` and consuming `growingEntries` /
+/// `growingTheoremsSet` memory without ever producing a next-wave survivor.
+/// Scans the merged composition once and tests each active non-head-only
+/// seed through `passesCompositionPrecheckInt` at `chainLen + 1`.
+///
+/// @pre `(intStatement, intGrowingTheorem)` passed `passesPairPrecheckInt` (no non-head
+///      `only_in_head` atoms and no `prohibited_heads` conclusion).
+/// @param intStatement      Encoded seed statement to prepend.
+/// @param intGrowingTheorem Encoded growing chain being extended.
+/// @param closureCandidate  `true` when `(intStatement + intGrowingTheorem)` is
+///                          already a closure-law candidate.
+/// @return `true` when at least one next-wave seed extension is statically
+///         feasible; `false` when inserting into `growing_list` is dead work.
+/// @invariant Asserts non-empty `intStatement` and `intGrowingTheorem` buffers, valid name
+///            ids, no non-head `only_in_head` atoms, and no `prohibited_heads` head atom (Rule 19).
+/// @see passesCompositionPrecheckInt, passesPairPrecheckInt, singleThreadCalculationInt
+bool Conjecturer::canCompositionGrowFurtherInt(const IntConjBuf& intStatement,
+                                               const IntConjBuf& intGrowingTheorem,
+                                               bool closureCandidate) const {
+    assert(intStatement.len > 0 && intGrowingTheorem.len > 0
+           && "canCompositionGrowFurtherInt: empty chain buffer");
+    if (closureCandidate) return false;
+
+    const int nCfg = (int)intExprConfigs_.size();
+    int16_t counts[MAX_NAME_IDS] = {};
+    uint64_t presentMask = 0;
+    bool present[MAX_NAME_IDS] = {};
+    uint64_t premisePresentMask = 0;
+    bool premisePresent[MAX_NAME_IDS] = {};
+    int chainLen = 0;
+
+    int pos = 0;
+    while (pos < intStatement.len) {
+        const int16_t bc = intStatement.data[pos++]; pos += bc;
+        const int16_t nid = intStatement.data[pos++];
+        const int16_t ar = intStatement.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < nCfg && nid < MAX_NAME_IDS
+               && "canCompositionGrowFurtherInt: statement nameId out of range");
+        assert(!intExprConfigs_[nid].onlyInHead
+               && "canCompositionGrowFurtherInt: non-head only_in_head atom");
+        ++chainLen;
+        ++counts[nid];
+        present[nid] = true;
+        premisePresent[nid] = true;
+        if (nid < 64) {
+            presentMask |= (1ULL << nid);
+            premisePresentMask |= (1ULL << nid);
+        }
+    }
+
+    pos = 0;
+    int16_t headNid = 0;
+    while (pos < intGrowingTheorem.len) {
+        const int16_t bc = intGrowingTheorem.data[pos++]; pos += bc;
+        const int16_t nid = intGrowingTheorem.data[pos++];
+        const int16_t ar = intGrowingTheorem.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < nCfg && nid < MAX_NAME_IDS
+               && "canCompositionGrowFurtherInt: growingTheorem nameId out of range");
+        ++chainLen;
+        headNid = nid;
+        if (pos < intGrowingTheorem.len) {
+            assert(!intExprConfigs_[nid].onlyInHead
+                   && "canCompositionGrowFurtherInt: non-head only_in_head atom");
+            premisePresent[nid] = true;
+            if (nid < 64) premisePresentMask |= (1ULL << nid);
+        }
+        ++counts[nid];
+        present[nid] = true;
+        if (nid < 64) presentMask |= (1ULL << nid);
+    }
+    assert((headNid == 0 || !intExprConfigs_[headNid].prohibitedHead)
+           && "canCompositionGrowFurtherInt: prohibited head atom");
+
+    if (chainLen >= config_.parameters.max_number_simple_expressions) return false;
+    const int nextLen = chainLen + 1;
+    for (int nid = 1; nid < nCfg; ++nid) {
+        if (!present[nid]) continue;
+        const int maxBld = intExprConfigs_[nid].maxSizeExprBuilding;
+        if (maxBld > 0 && maxBld < nextLen) return false;
+    }
+
+    for (int seedNid = 1; seedNid < nCfg; ++seedNid) {
+        if (seedNid == anchorNameId_) continue;
+        const IntExprConfig& sc = intExprConfigs_[seedNid];
+        if (sc.maxCountPerConj <= 0 || sc.onlyInHead) continue;
+        if (sc.maxSizeExprBuilding > 0 && sc.maxSizeExprBuilding < nextLen) continue;
+
+        const bool prevPresent = present[seedNid];
+        const uint64_t prevPresentMask = presentMask;
+        const bool prevPremisePresent = premisePresent[seedNid];
+        const uint64_t prevPremisePresentMask = premisePresentMask;
+
+        ++counts[seedNid];
+        present[seedNid] = true;
+        premisePresent[seedNid] = true;
+        if (seedNid < 64) {
+            const uint64_t bit = 1ULL << seedNid;
+            presentMask |= bit;
+            premisePresentMask |= bit;
+        }
+        bool nextClosure = false;
+        const bool feasible = passesCompositionPrecheckInt(
+            counts, present, presentMask, premisePresent, premisePresentMask,
+            nextLen, headNid, nextClosure);
+
+        --counts[seedNid];
+        present[seedNid] = prevPresent;
+        presentMask = prevPresentMask;
+        premisePresent[seedNid] = prevPremisePresent;
+        premisePresentMask = prevPremisePresentMask;
+
+        if (feasible) return true;
+    }
+
+    return false;
+}
+
+/// @brief Check pre-growth structural feasibility on a pre-parsed chain (`ParsedChainInt`).
+///
+/// @details
+/// Because non-anchor growth combines only combinable open arguments
+/// injectively, preserves bound variables, never binds uncombinable open
+/// arguments, and only prepends premises before the fixed conclusion atom,
+/// any contradiction among monotonic slot and exclusion constraints on the
+/// current chain eliminates all anchor-attached completions and all further
+/// grown descendants cleanly. Evaluates `slot_values`, uncombinable
+/// non-element anchor requirements, `uniform_slots`, `slot_tuples`,
+/// `disjoint_slot_groups`, `SameArgTwoSlots`, and order-invariant
+/// `AtomPairCrossEq` directly over @p parsed and pre-renumbered or
+/// post-renumbered @p openDefSets without re-parsing or copying a flat
+/// buffer.
+///
+/// @param parsed      Parsed chain structure whose open arguments match @p openDefSets.
+/// @param openDefSets Definition-set map of open arguments remaining in @p parsed.
+/// @return `true` when at least one valid descendant or anchor completion
+///         remains possible; `false` to reject before materialization or reshuffle.
+/// @invariant Asserts valid identifier bounds and def-set entries (Rule 19).
+/// @see canGrowPrecheckInt, buildSubsetFilterPlanInt, singleThreadCalculationInt
+bool Conjecturer::canGrowPrecheckParsedInt(const ParsedChainInt& parsed, const IntDefSetMap& openDefSets) const {
+    constexpr int kIds = MAX_CONJ_ARGS * 2;
+    const int nCfg = (int)intExprConfigs_.size();
+    int16_t entryOf[kIds];
+    uint32_t dom[kIds] = {};
+    bool requiresAnchor[kIds] = {};
+    for (int a = 0; a < kIds; ++a) entryOf[a] = -1;
+
+    for (int i = 0; i < openDefSets.count; ++i) {
+        const int16_t arg = openDefSets.argId[i];
+        const int16_t dsId = openDefSets.defSetId[i];
+        assert(arg > 0 && arg < kIds && "canGrowPrecheckParsedInt: argument id out of range");
+        assert(entryOf[arg] == -1 && "canGrowPrecheckParsedInt: duplicate open argument id");
+        assert(dsId > 0 && dsId < (int16_t)defSetIsElement_.size() && "canGrowPrecheckParsedInt: defSetId out of range");
+        entryOf[arg] = (int16_t)i;
+
+        uint32_t sameType = 0;
+        for (int k = 0; k < anchorDefSetsInt_.count; ++k) {
+            if (anchorDefSetsInt_.defSetId[k] == dsId && anchorDefSetsInt_.connectable[k]) {
+                assert(anchorDefSetsInt_.argId[k] > 0 && anchorDefSetsInt_.argId[k] < 32
+                       && "canGrowPrecheckParsedInt: anchor argument id exceeds 32-bit mask");
+                sameType |= (1u << anchorDefSetsInt_.argId[k]);
+            }
+        }
+        dom[arg] = sameType;
+        requiresAnchor[arg] = (!openDefSets.combinable[i] && defSetIsElement_[dsId] == 0);
+    }
+
+    assert(parsed.numBlocks >= 1 && "canGrowPrecheckParsedInt: empty chain");
+
+    int16_t uniqueNames[MAX_CONJ_ARGS] = {};
+    int16_t uniqueNameCounts[MAX_CONJ_ARGS] = {};
+    int numUniqueNames = 0;
+    bool hasUniformRule = false;
+    bool hasTupleRule = false;
+
+    for (int b = 0; b < parsed.numBlocks; ++b) {
+        const ParsedChainInt::Block& blk = parsed.blocks[b];
+        assert(blk.nameId > 0 && blk.nameId < nCfg && blk.nameId < MAX_NAME_IDS
+               && "canGrowPrecheckParsedInt: block nameId out of range");
+        int uIdx = -1;
+        for (int u = 0; u < numUniqueNames; ++u) {
+            if (uniqueNames[u] == blk.nameId) { uIdx = u; break; }
+        }
+        if (uIdx < 0) {
+            assert(numUniqueNames < MAX_CONJ_ARGS && "canGrowPrecheckParsedInt: uniqueNames overflow");
+            uIdx = numUniqueNames++;
+            uniqueNames[uIdx] = blk.nameId;
+            uniqueNameCounts[uIdx] = 1;
+        } else {
+            ++uniqueNameCounts[uIdx];
+        }
+
+        const IntExprConfig& ic = intExprConfigs_[blk.nameId];
+        assert(blk.arity == ic.arity && "canGrowPrecheckParsedInt: block arity mismatches expression configuration");
+        if (!ic.slotTuples.empty()) hasTupleRule = true;
+        for (int slot = 0; slot < blk.arity; ++slot) {
+            if (ic.slotUniform[slot]) hasUniformRule = true;
+            const int16_t arg = blk.args[slot];
+            assert(arg > 0 && arg < kIds && "canGrowPrecheckParsedInt: chain argument id out of range");
+            if (entryOf[arg] < 0) {
+                if (!ic.slotVariableAllowed[slot]) return false;
+            } else {
+                dom[arg] &= ic.slotAnchorValues[slot];
+                if (!ic.slotVariableAllowed[slot]) requiresAnchor[arg] = true;
+            }
+        }
+    }
+
+    for (int i = 0; i < openDefSets.count; ++i) {
+        const int16_t arg = openDefSets.argId[i];
+        if (requiresAnchor[arg] && dom[arg] == 0u) return false;
+    }
+
+    if (hasUniformRule || hasTupleRule) {
+        bool changed = false;
+        do {
+            changed = false;
+            if (hasUniformRule) {
+                for (int u = 0; u < numUniqueNames; ++u) {
+                    if (uniqueNameCounts[u] < 2) continue;
+                    const int16_t nid = uniqueNames[u];
+                    const IntExprConfig& ic = intExprConfigs_[nid];
+                    for (int slot = 0; slot < ic.arity; ++slot) {
+                        if (!ic.slotUniform[slot]) continue;
+                        int16_t distinctArgs[MAX_CONJ_ARGS];
+                        int nDistinct = 0;
+                        for (int b = 0; b < parsed.numBlocks; ++b) {
+                            const ParsedChainInt::Block& blk = parsed.blocks[b];
+                            if (blk.nameId != nid) continue;
+                            const int16_t arg = blk.args[slot];
+                            bool seen = false;
+                            for (int d = 0; d < nDistinct; ++d) {
+                                if (distinctArgs[d] == arg) { seen = true; break; }
+                            }
+                            if (!seen) {
+                                assert(nDistinct < MAX_CONJ_ARGS && "canGrowPrecheckParsedInt: uniform distinctArgs overflow");
+                                distinctArgs[nDistinct++] = arg;
+                            }
+                        }
+                        if (nDistinct >= 2) {
+                            uint32_t commonMask = ~0u;
+                            for (int d = 0; d < nDistinct; ++d) {
+                                const int16_t v = distinctArgs[d];
+                                if (entryOf[v] < 0) return false;
+                                commonMask &= dom[v];
+                            }
+                            if (commonMask == 0u) return false;
+                            for (int d = 0; d < nDistinct; ++d) {
+                                const int16_t v = distinctArgs[d];
+                                if ((dom[v] & commonMask) != dom[v]) {
+                                    dom[v] &= commonMask;
+                                    changed = true;
+                                }
+                                if (!requiresAnchor[v]) {
+                                    requiresAnchor[v] = true;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (hasTupleRule) {
+                for (int b = 0; b < parsed.numBlocks; ++b) {
+                    const ParsedChainInt::Block& blk = parsed.blocks[b];
+                    const IntExprConfig& ic = intExprConfigs_[blk.nameId];
+                    if (ic.slotTuples.empty()) continue;
+                    const int tupleK = (int)ic.slotTupleSlots.size();
+                    int16_t slotArgs[gl::ExecutionParameters::MAX_ARITY] = {};
+                    uint32_t colUnion[gl::ExecutionParameters::MAX_ARITY] = {};
+                    for (int c = 0; c < tupleK; ++c) {
+                        const int16_t slot1b = ic.slotTupleSlots[c];
+                        assert(slot1b >= 1 && slot1b <= blk.arity
+                               && "canGrowPrecheckParsedInt: slot_tuples slot out of block arity");
+                        slotArgs[c] = blk.args[slot1b - 1];
+                        assert(entryOf[slotArgs[c]] >= 0
+                               && "canGrowPrecheckParsedInt: bound variable in slot_tuples should have been rejected earlier");
+                    }
+                    bool anyFeasible = false;
+                    for (const auto& row : ic.slotTuples) {
+                        bool ok = true;
+                        for (int c = 0; c < tupleK; ++c) {
+                            const int16_t v = row[c];
+                            assert(v >= 1 && v < 32 && "canGrowPrecheckParsedInt: slot_tuples value out of range");
+                            if (((dom[slotArgs[c]] >> v) & 1u) == 0u) { ok = false; break; }
+                        }
+                        if (ok) {
+                            for (int c1 = 0; c1 < tupleK && ok; ++c1) {
+                                for (int c2 = c1 + 1; c2 < tupleK; ++c2) {
+                                    if (slotArgs[c1] == slotArgs[c2] && row[c1] != row[c2]) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (ok) {
+                            anyFeasible = true;
+                            for (int c = 0; c < tupleK; ++c) {
+                                colUnion[c] |= (1u << row[c]);
+                            }
+                        }
+                    }
+                    if (!anyFeasible) return false;
+                    for (int c = 0; c < tupleK; ++c) {
+                        const int16_t arg = slotArgs[c];
+                        if ((dom[arg] & colUnion[c]) != dom[arg]) {
+                            dom[arg] &= colUnion[c];
+                            assert(dom[arg] != 0u && "canGrowPrecheckParsedInt: feasible tuple left empty column domain");
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        } while (changed);
+    }
+
+    auto guaranteedKey = [&](int16_t v) -> int16_t {
+        if (entryOf[v] >= 0 && requiresAnchor[v]) {
+            assert(dom[v] != 0u && "canGrowPrecheckParsedInt: anchor-required variable has empty domain");
+            if ((dom[v] & (dom[v] - 1u)) == 0u) {
+                for (int k = 1; k < 32; ++k) {
+                    if (dom[v] == (1u << k)) return (int16_t)k;
+                }
+                assert(false && "canGrowPrecheckParsedInt: nonzero singleton mask without matching bit 1..31");
+            }
+        }
+        return (int16_t)(64 + v);
+    };
+
+    if (!intDisjointSlotGroups_.empty()) {
+        auto definitelyMatchesRef = [&](const ParsedChainInt::Block& blk, const IntDisjointSlotRef& ref) -> bool {
+            if (blk.nameId != ref.nameId) return false;
+            assert(ref.slot0 >= 0 && ref.slot0 < blk.arity
+                   && "canGrowPrecheckParsedInt: disjoint_slot_groups slot out of range");
+            for (const auto& [cs, av] : ref.when) {
+                assert(av >= 1 && av < 32 && "canGrowPrecheckParsedInt: disjoint_slot_groups when anchor value out of range");
+                assert(cs >= 0 && cs < blk.arity && "canGrowPrecheckParsedInt: disjoint_slot_groups when slot out of range");
+                const int16_t cArg = blk.args[cs];
+                if (entryOf[cArg] < 0 || !requiresAnchor[cArg] || dom[cArg] != (1u << av)) return false;
+            }
+            for (const auto& [cs, av] : ref.whenNot) {
+                assert(av >= 1 && av < 32 && "canGrowPrecheckParsedInt: disjoint_slot_groups when_not anchor value out of range");
+                assert(cs >= 0 && cs < blk.arity && "canGrowPrecheckParsedInt: disjoint_slot_groups when_not slot out of range");
+                const int16_t cArg = blk.args[cs];
+                if (entryOf[cArg] >= 0 && ((dom[cArg] >> av) & 1u) != 0u) return false;
+            }
+            return true;
+        };
+        auto addUnique = [](int16_t* arr, int& n, int16_t val) {
+            for (int i = 0; i < n; ++i) {
+                if (arr[i] == val) return;
+            }
+            assert(n < MAX_CONJ_ARGS * 2 && "canGrowPrecheckParsedInt: disjoint_slot_groups too many keys");
+            arr[n++] = val;
+        };
+        for (const auto& rule : intDisjointSlotGroups_) {
+            int16_t setA[MAX_CONJ_ARGS * 2];
+            int nA = 0;
+            int16_t setB[MAX_CONJ_ARGS * 2];
+            int nB = 0;
+            for (int b = 0; b < parsed.numBlocks; ++b) {
+                const ParsedChainInt::Block& blk = parsed.blocks[b];
+                for (const auto& ref : rule.groupA) {
+                    if (definitelyMatchesRef(blk, ref)) addUnique(setA, nA, guaranteedKey(blk.args[ref.slot0]));
+                }
+                for (const auto& ref : rule.groupB) {
+                    if (definitelyMatchesRef(blk, ref)) addUnique(setB, nB, guaranteedKey(blk.args[ref.slot0]));
+                }
+            }
+            for (int i = 0; i < nA; ++i) {
+                for (int j = 0; j < nB; ++j) {
+                    if (setA[i] == setB[j]) return false;
+                }
+            }
+        }
+    }
+
+    const auto nameCountFor = [&](int16_t nid) -> int16_t {
+        for (int u = 0; u < numUniqueNames; ++u) {
+            if (uniqueNames[u] == nid) return uniqueNameCounts[u];
+        }
+        return 0;
+    };
+
+    for (const CompiledExcludePattern& cp : compiledExcludePatterns_) {
+        if (cp.kind == CompiledExcludePattern::Kind::SameArgTwoSlots) {
+            assert(cp.nameId > 0 && cp.nameId < MAX_NAME_IDS && "canGrowPrecheckParsedInt: pattern nameId out of range");
+            if (nameCountFor(cp.nameId) == 0) continue;
+            for (int b = 0; b < parsed.numBlocks; ++b) {
+                const ParsedChainInt::Block& blk = parsed.blocks[b];
+                if (blk.nameId != cp.nameId) continue;
+                assert(blk.arity == cp.arity && "canGrowPrecheckParsedInt: SameArgTwoSlots block arity mismatch");
+                if (guaranteedKey(blk.args[cp.slotA]) == guaranteedKey(blk.args[cp.slotB])) {
+                    return false;
+                }
+            }
+        } else if (cp.kind == CompiledExcludePattern::Kind::AtomPairCrossEq) {
+            assert(cp.nameId > 0 && cp.nameId < MAX_NAME_IDS && "canGrowPrecheckParsedInt: pattern nameId out of range");
+            if (nameCountFor(cp.nameId) < 2) continue;
+            auto hasReversePair = [&](int16_t slotA, int16_t slotB) -> bool {
+                for (const auto& rev : cp.slotPairs) {
+                    if (rev.slotA == slotB && rev.slotB == slotA) return true;
+                }
+                return false;
+            };
+            for (int i = 0; i < parsed.numBlocks; ++i) {
+                const ParsedChainInt::Block& bi = parsed.blocks[i];
+                if (bi.nameId != cp.nameId) continue;
+                assert(bi.arity == cp.arity && "canGrowPrecheckParsedInt: AtomPairCrossEq first block arity mismatch");
+                for (int j = i + 1; j < parsed.numBlocks; ++j) {
+                    const ParsedChainInt::Block& bj = parsed.blocks[j];
+                    if (bj.nameId != cp.nameId) continue;
+                    assert(bj.arity == cp.arity && "canGrowPrecheckParsedInt: AtomPairCrossEq second block arity mismatch");
+                    const bool bjIsHead = (j == parsed.numBlocks - 1);
+                    for (const auto& sp : cp.slotPairs) {
+                        if (!(bjIsHead || sp.slotA == sp.slotB || hasReversePair(sp.slotA, sp.slotB))) continue;
+                        if (guaranteedKey(bi.args[sp.slotA]) == guaranteedKey(bj.args[sp.slotB])) return false;
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+/// @brief Check pre-growth structural feasibility of a connected chain and
+///        reject branches guaranteed to fail every descendant anchor completion.
+///
+/// @details
+/// Parses `chain` with `parseChainInt` and delegates to
+/// `canGrowPrecheckParsedInt`.
+///
+/// @param chain       Flat integer buffer of the newly connected chain.
+/// @param openDefSets Definition-set map of open arguments remaining in `chain`.
+/// @return `true` when at least one valid descendant or anchor completion
+///         remains possible; `false` to drop the candidate before reshuffle
+///         and `growing_list` insertion.
+/// @invariant Asserts valid block encoding and identifier bounds (Rule 19).
+/// @see canGrowPrecheckParsedInt, anchorSlotDomainsInt, tightenAnchorSlotDomainsInt, singleThreadCalculationInt
+bool Conjecturer::canGrowPrecheckInt(const IntConjBuf& chain, const IntDefSetMap& openDefSets) const {
+    ParsedChainInt parsed;
+    parseChainInt(chain, parsed);
+    return canGrowPrecheckParsedInt(parsed, openDefSets);
+}
+
+/// @brief Tighten `AnchorSlotDomains::mayStayOpen` before enumeration using
+///        the map-independent structural rules of `openPremiseArgumentQualifies`.
+///
+/// @details
+/// Counts distinct blocks mentioning each open chain argument and ensures all
+/// mentioned slots within that single non-head block are operator input slots,
+/// or slot 0 of a non-negatable `in[arg, A]` membership premise with a bound
+/// non-anchor set argument `A` (`D-1066`), or
+/// the element input slot of a unary object-definer relation
+/// (`unaryObjectDefinerSlots`) whose defined object argument is distinct and
+/// bound (`D-1075`). Clears
+/// `mayStayOpen` when disqualified and rejects when multiple arguments are
+/// forced open (`anchorValues[arg] == 0`).
+///
+/// @param chain        Encoded candidate chain (pre-anchor).
+/// @param chainDefSets Definition-set map of open arguments in `chain`.
+/// @param domains      Slot domains updated in place with tightened `mayStayOpen`.
+/// @return `true` if valid assignments remain possible; `false` otherwise.
+bool Conjecturer::tightenAnchorSlotDomainsInt(const IntConjBuf& chain,
+                                              const IntDefSetMap& chainDefSets,
+                                              AnchorSlotDomains& domains) const {
+    constexpr int kIds = MAX_CONJ_ARGS * 2;
+    const int nCfg = (int)intExprConfigs_.size();
+    bool isOpen[kIds] = {};
+    for (int i = 0; i < chainDefSets.count; ++i) {
+        const int16_t arg = chainDefSets.argId[i];
+        assert(arg > 0 && arg < kIds && "tightenAnchorSlotDomainsInt: open argument id out of range");
+        isOpen[arg] = true;
+    }
+
+    int blockCount[kIds] = {};
+    int lastSeenBlock[kIds];
+    bool allSlotsAreInputs[kIds];
+    int16_t lastNameId[kIds] = {};
+    int16_t lastInSetArg[kIds] = {};
+    int16_t lastUnaryDefinedArg[kIds] = {};
+    for (int i = 0; i < kIds; ++i) {
+        lastSeenBlock[i] = -1;
+        allSlotsAreInputs[i] = true;
+    }
+
     int numBlocks = 0;
     int pos = 0;
-    while (pos < expr.len) {
-        assert(numBlocks < MAX_CONJ_ARGS && "reshuffleInt: chain longer than MAX_CONJ_ARGS blocks");
-        Block& b = blocks[numBlocks++];
-        b.boundCount = expr.data[pos++];
-        b.bvs = expr.data + pos;
-        pos += b.boundCount;
-        b.nameId = expr.data[pos++];
-        b.arity = expr.data[pos++];
-        b.args = expr.data + pos;
-        pos += b.arity;
+    while (pos < chain.len) {
+        const int16_t bc = chain.data[pos++]; pos += bc;
+        const int16_t nameId = chain.data[pos++];
+        const int16_t ar = chain.data[pos++];
+        assert(nameId > 0 && nameId < nCfg && "tightenAnchorSlotDomainsInt: block nameId out of range");
+        const IntExprConfig& ic = intExprConfigs_[nameId];
+        int16_t uIn = -1;
+        int16_t uDef = -1;
+        const bool isUnaryDef = unaryObjectDefinerSlots(ic, uIn, uDef);
+        for (int a = 0; a < ar; ++a) {
+            const int16_t arg = chain.data[pos + a];
+            assert(arg > 0 && arg < kIds);
+            if (lastSeenBlock[arg] != numBlocks) {
+                ++blockCount[arg];
+                lastSeenBlock[arg] = numBlocks;
+                lastNameId[arg] = nameId;
+            }
+            if (nameId == inNameId_ && a == 0) {
+                assert(ar == 2 && "tightenAnchorSlotDomainsInt: in must have arity 2");
+                lastInSetArg[arg] = chain.data[pos + 1];
+            }
+            if (isUnaryDef && a == uIn) {
+                lastUnaryDefinedArg[arg] = chain.data[pos + uDef];
+            }
+            bool isInputSlot = false;
+            for (int k = 0; k < ic.numInputArgs; ++k) {
+                if (ic.indicesInputArgs[k] == a) { isInputSlot = true; break; }
+            }
+            if (!isInputSlot) allSlotsAreInputs[arg] = false;
+        }
+        pos += ar;
+        ++numBlocks;
     }
-    assert(pos == expr.len && "reshuffleInt: malformed block encoding");
-    const int chainLen = numBlocks - 1;
-    assert(chainLen >= 1 && "reshuffleInt: a connected chain has a premise and a head");
-    const Block& head = blocks[chainLen];
-    assert(head.boundCount == 0 && "reshuffleInt: the head block binds nothing");
 
-    // Argument values index the tables below.
+    int forcedOpen = 0;
+    for (int i = 0; i < chainDefSets.count; ++i) {
+        const int16_t arg = chainDefSets.argId[i];
+        if (domains.mayStayOpen[arg]) {
+            bool ok = (blockCount[arg] == 1 && lastSeenBlock[arg] < numBlocks - 1);
+            if (ok) {
+                const int16_t nid = lastNameId[arg];
+                assert(nid > 0 && nid < nCfg);
+                const IntExprConfig& ic = intExprConfigs_[nid];
+                int16_t uIn = -1;
+                int16_t uDef = -1;
+                if (nid == inNameId_) {
+                    const int16_t setArg = lastInSetArg[arg];
+                    ok = (!ic.allowNegation && setArg > 0 && setArg != arg && !isOpen[setArg]);
+                } else if (allSlotsAreInputs[arg] && unaryObjectDefinerSlots(ic, uIn, uDef)) {
+                    const int16_t defArg = lastUnaryDefinedArg[arg];
+                    assert(defArg > 0 && "tightenAnchorSlotDomainsInt: unary object-definer defined argument missing");
+                    ok = (defArg != arg && !isOpen[defArg]);
+                } else if (!allSlotsAreInputs[arg] || ic.numInputArgs == 0 || ic.numOutputArgs == 0) {
+                    ok = false;
+                } else if (!commutativeAnchorIds_.empty() && ic.twoInputOpSlot < 0) {
+                    ok = false;
+                }
+            }
+            if (!ok) domains.mayStayOpen[arg] = false;
+        }
+        if (domains.anchorValues[arg] == 0) {
+            if (!domains.mayStayOpen[arg]) return false;
+            ++forcedOpen;
+            if (forcedOpen > 1) return false;
+        }
+    }
+
+    if (forcedOpen == 1) {
+        for (int i = 0; i < chainDefSets.count; ++i) {
+            const int16_t arg = chainDefSets.argId[i];
+            if (domains.anchorValues[arg] != 0) domains.mayStayOpen[arg] = false;
+        }
+    }
+    return true;
+}
+
+/// @brief Stream every admissible anchor connection map into callback `fn`
+///        without materializing an output vector.
+///
+/// @details
+/// Enumerates anchor maps in exact `makeAllConnectionMapsInt(..., true, ..., &domains)`
+/// order (last group fastest, `r = numOptional - 1` optional-open subsets
+/// before `r = numOptional` all-mapped subsets, lexicographic target progression)
+/// while pruning `numOpen > 1` and per-defSet `max_distinct_anchor_values_per_type`.
+///
+/// @param chainDefSets Definition-set map of open arguments in the chain.
+/// @param domains      Precomputed anchor slot domains and `mayStayOpen` flags.
+/// @param fn           Type-erased callback `(ctx, anchorMap, numOpen, openArg)`.
+/// @param ctx          Opaque user pointer forwarded unchanged to `fn`.
+void Conjecturer::forEachAnchorMapRaw(
+    const IntDefSetMap& chainDefSets,
+    const AnchorSlotDomains& domains,
+    void (*fn)(void*, const IntConnMap&, int, int16_t), void* ctx) const
+{
+    int16_t shiftNum = 0;
+    for (int i = 0; i < anchorDefSetsInt_.count; ++i)
+        if (anchorDefSetsInt_.argId[i] > shiftNum) shiftNum = anchorDefSetsInt_.argId[i];
+
+    struct Group {
+        int16_t defSetId;
+        int16_t args[MAX_PER_GROUP];
+        int16_t count;
+    };
+    Group srcGroups[MAX_DEFSET_GROUPS];
+    int numSrcGroups = 0;
+    Group dstGroups[MAX_DEFSET_GROUPS];
+    int numDstGroups = 0;
+
+    auto findOrAddGroup = [](Group* groups, int& numGroups, int16_t dsId) -> int {
+        for (int i = 0; i < numGroups; ++i)
+            if (groups[i].defSetId == dsId) return i;
+        const int idx = numGroups++;
+        assert(idx < MAX_DEFSET_GROUPS);
+        groups[idx].defSetId = dsId;
+        groups[idx].count = 0;
+        return idx;
+    };
+
+    for (int i = 0; i < chainDefSets.count; ++i) {
+        const int gi = findOrAddGroup(srcGroups, numSrcGroups, chainDefSets.defSetId[i]);
+        assert(srcGroups[gi].count < MAX_PER_GROUP && "forEachAnchorMapRaw: srcGroup exceeds MAX_PER_GROUP");
+        srcGroups[gi].args[srcGroups[gi].count++] = chainDefSets.argId[i];
+    }
+    for (int i = 0; i < anchorDefSetsInt_.count; ++i) {
+        if (!anchorDefSetsInt_.connectable[i]) continue;
+        const int gi = findOrAddGroup(dstGroups, numDstGroups, anchorDefSetsInt_.defSetId[i]);
+        assert(dstGroups[gi].count < MAX_PER_GROUP && "forEachAnchorMapRaw: dstGroup exceeds MAX_PER_GROUP");
+        dstGroups[gi].args[dstGroups[gi].count++] = anchorDefSetsInt_.argId[i];
+    }
+
+    auto strLess = [this](int16_t a, int16_t b) -> bool {
+        assert(a >= 0 && a < 256 && b >= 0 && b < 256);
+        return decRank_[a] < decRank_[b];
+    };
+    auto sortGroup = [&strLess](Group& g) {
+        for (int i = 1; i < g.count; ++i) {
+            const int16_t key = g.args[i];
+            int j = i - 1;
+            while (j >= 0 && strLess(key, g.args[j])) { g.args[j + 1] = g.args[j]; --j; }
+            g.args[j + 1] = key;
+        }
+    };
+    for (int i = 0; i < numSrcGroups; ++i) sortGroup(srcGroups[i]);
+    for (int i = 0; i < numDstGroups; ++i) sortGroup(dstGroups[i]);
+
+    auto sortGroups = [this](Group* groups, int count) {
+        for (int i = 1; i < count; ++i) {
+            const Group key = groups[i];
+            const int16_t keyRank = defSetLexRank_[key.defSetId];
+            int j = i - 1;
+            while (j >= 0 && defSetLexRank_[groups[j].defSetId] > keyRank) {
+                groups[j + 1] = groups[j]; --j;
+            }
+            groups[j + 1] = key;
+        }
+    };
+    sortGroups(srcGroups, numSrcGroups);
+    sortGroups(dstGroups, numDstGroups);
+
+    IntConnMap baseMap;
+    std::memset(baseMap.map, 0, sizeof(baseMap.map));
+    baseMap.maxArg = 0;
+
+    // Exact identity initialization matching makeAllConnectionMapsInt: every
+    // anchor arg id and every shifted chain defSet arg id starts at identity,
+    // leaving bound-variable gaps at 0.
+    for (int i = 0; i < anchorDefSetsInt_.count; ++i) {
+        const int16_t a = anchorDefSetsInt_.argId[i];
+        baseMap.map[a] = a;
+        if (a > baseMap.maxArg) baseMap.maxArg = a;
+    }
+    for (int i = 0; i < chainDefSets.count; ++i) {
+        const int16_t shifted = (int16_t)(chainDefSets.argId[i] + shiftNum);
+        assert(shifted > 0 && shifted < MAX_CONJ_ARGS * 2);
+        baseMap.map[shifted] = shifted;
+        if (shifted > baseMap.maxArg) baseMap.maxArg = shifted;
+    }
+
+    int totalForcedOpen = 0;
+    int16_t forcedOpenArg = 0;
+
+    struct OverlapGroup {
+        int dstCount = 0;
+        int16_t dstArgs[MAX_PER_GROUP] = {};
+        int16_t srcArgs[MAX_PER_GROUP] = {};
+        uint32_t allowedTargets[MAX_PER_GROUP] = {};
+        int fixed[MAX_PER_GROUP] = {};
+        int numFixed = 0;
+        int optional[MAX_PER_GROUP] = {};
+        int numOptional = 0;
+        int distinctAnchorCap = -1;
+    };
+    OverlapGroup ovGroups[MAX_DEFSET_GROUPS];
+    int numOv = 0;
+
+    for (int s = 0; s < numSrcGroups; ++s) {
+        const int16_t dsId = srcGroups[s].defSetId;
+        int dstIdx = -1;
+        for (int d = 0; d < numDstGroups; ++d) {
+            if (dstGroups[d].defSetId == dsId) { dstIdx = d; break; }
+        }
+        if (dstIdx < 0) {
+            for (int i = 0; i < srcGroups[s].count; ++i) {
+                const int16_t arg = srcGroups[s].args[i];
+                if (!domains.mayStayOpen[arg]) return;
+                ++totalForcedOpen;
+                forcedOpenArg = arg;
+                if (totalForcedOpen > 1) return;
+            }
+        } else {
+            OverlapGroup& og = ovGroups[numOv++];
+            const Group& sg = srcGroups[s];
+            const Group& dg = dstGroups[dstIdx];
+            og.dstCount = dg.count;
+            for (int i = 0; i < dg.count; ++i) og.dstArgs[i] = dg.args[i];
+            for (int j = 0; j < sg.count; ++j) {
+                const int16_t arg = sg.args[j];
+                og.srcArgs[j] = arg;
+                uint32_t mask = 0;
+                for (int t = 1; t <= dg.count; ++t) {
+                    if ((domains.anchorValues[arg] >> dg.args[t - 1]) & 1u) mask |= (1u << t);
+                }
+                og.allowedTargets[j] = mask;
+                if (!domains.mayStayOpen[arg]) {
+                    if (mask == 0u) return;
+                    og.fixed[og.numFixed++] = j;
+                } else if (mask != 0u) {
+                    og.optional[og.numOptional++] = j;
+                } else {
+                    ++totalForcedOpen;
+                    forcedOpenArg = arg;
+                    if (totalForcedOpen > 1) return;
+                }
+            }
+            if (dsId > 0 && dsId < (int16_t)maxDistinctAnchorCap_.size())
+                og.distinctAnchorCap = maxDistinctAnchorCap_[dsId];
+        }
+    }
+
+    auto pop32 = [](uint32_t x) -> int {
+        int c = 0;
+        while (x) { x &= (x - 1u); ++c; }
+        return c;
+    };
+
+    const int initialBudget = 1 - totalForcedOpen;
+    const int16_t initialOpenArg = (totalForcedOpen == 1) ? forcedOpenArg : 0;
+
+    IntConnMap curMap = baseMap;
+
+    auto buildMergedMembers = [](const OverlapGroup& og, int skipOptIdx, int* members) -> int {
+        int n = 0;
+        int f = 0;
+        int o = 0;
+        while (f < og.numFixed || o < og.numOptional) {
+            if (o == skipOptIdx) { ++o; continue; }
+            if (o >= og.numOptional || (f < og.numFixed && og.fixed[f] < og.optional[o])) {
+                members[n++] = og.fixed[f++];
+            } else {
+                members[n++] = og.optional[o++];
+            }
+        }
+        return n;
+    };
+
+    auto dfsGroup = [&](auto& selfGroup, int gIdx, int openBudget, int16_t openArg) -> void {
+        if (gIdx == numOv) {
+            fn(ctx, curMap, 1 - openBudget, openArg);
+            return;
+        }
+        const OverlapGroup& og = ovGroups[gIdx];
+        int members[MAX_PER_GROUP];
+
+        auto dfsMembers = [&](auto& selfMem, int numMembers, int mIdx, uint32_t usedAnchorMask,
+                              int nextBudget, int16_t nextOpenArg) -> void {
+            if (mIdx == numMembers) {
+                selfGroup(selfGroup, gIdx + 1, nextBudget, nextOpenArg);
+                return;
+            }
+            const int j = members[mIdx];
+            const int16_t fromArg = (int16_t)(og.srcArgs[j] + shiftNum);
+            const uint32_t allowed = og.allowedTargets[j];
+            for (int t = 1; t <= og.dstCount; ++t) {
+                if (((allowed >> t) & 1u) == 0u) continue;
+                const uint32_t newMask = usedAnchorMask | (1u << t);
+                if (og.distinctAnchorCap >= 0 && pop32(newMask) > og.distinctAnchorCap) continue;
+                curMap.map[fromArg] = og.dstArgs[t - 1];
+                selfMem(selfMem, numMembers, mIdx + 1, newMask, nextBudget, nextOpenArg);
+            }
+        };
+
+        // Phase 1: r = numOptional - 1 (exact admissibleAnchorAssignments order)
+        if (openBudget == 1 && og.numOptional >= 1) {
+            for (int skip = og.numOptional - 1; skip >= 0; --skip) {
+                const int optSlot = og.optional[skip];
+                const int16_t openShifted = (int16_t)(og.srcArgs[optSlot] + shiftNum);
+                curMap.map[openShifted] = openShifted;
+                const int numMembers = buildMergedMembers(og, skip, members);
+                dfsMembers(dfsMembers, numMembers, 0, 0u, 0, og.srcArgs[optSlot]);
+            }
+        }
+
+        // Phase 2: r = numOptional (all optional positions mapped)
+        const int numMembers = buildMergedMembers(og, -1, members);
+        dfsMembers(dfsMembers, numMembers, 0, 0u, openBudget, openArg);
+    };
+
+    dfsGroup(dfsGroup, 0, initialBudget, initialOpenArg);
+}
+
+/// @brief Integer-native twin of `checkMinSizeExpression`.
+///
+/// @details
+/// Rejects when any non-anchor block in `buf` declares a `min_size_expression`
+/// threshold strictly exceeding `chainSize`.
+///
+/// @param buf       Encoded anchor-connected conjecture buffer.
+/// @param chainSize Number of non-anchor blocks (`nse`) in `buf`.
+/// @return `true` if all minimum-size thresholds are satisfied.
+bool Conjecturer::checkMinSizeExpressionInt(const IntConjBuf& buf, int chainSize) const {
+    prof::Scope _p(prof::g_checkMinSizeExpression);
+    const int nCfg = (int)intExprConfigs_.size();
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < nCfg && "checkMinSizeExpressionInt: nameId out of range");
+        if (nid == anchorNameId_) continue;
+        if (intExprConfigs_[nid].minSizeExpr > chainSize)
+            return false;
+    }
+    return true;
+}
+
+/// @brief Integer-native twin of `passesMaxSizeFinished`.
+///
+/// @details
+/// Rejects when any block in `buf` declares a positive
+/// `max_size_expression_finished` cap strictly below `leafCount`.
+///
+/// @param buf       Encoded conjecture buffer.
+/// @param leafCount Number of non-anchor leaves in the conjecture.
+/// @return `true` if all finished-size caps are respected.
+bool Conjecturer::passesMaxSizeFinishedInt(const IntConjBuf& buf, int leafCount) const {
+    prof::Scope _p(prof::g_passesMaxSizeFinished);
+    const int nCfg = (int)intExprConfigs_.size();
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++]; pos += ar;
+        assert(nid > 0 && nid < nCfg && "passesMaxSizeFinishedInt: nameId out of range");
+        const int cap = intExprConfigs_[nid].maxSizeExprFinished;
+        if (cap > 0 && cap < leafCount) return false;
+    }
+    return true;
+}
+
+/// @brief Integer-native twin of `controlEquality`.
+///
+/// @details
+/// Enforces ascending argument order (`args[0] <= args[1]`) on the first
+/// equality atom and forbids duplicate combinable `"(1)"` arguments inside any
+/// checked atom (non-incubator mode checks all atoms; incubator mode checks
+/// `=` only; uncombinable `"(1)"` parameters may repeat).
+///
+/// @param buf Encoded conjecture buffer.
+/// @return `true` when equality orientation and combinable element distinctness hold.
+bool Conjecturer::controlEqualityInt(const IntConjBuf& buf) const {
+    prof::Scope _p(prof::g_controlEquality);
+    bool checkedFirstEq = false;
+    const int nCfg = (int)intExprConfigs_.size();
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++];
+        assert(nid > 0 && nid < nCfg && ar >= 0 && ar <= gl::ExecutionParameters::MAX_ARITY
+               && "controlEqualityInt: block metadata out of range");
+        if (!checkedFirstEq && eqNameId_ > 0 && nid == eqNameId_) {
+            assert(ar >= 2);
+            checkedFirstEq = true;
+            if (buf.data[pos] > buf.data[pos + 1]) return false;
+        }
+        if (!config_.parameters.incubator_mode || nid == eqNameId_) {
+            const IntExprConfig& ic = intExprConfigs_[nid];
+            int16_t seenVals[gl::ExecutionParameters::MAX_ARITY];
+            int numSeen = 0;
+            for (int a = 0; a < ar; ++a) {
+                if (!ic.slotIsElement[a] || !ic.positionCombinable[a]) continue;
+                const int16_t v = buf.data[pos + a];
+                for (int k = 0; k < numSeen; ++k) {
+                    if (seenVals[k] == v) return false;
+                }
+                seenVals[numSeen++] = v;
+            }
+        }
+        pos += ar;
+    }
+    return true;
+}
+
+/// @brief Integer-native twin of `passesMaxDistinctAnchorValuesPerType`.
+///
+/// @details
+/// Collects distinct argument values shared between the anchor atom and
+/// non-anchor atoms grouped by each anchor slot's definition set, and rejects
+/// when any configured `max_distinct_anchor_values_per_type` cap is exceeded.
+///
+/// @param buf Encoded anchor-connected conjecture buffer.
+/// @return `true` when distinct shared anchor values stay within configured caps.
+bool Conjecturer::passesMaxDistinctAnchorValuesPerTypeInt(const IntConjBuf& buf) const {
+    if (config_.parameters.max_distinct_anchor_values_per_type.empty()) return true;
+    if (anchorNameId_ <= 0) return true;
+
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    uint64_t nonAnchorArgMask = 0;
+    int16_t anchorArgs[gl::ExecutionParameters::MAX_ARITY] = {};
+    int anchorArity = 0;
+    bool anchorFound = false;
+
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++];
+        assert(ar >= 0 && ar <= gl::ExecutionParameters::MAX_ARITY);
+        if (nid == anchorNameId_) {
+            if (!anchorFound) {
+                anchorFound = true;
+                anchorArity = ar;
+                for (int a = 0; a < ar; ++a) anchorArgs[a] = buf.data[pos + a];
+            }
+        } else {
+            for (int a = 0; a < ar; ++a) {
+                const int16_t v = buf.data[pos + a];
+                assert(v > 0 && v < kMaxVal && "passesMaxDistinctAnchorValuesPerTypeInt: arg out of range");
+                nonAnchorArgMask |= (1ULL << v);
+            }
+        }
+        pos += ar;
+    }
+    if (!anchorFound) return true;
+
+    int16_t seenDs[gl::ExecutionParameters::MAX_ARITY];
+    uint64_t seenMask[gl::ExecutionParameters::MAX_ARITY];
+    int nSeen = 0;
+    for (int a = 0; a < anchorArity; ++a) {
+        const int16_t dsId = anchorPosDefSet_[a];
+        assert(dsId > 0 && dsId < MAX_NAME_IDS);
+        if (dsId >= (int16_t)maxDistinctAnchorCap_.size()) continue;
+        if (maxDistinctAnchorCap_[dsId] < 0) continue;
+        const int16_t val = anchorArgs[a];
+        assert(val > 0 && val < kMaxVal);
+        if (((nonAnchorArgMask >> val) & 1ULL) == 0ULL) continue;
+        int slot = -1;
+        for (int s = 0; s < nSeen; ++s) {
+            if (seenDs[s] == dsId) { slot = s; break; }
+        }
+        if (slot < 0) {
+            assert(nSeen < gl::ExecutionParameters::MAX_ARITY);
+            slot = nSeen++;
+            seenDs[slot] = dsId;
+            seenMask[slot] = 0ULL;
+        }
+        seenMask[slot] |= (1ULL << val);
+    }
+    for (int s = 0; s < nSeen; ++s) {
+        const int cap = maxDistinctAnchorCap_[seenDs[s]];
+        uint64_t m = seenMask[s];
+        int cnt = 0;
+        while (m) { m &= (m - 1ULL); ++cnt; }
+        if (cnt > cap) return false;
+    }
+    return true;
+}
+
+/// @brief Integer-native twin of `passesComplexityFinished`.
+///
+/// @details
+/// Enforces `max_complexity_if_anchor_parameter_connected_finished` per
+/// definition set when both the conjecture's complexity level (`numBlocks - 1`)
+/// and non-anchor arity sum exceed the configured thresholds while an anchor
+/// argument of that type appears in non-anchor atoms.
+///
+/// @param buf Encoded anchor-connected conjecture buffer.
+/// @return `true` when finished complexity caps are satisfied.
+bool Conjecturer::passesComplexityFinishedInt(const IntConjBuf& buf) const {
+    prof::Scope _p(prof::g_passesComplexityFinished);
+    if (config_.parameters.max_complexity_if_anchor_parameter_connected_finished.empty()) return true;
+    if (anchorNameId_ <= 0) return true;
+
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    int numBlocks = 0;
+    int nonAnchorAritySum = 0;
+    uint64_t nonAnchorArgMask = 0;
+    int16_t anchorArgs[gl::ExecutionParameters::MAX_ARITY] = {};
+    int anchorArity = 0;
+    bool anchorFound = false;
+
+    int pos = 0;
+    while (pos < buf.len) {
+        const int16_t bc = buf.data[pos++]; pos += bc;
+        const int16_t nid = buf.data[pos++];
+        const int16_t ar = buf.data[pos++];
+        assert(ar >= 0 && ar <= gl::ExecutionParameters::MAX_ARITY);
+        ++numBlocks;
+        if (nid == anchorNameId_) {
+            if (!anchorFound) {
+                anchorFound = true;
+                anchorArity = ar;
+                for (int a = 0; a < ar; ++a) anchorArgs[a] = buf.data[pos + a];
+            }
+        } else {
+            nonAnchorAritySum += ar;
+            for (int a = 0; a < ar; ++a) {
+                const int16_t v = buf.data[pos + a];
+                assert(v > 0 && v < kMaxVal && "passesComplexityFinishedInt: arg out of range");
+                nonAnchorArgMask |= (1ULL << v);
+            }
+        }
+        pos += ar;
+    }
+    if (!anchorFound) return true;
+
+    const int complexityLevel = (numBlocks > 0) ? (numBlocks - 1) : 0;
+    for (int a = 0; a < anchorArity; ++a) {
+        const int16_t dsId = anchorPosDefSet_[a];
+        assert(dsId > 0 && dsId < MAX_NAME_IDS);
+        if (dsId >= (int16_t)maxComplexityFinishedCap_.size()) continue;
+        const int compCap = maxComplexityFinishedCap_[dsId].first;
+        const int arityCap = maxComplexityFinishedCap_[dsId].second;
+        if (compCap < 0 || compCap >= complexityLevel || arityCap >= nonAnchorAritySum) continue;
+        const int16_t val = anchorArgs[a];
+        assert(val > 0 && val < kMaxVal);
+        if ((nonAnchorArgMask >> val) & 1ULL) return false;
+    }
+    return true;
+}
+
+/// @brief Integer-native twin of `passesInPremiseFilter`.
+///
+/// @details
+/// Rejects any anchor-connected conjecture that contains an `in[a,b]` premise
+/// where both `a` and `b` appear directly as anchor arguments.
+///
+/// @param buf Encoded anchor-connected conjecture buffer.
+/// @return `true` when no premise tests set membership between two anchor args.
+bool Conjecturer::passesInPremiseFilterInt(const IntConjBuf& buf) const {
+    prof::Scope _p(prof::g_passesInPremiseFilter);
+    if (inNameId_ <= 0) return true;
+
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    ParsedChainInt chain;
+    parseChainInt(buf, chain);
+    uint64_t allSlotMask = 0;
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        if (chain.blocks[i].nameId == anchorNameId_) {
+            for (int a = 0; a < chain.blocks[i].arity; ++a) {
+                assert(anchorPosDefSet_[a] > 0 && "passesInPremiseFilterInt: anchor slot defSet missing");
+                const int16_t v = chain.blocks[i].args[a];
+                assert(v > 0 && v < kMaxVal);
+                allSlotMask |= (1ULL << v);
+            }
+            break;
+        }
+    }
+    if (allSlotMask == 0ULL) return true;
+
+    for (int i = 0; i + 1 < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        if (b.nameId == inNameId_) {
+            assert(b.arity >= 2);
+            const int16_t a0 = b.args[0];
+            const int16_t a1 = b.args[1];
+            assert(a0 > 0 && a0 < kMaxVal && a1 > 0 && a1 < kMaxVal);
+            if (((allSlotMask >> a0) & 1ULL) && ((allSlotMask >> a1) & 1ULL)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// @brief Integer-native twin of `checkInputVariablesTheoremOperatorHead`.
+///
+/// @details
+/// Decodes `buf`, strips any anchor block, identifies defining-premise
+/// producers used by operators (`D-910`), and verifies either equal
+/// non-anchor entry-argument closures between conclusion and an earlier
+/// producer of `outputVar`, an anchor-constant output in `incubator_mode`,
+/// or a balanced defining-premise round-trip in which every upstream
+/// producer path returns without self-loop or multi-producer ambiguity,
+/// `outputVar` is reached via at least one defining-premise producer, and
+/// auxiliary non-anchor entry arguments outside `{outputVar}` match between
+/// defining-premise paths and non-defining paths.
+///
+/// @param buf Encoded anchor-connected conjecture buffer.
+/// @return `true` when operator-head producer rules hold (or head is non-operator).
+bool Conjecturer::checkInputVariablesTheoremOperatorHeadInt(const IntConjBuf& buf) const {
+    prof::Scope _p(prof::g_checkInputVarsHead);
+    ParsedChainInt fullChain;
+    parseChainInt(buf, fullChain);
+
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    bool anchorArgs[kMaxVal] = {};
+    ParsedChainInt::Block blocks[MAX_CONJ_ARGS];
+    int numBlocks = 0;
+    bool anchorRemoved = false;
+    for (int i = 0; i < fullChain.numBlocks; ++i) {
+        if (!anchorRemoved && fullChain.blocks[i].nameId == anchorNameId_) {
+            anchorRemoved = true;
+            for (int a = 0; a < fullChain.blocks[i].arity; ++a) {
+                anchorArgs[fullChain.blocks[i].args[a]] = true;
+            }
+            continue;
+        }
+        blocks[numBlocks++] = fullChain.blocks[i];
+    }
+    if (numBlocks == 0) return true;
+
+    const int nCfg = (int)intExprConfigs_.size();
+    const ParsedChainInt::Block& lastBlk = blocks[numBlocks - 1];
+    assert(lastBlk.nameId > 0 && lastBlk.nameId < nCfg);
+    if (!intExprConfigs_[lastBlk.nameId].isOperator)
+        return true;
+
+    struct IOList {
+        int numIn = 0;
+        int numOut = 0;
+        int16_t ins[gl::ExecutionParameters::MAX_ARITY] = {};
+        int16_t outs[gl::ExecutionParameters::MAX_ARITY] = {};
+    };
+    IOList io[MAX_CONJ_ARGS];
+    bool isOpNode[kMaxVal] = {};
+    bool isDefiningProducer[MAX_CONJ_ARGS] = {};
+
+    for (int i = 0; i < numBlocks; ++i) {
+        const ParsedChainInt::Block& b = blocks[i];
+        assert(b.nameId > 0 && b.nameId < nCfg);
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (cfg.isOperator) {
+            for (int k = 0; k < cfg.numProducerInputArgs; ++k) {
+                const int16_t v = b.args[cfg.indicesProducerInputArgs[k]];
+                io[i].ins[io[i].numIn++] = v;
+                isOpNode[v] = true;
+            }
+            for (int k = 0; k < cfg.numOutputArgs; ++k) {
+                const int16_t v = b.args[cfg.indicesOutputArgs[k]];
+                io[i].outs[io[i].numOut++] = v;
+                isOpNode[v] = true;
+            }
+        } else {
+            for (int k = 0; k < cfg.numInputArgs; ++k) {
+                io[i].ins[io[i].numIn++] = b.args[cfg.indicesInputArgs[k]];
+            }
+            for (int k = 0; k < cfg.numOutputArgs; ++k) {
+                io[i].outs[io[i].numOut++] = b.args[cfg.indicesOutputArgs[k]];
+            }
+        }
+    }
+
+    // Apply producerAtoms logic for defining premises used by an operator
+    for (int i = 0; i + 1 < numBlocks; ++i) {
+        const ParsedChainInt::Block& b = blocks[i];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (cfg.isOperator || b.nameId == anchorNameId_ || b.negated
+            || cfg.numOutputArgs != 0 || cfg.numUniquelyDefinable == 0)
+            continue;
+        bool used = false;
+        for (int k = 0; k < cfg.numUniquelyDefinable; ++k) {
+            if (isOpNode[b.args[cfg.indicesUniquelyDefinable[k]]]) { used = true; break; }
+        }
+        if (!used) continue;
+        isDefiningProducer[i] = true;
+        io[i].numIn = 0;
+        io[i].numOut = 0;
+        for (int a = 0; a < b.arity; ++a) {
+            bool determined = false;
+            for (int k = 0; k < cfg.numUniquelyDefinable; ++k) {
+                if (cfg.indicesUniquelyDefinable[k] == a) { determined = true; break; }
+            }
+            if (determined) io[i].outs[io[i].numOut++] = b.args[a];
+            else io[i].ins[io[i].numIn++] = b.args[a];
+        }
+    }
+
+    assert(io[numBlocks - 1].numOut == 1);
+    const int16_t outputVar = io[numBlocks - 1].outs[0];
+    const int lastIdx = numBlocks - 1;
+    int secondLastIndex = -1;
+    for (int i = 0; i < numBlocks; ++i) {
+        for (int ok = 0; ok < io[i].numOut; ++ok) {
+            if (io[i].outs[ok] == outputVar) {
+                if (i == lastIdx) {
+                    if (config_.parameters.incubator_mode && anchorArgs[outputVar])
+                        return true;
+                    if (anchorArgs[outputVar])
+                        return false;
+                    // Reject direct self-loops on the head operator before DFS.
+                    for (int k = 0; k < io[lastIdx].numIn; ++k) {
+                        if (io[lastIdx].ins[k] == outputVar) return false;
+                    }
+                    // Balanced defining-premise round-trip: explore every earlier producer
+                    // (< lastIdx) with cycle detection and path-local `viaDef` tracking.
+                    bool isAnchorToken[kMaxVal] = {};
+                    for (int v = 0; v < kMaxVal; ++v) isAnchorToken[v] = anchorArgs[v];
+                    for (int a = 0; a < anchorDefSetsInt_.count; ++a) {
+                        isAnchorToken[anchorDefSetsInt_.argId[a]] = true;
+                    }
+                    bool visited[MAX_CONJ_ARGS][2] = {};
+                    bool onStack[MAX_CONJ_ARGS] = {};
+                    bool defEntry[kMaxVal] = {};
+                    bool nonDefEntry[kMaxVal] = {};
+                    bool badBranch = false;
+                    auto dfs = [&](auto& self, int idx, bool viaDef) -> void {
+                        if (badBranch) return;
+                        onStack[idx] = true;
+                        for (int k = 0; k < io[idx].numIn; ++k) {
+                            const int16_t inArg = io[idx].ins[k];
+                            int matchCount = 0;
+                            int matchedProdIdx = -1;
+                            for (int prodIdx = 0; prodIdx < lastIdx; ++prodIdx) {
+                                bool matchesOut = false;
+                                for (int ok2 = 0; ok2 < io[prodIdx].numOut; ++ok2) {
+                                    if (io[prodIdx].outs[ok2] == inArg) { matchesOut = true; break; }
+                                }
+                                if (!matchesOut) continue;
+                                ++matchCount;
+                                matchedProdIdx = prodIdx;
+                            }
+                            if (matchCount > 1) {
+                                badBranch = true;
+                                break;
+                            }
+                            if (matchCount == 1) {
+                                if (onStack[matchedProdIdx]) {
+                                    badBranch = true;
+                                    break;
+                                }
+                                const bool nextViaDef = viaDef || isDefiningProducer[matchedProdIdx];
+                                if (!visited[matchedProdIdx][nextViaDef ? 1 : 0]) {
+                                    self(self, matchedProdIdx, nextViaDef);
+                                    if (badBranch) break;
+                                }
+                            } else {
+                                if (isAnchorToken[inArg]) continue;
+                                if (viaDef) defEntry[inArg] = true;
+                                else nonDefEntry[inArg] = true;
+                            }
+                        }
+                        onStack[idx] = false;
+                        visited[idx][viaDef ? 1 : 0] = true;
+                    };
+                    dfs(dfs, lastIdx, false);
+                    if (badBranch || !defEntry[outputVar]) return false;
+                    defEntry[outputVar] = false;
+                    nonDefEntry[outputVar] = false;
+                    return std::memcmp(defEntry, nonDefEntry, sizeof(defEntry)) == 0;
+                }
+                secondLastIndex = i;
+                break;
+            }
+        }
+        if (secondLastIndex >= 0) break;
+    }
+    assert(secondLastIndex >= 0);
+
+    auto computeEntryArgs = [&](int startIdx, bool outMask[kMaxVal]) {
+        bool visited[MAX_CONJ_ARGS] = {};
+        std::memset(outMask, 0, sizeof(bool) * kMaxVal);
+        int stack[MAX_CONJ_ARGS];
+        int sp = 0;
+        visited[startIdx] = true;
+        stack[sp++] = startIdx;
+        while (sp > 0) {
+            const int idx = stack[--sp];
+            for (int k = 0; k < io[idx].numIn; ++k) {
+                const int16_t inArg = io[idx].ins[k];
+                int prodIdx = -1;
+                for (int i2 = 0; i2 < numBlocks; ++i2) {
+                    for (int ok = 0; ok < io[i2].numOut; ++ok) {
+                        if (io[i2].outs[ok] == inArg) { prodIdx = i2; break; }
+                    }
+                    if (prodIdx >= 0) break;
+                }
+                if (prodIdx >= 0) {
+                    if (!visited[prodIdx]) {
+                        visited[prodIdx] = true;
+                        assert(sp < MAX_CONJ_ARGS && "checkInputVariablesTheoremOperatorHeadInt: DFS stack overflow");
+                        stack[sp++] = prodIdx;
+                    }
+                } else {
+                    outMask[inArg] = true;
+                }
+            }
+        }
+    };
+
+    bool ea1[kMaxVal], ea2[kMaxVal];
+    computeEntryArgs(numBlocks - 1, ea1);
+    computeEntryArgs(secondLastIndex, ea2);
+
+    // Clear anchor definition_sets keys (in integer encoding, anchor's positional keys 1..anchorDefSetsInt_.count)
+    for (int i = 0; i < anchorDefSetsInt_.count; ++i) {
+        const int16_t k = anchorDefSetsInt_.argId[i];
+        ea1[k] = false;
+        ea2[k] = false;
+    }
+    return std::memcmp(ea1, ea2, sizeof(ea1)) == 0;
+}
+
+/// @brief Integer-native twin of `checkInputVariablesOrder`.
+///
+/// @details
+/// Mirrors all structural checks of `checkInputVariablesOrder`: binary operator
+/// input ordering consistency, per-side input position consistency, tertiary
+/// intersection, single-operator mirror relaxation, non-tautology across left/
+/// right subchains, and single-input operator uniqueness outside equality
+/// candidates.
+///
+/// @param buf Encoded conjecture buffer.
+/// @return `true` when input variable ordering and structure constraints hold.
+bool Conjecturer::checkInputVariablesOrderInt(const IntConjBuf& buf) const {
+    prof::Scope _p(prof::g_checkInputVarsOrder);
+    ParsedChainInt chain;
+    parseChainInt(buf, chain);
+    assert(chain.numBlocks >= 1 && "checkInputVariablesOrderInt: empty chain");
+    const int nCfg = (int)intExprConfigs_.size();
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+
+    // findDigitArgs
+    bool isDigit[kMaxVal] = {};
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        assert(b.nameId > 0 && b.nameId < nCfg);
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        for (int k = 0; k < cfg.numInputArgs; ++k) {
+            isDigit[b.args[cfg.indicesInputArgs[k]]] = true;
+        }
+    }
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        if (b.nameId == anchorNameId_) {
+            for (int a = 0; a < b.arity; ++a) isDigit[b.args[a]] = false;
+        }
+    }
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        for (int k = 0; k < cfg.numOutputArgs; ++k) {
+            isDigit[b.args[cfg.indicesOutputArgs[k]]] = false;
+        }
+    }
+
+    // OperatorId signature: blanks every slot matching any IO arg value of `b`
+    // (exact twin of `getOperatorId` + `ce::replaceKeysInString`).
+    struct OpKey {
+        int16_t nameId = 0;
+        int16_t arity = 0;
+        int16_t fixedArgs[gl::ExecutionParameters::MAX_ARITY] = {};
+        bool operator==(const OpKey& o) const {
+            if (nameId != o.nameId || arity != o.arity) return false;
+            for (int i = 0; i < arity; ++i) if (fixedArgs[i] != o.fixedArgs[i]) return false;
+            return true;
+        }
+    };
+    auto makeOpKey = [&](const ParsedChainInt::Block& b) -> OpKey {
+        OpKey k;
+        k.nameId = b.nameId;
+        k.arity = b.arity;
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        bool blankVal[kMaxVal] = {};
+        for (int i = 0; i < cfg.numInputArgs; ++i) blankVal[b.args[cfg.indicesInputArgs[i]]] = true;
+        for (int i = 0; i < cfg.numOutputArgs; ++i) blankVal[b.args[cfg.indicesOutputArgs[i]]] = true;
+        for (int a = 0; a < b.arity; ++a) k.fixedArgs[a] = blankVal[b.args[a]] ? -1 : b.args[a];
+        return k;
+    };
+
+    bool result = true;
+    struct OrderEntry {
+        OpKey op;
+        int16_t minArg;
+        int16_t maxArg;
+        int16_t leftArg;
+        int16_t rightArg;
+    };
+    OrderEntry orderMap[MAX_CONJ_ARGS];
+    int numOrder = 0;
+    std::pair<int16_t, int16_t> orderPairs[MAX_CONJ_ARGS];
+    int numPairs = 0;
+
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (!cfg.isOperator || cfg.numInputArgs != 2) continue;
+        const int16_t argL = b.args[cfg.indicesInputArgs[0]];
+        const int16_t argR = b.args[cfg.indicesInputArgs[1]];
+        if (isDigit[argL] && isDigit[argR]) {
+            const int16_t mn = argL < argR ? argL : argR;
+            const int16_t mx = argL < argR ? argR : argL;
+            const OpKey ok = makeOpKey(b);
+            bool foundMap = false;
+            for (int m = 0; m < numOrder; ++m) {
+                if (orderMap[m].op == ok && orderMap[m].minArg == mn && orderMap[m].maxArg == mx) {
+                    orderMap[m].leftArg = argL;
+                    orderMap[m].rightArg = argR;
+                    foundMap = true;
+                    break;
+                }
+            }
+            if (!foundMap) {
+                assert(numOrder < MAX_CONJ_ARGS);
+                orderMap[numOrder++] = {ok, mn, mx, argL, argR};
+            }
+            bool seenPair = false;
+            for (int p = 0; p < numPairs; ++p) {
+                if (orderPairs[p].first == mn && orderPairs[p].second == mx) { seenPair = true; break; }
+            }
+            if (seenPair) {
+                result = false;
+            } else {
+                assert(numPairs < MAX_CONJ_ARGS);
+                orderPairs[numPairs++] = {mn, mx};
+            }
+        }
+    }
+
+    auto getLeftRightRec = [&](auto& self, int blkIdx, bool* visited,
+                               bool* outL, bool* outR) -> void {
+        if (visited[blkIdx]) return;
+        visited[blkIdx] = true;
+        const ParsedChainInt::Block& b = chain.blocks[blkIdx];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (isDigit[b.args[0]]) {
+            outL[b.args[0]] = true;
+        } else {
+            const int16_t targetIn0 = b.args[cfg.indicesInputArgs[0]];
+            for (int e = 0; e < chain.numBlocks; ++e) {
+                const ParsedChainInt::Block& be = chain.blocks[e];
+                const IntExprConfig& elemCfg = intExprConfigs_[be.nameId];
+                if (elemCfg.isOperator && elemCfg.numInputArgs == 2 && be.args[elemCfg.indicesOutputArgs[0]] == targetIn0) {
+                    bool subL[kMaxVal] = {}, subR[kMaxVal] = {};
+                    self(self, e, visited, subL, subR);
+                    for (int v = 0; v < kMaxVal; ++v) if (subL[v] || subR[v]) outL[v] = true;
+                }
+            }
+        }
+        if (isDigit[b.args[1]]) {
+            outR[b.args[1]] = true;
+        } else {
+            const int16_t targetIn1 = b.args[cfg.indicesInputArgs[1]];
+            for (int e = 0; e < chain.numBlocks; ++e) {
+                const ParsedChainInt::Block& be = chain.blocks[e];
+                const IntExprConfig& elemCfg = intExprConfigs_[be.nameId];
+                if (elemCfg.isOperator && elemCfg.numInputArgs == 2 && be.args[elemCfg.indicesOutputArgs[0]] == targetIn1) {
+                    bool subL[kMaxVal] = {}, subR[kMaxVal] = {};
+                    self(self, e, visited, subL, subR);
+                    for (int v = 0; v < kMaxVal; ++v) if (subL[v] || subR[v]) outR[v] = true;
+                }
+            }
+        }
+    };
+
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+        if (!cfg.isOperator || cfg.numInputArgs != 2) continue;
+        bool visited[MAX_CONJ_ARGS] = {};
+        bool leftD[kMaxVal] = {}, rightD[kMaxVal] = {};
+        getLeftRightRec(getLeftRightRec, i, visited, leftD, rightD);
+        const OpKey ok = makeOpKey(b);
+        for (int m = 0; m < numOrder; ++m) {
+            if (orderMap[m].op == ok) {
+                const int16_t mn = orderMap[m].minArg;
+                const int16_t mx = orderMap[m].maxArg;
+                if (leftD[mn] && rightD[mx]) {
+                    if (orderMap[m].leftArg != mn || orderMap[m].rightArg != mx) result = false;
+                }
+                if (leftD[mx] && rightD[mn]) {
+                    if (orderMap[m].leftArg != mx || orderMap[m].rightArg != mn) result = false;
+                }
+            }
+        }
+    }
+
+    // getLeftRightChains on noAnchor = blocks[1 .. chain.numBlocks - 1]
+    // When chain.numBlocks == 1, matches getLeftRightChains's {left={}, right={chain[0]}}.
+    int rightChainIdx[MAX_CONJ_ARGS];
+    int rightCount = 0;
+    int leftChainIdx[MAX_CONJ_ARGS];
+    int leftCount = 0;
+    if (chain.numBlocks == 1) {
+        rightChainIdx[rightCount++] = 0;
+    } else {
+        bool inRight[MAX_CONJ_ARGS] = {};
+        auto collectRight = [&](auto& self, int idx) -> void {
+            if (inRight[idx]) return;
+            inRight[idx] = true;
+            rightChainIdx[rightCount++] = idx;
+            const ParsedChainInt::Block& h = chain.blocks[idx];
+            const IntExprConfig& hCfg = intExprConfigs_[h.nameId];
+            for (int e = 1; e < chain.numBlocks; ++e) {
+                const ParsedChainInt::Block& be = chain.blocks[e];
+                const IntExprConfig& elemCfg = intExprConfigs_[be.nameId];
+                if (!elemCfg.isOperator) continue;
+                const int16_t exprOut = be.args[elemCfg.indicesOutputArgs[0]];
+                bool match = false;
+                for (int k = 0; k < hCfg.numInputArgs; ++k) {
+                    if (h.args[hCfg.indicesInputArgs[k]] == exprOut) { match = true; break; }
+                }
+                if (match) self(self, e);
+            }
+        };
+        collectRight(collectRight, chain.numBlocks - 1);
+        for (int e = 1; e < chain.numBlocks; ++e) {
+            if (!inRight[e]) leftChainIdx[leftCount++] = e;
+        }
+    }
+
+    auto checkInputPos = [&](const int* subIdx, int count) -> bool {
+        struct PosRec { OpKey op; int16_t arg; int ind; };
+        PosRec recs[MAX_CONJ_ARGS * 2];
+        int nRec = 0;
+        for (int s = 0; s < count; ++s) {
+            const ParsedChainInt::Block& b = chain.blocks[subIdx[s]];
+            const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+            if (!cfg.isOperator || cfg.numInputArgs != 2) continue;
+            const OpKey ok = makeOpKey(b);
+            for (int argInd = 0; argInd < 2; ++argInd) {
+                const int16_t arg = b.args[cfg.indicesInputArgs[argInd]];
+                if (!isDigit[arg]) continue;
+                bool found = false;
+                for (int r = 0; r < nRec; ++r) {
+                    if (recs[r].arg == arg && recs[r].op == ok) {
+                        if (recs[r].ind != argInd) return false;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    assert(nRec < MAX_CONJ_ARGS * 2);
+                    recs[nRec++] = {ok, arg, argInd};
+                }
+            }
+        }
+        return true;
+    };
+
+    if (result) {
+        result = checkInputPos(leftChainIdx, leftCount) && checkInputPos(rightChainIdx, rightCount);
+    }
+
+    if (result) {
+        OpKey leftTerts[MAX_CONJ_ARGS], rightTerts[MAX_CONJ_ARGS];
+        int nLT = 0, nRT = 0;
+        for (int s = 0; s < leftCount; ++s) {
+            const ParsedChainInt::Block& b = chain.blocks[leftChainIdx[s]];
+            if (intExprConfigs_[b.nameId].isOperator && intExprConfigs_[b.nameId].numInputArgs == 2) {
+                assert(nLT < MAX_CONJ_ARGS);
+                leftTerts[nLT++] = makeOpKey(b);
+            }
+        }
+        for (int s = 0; s < rightCount; ++s) {
+            const ParsedChainInt::Block& b = chain.blocks[rightChainIdx[s]];
+            if (intExprConfigs_[b.nameId].isOperator && intExprConfigs_[b.nameId].numInputArgs == 2) {
+                assert(nRT < MAX_CONJ_ARGS);
+                rightTerts[nRT++] = makeOpKey(b);
+            }
+        }
+        if (nLT > 0 && nRT > 0) {
+            bool anyMatch = false;
+            for (int i = 0; i < nLT && !anyMatch; ++i) {
+                for (int j = 0; j < nRT; ++j) {
+                    if (leftTerts[i] == rightTerts[j]) { anyMatch = true; break; }
+                }
+            }
+            if (!anyMatch) result = false;
+        }
+    }
+
+    // onlyOneOperator relaxation (only needed if result == false)
+    if (!result && chain.numBlocks >= 2) {
+        const ParsedChainInt::Block& headBlk = chain.blocks[chain.numBlocks - 1];
+        if (intExprConfigs_[headBlk.nameId].isOperator) {
+            const OpKey headKey = makeOpKey(headBlk);
+            bool same = true;
+            for (int e = 1; e < chain.numBlocks; ++e) {
+                const ParsedChainInt::Block& be = chain.blocks[e];
+                if (!intExprConfigs_[be.nameId].isOperator || !(makeOpKey(be) == headKey)) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                SignedIntConjBuf sbuf;
+                sbuf.buf = buf;
+                char resh[MAX_CONJ_TEXT], mirr[MAX_CONJ_TEXT];
+                const int rLen = reshuffleSignedInt(sbuf, resh, MAX_CONJ_TEXT);
+                const int mLen = createReshuffledMirroredSignedInt(sbuf, mirr, MAX_CONJ_TEXT);
+                if (rLen == mLen && rLen > 0 && std::memcmp(resh, mirr, (size_t)rLen) == 0) {
+                    result = true;
+                }
+            }
+        }
+    }
+
+    // checkTautology: removeOutputs(leftChain) != removeOutputs(rightChain)
+    if (result) {
+        auto collectOutMask = [&](const int* subIdx, int count, bool isOut[kMaxVal]) {
+            std::memset(isOut, 0, sizeof(bool) * kMaxVal);
+            for (int s = 0; s < count; ++s) {
+                const ParsedChainInt::Block& b = chain.blocks[subIdx[s]];
+                const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+                for (int k = 0; k < cfg.numOutputArgs; ++k) {
+                    isOut[b.args[cfg.indicesOutputArgs[k]]] = true;
+                }
+            }
+        };
+        if (leftCount == rightCount) {
+            bool isOutL[kMaxVal], isOutR[kMaxVal];
+            collectOutMask(leftChainIdx, leftCount, isOutL);
+            collectOutMask(rightChainIdx, rightCount, isOutR);
+            bool identical = true;
+            for (int s = 0; s < leftCount && identical; ++s) {
+                const ParsedChainInt::Block& bL = chain.blocks[leftChainIdx[s]];
+                const ParsedChainInt::Block& bR = chain.blocks[rightChainIdx[s]];
+                if (bL.nameId != bR.nameId || bL.arity != bR.arity || bL.negated != bR.negated) {
+                    identical = false;
+                    break;
+                }
+                for (int a = 0; a < bL.arity; ++a) {
+                    const int16_t vL = bL.args[a], vR = bR.args[a];
+                    const bool oL = isOutL[vL];
+                    const bool oR = isOutR[vR];
+                    if (oL != oR || (!oL && vL != vR)) { identical = false; break; }
+                }
+            }
+            if (identical) result = false;
+        }
+    }
+
+    // checkFunctions when !qualifiedForEquality: blank every occurrence of `output`
+    // in `b.args` (exact twin of `ce::replaceKeysInString(expr, {{output, ""}})`).
+    if (result && !qualifiedForEqualityInt(chain)) {
+        struct UnarySig {
+            int16_t nameId;
+            int16_t arity;
+            int16_t args[gl::ExecutionParameters::MAX_ARITY];
+        };
+        UnarySig sigs[MAX_CONJ_ARGS];
+        int nSigs = 0;
+        for (int i = 0; i < chain.numBlocks; ++i) {
+            const ParsedChainInt::Block& b = chain.blocks[i];
+            const IntExprConfig& cfg = intExprConfigs_[b.nameId];
+            if (!cfg.isOperator || cfg.numInputArgs != 1) continue;
+            UnarySig us;
+            us.nameId = b.nameId;
+            us.arity = b.arity;
+            const int16_t outVal = b.args[cfg.indicesOutputArgs[0]];
+            for (int a = 0; a < b.arity; ++a) us.args[a] = (b.args[a] == outVal) ? -1 : b.args[a];
+            for (int s = 0; s < nSigs; ++s) {
+                if (sigs[s].nameId == us.nameId && sigs[s].arity == us.arity) {
+                    bool eq = true;
+                    for (int a = 0; a < us.arity; ++a) if (sigs[s].args[a] != us.args[a]) { eq = false; break; }
+                    if (eq) return false;
+                }
+            }
+            assert(nSigs < MAX_CONJ_ARGS);
+            sigs[nSigs++] = us;
+        }
+    }
+
+    return result;
+}
+
+/// @brief Render `sbuf` into caller-supplied character buffer `outBuf` without
+///        heap allocation.
+///
+/// @details
+/// Decodes every quantifier prefix `(>[bv...]` and leaf `(!)(name[args])`
+/// in chain order directly into `outBuf[0..capacity-1]`.
+///
+/// @param sbuf     Signed integer-encoded conjecture buffer.
+/// @param outBuf   Destination character array.
+/// @param capacity Byte capacity of `outBuf`.
+/// @return Number of bytes written to `outBuf`.
+int Conjecturer::decodeSignedExpr(const SignedIntConjBuf& sbuf, char* outBuf, int capacity) const {
+    ParsedChainInt chain;
+    parseChainInt(sbuf.buf, chain, sbuf.negated);
+    int len = 0;
+    auto put = [&](char c) {
+        assert(len < capacity && "decodeSignedExpr: exceeds capacity");
+        outBuf[len++] = c;
+    };
+    auto putDec = [&](int16_t v) {
+        assert(v >= 0);
+        char rev[8];
+        int n = 0;
+        int val = v;
+        do { rev[n++] = char('0' + val % 10); val /= 10; } while (val > 0);
+        for (int i = n - 1; i >= 0; --i) put(rev[i]);
+    };
+    auto putBlock = [&](const ParsedChainInt::Block& b) {
+        if (b.negated) put('!');
+        put('(');
+        for (char c : nameMap_.decode(b.nameId)) put(c);
+        put('[');
+        for (int a = 0; a < b.arity; ++a) {
+            if (a > 0) put(',');
+            putDec(b.args[a]);
+        }
+        put(']');
+        put(')');
+    };
+
+    const int chainLen = chain.numBlocks - 1;
+    for (int i = 0; i < chainLen; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        put('(');
+        put('>');
+        put('[');
+        for (int k = 0; k < b.boundCount; ++k) {
+            if (k > 0) put(',');
+            putDec(sbuf.buf.data[b.bvOffset + k]);
+        }
+        put(']');
+        putBlock(b);
+    }
+    putBlock(chain.blocks[chainLen]);
+    for (int i = 0; i < chainLen; ++i) put(')');
+    return len;
+}
+
+/// @brief Integer-native twin of `patternInConjecture` operating directly on
+///        a `SignedIntConjBuf`, decoding only on guarded fallback matches.
+///
+/// @details
+/// Evaluates compiled structural matchers across all 10 `CompiledExcludePattern::Kind`
+/// variants directly on decoded blocks; for remaining `FallbackRegex` entries, evaluates
+/// sound necessary preconditions (positive equality count, mandatory top-level literal count,
+/// or repeating alternation sum) before lazily rendering `sbuf` for regex matching.
+///
+/// The atoms of a closure law (`closureLawRelationInt`, after-the-anchor
+/// form, every atom positive) count as one atom of its relation R in two
+/// kinds: a group limit (`MinNameSetCount`) whose group holds R counts R
+/// once, and the restated conclusion of R
+/// (`TailAtomMatchesEarlierPrefixDiffSlot` with `nameId` R) does not refuse
+/// a closure law. The recognizer runs only when one of these two kinds
+/// would refuse the chain. A negated variant is no closure law and is
+/// judged with its full counts. The string twin `patternInConjecture`
+/// applies no closure-law rule: it never sees a closure law.
+///
+/// @param sbuf Signed integer-encoded conjecture buffer, the anchor block first.
+/// @return `true` if `sbuf` matches any exclusion pattern and must be dropped.
+bool Conjecturer::patternInConjectureSignedInt(const SignedIntConjBuf& sbuf) const {
+    prof::Scope _p(prof::g_patternInConjecture);
+    if (compiledExcludePatterns_.empty()) return false;
+
+    ParsedChainInt chain;
+    parseChainInt(sbuf.buf, chain, sbuf.negated);
+    // The relation of a closure law (0: none), computed on first need (-1: not yet).
+    int16_t closureRelation = -1;
+    const auto closureLaw = [&]() {
+        if (closureRelation < 0) closureRelation = closureLawRelationInt(chain, true);
+        return closureRelation;
+    };
+    int16_t nameCounts[MAX_NAME_IDS] = {};
+    int eqTotalCount = 0;
+    int eqPosCount = 0;
+    int eqSeen = 0;
+    int firstEqIdx = -1;
+    bool firstTwoEqPositive = true;
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const int16_t nid = chain.blocks[i].nameId;
+        assert(nid > 0 && nid < MAX_NAME_IDS && "patternInConjectureSignedInt: nameId out of range");
+        ++nameCounts[nid];
+        if (nid == eqNameId_) {
+            ++eqTotalCount;
+            if (!chain.blocks[i].negated) ++eqPosCount;
+            if (eqSeen == 0) firstEqIdx = i;
+            if (eqSeen < 2 && (chain.blocks[i].negated || (i == 0 && chain.numBlocks == 1))) {
+                firstTwoEqPositive = false;
+            }
+            ++eqSeen;
+        }
+    }
+    if (eqSeen < 2) firstTwoEqPositive = false;
+
+    auto matchBranch = [](const ParsedChainInt::Block& b, const CompiledExcludePattern::Branch& br) -> bool {
+        for (int s = 0; s < br.arity; ++s) {
+            const uint64_t bit = 1ULL << s;
+            if (br.wildMask & bit) continue;
+            const int16_t v = b.args[s];
+            if (br.eqMask & bit) {
+                if (v != br.eqVals[s]) return false;
+            } else if (br.charClassUsed & (1u << s)) {
+                if (v < 0 || v > 9 || (((br.charClassMask[s] >> v) & 1u) == 0u)) return false;
+            } else if (br.neqMask & bit) {
+                for (int k = 0; k < br.neqListCount[s]; ++k) {
+                    if (v == br.neqVals[s][k]) return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    char decoded[MAX_CONJ_TEXT];
+    int decodedLen = -1;
+
+    for (const CompiledExcludePattern& cp : compiledExcludePatterns_) {
+        switch (cp.kind) {
+            case CompiledExcludePattern::Kind::SingleAtomBranch: {
+                for (int i = 0; i < chain.numBlocks; ++i) {
+                    const ParsedChainInt::Block& b = chain.blocks[i];
+                    if (b.nameId != cp.nameId || b.arity != cp.arity) continue;
+                    if (cp.requireNegated && !b.negated) continue;
+                    for (const CompiledExcludePattern::Branch& br : cp.branches) {
+                        if (matchBranch(b, br)) return true;
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::SameArgTwoSlots: {
+                for (int i = 0; i < chain.numBlocks; ++i) {
+                    const ParsedChainInt::Block& b = chain.blocks[i];
+                    if (b.nameId == cp.nameId && b.arity == cp.arity
+                        && b.args[cp.slotA] == b.args[cp.slotB]) {
+                        return true;
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::MinNameSetCount: {
+                int sum = 0;
+                for (int k = 0; k < cp.altNameCount; ++k) {
+                    sum += nameCounts[cp.altNameIds[k]];
+                }
+                if (sum < cp.minAltSumCount) break;
+                // A closure law's relation counts once in the group.
+                const int16_t relation = closureLaw();
+                if (relation != 0) {
+                    for (int k = 0; k < cp.altNameCount; ++k) {
+                        if (cp.altNameIds[k] == relation) {
+                            sum -= nameCounts[relation] - 1;
+                            break;
+                        }
+                    }
+                }
+                if (sum >= cp.minAltSumCount) return true;
+                break;
+            }
+            case CompiledExcludePattern::Kind::TwoPosEqWithAnyName: {
+                if (firstTwoEqPositive) {
+                    for (int k = 0; k < cp.altNameCount; ++k) {
+                        if (nameCounts[cp.altNameIds[k]] > 0) return true;
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::ExactlyTwoPosEqLastArgNot: {
+                if (eqTotalCount == 2 && eqPosCount == 2 && chain.numBlocks >= 2) {
+                    const ParsedChainInt::Block& last = chain.blocks[chain.numBlocks - 1];
+                    if (last.nameId == eqNameId_ && last.arity == 2 && last.args[0] != cp.reqNotVal) {
+                        return true;
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::TwoPosEqFirstEqBranch: {
+                if (firstTwoEqPositive && firstEqIdx >= 0) {
+                    const ParsedChainInt::Block& eqBlk = chain.blocks[firstEqIdx];
+                    if (eqBlk.arity == 2) {
+                        for (const CompiledExcludePattern::Branch& br : cp.branches) {
+                            if (matchBranch(eqBlk, br)) return true;
+                        }
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::TwoSameAtomsSlotDiff: {
+                if (nameCounts[cp.nameId] >= 2) {
+                    for (int i = 0; i < chain.numBlocks; ++i) {
+                        const ParsedChainInt::Block& bi = chain.blocks[i];
+                        if (bi.nameId != cp.nameId || bi.arity != cp.arity) continue;
+                        for (int j = i + 1; j < chain.numBlocks; ++j) {
+                            const ParsedChainInt::Block& bj = chain.blocks[j];
+                            if (bj.nameId != cp.nameId || bj.arity != cp.arity) continue;
+                            if (bi.args[cp.slotA] != bj.args[cp.slotA]) return true;
+                        }
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::TailAtomMatchesEarlierPrefixDiffSlot: {
+                bool restated = false;
+                if (nameCounts[cp.nameId] >= 2 && chain.numBlocks >= 2) {
+                    const ParsedChainInt::Block& last = chain.blocks[chain.numBlocks - 1];
+                    if (last.nameId == cp.nameId && last.arity == cp.arity) {
+                        for (int i = 0; i + 1 < chain.numBlocks && !restated; ++i) {
+                            const ParsedChainInt::Block& bi = chain.blocks[i];
+                            if (bi.nameId != cp.nameId || bi.arity != cp.arity) continue;
+                            bool prefixEq = true;
+                            for (int s = 0; s < cp.slotA; ++s) {
+                                if (bi.args[s] != last.args[s]) { prefixEq = false; break; }
+                            }
+                            if (prefixEq && bi.args[cp.slotA] != last.args[cp.slotA]) restated = true;
+                        }
+                    }
+                }
+                // A closure law of the relation states one property of each term, no restatement.
+                if (restated && closureLaw() != cp.nameId) return true;
+                break;
+            }
+            case CompiledExcludePattern::Kind::AtomPairCrossEq: {
+                if (nameCounts[cp.nameId] >= 2) {
+                    for (int i = 0; i < chain.numBlocks; ++i) {
+                        const ParsedChainInt::Block& bi = chain.blocks[i];
+                        if (bi.nameId != cp.nameId || bi.arity != cp.arity) continue;
+                        for (int j = i + 1; j < chain.numBlocks; ++j) {
+                            const ParsedChainInt::Block& bj = chain.blocks[j];
+                            if (bj.nameId != cp.nameId || bj.arity != cp.arity) continue;
+                            for (const auto& sp : cp.slotPairs) {
+                                if (bi.args[sp.slotA] == bj.args[sp.slotB]) return true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::NonFinalOrAfterSetAtom: {
+                if (nameCounts[cp.nameId] >= 1) {
+                    const CompiledExcludePattern::Branch& br = cp.branches[0];
+                    for (int i = 0; i + 1 < chain.numBlocks; ++i) {
+                        const ParsedChainInt::Block& bi = chain.blocks[i];
+                        if (bi.nameId == cp.nameId && bi.arity == cp.arity && matchBranch(bi, br)) {
+                            return true;
+                        }
+                    }
+                    const ParsedChainInt::Block& last = chain.blocks[chain.numBlocks - 1];
+                    if (last.nameId == cp.nameId && last.arity == cp.arity && matchBranch(last, br)) {
+                        for (int j = 0; j + 1 < chain.numBlocks; ++j) {
+                            const int16_t jNid = chain.blocks[j].nameId;
+                            for (int k = 0; k < cp.altNameCount; ++k) {
+                                if (jNid == cp.altNameIds[k]) return true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            case CompiledExcludePattern::Kind::FallbackRegex: {
+                if (cp.reqTwoEqPositive && eqPosCount < 2) break;
+                if (cp.reqNameId > 0) {
+                    assert(cp.reqNameId < MAX_NAME_IDS);
+                    if (nameCounts[cp.reqNameId] < cp.minReqNameCount) break;
+                }
+                if (cp.altNameCount > 0) {
+                    int sum = 0;
+                    for (int k = 0; k < cp.altNameCount; ++k) {
+                        const int16_t id = cp.altNameIds[k];
+                        assert(id > 0 && id < MAX_NAME_IDS);
+                        sum += nameCounts[id];
+                    }
+                    if (sum < cp.minAltSumCount) break;
+                }
+                if (decodedLen < 0) decodedLen = decodeSignedExpr(sbuf, decoded, MAX_CONJ_TEXT);
+                if (std::regex_search(decoded, decoded + decodedLen, config_.patterns_to_exclude[cp.rawIndex]))
+                    return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/// @brief Canonicalize `sbuf` using lexicographic prefix branch-and-bound.
+///
+/// @details
+/// Enumerates anchor-pinned premise permutations in exact `std::next_permutation`
+/// lexicographic order with left-to-right bound/free variable renumbering,
+/// pruning partial prefixes strictly greater than the best complete rendering.
+/// Optionally populates the reshuffled `IntDefSetMap`, canonical `IntConjBuf`
+/// (asserted positive-only), and `(>[` implication count.
+///
+/// @param sbuf             Signed integer-encoded conjecture buffer.
+/// @param outText          Destination character buffer for canonical text.
+/// @param capacity         Byte capacity of `outText`.
+/// @param outDefSets       Optional output buffer for open-arg definition sets.
+/// @param outBuf           Optional output buffer for canonical `IntConjBuf`.
+/// @param outOperatorCount Optional output pointer receiving `(>[` layer count.
+/// @return Number of bytes written to `outText`.
+int Conjecturer::reshuffleSignedInt(const SignedIntConjBuf& sbuf, char* outText, int capacity,
+                                      IntDefSetMap* outDefSets,
+                                      IntConjBuf* outBuf,
+                                      int16_t* outOperatorCount) const {
+    ParsedChainInt chain;
+    parseChainInt(sbuf.buf, chain, sbuf.negated);
+    const int chainLen = chain.numBlocks - 1;
+    assert(chainLen >= 1 && "reshuffleSignedInt: chain must have premise and head");
+    const ParsedChainInt::Block& head = chain.blocks[chainLen];
+    assert(head.boundCount == 0);
+    if (outBuf != nullptr) {
+        for (int i = 0; i < chain.numBlocks; ++i) {
+            assert(chain.blocks[i].negated == 0 && "reshuffleSignedInt: outBuf cannot represent negated blocks");
+        }
+    }
+
     constexpr int kMaxValue = 256;
     bool isBound[kMaxValue] = {};
     bool seenValue[kMaxValue] = {};
     int16_t values[kMaxValue];
     int numValues = 0;
-    for (int i = 0; i < numBlocks; ++i) {
-        const Block& b = blocks[i];
+    for (int i = 0; i < chain.numBlocks; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
         assert(b.nameId > 0 && b.nameId < (int16_t)intExprConfigs_.size());
-        const IntExprConfig& cfg = intExprConfigs_[b.nameId];
-        assert(cfg.nameId == b.nameId && "reshuffleInt: leaf name is not a configured expression");
-        assert(cfg.positionKeysOnly && "reshuffleInt: a definition_sets key that is not a position");
-        assert(b.arity >= 0 && b.arity <= gl::ExecutionParameters::MAX_ARITY);
-        for (int a = 0; a < b.arity; ++a) {
-            assert(((cfg.positionPresent >> a) & 1u) && "reshuffleInt: argument position without a definition set");
-        }
         for (int k = 0; k < b.boundCount; ++k) {
-            const int16_t v = b.bvs[k];
+            const int16_t v = sbuf.buf.data[b.bvOffset + k];
             assert(v >= 0 && v < kMaxValue);
             isBound[v] = true;
         }
@@ -5508,217 +12313,672 @@ void Conjecturer::reshuffleInt(const IntConjBuf& expr, IntReshuffle& out) const 
         }
     }
 
-    // Definition-set map of the input chain (findArgMap): built from the
-    // head outwards, so a value already present was defined deeper in the
-    // chain or at a later position of the same leaf and keeps that record.
-    bool inMap[kMaxValue] = {};
-    int16_t mapDefSet[kMaxValue];
-    int16_t mapCombinable[kMaxValue];
-    int16_t mapConnectable[kMaxValue];
-    auto addLeaf = [&](const Block& leaf) {
-        const IntExprConfig& cfg = intExprConfigs_[leaf.nameId];
-        for (int a = leaf.arity - 1; a >= 0; --a) {
-            const int16_t v = leaf.args[a];
-            if (!inMap[v]) {
-                inMap[v] = true;
-                mapDefSet[v] = cfg.positionDefSetId[a];
-                mapCombinable[v] = cfg.positionCombinable[a];
-                mapConnectable[v] = cfg.positionConnectable[a];
-            }
-        }
-    };
-    addLeaf(head);
-    for (int k = chainLen - 1; k >= 0; --k) {
-        addLeaf(blocks[k]);
-        for (int j = 0; j < blocks[k].boundCount; ++j) inMap[blocks[k].bvs[j]] = false;
-    }
-
-    const auto permIt = allPermutations_.find(chainLen);
-    assert(permIt != allPermutations_.end() && "reshuffleInt: no permutation table for this chain length");
-
     int anchorChainIdx = -1;
     for (int i = 0; i < chainLen; ++i) {
-        if (intExprConfigs_[blocks[i].nameId].leafHasAnchorHandle) {
+        if (intExprConfigs_[chain.blocks[i].nameId].leafHasAnchorHandle) {
             anchorChainIdx = i;
             break;
         }
     }
 
-    // Layout of one permutation: the bound variables of each level and the
-    // renaming. Stamps mark the entries written for the current layout.
-    int16_t levelBv[MAX_CONJ_ARGS][MAX_CONJ_ARGS];
-    int16_t levelBvCount[MAX_CONJ_ARGS];
-    int16_t renameOf[kMaxValue];
-    int32_t placedStamp[kMaxValue] = {};
-    int32_t renameStamp[kMaxValue] = {};
-    int32_t stamp = 0;
-    auto layout = [&](const std::vector<int>& permutation) {
-        ++stamp;
-        for (int ind = 0; ind < chainLen; ++ind) {
-            const Block& leaf = blocks[permutation[ind]];
-            levelBvCount[ind] = 0;
+    uint8_t placed[kMaxValue] = {};
+    uint8_t renamedFlag[kMaxValue] = {};
+    int16_t renameOf[kMaxValue] = {};
+    int16_t nextId = 1;
+
+    char candidate[MAX_CONJ_TEXT];
+    int curPerm[MAX_CONJ_ARGS];
+    int winnerPerm[MAX_CONJ_ARGS];
+    bool usedPerm[MAX_CONJ_ARGS] = {};
+    int winnerLen = 0;
+    bool hasWinner = false;
+
+    auto writeDec = [](int v, char* dst) -> int {
+        char rev[8];
+        int n = 0;
+        do { rev[n++] = char('0' + v % 10); v /= 10; } while (v > 0);
+        for (int i = 0; i < n; ++i) dst[i] = rev[n - 1 - i];
+        return n;
+    };
+    auto appendChar = [&](char c, int& len) {
+        assert(len < MAX_CONJ_TEXT && "reshuffleSignedInt: candidate exceeds MAX_CONJ_TEXT");
+        candidate[len++] = c;
+    };
+    auto appendVal = [&](int16_t v, int& len) {
+        char d[8];
+        const int n = writeDec(v, d);
+        assert(len + n < MAX_CONJ_TEXT && "reshuffleSignedInt: candidate exceeds MAX_CONJ_TEXT");
+        for (int i = 0; i < n; ++i) candidate[len++] = d[i];
+    };
+    auto appendLeaf = [&](const ParsedChainInt::Block& b, int& len) {
+        if (b.negated) appendChar('!', len);
+        appendChar('(', len);
+        const std::string& nm = nameMap_.decode(b.nameId);
+        assert(len + (int)nm.size() + 3 < MAX_CONJ_TEXT && "reshuffleSignedInt: name exceeds MAX_CONJ_TEXT");
+        for (char c : nm) candidate[len++] = c;
+        appendChar('[', len);
+        for (int a = 0; a < b.arity; ++a) {
+            if (a > 0) appendChar(',', len);
+            const int16_t v = b.args[a];
+            appendVal(renamedFlag[v] ? renameOf[v] : v, len);
+        }
+        appendChar(']', len);
+        appendChar(')', len);
+    };
+
+    auto dfs = [&](auto& self, int ind, int candLen) -> void {
+        if (ind == chainLen) {
+            int16_t rUndo[gl::ExecutionParameters::MAX_ARITY];
+            int nRUndo = 0;
+            const int16_t savedNext = nextId;
+            for (int a = 0; a < head.arity; ++a) {
+                const int16_t v = head.args[a];
+                if (!renamedFlag[v]) {
+                    renamedFlag[v] = 1;
+                    renameOf[v] = nextId++;
+                    rUndo[nRUndo++] = v;
+                }
+            }
+            int newLen = candLen;
+            appendLeaf(head, newLen);
+            assert(newLen + chainLen <= capacity && newLen + chainLen < MAX_CONJ_TEXT);
+            for (int k = 0; k < chainLen; ++k) candidate[newLen++] = ')';
+
+            bool isNewMin = !hasWinner;
+            if (!isNewMin) {
+                const int common = newLen < winnerLen ? newLen : winnerLen;
+                const int cmp = common ? std::memcmp(candidate, outText, (size_t)common) : 0;
+                isNewMin = (cmp < 0) || (cmp == 0 && newLen < winnerLen);
+            }
+            if (isNewMin) {
+                std::memcpy(outText, candidate, (size_t)newLen);
+                winnerLen = newLen;
+                hasWinner = true;
+                for (int i = 0; i < chainLen; ++i) winnerPerm[i] = curPerm[i];
+            }
+            for (int i = 0; i < nRUndo; ++i) renamedFlag[rUndo[i]] = 0;
+            nextId = savedNext;
+            return;
+        }
+
+        const int firstChoice = (ind == 0 && anchorChainIdx >= 0) ? anchorChainIdx : 0;
+        const int endChoice = (ind == 0 && anchorChainIdx >= 0) ? (anchorChainIdx + 1) : chainLen;
+        for (int choice = firstChoice; choice < endChoice; ++choice) {
+            if (usedPerm[choice]) continue;
+            const ParsedChainInt::Block& leaf = chain.blocks[choice];
+            int16_t pUndo[gl::ExecutionParameters::MAX_ARITY];
+            int16_t rUndo[gl::ExecutionParameters::MAX_ARITY];
+            int16_t lvlBvs[gl::ExecutionParameters::MAX_ARITY];
+            int nPUndo = 0, nRUndo = 0, nBv = 0;
+            const int16_t savedNext = nextId;
+
             for (int a = 0; a < leaf.arity; ++a) {
                 const int16_t v = leaf.args[a];
-                if (isBound[v] && placedStamp[v] != stamp) {
-                    placedStamp[v] = stamp;
-                    levelBv[ind][levelBvCount[ind]++] = v;
+                if (isBound[v] && !placed[v]) {
+                    placed[v] = 1;
+                    pUndo[nPUndo++] = v;
+                    lvlBvs[nBv++] = v;
+                }
+            }
+            for (int a = 0; a < leaf.arity; ++a) {
+                const int16_t v = leaf.args[a];
+                if (!renamedFlag[v]) {
+                    renamedFlag[v] = 1;
+                    renameOf[v] = nextId++;
+                    rUndo[nRUndo++] = v;
+                }
+            }
+
+            int newLen = candLen;
+            assert(newLen + 4 < MAX_CONJ_TEXT);
+            candidate[newLen++] = '(';
+            candidate[newLen++] = '>';
+            candidate[newLen++] = '[';
+            for (int k = 0; k < nBv; ++k) {
+                if (k > 0) appendChar(',', newLen);
+                const int16_t bv = lvlBvs[k];
+                appendVal(renamedFlag[bv] ? renameOf[bv] : bv, newLen);
+            }
+            appendChar(']', newLen);
+            appendLeaf(leaf, newLen);
+
+            bool pruned = false;
+            if (hasWinner) {
+                const int common = newLen < winnerLen ? newLen : winnerLen;
+                const int cmp = common ? std::memcmp(candidate, outText, (size_t)common) : 0;
+                if (cmp > 0 || (cmp == 0 && newLen > winnerLen)) pruned = true;
+            }
+
+            if (!pruned) {
+                usedPerm[choice] = true;
+                curPerm[ind] = choice;
+                self(self, ind + 1, newLen);
+                usedPerm[choice] = false;
+            }
+
+            for (int i = 0; i < nRUndo; ++i) renamedFlag[rUndo[i]] = 0;
+            for (int i = 0; i < nPUndo; ++i) placed[pUndo[i]] = 0;
+            nextId = savedNext;
+        }
+    };
+    dfs(dfs, 0, 0);
+    assert(hasWinner && "reshuffleSignedInt: no winner found");
+
+    if (outOperatorCount != nullptr) {
+        int opCnt = 0;
+        for (int i = 0; i + 2 < winnerLen; ++i) {
+            if (outText[i] == '(' && outText[i + 1] == '>' && outText[i + 2] == '[') {
+                ++opCnt;
+                i += 2;
+            }
+        }
+        *outOperatorCount = (int16_t)opCnt;
+    }
+
+    if (outBuf != nullptr || outDefSets != nullptr) {
+        std::memset(placed, 0, sizeof(placed));
+        std::memset(renamedFlag, 0, sizeof(renamedFlag));
+        nextId = 1;
+        int16_t lvlBvs[MAX_CONJ_ARGS][MAX_CONJ_ARGS];
+        int16_t lvlBvCnt[MAX_CONJ_ARGS];
+        for (int ind = 0; ind < chainLen; ++ind) {
+            const ParsedChainInt::Block& leaf = chain.blocks[winnerPerm[ind]];
+            lvlBvCnt[ind] = 0;
+            for (int a = 0; a < leaf.arity; ++a) {
+                const int16_t v = leaf.args[a];
+                if (isBound[v] && !placed[v]) {
+                    placed[v] = 1;
+                    lvlBvs[ind][lvlBvCnt[ind]++] = v;
                 }
             }
         }
-        int16_t nextId = 1;
-        auto renameLeaf = [&](const Block& leaf) {
+        auto renLeaf = [&](const ParsedChainInt::Block& leaf) {
             for (int a = 0; a < leaf.arity; ++a) {
                 const int16_t v = leaf.args[a];
-                if (renameStamp[v] != stamp) {
-                    renameStamp[v] = stamp;
+                if (!renamedFlag[v]) {
+                    renamedFlag[v] = 1;
                     renameOf[v] = nextId++;
                 }
             }
         };
-        for (int ind = 0; ind < chainLen; ++ind) renameLeaf(blocks[permutation[ind]]);
-        renameLeaf(head);
-    };
-    // A value without a renaming keeps its own number (the string path
-    // emits such a token verbatim).
-    auto renamed = [&](int16_t v) -> int16_t {
-        return renameStamp[v] == stamp ? renameOf[v] : v;
-    };
-    auto writeDecimal = [](int v, char* digits) -> int {
-        assert(v >= 0);
-        char reversed[8];
-        int n = 0;
-        do {
-            reversed[n++] = char('0' + v % 10);
-            v /= 10;
-        } while (v > 0);
-        for (int i = 0; i < n; ++i) digits[i] = reversed[n - 1 - i];
-        return n;
-    };
-    auto render = [&](const std::vector<int>& permutation, char* text) -> int {
-        int len = 0;
-        auto put = [&](char c) {
-            assert(len < MAX_CONJ_TEXT && "reshuffleInt: rendered conjecture exceeds MAX_CONJ_TEXT");
-            text[len++] = c;
-        };
-        auto putValue = [&](int16_t v) {
-            char digits[8];
-            const int n = writeDecimal(v, digits);
-            for (int i = 0; i < n; ++i) put(digits[i]);
-        };
-        auto putLeaf = [&](const Block& leaf) {
-            put('(');
-            for (char c : nameMap_.decode(leaf.nameId)) put(c);
-            put('[');
-            for (int a = 0; a < leaf.arity; ++a) {
-                if (a > 0) put(',');
-                putValue(renamed(leaf.args[a]));
+        for (int ind = 0; ind < chainLen; ++ind) renLeaf(chain.blocks[winnerPerm[ind]]);
+        renLeaf(head);
+        auto ren = [&](int16_t v) -> int16_t { return renamedFlag[v] ? renameOf[v] : v; };
+
+        if (outBuf != nullptr) {
+            outBuf->len = 0;
+            auto push = [&](int16_t w) {
+                assert(outBuf->len < MAX_CONJ_BUF);
+                outBuf->data[outBuf->len++] = w;
+            };
+            for (int ind = 0; ind < chainLen; ++ind) {
+                const ParsedChainInt::Block& leaf = chain.blocks[winnerPerm[ind]];
+                push(lvlBvCnt[ind]);
+                for (int k = 0; k < lvlBvCnt[ind]; ++k) push(ren(lvlBvs[ind][k]));
+                push(leaf.nameId);
+                push(leaf.arity);
+                for (int a = 0; a < leaf.arity; ++a) push(ren(leaf.args[a]));
             }
-            put(']');
-            put(')');
-        };
-        for (int ind = 0; ind < chainLen; ++ind) {
-            put('(');
-            put('>');
-            put('[');
-            for (int k = 0; k < levelBvCount[ind]; ++k) {
-                if (k > 0) put(',');
-                putValue(renamed(levelBv[ind][k]));
+            push(0);
+            push(head.nameId);
+            push(head.arity);
+            for (int a = 0; a < head.arity; ++a) push(ren(head.args[a]));
+        }
+
+        if (outDefSets != nullptr) {
+            bool inMap[kMaxValue] = {};
+            int16_t mapDefSet[kMaxValue], mapComb[kMaxValue], mapConn[kMaxValue];
+            auto addLeaf = [&](const ParsedChainInt::Block& leaf) {
+                const IntExprConfig& cfg = intExprConfigs_[leaf.nameId];
+                assert(cfg.nameId == leaf.nameId
+                       && "reshuffleSignedInt: unconfigured expression nameId");
+                assert(cfg.positionKeysOnly
+                       && "reshuffleSignedInt: non-positional definition_sets entry");
+                for (int a = leaf.arity - 1; a >= 0; --a) {
+                    assert(((cfg.positionPresent >> a) & 1u)
+                           && "reshuffleSignedInt: missing definition_sets position");
+                    const int16_t v = leaf.args[a];
+                    if (!inMap[v]) {
+                        inMap[v] = true;
+                        mapDefSet[v] = cfg.positionDefSetId[a];
+                        mapComb[v] = cfg.positionCombinable[a];
+                        mapConn[v] = cfg.positionConnectable[a];
+                    }
+                }
+            };
+            addLeaf(head);
+            for (int k = chainLen - 1; k >= 0; --k) {
+                addLeaf(chain.blocks[k]);
+                for (int j = 0; j < chain.blocks[k].boundCount; ++j)
+                    inMap[sbuf.buf.data[chain.blocks[k].bvOffset + j]] = false;
             }
-            put(']');
-            putLeaf(blocks[permutation[ind]]);
+            struct Entry { int16_t key, defSetId, combinable, connectable; };
+            Entry entries[MAX_CONJ_ARGS];
+            int numEntries = 0;
+            bool keyUsed[kMaxValue] = {};
+            for (int i = 0; i < numValues; ++i) {
+                const int16_t v = values[i];
+                if (!inMap[v]) continue;
+                const int16_t key = ren(v);
+                assert(key >= 0 && key < kMaxValue && !keyUsed[key]);
+                keyUsed[key] = true;
+                assert(numEntries < MAX_CONJ_ARGS && "reshuffleSignedInt: open defSets exceed MAX_CONJ_ARGS");
+                entries[numEntries++] = {key, mapDefSet[v], mapComb[v], mapConn[v]};
+            }
+            std::sort(entries, entries + numEntries, [this](const Entry& x, const Entry& y) {
+                assert(x.key >= 0 && x.key < 256 && y.key >= 0 && y.key < 256);
+                return decRank_[x.key] < decRank_[y.key];
+            });
+            outDefSets->count = (int16_t)numEntries;
+            for (int i = 0; i < numEntries; ++i) {
+                outDefSets->argId[i] = entries[i].key;
+                outDefSets->defSetId[i] = entries[i].defSetId;
+                outDefSets->combinable[i] = entries[i].combinable;
+                outDefSets->connectable[i] = entries[i].connectable;
+            }
         }
-        putLeaf(head);
-        for (int i = 0; i < chainLen; ++i) put(')');
-        return len;
+    }
+    return winnerLen;
+}
+
+/// @brief Integer-native twin of `createReshuffledMirrored(expr, false)`.
+///
+/// @details
+/// Locates premise(s) whose operator output equals the head operator's output
+/// variable (matching legacy `staysOutputVariable` exclusion), excludes them
+/// from the remaining premises, refuses mirrors whose old head is marked
+/// `onlyInHead` or whose new head is marked `prohibitedHead`, verifies every
+/// argument of the final swapped premise appears elsewhere, appends head then
+/// swapped premise, binds removed variables at first occurrence, and
+/// canonicalizes via `reshuffleSignedInt`.
+///
+/// @param sbuf     Signed integer-encoded conjecture buffer.
+/// @param outText  Destination character buffer for canonical mirror text.
+/// @param capacity Byte capacity of `outText`.
+/// @return Number of bytes written to `outText`, or `0` if no mirror exists.
+int Conjecturer::createReshuffledMirroredSignedInt(const SignedIntConjBuf& sbuf,
+                                                 char* outText, int capacity) const {
+    prof::Scope _prof_mirrored(prof::g_mirrored);
+    ParsedChainInt chain;
+    parseChainInt(sbuf.buf, chain, sbuf.negated);
+    assert(chain.numBlocks >= 1 && "createReshuffledMirroredSignedInt: empty chain");
+    const int nCfg = (int)intExprConfigs_.size();
+    const int chainLen = chain.numBlocks - 1;
+    if (chainLen <= 0) return 0;
+    const ParsedChainInt::Block& head = chain.blocks[chainLen];
+    assert(head.nameId > 0 && head.nameId < nCfg);
+    const IntExprConfig& headCfg = intExprConfigs_[head.nameId];
+    if (!headCfg.isOperator) return 0;
+    if (headCfg.onlyInHead) return 0;
+
+    const int16_t outputVar = head.args[headCfg.indicesOutputArgs[0]];
+    bool isMatchingPremise[MAX_CONJ_ARGS] = {};
+    int altIdx = -1;
+    for (int i = 0; i < chainLen; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        assert(b.nameId > 0 && b.nameId < nCfg);
+        if (intExprConfigs_[b.nameId].isOperator) {
+            const IntExprConfig& ic = intExprConfigs_[b.nameId];
+            if (ic.numOutputArgs > 0 && b.args[ic.indicesOutputArgs[0]] == outputVar) {
+                isMatchingPremise[i] = true;
+                altIdx = i;
+            }
+        }
+    }
+    if (altIdx < 0) return 0;
+    if (intExprConfigs_[chain.blocks[altIdx].nameId].prohibitedHead) return 0;
+
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    bool elsewhere[kMaxVal] = {};
+    for (int a = 0; a < head.arity; ++a) {
+        elsewhere[head.args[a]] = true;
+    }
+    for (int i = 0; i < chainLen; ++i) {
+        if (isMatchingPremise[i]) continue;
+        for (int a = 0; a < chain.blocks[i].arity; ++a) {
+            elsewhere[chain.blocks[i].args[a]] = true;
+        }
+    }
+    const ParsedChainInt::Block& alt = chain.blocks[altIdx];
+    for (int a = 0; a < alt.arity; ++a) {
+        if (!elsewhere[alt.args[a]]) return 0;
+    }
+
+    // Collect bound variables from the original chain's premise blocks (argsToRemove).
+    bool argsToRemove[kMaxVal] = {};
+    for (int i = 0; i < chainLen; ++i) {
+        for (int k = 0; k < chain.blocks[i].boundCount; ++k) {
+            argsToRemove[sbuf.buf.data[chain.blocks[i].bvOffset + k]] = true;
+        }
+    }
+
+    // Build reordered chain: [non-matching premises..., head, alt]
+    const ParsedChainInt::Block* reordered[MAX_CONJ_ARGS];
+    int nReord = 0;
+    for (int i = 0; i < chainLen; ++i) {
+        if (!isMatchingPremise[i]) {
+            assert(nReord < MAX_CONJ_ARGS);
+            reordered[nReord++] = &chain.blocks[i];
+        }
+    }
+    assert(nReord + 2 <= MAX_CONJ_ARGS && "createReshuffledMirroredSignedInt: reordered exceeds MAX_CONJ_ARGS");
+    reordered[nReord++] = &head;
+    reordered[nReord++] = &alt;
+
+    // Assign each argToRemove to the first block in `reordered[0..nReord-2]` that contains it.
+    SignedIntConjBuf mirSbuf;
+    mirSbuf.buf.len = 0;
+    auto pushWord = [&](int16_t w) {
+        assert(mirSbuf.buf.len < MAX_CONJ_BUF && "createReshuffledMirroredSignedInt: exceeds MAX_CONJ_BUF");
+        mirSbuf.buf.data[mirSbuf.buf.len++] = w;
+    };
+    for (int idx = 0; idx < nReord; ++idx) {
+        const ParsedChainInt::Block& blk = *reordered[idx];
+        mirSbuf.negated[idx] = blk.negated;
+        if (idx < nReord - 1) {
+            int16_t bvs[MAX_CONJ_ARGS];
+            int nBv = 0;
+            for (int v = 1; v < kMaxVal; ++v) {
+                if (!argsToRemove[v]) continue;
+                bool mentions = false;
+                for (int a = 0; a < blk.arity; ++a) if (blk.args[a] == v) { mentions = true; break; }
+                if (mentions) {
+                    assert(nBv < MAX_CONJ_ARGS && "createReshuffledMirroredSignedInt: nBv exceeds MAX_CONJ_ARGS");
+                    bvs[nBv++] = (int16_t)v;
+                    argsToRemove[v] = false;
+                }
+            }
+            pushWord((int16_t)nBv);
+            for (int k = 0; k < nBv; ++k) pushWord(bvs[k]);
+        } else {
+            pushWord(0);
+        }
+        pushWord(blk.nameId);
+        pushWord(blk.arity);
+        for (int a = 0; a < blk.arity; ++a) pushWord(blk.args[a]);
+    }
+
+    if (!requiredPremisesSignedAgreeInt(mirSbuf)) return 0;
+    return reshuffleSignedInt(mirSbuf, outText, capacity);
+}
+
+/// @brief Integer-native twin of `createReshuffledInjectiveMirrors(expr)`.
+///
+/// @details
+/// Scans `sbuf` for positive operator premises sharing the concluding
+/// operator's output variable (`P_alt`), identifies every remaining positive
+/// operator premise `P_cand` (not `prohibitedHead`) whose output variable is a
+/// configured input of some `P_alt` and whose arguments all occur in the
+/// remaining atoms (`elsewhere` guard), swaps `P_cand` into the head, rebinds
+/// removed variables in chain order asserting [I-4] closure, checks
+/// `prohibitedPremiseCombosGoodInt`, `requiredPremisesSignedAgreeInt`, and
+/// `patternInConjectureSignedInt`, and canonicalizes via `reshuffleSignedInt`.
+///
+/// @param sbuf Signed integer-encoded conjecture buffer.
+/// @return Canonical injective-mirror strings (empty when none qualify).
+/// @see createReshuffledInjectiveMirrors, createReshuffledMirroredSignedInt.
+std::vector<std::string> Conjecturer::createReshuffledInjectiveMirrorsSignedInt(
+    const SignedIntConjBuf& sbuf) const {
+    ParsedChainInt chain;
+    parseChainInt(sbuf.buf, chain, sbuf.negated);
+    assert(chain.numBlocks >= 1 && "createReshuffledInjectiveMirrorsSignedInt: empty chain");
+    const int nCfg = (int)intExprConfigs_.size();
+    const int chainLen = chain.numBlocks - 1;
+    if (chainLen <= 1) return {};
+
+    const ParsedChainInt::Block& head = chain.blocks[chainLen];
+    assert(head.nameId > 0 && head.nameId < nCfg
+           && "createReshuffledInjectiveMirrorsSignedInt: head nameId out of range");
+    const IntExprConfig& headCfg = intExprConfigs_[head.nameId];
+    if (head.negated || !headCfg.isOperator || headCfg.onlyInHead) return {};
+
+    assert(headCfg.numOutputArgs > 0 && "createReshuffledInjectiveMirrorsSignedInt: operator head without output");
+    const int16_t outputVar = head.args[headCfg.indicesOutputArgs[0]];
+    constexpr int kMaxVal = MAX_CONJ_ARGS * 2;
+    bool isAltPremise[MAX_CONJ_ARGS] = {};
+    bool isAltInput[kMaxVal] = {};
+    bool hasAlt = false;
+    for (int i = 0; i < chainLen; ++i) {
+        const ParsedChainInt::Block& b = chain.blocks[i];
+        assert(b.nameId > 0 && b.nameId < nCfg
+               && "createReshuffledInjectiveMirrorsSignedInt: premise nameId out of range");
+        if (b.negated) continue;
+        const IntExprConfig& ic = intExprConfigs_[b.nameId];
+        if (!ic.isOperator) continue;
+        assert(ic.numOutputArgs > 0
+               && "createReshuffledInjectiveMirrorsSignedInt: operator premise without output");
+        if (b.args[ic.indicesOutputArgs[0]] != outputVar) continue;
+        isAltPremise[i] = true;
+        hasAlt = true;
+        for (int k = 0; k < ic.numInputArgs; ++k) {
+            const int16_t inVar = b.args[ic.indicesInputArgs[k]];
+            assert(inVar >= 0 && inVar < kMaxVal
+                   && "createReshuffledInjectiveMirrorsSignedInt: input var out of range");
+            isAltInput[inVar] = true;
+        }
+    }
+    if (!hasAlt) return {};
+
+    bool origArgsToRemove[kMaxVal] = {};
+    for (int i = 0; i < chainLen; ++i) {
+        for (int k = 0; k < chain.blocks[i].boundCount; ++k) {
+            const int16_t bv = sbuf.buf.data[chain.blocks[i].bvOffset + k];
+            assert(bv > 0 && bv < kMaxVal && "createReshuffledInjectiveMirrorsSignedInt: bv out of range");
+            origArgsToRemove[bv] = true;
+        }
+    }
+
+    std::vector<std::string> out;
+    char outText[MAX_CONJ_TEXT];
+    for (int candIdx = 0; candIdx < chainLen; ++candIdx) {
+        if (isAltPremise[candIdx]) continue;
+        const ParsedChainInt::Block& cand = chain.blocks[candIdx];
+        const IntExprConfig& candCfg = intExprConfigs_[cand.nameId];
+        if (cand.negated || !candCfg.isOperator || candCfg.prohibitedHead) continue;
+        assert(candCfg.numOutputArgs > 0
+               && "createReshuffledInjectiveMirrorsSignedInt: operator premise without output");
+        const int16_t candOut = cand.args[candCfg.indicesOutputArgs[0]];
+        assert(candOut >= 0 && candOut < kMaxVal);
+        if (!isAltInput[candOut]) continue;
+
+        bool elsewhere[kMaxVal] = {};
+        for (int a = 0; a < head.arity; ++a) {
+            elsewhere[head.args[a]] = true;
+        }
+        for (int i = 0; i < chainLen; ++i) {
+            if (i == candIdx) continue;
+            for (int a = 0; a < chain.blocks[i].arity; ++a) {
+                elsewhere[chain.blocks[i].args[a]] = true;
+            }
+        }
+        bool hiddenVar = false;
+        for (int a = 0; a < cand.arity; ++a) {
+            if (!elsewhere[cand.args[a]]) {
+                hiddenVar = true;
+                break;
+            }
+        }
+        if (hiddenVar) continue;
+
+        const ParsedChainInt::Block* reordered[MAX_CONJ_ARGS];
+        int nReord = 0;
+        for (int i = 0; i < chainLen; ++i) {
+            if (i != candIdx) {
+                assert(nReord < MAX_CONJ_ARGS);
+                reordered[nReord++] = &chain.blocks[i];
+            }
+        }
+        assert(nReord + 2 <= MAX_CONJ_ARGS
+               && "createReshuffledInjectiveMirrorsSignedInt: reordered exceeds MAX_CONJ_ARGS");
+        reordered[nReord++] = &head;
+        reordered[nReord++] = &cand;
+
+        bool argsToRemove[kMaxVal];
+        std::memcpy(argsToRemove, origArgsToRemove, sizeof(argsToRemove));
+
+        SignedIntConjBuf mirSbuf;
+        mirSbuf.buf.len = 0;
+        auto pushWord = [&](int16_t w) {
+            assert(mirSbuf.buf.len < MAX_CONJ_BUF
+                   && "createReshuffledInjectiveMirrorsSignedInt: exceeds MAX_CONJ_BUF");
+            mirSbuf.buf.data[mirSbuf.buf.len++] = w;
+        };
+        for (int idx = 0; idx < nReord; ++idx) {
+            const ParsedChainInt::Block& blk = *reordered[idx];
+            mirSbuf.negated[idx] = blk.negated;
+            if (idx < nReord - 1) {
+                int16_t bvs[MAX_CONJ_ARGS];
+                int nBv = 0;
+                for (int v = 1; v < kMaxVal; ++v) {
+                    if (!argsToRemove[v]) continue;
+                    bool mentions = false;
+                    for (int a = 0; a < blk.arity; ++a) {
+                        if (blk.args[a] == v) { mentions = true; break; }
+                    }
+                    if (mentions) {
+                        assert(nBv < MAX_CONJ_ARGS
+                               && "createReshuffledInjectiveMirrorsSignedInt: nBv exceeds MAX_CONJ_ARGS");
+                        bvs[nBv++] = (int16_t)v;
+                        argsToRemove[v] = false;
+                    }
+                }
+                pushWord((int16_t)nBv);
+                for (int k = 0; k < nBv; ++k) pushWord(bvs[k]);
+            } else {
+                pushWord(0);
+            }
+            pushWord(blk.nameId);
+            pushWord(blk.arity);
+            for (int a = 0; a < blk.arity; ++a) pushWord(blk.args[a]);
+        }
+        for (int v = 1; v < kMaxVal; ++v) {
+            assert(!argsToRemove[v]
+                   && "createReshuffledInjectiveMirrorsSignedInt: swapped head retains unplaced bound variable");
+        }
+
+        if (!prohibitedPremiseCombosGoodInt(mirSbuf.buf)) continue;
+        if (!requiredPremisesSignedAgreeInt(mirSbuf)) continue;
+        if (patternInConjectureSignedInt(mirSbuf)) continue;
+
+        const int len = reshuffleSignedInt(mirSbuf, outText, MAX_CONJ_TEXT);
+        assert(len > 0 && "createReshuffledInjectiveMirrorsSignedInt: empty reshuffle output");
+        out.emplace_back(outText, static_cast<std::size_t>(len));
+    }
+    return out;
+}
+
+/// @brief Filter one anchor-attached positive buffer `outExpr2`, then emit
+///        positive, negated-premise, and negated-conclusion survivors into
+///        `result`.
+///
+/// @details
+/// Evaluates post-anchor integer structural, exclusion-pattern, operator-flow,
+/// equality, size, and complexity gates on `outExpr2`, emits positive survivors,
+/// and (when `checkOperatorHead` is true) constructs negated-premise and
+/// negated-conclusion `SignedIntConjBuf` variants checked against
+/// `patternInConjectureSignedInt` without intermediate string decoding.
+///
+/// The cascade starts with the exact usage count of the positive chain
+/// (`usageCountsHoldInt`, after-the-anchor form): a chain the count let
+/// through before the anchor as a closure law may have received different
+/// operations at the anchor step and is then refused. A chain that passes
+/// the count only as a closure law gets no negated variants: a negated
+/// atom makes a chain no closure law, so its relation's count exceeds the
+/// cap.
+///
+/// @param outExpr2          Encoded anchor-connected positive conjecture buffer.
+/// @param nse               Number of non-anchor simple expressions (`>= 1`).
+/// @param checkOperatorHead True on `nse >= 2` paths; false on `nse == 1` path.
+/// @param result            Worker bundle receiving text, reshuffled, and mirror rows.
+/// @param existingResults   Optional read-only `resultExprSet` checked after `exprGood` and before reshuffling.
+/// @param existingControl   Optional read-only `controlSet` checked on reshuffled and mirrored spellings.
+void Conjecturer::emitAnchorConnectedVariantsInt(const IntConjBuf& outExpr2, int nse,
+                                                 bool checkOperatorHead,
+                                                 WorkerResult& result,
+                                                 const std::unordered_set<std::string>* existingResults,
+                                                 const std::unordered_set<std::string>* existingControl) const {
+    SignedIntConjBuf posBuf;
+    posBuf.buf = outExpr2;
+
+    bool closureRelief = false;
+    if (!usageCountsHoldInt(outExpr2, true, closureRelief)) return;
+    if (checkOperatorHead && !checkInputVariablesTheoremOperatorHeadInt(outExpr2)) return;
+    if (!checkInputVariablesOrderInt(outExpr2)) return;
+    if (patternInConjectureSignedInt(posBuf)) return;
+    if (checkOperatorHead && !evaluateOperatorExprs2Int(outExpr2, true)) return;
+    if (!controlEqualityInt(outExpr2)) return;
+    if (!checkMinSizeExpressionInt(outExpr2, nse)) return;
+    if (!passesMaxDistinctAnchorValuesPerTypeInt(outExpr2)) return;
+    if (checkOperatorHead && !passesMaxSizeFinishedInt(outExpr2, nse)) return;
+    if (checkOperatorHead && !passesComplexityFinishedInt(outExpr2)) return;
+
+    char textBuf[MAX_CONJ_TEXT];
+    char reshBuf[MAX_CONJ_TEXT];
+    char mirrBuf[MAX_CONJ_TEXT];
+
+    auto emitSigned = [&](const SignedIntConjBuf& sb) {
+        const int tLen = decodeSignedExpr(sb, textBuf, MAX_CONJ_TEXT);
+        std::string connStr(textBuf, static_cast<std::size_t>(tLen));
+        if (!exprGood(connStr)) return;
+        if (existingResults != nullptr && existingResults->find(connStr) != existingResults->end()) return;
+        const int rLen = reshuffleSignedInt(sb, reshBuf, MAX_CONJ_TEXT);
+        std::string reshStr(reshBuf, static_cast<std::size_t>(rLen));
+        if (existingControl != nullptr && existingControl->find(reshStr) != existingControl->end()) return;
+        const int mLen = createReshuffledMirroredSignedInt(sb, mirrBuf, MAX_CONJ_TEXT);
+        std::string mirrStr(mirrBuf, static_cast<std::size_t>(mLen));
+        if (existingControl != nullptr && !mirrStr.empty()
+            && existingControl->find(mirrStr) != existingControl->end()) return;
+        result.connected_list2.push_back(std::move(connStr));
+        result.reshuffled_list.push_back(std::move(reshStr));
+        result.reshuffled_mirrored_list.push_back(std::move(mirrStr));
     };
 
-    // Keep the lexicographically smallest rendering; the first wins ties.
-    char candidate[MAX_CONJ_TEXT];
-    const std::vector<int>* winner = nullptr;
-    int winnerLen = 0;
-    for (const auto& permutation : permIt->second) {
-        if (anchorChainIdx >= 0 && permutation[0] != anchorChainIdx) continue;
-        layout(permutation);
-        const int len = render(permutation, candidate);
-        bool isNewMin = (winner == nullptr);
-        if (!isNewMin) {
-            const int common = len < winnerLen ? len : winnerLen;
-            const int cmp = common ? std::memcmp(candidate, out.text, (size_t)common) : 0;
-            isNewMin = cmp < 0 || (cmp == 0 && len < winnerLen);
-        }
-        if (isNewMin) {
-            std::memcpy(out.text, candidate, (size_t)len);
-            winnerLen = len;
-            winner = &permutation;
-        }
+    const bool passInPremise = !checkOperatorHead || passesInPremiseFilterInt(outExpr2);
+    if (passInPremise) {
+        emitSigned(posBuf);
     }
-    assert(winner != nullptr && "reshuffleInt: no permutation survived the anchor pin");
-    out.textLen = (int16_t)winnerLen;
 
-    int operatorCount = 0;
-    for (int i = 0; i + 2 < winnerLen; ++i) {
-        if (out.text[i] == '(' && out.text[i + 1] == '>' && out.text[i + 2] == '[') {
-            ++operatorCount;
-            i += 2;
+    if (!checkOperatorHead) return;
+    // A negated variant of a closure law is no closure law: its relation's count exceeds the cap.
+    if (closureRelief) return;
+
+    ParsedChainInt chain;
+    parseChainInt(outExpr2, chain);
+    const int chainLen = chain.numBlocks - 1;
+    const ParsedChainInt::Block& headBlk = chain.blocks[chainLen];
+    const bool canNegConc = intExprConfigs_[headBlk.nameId].allowNegatedConclusion;
+
+    // Build negated-premise variants (one premise negated at a time)
+    SignedIntConjBuf negPremBufs[MAX_CONJ_ARGS];
+    int nNegPrem = 0;
+    for (int i = 0; i < chainLen; ++i) {
+        const int16_t nid = chain.blocks[i].nameId;
+        if (intExprConfigs_[nid].allowNegation) {
+            SignedIntConjBuf cand = posBuf;
+            cand.negated[i] = 1;
+            if (!requiredPremisesSignedAgreeInt(cand)) continue;
+            assert(nNegPrem < MAX_CONJ_ARGS);
+            negPremBufs[nNegPrem++] = cand;
+            if (passInPremise && !patternInConjectureSignedInt(cand)) {
+                emitSigned(cand);
+            }
         }
     }
-    out.operatorCount = (int16_t)operatorCount;
 
-    // Block encoding of the winner (encodeExpr of its text).
-    layout(*winner);
-    IntConjBuf& buf = out.buf;
-    buf.len = 0;
-    auto push = [&](int16_t word) {
-        assert(buf.len < MAX_CONJ_BUF && "reshuffleInt: canonical form exceeds MAX_CONJ_BUF");
-        buf.data[buf.len++] = word;
-    };
-    for (int ind = 0; ind < chainLen; ++ind) {
-        const Block& leaf = blocks[(*winner)[ind]];
-        push(levelBvCount[ind]);
-        for (int k = 0; k < levelBvCount[ind]; ++k) push(renamed(levelBv[ind][k]));
-        push(leaf.nameId);
-        push(leaf.arity);
-        for (int a = 0; a < leaf.arity; ++a) push(renamed(leaf.args[a]));
-    }
-    push(0);
-    push(head.nameId);
-    push(head.arity);
-    for (int a = 0; a < head.arity; ++a) push(renamed(head.args[a]));
-
-    // Definition-set map re-keyed by the winner's renaming, in the
-    // decimal-text order of the keys (the string map's iteration order).
-    struct Entry {
-        int16_t key;
-        int16_t defSetId;
-        int16_t combinable;
-        int16_t connectable;
-    };
-    Entry entries[MAX_CONJ_ARGS];
-    int numEntries = 0;
-    bool keyUsed[kMaxValue] = {};
-    for (int i = 0; i < numValues; ++i) {
-        const int16_t v = values[i];
-        if (!inMap[v]) continue;  // bound in the chain: not part of the map
-        const int16_t key = renamed(v);
-        assert(key >= 0 && key < kMaxValue && !keyUsed[key] && "reshuffleInt: renaming is not injective");
-        keyUsed[key] = true;
-        assert(numEntries < MAX_CONJ_ARGS);
-        entries[numEntries++] = {key, mapDefSet[v], mapCombinable[v], mapConnectable[v]};
-    }
-    std::sort(entries, entries + numEntries, [&](const Entry& x, const Entry& y) {
-        char dx[8], dy[8];
-        const int nx = writeDecimal(x.key, dx);
-        const int ny = writeDecimal(y.key, dy);
-        const int common = nx < ny ? nx : ny;
-        const int cmp = std::memcmp(dx, dy, (size_t)common);
-        return cmp < 0 || (cmp == 0 && nx < ny);
-    });
-    out.defSets.count = (int16_t)numEntries;
-    for (int i = 0; i < numEntries; ++i) {
-        out.defSets.argId[i] = entries[i].key;
-        out.defSets.defSetId[i] = entries[i].defSetId;
-        out.defSets.combinable[i] = entries[i].combinable;
-        out.defSets.connectable[i] = entries[i].connectable;
+    // Negated-conclusion variants: first `posBuf` with negated head, then each `negPremBuf` with negated head
+    if (canNegConc) {
+        SignedIntConjBuf concBuf = posBuf;
+        concBuf.negated[chainLen] = 1;
+        if (passInPremise && !patternInConjectureSignedInt(concBuf)) {
+            emitSigned(concBuf);
+        }
+        for (int i = 0; i < nNegPrem; ++i) {
+            SignedIntConjBuf nb = negPremBufs[i];
+            nb.negated[chainLen] = 1;
+            if (passInPremise && !patternInConjectureSignedInt(nb)) {
+                emitSigned(nb);
+            }
+        }
     }
 }
 
@@ -5735,15 +12995,17 @@ void Conjecturer::reshuffleInt(const IntConjBuf& expr, IntReshuffle& out) const 
 /// swapped premise mentions a variable no other element mentions (the
 /// open premise argument, D-626) has no
 /// mirror either: that variable would occur only in the mirror's head.
+/// Mirrors whose moved source head is in `only_in_head` or whose
+/// swapped head premise is in `prohibited_heads` are also suppressed.
 ///
 /// @param expr         Source conjecture (already reshuffled).
 /// @param anchorFirst  When true, force the anchor to position 0
 ///                     in the result. Used when the caller has
 ///                     not yet anchor-pinned the input.
 /// @return Mirror variant in canonical form, or empty when the
-///         head is no operator, no premise carries its output, or
-///         the swapped premise holds a variable no other element
-///         shares.
+///         head is no operator or restricted to `only_in_head`, no
+///         non-prohibited premise carries its output, or the swapped
+///         premise holds a variable no other element shares.
 /// @invariant [I-9](../../docs/agentic_swdd/30_invariants.md#i-9) — equality
 ///            mirror guarded by distinctness.
 std::string Conjecturer::createReshuffledMirrored(const std::string& expr, bool anchorFirst) const {
@@ -5756,6 +13018,11 @@ std::string Conjecturer::createReshuffledMirrored(const std::string& expr, bool 
     std::string headExpr = ce::extractExpression(head);
 
     if (std::find(operators_.begin(), operators_.end(), headExpr) == operators_.end()) return "";
+    const std::string& headHandle = config_.data.at(headExpr).handle;
+    if (std::find(config_.only_in_head_raw.begin(), config_.only_in_head_raw.end(), headHandle) !=
+        config_.only_in_head_raw.end()) {
+        return "";
+    }
 
     std::string outputVariable = headArgs[config_.data.at(headExpr).indices_output_args[0]];
     assert(!outputVariable.empty());
@@ -5776,6 +13043,11 @@ std::string Conjecturer::createReshuffledMirrored(const std::string& expr, bool 
     }
 
     if (alternative.empty()) return "";
+    const std::string altExpr = ce::extractExpression(alternative);
+    if (std::find(config_.prohibited_heads.begin(), config_.prohibited_heads.end(), altExpr) !=
+        config_.prohibited_heads.end()) {
+        return "";
+    }
 
     // The mirror's head must share every variable with another element. The
     // swapped premise can carry the one open premise argument
@@ -5829,6 +13101,66 @@ std::string Conjecturer::createReshuffledMirrored(const std::string& expr, bool 
         auto [reshuffled, _, __] = reshuffle(newExpr, true);
         return reshuffled;
     }
+}
+
+/// @brief Build one-hop injective-mirror variants of a conjecture.
+///
+/// @details
+/// Sibling to `createReshuffledMirrored` for positive operator-headed chains
+/// whose concluding operator shares its output variable with an alternative
+/// positive operator premise (`P_alt`). Disintegrates `expr`, validates it is
+/// a flat chain of configured predicate leaves with a positive, non-`only_in_head`
+/// operator head, encodes into `SignedIntConjBuf`, and delegates to
+/// `createReshuffledInjectiveMirrorsSignedInt`.
+///
+/// @param expr Conjecture text in numbered-variable form.
+/// @return Canonical injective-mirror strings (empty when none qualify).
+/// @see createReshuffledInjectiveMirrorsSignedInt, createReshuffledMirrored.
+std::vector<std::string> Conjecturer::createReshuffledInjectiveMirrors(
+    const std::string& expr) const {
+    assert(!expr.empty() && "createReshuffledInjectiveMirrors: empty expression");
+    using ChainEntry = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
+    std::vector<ChainEntry> tempChain;
+    const std::string head = ce::disintegrateImplication(expr, tempChain, coreExprMap_);
+    if (tempChain.size() <= 1 || head.empty() || head[0] == '!') return {};
+
+    const std::string headExpr = ce::extractExpression(head);
+    if (std::find(operators_.begin(), operators_.end(), headExpr) == operators_.end()) return {};
+    const std::string& headHandle = config_.data.at(headExpr).handle;
+    if (std::find(config_.only_in_head_raw.begin(), config_.only_in_head_raw.end(), headHandle)
+        != config_.only_in_head_raw.end()) {
+        return {};
+    }
+
+    auto isFlatAtom = [this](const std::string& atomText) {
+        std::string_view inner(atomText);
+        if (!inner.empty() && inner.front() == '!') inner.remove_prefix(1);
+        if (inner.size() < 4 || inner.front() != '(' || inner.back() != ')') return false;
+        if (inner[1] == '>' || inner[1] == '&') return false;
+        const std::size_t openBracket = inner.find('[');
+        if (openBracket == std::string_view::npos) return false;
+        return nameMap_.lookup(std::string(inner.substr(1, openBracket - 1))) != 0;
+    };
+    if (!isFlatAtom(head)) return {};
+    for (const auto& entry : tempChain) {
+        if (!isFlatAtom(std::get<0>(entry))) return {};
+    }
+
+    assert(tempChain.size() < MAX_CONJ_ARGS
+           && "createReshuffledInjectiveMirrors: chain exceeds MAX_CONJ_ARGS");
+    SignedIntConjBuf sbuf;
+    sbuf.negated[tempChain.size()] = 0;
+    std::string cur = head;
+    for (int i = static_cast<int>(tempChain.size()) - 1; i >= 0; --i) {
+        const std::string& prem = std::get<0>(tempChain[i]);
+        const bool isNeg = (!prem.empty() && prem[0] == '!');
+        sbuf.negated[i] = isNeg ? 1 : 0;
+        const std::string posPrem = isNeg ? prem.substr(1) : prem;
+        const std::string bvs = ce::joinWithComma(std::get<1>(tempChain[i]));
+        cur = "(>[" + bvs + "]" + posPrem + cur + ")";
+    }
+    sbuf.buf = encodeExpr(cur);
+    return createReshuffledInjectiveMirrorsSignedInt(sbuf);
 }
 
 /// @brief Test whether a conjecture consists exclusively of plain
@@ -5934,24 +13266,223 @@ bool Conjecturer::qualifiesAsGrowingTheorem(int nse, const IntDefSetMap& defSets
     return nse < config_.parameters.max_number_simple_expressions && defSets.count > 0;
 }
 
+/// @brief Int-path per-candidate driver writing directly into caller-owned @p result.
+///
+/// @details
+/// Drives the per-candidate int-path filter cascade without constructing a
+/// fresh `WorkerResult` per call so `Conjecturer::run()` can reuse bounded-capacity
+/// wave slots. When @p existingPool is non-null, growing candidates already present
+/// in @p existingPool are dropped lock-free before appending to `result.growing_list`;
+/// anchor attachment and finished-theorem checks are unaffected.
+///
+/// @param intStatement            First encoded input.
+/// @param intGrowingTheorem       Second encoded input (the partial theorem being grown).
+/// @param nseStatement            `nse` count of `intStatement`.
+/// @param nseGrowingTheorem       `nse` count of `intGrowingTheorem`.
+/// @param intArgsStatement        Encoded def-set map for the first input.
+/// @param intArgsGrowingTheorem   Encoded def-set map for the second input.
+/// @param result                  Empty caller-owned output bundle filled in place.
+/// @param existingPool            Optional read-only `PackedGrowingPool` for duplicate prefiltering.
+/// @param existingResults         Optional read-only `resultExprSet` for duplicate prefiltering on workers.
+/// @param existingControl         Optional read-only `controlSet` for reshuffled/mirror duplicate prefiltering.
+/// @invariant Asserts all four vectors of @p result are empty on entry (Rule 19).
+void Conjecturer::singleThreadCalculationIntInto(
+    const IntConjBuf& intStatement, const IntConjBuf& intGrowingTheorem,
+    int nseStatement, int nseGrowingTheorem,
+    const IntDefSetMap& intArgsStatement, const IntDefSetMap& intArgsGrowingTheorem,
+    WorkerResult& result,
+    const PackedGrowingPool* existingPool,
+    const std::unordered_set<std::string>* existingResults,
+    const std::unordered_set<std::string>* existingControl) const
+{
+    assert(result.growing_list.empty() && result.connected_list2.empty()
+           && result.reshuffled_list.empty() && result.reshuffled_mirrored_list.empty()
+           && "singleThreadCalculationIntInto: result must be empty on entry");
+    prof::Scope _prof_stc(prof::g_singleThreadCalc);
+
+    if (!checkDefSetsPriorInt(intArgsStatement, intArgsGrowingTheorem)) return;
+    bool closureCandidate = false;
+    bool reqPremSatisfied = true;
+    if (!passesPairPrecheckInt(intStatement, intGrowingTheorem, closureCandidate, &reqPremSatisfied)) {
+        return;
+    }
+
+    const int nse = nseStatement + nseGrowingTheorem;
+    const bool mayGrow = (nse < config_.parameters.max_number_simple_expressions)
+                         && canCompositionGrowFurtherInt(intStatement, intGrowingTheorem, closureCandidate);
+    if (!mayGrow && !reqPremSatisfied) return;
+    int emittedSinceMemoryCheck = 0;
+    auto checkEmitMemory = [&]() {
+        if (emittedSinceMemoryCheck >= kIntraTaskMemoryCheckStride) {
+            emittedSinceMemoryCheck = 0;
+            enforceMemoryLimit("worker_emit", nse, result.growing_list.size(),
+                               result.connected_list2.size(), "");
+        }
+    };
+
+    forEachConnectionMapInt(intArgsGrowingTheorem, intArgsStatement, [&](const IntConnMap& connMap) {
+        const int numRemovableArgs = getNumberRemovableArgsInt(connMap);
+        if (numRemovableArgs < 0 || numRemovableArgs >= config_.parameters.max_size_binary_list) return;
+
+        PreparedConnectionInt prep;
+        if (!prepareConnectionInt(intStatement, intGrowingTheorem,
+                                  intArgsStatement, intArgsGrowingTheorem,
+                                  connMap, prep))
+            return;
+
+        ParsedChainInt baseChain;
+        parsePreparedBodyInt(prep, baseChain);
+        bool needZeroSizeArgs = false;
+        if (!checkPreparedConnectionInvariantInt(baseChain, closureCandidate, needZeroSizeArgs))
+            return;
+
+        if (!config_.only_in_head_raw.empty()) {
+            const int nCfg = static_cast<int>(intExprConfigs_.size());
+            for (int i = 0; i + 1 < baseChain.numBlocks; ++i) {
+                const int16_t nid = baseChain.blocks[i].nameId;
+                assert((nid <= 0 || nid >= nCfg || !intExprConfigs_[nid].onlyInHead)
+                       && "singleThreadCalculationInt: passesPairPrecheckInt guarantees onlyInHeadGoodInt");
+            }
+        }
+        if (!config_.prohibited_heads.empty()) {
+            const int nCfg = static_cast<int>(intExprConfigs_.size());
+            const int16_t headNid = baseChain.blocks[baseChain.numBlocks - 1].nameId;
+            assert((headNid <= 0 || headNid >= nCfg || !intExprConfigs_[headNid].prohibitedHead)
+                   && "singleThreadCalculationInt: passesPairPrecheckInt guarantees prohibitedHeadsGoodInt");
+        }
+
+        const int baseComplexityLevel = baseChain.numBlocks;
+        const bool needDefSetsInGood2 = (nse == config_.parameters.max_number_simple_expressions);
+
+        SubsetFilterPlanInt plan;
+        if (!buildSubsetFilterPlanInt(prep, baseChain, needZeroSizeArgs, mayGrow, baseComplexityLevel, plan))
+            return;
+
+        uint32_t sub = 0u;
+        do {
+            const uint32_t mask = plan.mustBeOneMask | sub;
+            sub = (sub - plan.freeMask) & plan.freeMask;
+
+            if (!mayGrow) {
+                const int removedComb = popcount32(mask & plan.removableCombMask);
+                if (plan.baseCombinable - removedComb > config_.parameters.max_number_args_expr) continue;
+            }
+
+            IntDefSetMap outMap;
+            int16_t argsToRemove[MAX_CONJ_ARGS];
+            int numToRemove = 0;
+            buildSubsetOutMapMaskInt(prep, mask, outMap, argsToRemove, numToRemove);
+
+            if ((needDefSetsInGood2 || !mayGrow) && !checkDefSetsInt(outMap)) continue;
+            if (!canGrowPrecheckParsedInt(baseChain, outMap)) continue;
+
+            IntConjBuf outExpr;
+            materializeConnectionExprInt(prep, argsToRemove, numToRemove, outExpr, outMap);
+
+            // Defer expensive pre-anchor reshuffleInt when the candidate cannot grow further
+            // unless all cheap structural/defset/domain checks pass first.
+            IntReshuffle reshuffled;
+            bool hasReshuffled = false;
+            if (mayGrow && outMap.count > 0) {
+                reshuffleInt(outExpr, reshuffled);
+                hasReshuffled = true;
+                if (qualifiesAsGrowingTheorem(nse, reshuffled.defSets)
+                    && (existingPool == nullptr || !existingPool->contains(reshuffled.buf))) {
+                    result.growing_list.push_back({reshuffled.buf, reshuffled.defSets});
+                    ++emittedSinceMemoryCheck;
+                    checkEmitMemory();
+                }
+            }
+
+            const IntDefSetMap& checkMap = hasReshuffled ? reshuffled.defSets : outMap;
+            const IntConjBuf& checkBuf = hasReshuffled ? reshuffled.buf : outExpr;
+            bool passesAnchorPreGate = reqPremSatisfied;
+            if (!mayGrow) {
+                assert(!hasReshuffled && "singleThreadCalculationInt: !mayGrow cannot reshuffle early");
+                assert(reqPremSatisfied && "singleThreadCalculationInt: !mayGrow returned early when !reqPremSatisfied");
+            } else {
+                assert((!hasReshuffled || reshuffled.operatorCount + 1 == baseComplexityLevel)
+                       && "singleThreadCalculationInt: reshuffled operatorCount mismatch");
+                if (passesAnchorPreGate) {
+                    int numCombinableArgs = 0;
+                    for (int i = 0; i < checkMap.count; ++i)
+                        if (checkMap.combinable[i]) numCombinableArgs++;
+                    passesAnchorPreGate = checkDefSetsInt(checkMap)
+                                          && numCombinableArgs <= config_.parameters.max_number_args_expr
+                                          && checkComplexityLevelInt(checkMap, baseComplexityLevel);
+                }
+            }
+
+            if (passesAnchorPreGate) {
+
+                AnchorSlotDomains slotDomains;
+                if (!anchorSlotDomainsInt(checkBuf, checkMap, slotDomains)) continue;
+                if (!tightenAnchorSlotDomainsInt(checkBuf, checkMap, slotDomains)) continue;
+
+                if (!hasReshuffled) {
+                    reshuffleInt(outExpr, reshuffled);
+                    hasReshuffled = true;
+                    assert(reshuffled.operatorCount == countOperatorOccurrencesInt(outExpr)
+                           && "deferred reshuffle operatorCount must match pre-check");
+                    if (!anchorSlotDomainsInt(reshuffled.buf, reshuffled.defSets, slotDomains)) continue;
+                    if (!tightenAnchorSlotDomainsInt(reshuffled.buf, reshuffled.defSets, slotDomains)) continue;
+                }
+                if (!allowedProducerPairsPrecheckInt(reshuffled.buf)) continue;
+                assert(prohibitedPremiseCombosGoodInt(reshuffled.buf)
+                       && "singleThreadCalculationInt: passesPairPrecheckInt guarantees prohibitedPremiseCombosGoodInt");
+
+                const IntConjBuf& reshuffledInt = reshuffled.buf;
+                const IntDefSetMap& reshuffledIntMap = reshuffled.defSets;
+
+                forEachAnchorMapInt(
+                    reshuffledIntMap, slotDomains,
+                    [&](const IntConnMap& anchorMap, int numOpen, int16_t openUnshiftedArg) {
+                        if (numOpen > 1) return;
+                        if (numOpen == 1 &&
+                            !openPremiseArgumentQualifies(reshuffledInt, reshuffledIntMap,
+                                                          openUnshiftedArg, anchorMap))
+                            return;
+                        if (!uniformSlotsAgreeInt(reshuffledInt, anchorMap)) return;
+                        if (!slotTuplesAgreeInt(reshuffledInt, anchorMap)) return;
+                        if (!allowedProducerPairsAgreeInt(reshuffledInt, anchorMap)) return;
+                        if (!producerContainsSlotAgreeInt(reshuffledInt, anchorMap)) return;
+                        if (!disjointSlotGroupsAgreeInt(reshuffledInt, anchorMap)) return;
+                        if (!requiredPremisesAgreeInt(reshuffledInt, anchorMap)) return;
+
+                        const int numRem2 = getNumberRemovableArgsInt(anchorMap);
+                        int16_t bl2[MAX_CONJ_ARGS];
+                        for (int b = 0; b < numRem2; ++b) bl2[b] = 1;
+
+                        IntConjBuf outExpr2;
+                        IntDefSetMap outMap2;
+                        if (!connectExpressionsInt(anchorInt_, reshuffledInt,
+                                                   anchorDefSetsInt_, reshuffledIntMap,
+                                                   anchorMap, bl2, numRem2, true, outExpr2, outMap2))
+                            return;
+                        if (numOpen == 1) bindOpenPremiseArgument(outExpr2);
+                        if (repetitionsExistInt(outExpr2)) return;
+
+                        const std::size_t prevConnected = result.connected_list2.size();
+                        emitAnchorConnectedVariantsInt(outExpr2, nse, true, result,
+                                                       existingResults, existingControl);
+                        emittedSinceMemoryCheck +=
+                            static_cast<int>(result.connected_list2.size() - prevConnected);
+                        checkEmitMemory();
+                    });
+            }
+        } while (sub != 0u);
+    });
+}
+
 /// @brief Int-path worker driver — combine `intStatement` with
 ///        `intGrowingTheorem` and emit the per-candidate result
 ///        bundle.
 ///
 /// @details
-/// Hot-path twin of `singleThreadCalculation` (string path).
-/// Per call: enumerate every connection map between the two
-/// candidates' def-set maps via `makeAllConnectionMapsInt`; for
-/// each map, attempt `connectExpressionsInt`; for each successful
-/// merge, run the int-path filter cascade; for each survivor,
-/// optionally attach the anchor and reshuffle into canonical
-/// form. The bundle's four lists capture every output category
-/// the outer driver needs (intermediate non-anchor connections,
-/// anchor-attached survivors, canonical forms, mirrors).
-///
-/// Both lanes (int + string) must agree on output. The
-/// `worker_*` test category pins int-vs-string identity on a
-/// fixed candidate to catch drift.
+/// Thin forwarding wrapper around `singleThreadCalculationIntInto` with
+/// `existingPool = nullptr`. Both lanes (int + string) must agree on output.
+/// The `worker_*` test category pins int-vs-string identity on a fixed
+/// candidate to catch drift.
 ///
 /// @param intStatement            First encoded input.
 /// @param intGrowingTheorem       Second encoded input (the
@@ -5969,151 +13500,10 @@ WorkerResult Conjecturer::singleThreadCalculationInt(
     int nseStatement, int nseGrowingTheorem,
     const IntDefSetMap& intArgsStatement, const IntDefSetMap& intArgsGrowingTheorem) const
 {
-    prof::Scope _prof_stc(prof::g_singleThreadCalc);
     WorkerResult result;
-
-    if (!checkDefSetsPriorInt(intArgsStatement, intArgsGrowingTheorem)) return result;
-    if (!checkComplexityPerOpInt(intGrowingTheorem, intStatement)) return result;
-
-    std::vector<IntConnMap> connMaps;
-    makeAllConnectionMapsInt(intArgsGrowingTheorem, intArgsStatement, false, mappingsMap_, connMaps);
-
-    for (int mi = 0; mi < (int)connMaps.size(); ++mi) {
-        int numRemovableArgs = getNumberRemovableArgsInt(connMaps[mi]);
-        auto bsIt = binarySeqsMap_.find(numRemovableArgs);
-        if (bsIt == binarySeqsMap_.end()) continue;
-
-        for (auto& binaryList : bsIt->second) {
-            int16_t bl[MAX_CONJ_ARGS];
-            int blLen = (int)binaryList.size();
-            for (int b = 0; b < blLen; ++b) bl[b] = (int16_t)binaryList[b];
-
-            IntConjBuf outExpr;
-            IntDefSetMap outMap;
-            if (!connectExpressionsInt(intStatement, intGrowingTheorem,
-                                       intArgsStatement, intArgsGrowingTheorem,
-                                       connMaps[mi], bl, blLen, false, outExpr, outMap))
-                continue;
-
-            int nse = nseStatement + nseGrowingTheorem;
-            if (!exprGood2Int(outExpr, nse, outMap)) continue;
-            if (!onlyInHeadGoodInt(outExpr)) continue;
-            if (!prohibitedHeadsGoodInt(outExpr)) continue;
-
-            // The first reshuffle runs on the integer form
-            // (D-526); only connections
-            // that grow further go back to the main loop
-            // (D-525).
-            IntReshuffle reshuffled;
-            reshuffleInt(outExpr, reshuffled);
-            if (qualifiesAsGrowingTheorem(nse, reshuffled.defSets)) {
-                result.growing_list.push_back({std::string(reshuffled.text, reshuffled.textLen),
-                                               reshuffled.buf, reshuffled.defSets});
-            }
-
-            int complexityLevel = reshuffled.operatorCount + 1;
-            int numCombinableArgs = 0;
-            for (int i = 0; i < reshuffled.defSets.count; ++i)
-                if (reshuffled.defSets.combinable[i]) numCombinableArgs++;
-
-            if (checkDefSetsInt(reshuffled.defSets) && numCombinableArgs <= config_.parameters.max_number_args_expr
-                && checkComplexityLevelInt(reshuffled.defSets, complexityLevel)) {
-
-                const IntConjBuf& reshuffledInt = reshuffled.buf;
-                const IntDefSetMap& reshuffledIntMap = reshuffled.defSets;
-
-                // The anchor step assigns only anchor arguments the slot
-                // rules admit (the exclusion patterns compiled from the same
-                // rules would reject every other assignment).
-                AnchorSlotDomains slotDomains;
-                if (!anchorSlotDomainsInt(reshuffledInt, reshuffledIntMap, slotDomains)) continue;
-                std::vector<IntConnMap> connMaps2;
-                makeAllConnectionMapsInt(reshuffledIntMap, anchorDefSetsInt_, true, mappingsMapAnchor_, connMaps2,
-                                         &slotDomains);
-
-                for (int mi2 = 0; mi2 < (int)connMaps2.size(); ++mi2) {
-                    // Every open chain argument maps onto an anchor slot, except at
-                    // most one open premise argument
-                    // (D-626). The anchor mapping shifts
-                    // the chain's ids past the anchor's.
-                    int16_t openArg = 0;
-                    int numOpen = 0;
-                    for (int16_t a = (int16_t)(anchorDefSetsInt_.count + 1); a <= connMaps2[mi2].maxArg; ++a) {
-                        if (connMaps2[mi2].map[a] == a) { openArg = a; ++numOpen; }
-                    }
-                    if (numOpen > 1) continue;
-                    if (numOpen == 1 &&
-                        !openPremiseArgumentQualifies(reshuffledInt, reshuffledIntMap,
-                                                      (int16_t)(openArg - anchorDefSetsInt_.count),
-                                                      connMaps2[mi2]))
-                        continue;
-                    if (!uniformSlotsAgreeInt(reshuffledInt, connMaps2[mi2])) continue;
-
-                    int numRem2 = getNumberRemovableArgsInt(connMaps2[mi2]);
-                    int16_t bl2[MAX_CONJ_ARGS];
-                    for (int b = 0; b < numRem2; ++b) bl2[b] = 1;
-
-                    IntConjBuf outExpr2;
-                    IntDefSetMap outMap2;
-                    if (!connectExpressionsInt(anchorInt_, reshuffledInt,
-                                               anchorDefSetsInt_, reshuffledIntMap,
-                                               connMaps2[mi2], bl2, numRem2, true, outExpr2, outMap2))
-                        continue;
-                    if (numOpen == 1) bindOpenPremiseArgument(outExpr2);
-                    // The anchor map may make two atoms equal (two copies of
-                    // a fixed slot both mapped to one anchor argument): the
-                    // main loop's exprGood drops such a row and its variants.
-                    if (repetitionsExistInt(outExpr2)) continue;
-
-                    std::string connExpr2 = decodeExpr(outExpr2);
-                    if (!checkInputVariablesTheoremOperatorHead(connExpr2)) continue;
-                    if (!checkInputVariablesOrder(connExpr2) ||
-                        patternInConjecture(connExpr2)) continue;
-                    if (!evaluateOperatorExprs2(connExpr2, true)) continue;
-                    if (!controlEquality(connExpr2)) continue;
-                    if (!checkMinSizeExpression(connExpr2)) continue;
-                    if (!passesMaxDistinctAnchorValuesPerType(connExpr2)) continue;
-
-                    // Called once on connExpr2: negation only adds `!` prefixes and moves
-                    // no leaf, so the negated variants below share the verdict. leafCount
-                    // = nse (non-anchor leaves); the anchor leaf is not counted because
-                    // `max_size_expression_finished` caps the non-anchor chain
-                    // length (same semantics as `checkComplexityPerOpInt` pre-anchor).
-                    // Using `nse + 1` would double-count the anchor and spuriously reject
-                    // any 4-leaf conjecture containing a leaf whose cap equals 4 (`in2`).
-                    if (!passesMaxSizeFinished(connExpr2, nse)) continue;
-                    if (!passesComplexityFinished(connExpr2)) continue;
-
-                    if (passesInPremiseFilter(connExpr2)) {
-                        auto [reshExpr2, _m, __m] = reshuffle(connExpr2, true);
-                        result.connected_list2.push_back(connExpr2);
-                        result.reshuffled_list.push_back(reshExpr2);
-                        result.reshuffled_mirrored_list.push_back(createReshuffledMirrored(connExpr2));
-                    }
-
-                    // Emit one negated-premise variant per premise whose core expression has
-                    // `allow_negation=true` and, when the conclusion's core expression has
-                    // `allow_negated_conclusion=true`, the negated-conclusion form of the row and
-                    // of each of those variants.
-                    // Filter each variant through the same anchor-membership check and
-                    // the exclusion patterns: a pattern with a leading `!` (the run
-                    // configurator's "Never when negated" slot rule) bars a negated
-                    // atom only (relation rule 2, D-705).
-                    std::vector<std::string> negVariants = generateNegatedPremiseVariants(connExpr2);
-                    const std::vector<std::string> conclusionVariants =
-                        generateNegatedConclusionVariants(connExpr2, negVariants);
-                    negVariants.insert(negVariants.end(), conclusionVariants.begin(), conclusionVariants.end());
-                    for (auto& negVariant : negVariants) {
-                        if (!passesInPremiseFilter(negVariant) || patternInConjecture(negVariant)) continue;
-                        auto [reshN, _n1, _n2] = reshuffle(negVariant, true);
-                        result.connected_list2.push_back(negVariant);
-                        result.reshuffled_list.push_back(reshN);
-                        result.reshuffled_mirrored_list.push_back(createReshuffledMirrored(negVariant));
-                    }
-                }
-            }
-        }
-    }
+    singleThreadCalculationIntInto(
+        intStatement, intGrowingTheorem, nseStatement, nseGrowingTheorem,
+        intArgsStatement, intArgsGrowingTheorem, result, nullptr);
     return result;
 }
 
@@ -6123,91 +13513,88 @@ WorkerResult Conjecturer::singleThreadCalculationInt(
 /// @details
 /// Twin of string-path `singleExprAnchorConnection`. Skips
 /// operator-head validity checks because a single expression
-/// cannot consume an operator's output binding. Runs only when
-/// `parameters.min_number_simple_expressions == 1`.
+/// cannot consume an operator's output binding. Drops the
+/// expression when any definition set's expression and anchor
+/// arguments together exceed `largestAnchorGroupSize`.
 ///
-/// @param intExpr          Encoded candidate expression.
-/// @param intExprDefSets   Encoded def-set map for `intExpr`.
-/// @return Filled `WorkerResult`. Only `connected_list2`,
-///         `reshuffled_list`, and `reshuffled_mirrored_list` are
-///         populated — `connected_list` (intermediate) is empty
-///         on the `nse = 1` path.
+/// @param intExpr        Encoded candidate expression.
+/// @param intExprDefSets Encoded definition-set map for `intExpr`.
+/// @return Filled `WorkerResult` with positive and negated survivor lists.
 WorkerResult Conjecturer::singleExprAnchorConnectionInt(
     const IntConjBuf& intExpr, const IntDefSetMap& intExprDefSets) const
 {
     prof::Scope _prof_sea(prof::g_singleExprAnchorConn);
     WorkerResult result;
 
-    // Guard: check group sizes fit in mappingsMapAnchor
-    int16_t exprCounts[MAX_CONJ_ARGS] = {};  // indexed by defSetId
+    int16_t exprCounts[MAX_NAME_IDS] = {};
     for (int i = 0; i < intExprDefSets.count; ++i) {
-        exprCounts[intExprDefSets.defSetId[i]]++;
+        const int16_t d = intExprDefSets.defSetId[i];
+        assert(d > 0 && d < MAX_NAME_IDS && "singleExprAnchorConnectionInt: defSetId out of range");
+        exprCounts[d]++;
     }
-    int16_t anchorCounts[MAX_CONJ_ARGS] = {};
+    int16_t anchorCounts[MAX_NAME_IDS] = {};
     for (int i = 0; i < anchorDefSetsInt_.count; ++i) {
-        anchorCounts[anchorDefSetsInt_.defSetId[i]]++;
+        const int16_t d = anchorDefSetsInt_.defSetId[i];
+        assert(d > 0 && d < MAX_NAME_IDS && "singleExprAnchorConnectionInt: anchor defSetId out of range");
+        anchorCounts[d]++;
     }
 
-    int maxAnchorKey = 0;
-    for (auto& [k, _] : mappingsMapAnchor_) maxAnchorKey = std::max(maxAnchorKey, k);
+    const int maxAnchorKey = largestAnchorGroupSize(anchorLeftBound_, anchorRightBound_);
 
-    // Collect all distinct defSetIds
     int16_t allDs[MAX_CONJ_ARGS];
     int numDs = 0;
     for (int i = 0; i < intExprDefSets.count; ++i) {
         int16_t d = intExprDefSets.defSetId[i];
         bool found = false;
         for (int j = 0; j < numDs; ++j) if (allDs[j] == d) { found = true; break; }
-        if (!found) allDs[numDs++] = d;
+        if (!found) { assert(numDs < MAX_CONJ_ARGS); allDs[numDs++] = d; }
     }
     for (int i = 0; i < anchorDefSetsInt_.count; ++i) {
         int16_t d = anchorDefSetsInt_.defSetId[i];
         bool found = false;
         for (int j = 0; j < numDs; ++j) if (allDs[j] == d) { found = true; break; }
-        if (!found) allDs[numDs++] = d;
+        if (!found) { assert(numDs < MAX_CONJ_ARGS); allDs[numDs++] = d; }
     }
     for (int i = 0; i < numDs; ++i) {
         int total = exprCounts[allDs[i]] + anchorCounts[allDs[i]];
         if (total > maxAnchorKey) { return result; }
     }
 
+    if (!checkMinSizeExpressionInt(intExpr, 1)) return result;
+    if (!allowedProducerPairsPrecheckInt(intExpr)) return result;
+
     AnchorSlotDomains slotDomains;
     if (!anchorSlotDomainsInt(intExpr, intExprDefSets, slotDomains)) return result;
-    std::vector<IntConnMap> connMaps2;
-    makeAllConnectionMapsInt(intExprDefSets, anchorDefSetsInt_, true, mappingsMapAnchor_, connMaps2, &slotDomains);
 
-    for (int mi2 = 0; mi2 < (int)connMaps2.size(); ++mi2) {
-        // Skip maps where non-anchor args map to themselves
-        bool toContinue = false;
-        for (int16_t a = (int16_t)(anchorDefSetsInt_.count + 1); a <= connMaps2[mi2].maxArg; ++a) {
-            if (connMaps2[mi2].map[a] == a) { toContinue = true; break; }
-        }
-        if (toContinue) continue;
+    int emittedSinceMemoryCheck = 0;
 
-        int numRem = getNumberRemovableArgsInt(connMaps2[mi2]);
-        int16_t bl2[MAX_CONJ_ARGS];
-        for (int b = 0; b < numRem; ++b) bl2[b] = 1;
+    forEachAnchorMapInt(
+        intExprDefSets, slotDomains,
+        [&](const IntConnMap& anchorMap, int numOpen, int16_t /*openUnshiftedArg*/) {
+            if (numOpen > 0) return;
+            if (!slotTuplesAgreeInt(intExpr, anchorMap)) return;
+            if (!disjointSlotGroupsAgreeInt(intExpr, anchorMap)) return;
 
-        IntConjBuf outExpr2;
-        IntDefSetMap outMap2;
-        if (!connectExpressionsInt(anchorInt_, intExpr,
-                                   anchorDefSetsInt_, intExprDefSets,
-                                   connMaps2[mi2], bl2, numRem, true, outExpr2, outMap2))
-            continue;
+            const int numRem = getNumberRemovableArgsInt(anchorMap);
+            int16_t bl2[MAX_CONJ_ARGS];
+            for (int b = 0; b < numRem; ++b) bl2[b] = 1;
 
-        // === BOUNDARY: decode for string filters ===
-        std::string connExpr2 = decodeExpr(outExpr2);
-        if (!checkInputVariablesOrder(connExpr2) || patternInConjecture(connExpr2)) {
-            continue;
-        }
-        if (!controlEquality(connExpr2)) { continue; }
-        if (!passesMaxDistinctAnchorValuesPerType(connExpr2)) { continue; }
+            IntConjBuf outExpr2;
+            IntDefSetMap outMap2;
+            if (!connectExpressionsInt(anchorInt_, intExpr,
+                                       anchorDefSetsInt_, intExprDefSets,
+                                       anchorMap, bl2, numRem, true, outExpr2, outMap2))
+                return;
 
-        result.connected_list2.push_back(connExpr2);
-        auto [reshExpr2, reshMap2, repMap2] = reshuffle(connExpr2, true);
-        result.reshuffled_list.push_back(reshExpr2);
-        result.reshuffled_mirrored_list.push_back(createReshuffledMirrored(connExpr2));
-    }
+            const std::size_t prevConnected = result.connected_list2.size();
+            emitAnchorConnectedVariantsInt(outExpr2, 1, false, result);
+            emittedSinceMemoryCheck +=
+                static_cast<int>(result.connected_list2.size() - prevConnected);
+            if (emittedSinceMemoryCheck >= kIntraTaskMemoryCheckStride) {
+                emittedSinceMemoryCheck = 0;
+                enforceMemoryLimit("prelim_emit", 1, 0, result.connected_list2.size(), "");
+            }
+        });
 
     return result;
 }
@@ -6267,7 +13654,7 @@ WorkerResult Conjecturer::singleThreadCalculation(
             auto [reshuffledExpr, reshuffledMap, repMap] = reshuffle(connectedExpr, true);
             const IntDefSetMap reshuffledDefSets = encodeDefSetMap(reshuffledMap);
             if (qualifiesAsGrowingTheorem(nse, reshuffledDefSets)) {
-                result.growing_list.push_back({reshuffledExpr, encodeExpr(reshuffledExpr), reshuffledDefSets});
+                result.growing_list.push_back({encodeExpr(reshuffledExpr), reshuffledDefSets});
             }
 
             int complexityLevel = countOperatorOccurrences(reshuffledExpr) + 1;
@@ -6332,6 +13719,7 @@ WorkerResult Conjecturer::singleExprAnchorConnection(
     const std::string& expr, const DefSetMap& exprDefSets) const
 {
     WorkerResult result;
+    if (!checkMinSizeExpression(expr)) return result;
     const std::string& reshuffledExpr = expr;
     const DefSetMap& reshuffledMap = exprDefSets;
 
@@ -6400,8 +13788,11 @@ WorkerResult Conjecturer::singleExprAnchorConnection(
 /// candidates would be malformed at the prover. Reformulation
 /// wraps the offending arg in `!(>[w](in[w, X])!(operator[...]))`
 /// to express "there exists a `w` such that `operator` holds with
-/// `w` substituted". Pass-through if no reformulation applies;
-/// the new form is returned otherwise.
+/// `w` substituted". Pass-through if no reformulation applies, if
+/// `desc.allow_special_shapes` is `true` (partial operators whose
+/// undefined inputs make `(>[x](op[...x])(=[x,r]))` back-reformulation
+/// unsound), or if `desc.incubator_equality_head` is `false`; the new
+/// form is returned otherwise.
 ///
 /// @param conjecture Source conjecture text.
 /// @return Reformulated conjecture, or the original on
@@ -6418,6 +13809,9 @@ std::string Conjecturer::reformulateOperatorHead(const std::string& conjecture) 
     if (it == config_.data.end()) return conjecture;
     auto& desc = it->second;
     if (desc.indices_output_args.empty()) return conjecture;
+    // Partial operators enabled for special shapes and operators configured with
+    // incubator_equality_head=false are settled directly without =[x, r] heads.
+    if (desc.allow_special_shapes || !desc.incubator_equality_head) return conjecture;
 
     assert(desc.indices_output_args.size() == 1);
     int outIdx = desc.indices_output_args[0];
@@ -6893,6 +14287,54 @@ std::vector<std::string> Conjecturer::generateNegatedConclusionVariants(
 // Open premise argument
 // ============================================================================
 
+/// @brief Identify unary object-definer relation expressions and
+///        return their input and defined-object slot indices.
+///
+/// @details
+/// A unary object-definer relation is a non-negatable predicate with
+/// one combinable element `(1)` input slot (`input_args` size 1,
+/// `output_args` empty), one combinable `uniquely_definable` slot
+/// distinct from the input slot, and no other combinable slot (such as
+/// `divisorSet` and `pow2Seq`, excluding multi-object relations such as
+/// `limitSequence`). Used by `tightenAnchorSlotDomainsInt` and
+/// `openPremiseArgumentQualifies` to permit an unmapped input variable
+/// `a` when its defined object `A` is bound by another atom in the
+/// conjecture (`∃a. divisorSet(a, A) ∧ ...`).
+///
+/// @param ic          Compiled integer expression configuration.
+/// @param inputSlot   Receives the 0-based input slot index on success.
+/// @param definedSlot Receives the 0-based uniquely definable slot index
+///                    on success.
+/// @return `true` if `ic` configures a unary object-definer relation;
+///         `false` otherwise.
+/// @invariant Asserts that configured input and uniquely definable slot
+///            indices fall strictly within `[0, ic.arity)` whenever present
+///            (Rule 19).
+bool Conjecturer::unaryObjectDefinerSlots(const IntExprConfig& ic,
+                                          int16_t& inputSlot,
+                                          int16_t& definedSlot) {
+    if (ic.allowNegation || ic.numInputArgs != 1 || ic.numOutputArgs != 0
+        || ic.numUniquelyDefinable != 1) {
+        return false;
+    }
+    const int16_t inSlot = ic.indicesInputArgs[0];
+    const int16_t udSlot = ic.indicesUniquelyDefinable[0];
+    assert(inSlot >= 0 && inSlot < ic.arity && udSlot >= 0 && udSlot < ic.arity
+           && "unaryObjectDefinerSlots: configured slot index out of range");
+    if (inSlot == udSlot || !ic.slotIsElement[inSlot]
+        || !ic.positionCombinable[inSlot] || !ic.positionCombinable[udSlot]) {
+        return false;
+    }
+    for (int a = 0; a < ic.arity; ++a) {
+        if (a != inSlot && a != udSlot && ic.positionCombinable[a] != 0) {
+            return false;
+        }
+    }
+    inputSlot = inSlot;
+    definedSlot = udSlot;
+    return true;
+}
+
 /// @brief Decide whether an argument the anchor step leaves unmapped
 ///        may stay open in the conjecture.
 ///
@@ -6902,20 +14344,31 @@ std::vector<std::string> Conjecturer::generateNegatedConclusionVariants(
 /// instead: a premise variable no other atom shares
 /// (D-626). It qualifies when its definition set
 /// is `(1)`, it occurs in exactly one block of `chain`, that block is not
-/// the head (the last block), and that block's expression is an operator
-/// (input and output arguments, `in2` / `in3`). An operator premise types
-/// the variable through the anchor's function definitions and is never
-/// negated by `generateNegatedPremiseVariants` (operators carry no
-/// `allow_negation`), so the variable stays a typed, universally bound
-/// premise variable. The argument must be an input of its operator: an
-/// open output only states that the inputs are numbers. When the batch
-/// declares commutative operators (`commutativeAnchorIds_`), the operator
-/// atom must also have two inputs, one output and an operation argument
-/// that `anchorMap` maps onto a declared operator, so the open input can
-/// trade places with the other input; an open `in2` input is then
-/// rejected (`inSequence` states it without an open variable). Both
-/// results are defined outcomes: a candidate whose unmapped argument does
-/// not qualify is dropped.
+/// the head (the last block), and either:
+/// - that block's expression is an operator (input and output arguments,
+///   `in2` / `in3`). An operator premise types the variable through the
+///   anchor's function definitions and is never negated by
+///   `generateNegatedPremiseVariants` (operators carry no `allow_negation`),
+///   so the variable stays a typed, universally bound premise variable. The
+///   argument must be an input of its operator: an open output only states
+///   that the inputs are numbers. When the batch declares commutative
+///   operators (`commutativeAnchorIds_`), the operator atom must also have
+///   two inputs, one output and an operation argument that `anchorMap` maps
+///   onto a declared operator, so the open input can trade places with the
+///   other input; an open `in2` input is then rejected (`inSequence` states
+///   it without an open variable); or
+/// - that block's expression is a non-negatable `in[arg, A]` membership
+///   premise whose element slot holds `arg` and whose set slot `A` is
+///   bound in `chain` (`A` is not an entry of `chainDefSets`, so it cannot
+///   map onto an anchor constant such as `N`), expressing set non-emptiness
+///   `∃a. a ∈ A` (`D-1066`); or
+/// - that block's expression is a unary object-definer relation
+///   identified by `unaryObjectDefinerSlots` whose element input slot holds
+///   `arg` (and no other slot holds `arg`) and whose uniquely definable
+///   object slot `A` is distinct from `arg` and bound in `chain`
+///   (`D-1075`).
+/// Both results are defined outcomes: a candidate whose unmapped argument
+/// does not qualify is dropped.
 ///
 /// @param chain        Block encoding of the reshuffled connected chain
 ///                     (positive atoms only).
@@ -6935,7 +14388,9 @@ bool Conjecturer::openPremiseArgumentQualifies(const IntConjBuf& chain,
         if (chainDefSets.argId[i] == arg) { entry = i; break; }
     }
     assert(entry >= 0 && "openPremiseArgumentQualifies: not an open chain argument");
-    if (nameMap_.decode(chainDefSets.defSetId[entry]) != "(1)") return false;
+    const int16_t entryDsId = chainDefSets.defSetId[entry];
+    if (entryDsId <= 0 || entryDsId >= (int16_t)defSetIsElement_.size() || defSetIsElement_[entryDsId] == 0)
+        return false;
 
     int numBlocks = 0;
     int carriers = 0;
@@ -6969,6 +14424,31 @@ bool Conjecturer::openPremiseArgumentQualifies(const IntConjBuf& chain,
     if (carriers != 1 || carrierBlock == numBlocks - 1) return false;
     assert(carrierNameId > 0 && carrierNameId < (int16_t)intExprConfigs_.size());
     const IntExprConfig& ic = intExprConfigs_[carrierNameId];
+    if (carrierNameId == inNameId_) {
+        assert(carrierArity == 2 && "openPremiseArgumentQualifies: in must have arity 2");
+        if (ic.allowNegation) return false;
+        const int16_t setArg = chain.data[carrierArgs + 1];
+        if (chain.data[carrierArgs] != arg || setArg == arg) return false;
+        for (int i = 0; i < chainDefSets.count; ++i) {
+            if (chainDefSets.argId[i] == setArg) return false;
+        }
+        return true;
+    }
+    int16_t uIn = -1;
+    int16_t uDef = -1;
+    if (unaryObjectDefinerSlots(ic, uIn, uDef)) {
+        for (int a = 0; a < carrierArity; ++a) {
+            if (chain.data[carrierArgs + a] == arg && a != uIn) return false;
+        }
+        const int16_t defArg = chain.data[carrierArgs + uDef];
+        assert(defArg > 0 && defArg < MAX_CONJ_ARGS * 2
+               && "openPremiseArgumentQualifies: unary object-definer defined argument out of range");
+        if (defArg == arg) return false;
+        for (int i = 0; i < chainDefSets.count; ++i) {
+            if (chainDefSets.argId[i] == defArg) return false;
+        }
+        return true;
+    }
     if (ic.numInputArgs == 0 || ic.numOutputArgs == 0) return false;
 
     auto isInput = [&ic](int slot) {
@@ -7347,31 +14827,505 @@ const Conjecturer::UnrelatedObjectArguments& Conjecturer::unrelatedArgumentsOf(c
     return it->second;
 }
 
-/// @brief Whether a conjecture concludes a relation of a variable the
-///        premises say nothing about.
+/// @brief Test whether `name` is a ZFC bounded comprehension defining
+///        expression whose sole uniquely definable output set/relation can
+///        hold `u ∉ N` whenever an input parameter is `u ∉ N`.
 ///
 /// @details
-/// The conjecture is a chain of atoms under the anchor with a positive
-/// conclusion. One of the conclusion's variables (not an anchor argument)
-/// stands at a position where the conclusion is false for an object no
-/// relation names, and every premise that mentions the variable is true
-/// for such an object: a negated premise because its expression is false
-/// there, a positive one because it is true there
-/// (`UnrelatedObjectArguments`). Nothing then says that the variable is a
-/// number: such an object satisfies every premise that mentions it and
-/// fails the conclusion, so the conjecture is false, or vacuous when its
-/// other premises cannot hold together. The counterexample filter cannot
-/// refute it, since its facts name numbers only, and the prover cannot
-/// prove it. Example: `s(a) = b, ¬(b ≤ c) ⇒ c ≤ a`; with `c ∈ ℕ` as a
-/// premise the variable is typed and the conjecture is a different one. A
-/// negated conclusion and a conjecture with a premise that is not an atom
-/// or a negated atom are not judged. For the generator's conjectures (at
-/// most one negated premise, every variable of a relation in two atoms) a
-/// conjecture and its contrapositive spelling get the same verdict, so the
-/// fold of equal statements does not depend on it.
+/// Verifies both configuration preconditions and the parsed definition
+/// structure (`desc.full_mpl`):
+/// 1. Defined (non-atomic) expression having exactly one
+///    `uniquely_definable` slot whose definition set maps to primitive
+///    membership (`P(1)` -> `in`, `P(x(1)(1))` -> `in2`,
+///    `P(x(1)(x(1)(1)))` -> `in3`), with no non-output position flagged in
+///    `unrelatedArgumentsOf(name).falseFor`.
+/// 2. Top-level biconditional between the membership atom over bound
+///    variables `vars` and the output parameter `outParam`, and a body
+///    formula `Φ` in either conjunct order (`in_k(vars, out) <=> Φ`), with
+///    `vars` pairwise distinct and disjoint from interface parameters and
+///    `outParam` not free in `Φ`.
+/// 3. Every bound variable of `vars` is bounded in ZFC across all positive
+///    conjunctive/disjunctive/existential branches of `Φ` (propagating
+///    membership from free parameters, equality, and unfolded definitions
+///    while rejecting universal implications such as `split`), guaranteeing
+///    the witness set/relation exists by ZFC Separation/Replacement for
+///    any assignment to the input parameters.
+///
+/// @param name    Expression name in `config_.data`.
+/// @param outSlot Receives the 0-based uniquely definable output slot on `true`.
+/// @return `true` when `name` is a ZFC bounded comprehension defining expression.
+/// @invariant Requires `name` in `config_.data`, uniquely definable index in
+///            `[0, arity)`, and matching `definition_sets` / `falseFor` sizes.
+bool Conjecturer::isComprehensionDefiningExpr(const std::string& name, int& outSlot) const {
+    const auto it = config_.data.find(name);
+    assert(it != config_.data.end() && "isComprehensionDefiningExpr: unknown expression");
+    const ExpressionDescription& desc = it->second;
+    if (desc.full_mpl == desc.short_mpl_normalized) return false;
+    if (desc.indices_uniquely_definable.size() != 1) return false;
+
+    const int candidateOut = desc.indices_uniquely_definable[0];
+    assert(candidateOut >= 0 && candidateOut < desc.arity
+           && "isComprehensionDefiningExpr: uniquely definable index out of bounds");
+    const auto dsIt = desc.definition_sets.find(std::to_string(candidateOut + 1));
+    assert(dsIt != desc.definition_sets.end()
+           && "isComprehensionDefiningExpr: missing definition_sets entry for output slot");
+    const std::string& ds = std::get<0>(dsIt->second);
+    if (ds.empty() || ds[0] != 'P') return false;
+
+    std::string expectedMemName;
+    int expectedBoundCount = 0;
+    if (ds == "P(1)") {
+        expectedMemName = "in";
+        expectedBoundCount = 1;
+    } else if (ds == "P(x(1)(1))") {
+        expectedMemName = "in2";
+        expectedBoundCount = 2;
+    } else if (ds == "P(x(1)(x(1)(1)))") {
+        expectedMemName = "in3";
+        expectedBoundCount = 3;
+    } else {
+        return false;
+    }
+
+    const UnrelatedObjectArguments& kinds = unrelatedArgumentsOf(name);
+    assert((int)kinds.falseFor.size() == desc.arity
+           && "isComprehensionDefiningExpr: unrelatedArguments arity mismatch");
+    for (int k = 0; k < desc.arity; ++k) {
+        if (k != candidateOut && kinds.falseFor[k]) return false;
+    }
+
+    TreeGuard body(ce::parseExpr(desc.full_mpl));
+    assert(body.root != nullptr && "isComprehensionDefiningExpr: empty definition body");
+    if (body.root->value != "&" || body.root->left == nullptr || body.root->right == nullptr) return false;
+
+    const ce::TreeNode1* leftImp = body.root->left;
+    const ce::TreeNode1* rightImp = body.root->right;
+    if (leftImp->value.compare(0, 2, ">[") != 0 || rightImp->value.compare(0, 2, ">[") != 0) return false;
+    if (leftImp->left == nullptr || leftImp->right == nullptr
+        || rightImp->left == nullptr || rightImp->right == nullptr) {
+        return false;
+    }
+
+    const std::vector<std::string> vars = ce::getArgs(leftImp->value);
+    if ((int)vars.size() != expectedBoundCount || ce::getArgs(rightImp->value) != vars) return false;
+
+    const std::vector<std::string> params = ce::getArgs(desc.short_mpl_raw);
+    assert((int)params.size() == desc.arity
+           && "isComprehensionDefiningExpr: interface parameter count mismatch");
+    const std::string& outParam = params[candidateOut];
+
+    std::set<std::string> paramSet(params.begin(), params.end());
+    std::set<std::string> varSet;
+    for (const std::string& v : vars) {
+        if (!varSet.insert(v).second || paramSet.count(v) != 0) return false;
+    }
+    std::set<std::string> freeParams = paramSet;
+    freeParams.erase(outParam);
+
+    auto isExpectedMemAtom = [&](const ce::TreeNode1* n) {
+        if (n == nullptr || n->left != nullptr || n->right != nullptr) return false;
+        const std::string& val = n->value;
+        if (val.empty() || val[0] == '!' || val == "&" || val.compare(0, 2, ">[") == 0) return false;
+        if (ce::extractExpression(val) != expectedMemName) return false;
+        const std::vector<std::string> args = ce::getArgs(val);
+        if ((int)args.size() != expectedBoundCount + 1) return false;
+        for (int i = 0; i < expectedBoundCount; ++i) {
+            if (args[i] != vars[i]) return false;
+        }
+        return args[expectedBoundCount] == outParam;
+    };
+
+    const ce::TreeNode1* phi1 = nullptr;
+    const ce::TreeNode1* phi2 = nullptr;
+    if (isExpectedMemAtom(leftImp->left) && isExpectedMemAtom(rightImp->right)) {
+        phi1 = leftImp->right;
+        phi2 = rightImp->left;
+    } else if (isExpectedMemAtom(leftImp->right) && isExpectedMemAtom(rightImp->left)) {
+        phi1 = leftImp->left;
+        phi2 = rightImp->right;
+    } else {
+        return false;
+    }
+
+    auto treesIdentical = [](const auto& self, const ce::TreeNode1* a, const ce::TreeNode1* b) -> bool {
+        if (a == b) return true;
+        if (a == nullptr || b == nullptr) return false;
+        return a->value == b->value
+            && self(self, a->left, b->left)
+            && self(self, a->right, b->right);
+    };
+    if (!treesIdentical(treesIdentical, phi1, phi2)) return false;
+
+    auto formulaContainsFreeVar = [](const auto& self, const ce::TreeNode1* n, const std::string& var) -> bool {
+        if (n == nullptr) return false;
+        const std::string& raw = n->value;
+        const bool nodeNeg = !raw.empty() && raw[0] == '!';
+        const std::string opVal = nodeNeg ? raw.substr(1) : raw;
+        if (opVal == "&") {
+            return self(self, n->left, var) || self(self, n->right, var);
+        }
+        if (opVal.compare(0, 2, ">[") == 0) {
+            const std::vector<std::string> bound = ce::getArgs(opVal);
+            if (std::find(bound.begin(), bound.end(), var) != bound.end()) return false;
+            return self(self, n->left, var) || self(self, n->right, var);
+        }
+        const std::vector<std::string> args = ce::getArgs(opVal);
+        return std::find(args.begin(), args.end(), var) != args.end();
+    };
+    if (formulaContainsFreeVar(formulaContainsFreeVar, phi1, outParam)) return false;
+
+    auto setIntersect = [](const std::set<std::string>& a, const std::set<std::string>& b) {
+        std::set<std::string> out;
+        for (const std::string& s : a) {
+            if (b.count(s) != 0) out.insert(s);
+        }
+        return out;
+    };
+
+    auto collectBoundedVars = [&](const auto& self,
+                                  const ce::TreeNode1* n,
+                                  bool negated,
+                                  const std::set<std::string>& knownBounded,
+                                  std::set<std::string>& visited) -> std::set<std::string> {
+        assert(n != nullptr && "isComprehensionDefiningExpr: null AST node");
+        const std::string& raw = n->value;
+        const bool nodeNeg = !raw.empty() && raw[0] == '!';
+        const bool effNeg = (negated != nodeNeg);
+        const std::string opVal = nodeNeg ? raw.substr(1) : raw;
+
+        if (opVal == "&") {
+            assert(n->left != nullptr && n->right != nullptr
+                   && "isComprehensionDefiningExpr: conjunction missing operands");
+            if (!effNeg) {
+                std::set<std::string> cur = knownBounded;
+                for (;;) {
+                    const std::size_t before = cur.size();
+                    cur = self(self, n->left, false, cur, visited);
+                    cur = self(self, n->right, false, cur, visited);
+                    if (cur.size() == before) break;
+                }
+                return cur;
+            }
+            return setIntersect(
+                self(self, n->left, true, knownBounded, visited),
+                self(self, n->right, true, knownBounded, visited));
+        }
+
+        if (opVal.compare(0, 2, ">[") == 0) {
+            assert(n->left != nullptr && n->right != nullptr
+                   && "isComprehensionDefiningExpr: implication missing operands");
+            const std::vector<std::string> bound = ce::getArgs(opVal);
+            if (!effNeg) {
+                if (!bound.empty()) return knownBounded;
+                return setIntersect(
+                    self(self, n->left, true, knownBounded, visited),
+                    self(self, n->right, false, knownBounded, visited));
+            }
+            std::set<std::string> innerKnown = knownBounded;
+            for (const std::string& b : bound) innerKnown.erase(b);
+            std::set<std::string> cur = innerKnown;
+            for (;;) {
+                const std::size_t before = cur.size();
+                cur = self(self, n->left, false, cur, visited);
+                cur = self(self, n->right, true, cur, visited);
+                if (cur.size() == before) break;
+            }
+            std::set<std::string> result = knownBounded;
+            for (const std::string& s : cur) {
+                if (std::find(bound.begin(), bound.end(), s) == bound.end()) result.insert(s);
+            }
+            return result;
+        }
+
+        const std::string atomName = ce::extractExpression(opVal);
+        const std::vector<std::string> atomArgs = ce::getArgs(opVal);
+        const auto atomIt = config_.data.find(atomName);
+        assert(atomIt != config_.data.end() && "isComprehensionDefiningExpr: unknown atom in definition");
+        const ExpressionDescription& atomDesc = atomIt->second;
+        assert((int)atomArgs.size() == atomDesc.arity
+               && "isComprehensionDefiningExpr: atom arity mismatch in definition");
+
+        if (atomDesc.full_mpl == atomDesc.short_mpl_normalized) {
+            if (effNeg) return knownBounded;
+            std::set<std::string> result = knownBounded;
+            if (atomName == "=") {
+                if (result.count(atomArgs[0]) != 0) result.insert(atomArgs[1]);
+                if (result.count(atomArgs[1]) != 0) result.insert(atomArgs[0]);
+            } else if (atomName == "in") {
+                if (result.count(atomArgs[1]) != 0) result.insert(atomArgs[0]);
+            } else if (atomName == "in2") {
+                if (result.count(atomArgs[2]) != 0) {
+                    result.insert(atomArgs[0]);
+                    result.insert(atomArgs[1]);
+                }
+            } else if (atomName == "in3") {
+                if (result.count(atomArgs[3]) != 0) {
+                    result.insert(atomArgs[0]);
+                    result.insert(atomArgs[1]);
+                    result.insert(atomArgs[2]);
+                }
+            }
+            return result;
+        }
+
+        if (visited.count(atomName) != 0) return knownBounded;
+        const std::vector<std::string> subParams = ce::getArgs(atomDesc.short_mpl_raw);
+        assert((int)subParams.size() == atomDesc.arity
+               && "isComprehensionDefiningExpr: subdefinition interface arity mismatch");
+        std::set<std::string> subKnown;
+        for (int k = 0; k < atomDesc.arity; ++k) {
+            if (knownBounded.count(atomArgs[k]) != 0) subKnown.insert(subParams[k]);
+        }
+        visited.insert(atomName);
+        TreeGuard subBody(ce::parseExpr(atomDesc.full_mpl));
+        assert(subBody.root != nullptr && "isComprehensionDefiningExpr: empty subdefinition body");
+        const std::set<std::string> subResult =
+            self(self, subBody.root, effNeg, subKnown, visited);
+        visited.erase(atomName);
+
+        std::set<std::string> result = knownBounded;
+        for (int k = 0; k < atomDesc.arity; ++k) {
+            if (subResult.count(subParams[k]) != 0) result.insert(atomArgs[k]);
+        }
+        return result;
+    };
+
+    std::set<std::string> visited;
+    const std::set<std::string> boundedVars =
+        collectBoundedVars(collectBoundedVars, phi1, false, freeParams, visited);
+    for (const std::string& v : vars) {
+        if (boundedVars.count(v) == 0) return false;
+    }
+
+    outSlot = candidateOut;
+    return true;
+}
+
+/// @brief Evaluate Kleene 3-valued truth of `node` when every variable in
+///        `targetParams` equals `u ∉ N`, `anchorParams` are anchor symbols over `N`,
+///        `subsetOfN` are subsets of `N`, and `codomainInN` are relations
+///        whose codomain lies in `N`.
+///
+/// @details
+/// Walks the parsed formula tree in Kleene three-valued logic (`True`,
+/// `False`, `Unknown`) over an arbitrary ZFC assignment where variables in
+/// `targetParams` hold `u ∉ N`, `anchorParams` name anchor symbols defined
+/// over `N`, `subsetOfN` holds sets known to satisfy `S ⊆ N`, and
+/// `codomainInN` holds relations known to map into `N`. Evaluates `&` /
+/// `!&` and `>[...]` / `!>[...]` while stripping shadowed binder names on
+/// entry to implications, propagates positive left-hand container guards
+/// (`interval` with anchored domain and operation sets, `subset` over `N`,
+/// `fXY` targeting `N`, and `sequence` over `N`) into the right-hand branch,
+/// decides primitive atoms (`=`, `in`, `in2`, `in3`) against known `N`-containers,
+/// and recursively unfolds defined predicates.
+///
+/// @param node         Parsed MPL formula node.
+/// @param targetParams Variables assigned `u ∉ N`.
+/// @param anchorParams Variables/constants anchored over `N`.
+/// @param subsetOfN    Bound set variables known to satisfy `X ⊆ N`.
+/// @param codomainInN  Bound relation variables whose values lie in `N`.
+/// @return `False`, `True`, or `Unknown` when all free non-anchor containers
+///         remain arbitrary ZFC sets/relations possibly naming `u`.
+/// @invariant `node != nullptr` and `targetParams` is disjoint from
+///            `anchorParams` (asserted).
+Conjecturer::NonNumberTruth Conjecturer::evalNonNumberFormula(
+    const ce::TreeNode1* node,
+    const std::set<std::string>& targetParams,
+    const std::set<std::string>& anchorParams,
+    const std::set<std::string>& subsetOfN,
+    const std::set<std::string>& codomainInN) const {
+    assert(node != nullptr && "evalNonNumberFormula: a missing formula");
+    for (const std::string& t : targetParams) {
+        assert(anchorParams.count(t) == 0
+               && "evalNonNumberFormula: targetParams and anchorParams must be disjoint");
+    }
+    if (targetParams.empty()) return NonNumberTruth::Unknown;
+
+    auto negate3 = [](NonNumberTruth t) {
+        if (t == NonNumberTruth::False) return NonNumberTruth::True;
+        if (t == NonNumberTruth::True) return NonNumberTruth::False;
+        return NonNumberTruth::Unknown;
+    };
+    auto and3 = [](NonNumberTruth a, NonNumberTruth b) {
+        if (a == NonNumberTruth::False || b == NonNumberTruth::False) return NonNumberTruth::False;
+        if (a == NonNumberTruth::True && b == NonNumberTruth::True) return NonNumberTruth::True;
+        return NonNumberTruth::Unknown;
+    };
+    auto impl3 = [](NonNumberTruth a, NonNumberTruth b) {
+        if (a == NonNumberTruth::True && b == NonNumberTruth::False) return NonNumberTruth::False;
+        if (a == NonNumberTruth::False || b == NonNumberTruth::True) return NonNumberTruth::True;
+        return NonNumberTruth::Unknown;
+    };
+
+    const std::string& v = node->value;
+    if (v == "&" || v == "!&") {
+        assert(node->left != nullptr && node->right != nullptr
+               && "evalNonNumberFormula: conjunction missing operands");
+        const NonNumberTruth res = and3(
+            evalNonNumberFormula(node->left, targetParams, anchorParams, subsetOfN, codomainInN),
+            evalNonNumberFormula(node->right, targetParams, anchorParams, subsetOfN, codomainInN));
+        return (v == "!&") ? negate3(res) : res;
+    }
+
+    const bool implication = v.compare(0, 2, ">[") == 0;
+    const bool negatedImplication = v.compare(0, 3, "!>[") == 0;
+    if (implication || negatedImplication) {
+        assert(node->left != nullptr && node->right != nullptr
+               && "evalNonNumberFormula: implication missing operands");
+        std::set<std::string> subTargets = targetParams;
+        std::set<std::string> subAnchors = anchorParams;
+        std::set<std::string> subSubsets = subsetOfN;
+        std::set<std::string> subCodoms = codomainInN;
+        const std::vector<std::string> bound = ce::getArgs(v);
+        for (const std::string& b : bound) {
+            subTargets.erase(b);
+            subAnchors.erase(b);
+            subSubsets.erase(b);
+            subCodoms.erase(b);
+        }
+        std::set<std::string> rightSubsets = subSubsets;
+        std::set<std::string> rightCodoms = subCodoms;
+        const std::string& lv = node->left->value;
+        if (!lv.empty() && lv[0] != '!' && lv != "&" && lv.compare(0, 2, ">[") != 0) {
+            const std::string guardName = ce::extractExpression(lv);
+            const std::vector<std::string> guardArgs = ce::getArgs(lv);
+            for (const std::string& b : bound) {
+                if ((guardName == "interval" && guardArgs.size() == 5 && guardArgs[4] == b
+                     && subAnchors.count(guardArgs[0]) != 0 && subAnchors.count(guardArgs[1]) != 0)
+                    || (guardName == "subset" && guardArgs.size() == 2 && guardArgs[0] == b
+                        && subAnchors.count(guardArgs[1]) != 0)) {
+                    rightSubsets.insert(b);
+                }
+                if ((guardName == "fXY" && guardArgs.size() == 3 && guardArgs[0] == b && subAnchors.count(guardArgs[2]) != 0)
+                    || (guardName == "sequence" && guardArgs.size() == 5 && guardArgs[4] == b && subAnchors.count(guardArgs[0]) != 0)) {
+                    rightCodoms.insert(b);
+                }
+            }
+        }
+        const NonNumberTruth leftVal = evalNonNumberFormula(
+            node->left, subTargets, subAnchors, subSubsets, subCodoms);
+        const NonNumberTruth rightVal = evalNonNumberFormula(
+            node->right, subTargets, subAnchors, rightSubsets, rightCodoms);
+        const NonNumberTruth res = impl3(leftVal, rightVal);
+        return negatedImplication ? negate3(res) : res;
+    }
+
+    const bool negated = v.compare(0, 2, "!(") == 0;
+    const std::string name = ce::extractExpression(v);
+    const std::vector<std::string> args = ce::getArgs(v);
+    const auto it = config_.data.find(name);
+    assert(it != config_.data.end() && "evalNonNumberFormula: unknown atom expression");
+    const ExpressionDescription& desc = it->second;
+    assert((int)args.size() == desc.arity && "evalNonNumberFormula: atom argument count mismatch");
+
+    if (desc.full_mpl == desc.short_mpl_normalized) {
+        NonNumberTruth t = NonNumberTruth::Unknown;
+        if (name == "=") {
+            if ((targetParams.count(args[0]) != 0 && anchorParams.count(args[1]) != 0)
+                || (targetParams.count(args[1]) != 0 && anchorParams.count(args[0]) != 0)) {
+                t = NonNumberTruth::False;
+            }
+        } else if (name == "in") {
+            if (targetParams.count(args[0]) != 0
+                && (anchorParams.count(args[1]) != 0 || subsetOfN.count(args[1]) != 0)) {
+                t = NonNumberTruth::False;
+            }
+        } else if (name == "in2") {
+            if (((targetParams.count(args[0]) != 0 || targetParams.count(args[1]) != 0)
+                 && anchorParams.count(args[2]) != 0)
+                || (targetParams.count(args[1]) != 0 && codomainInN.count(args[2]) != 0)) {
+                t = NonNumberTruth::False;
+            }
+        } else if (name == "in3") {
+            if ((targetParams.count(args[0]) != 0
+                 || targetParams.count(args[1]) != 0
+                 || targetParams.count(args[2]) != 0)
+                && anchorParams.count(args[3]) != 0) {
+                t = NonNumberTruth::False;
+            }
+        }
+        return negated ? negate3(t) : t;
+    }
+
+    const std::vector<std::string> params = ce::getArgs(desc.short_mpl_raw);
+    assert((int)params.size() == desc.arity && "evalNonNumberFormula: interface parameter count mismatch");
+    std::set<std::string> subTargets, subAnchors, subSubsets, subCodoms;
+    for (int k = 0; k < desc.arity; ++k) {
+        if (targetParams.count(args[k]) != 0) subTargets.insert(params[k]);
+        if (anchorParams.count(args[k]) != 0) subAnchors.insert(params[k]);
+        if (subsetOfN.count(args[k]) != 0) subSubsets.insert(params[k]);
+        if (codomainInN.count(args[k]) != 0) subCodoms.insert(params[k]);
+    }
+    if (subTargets.empty()) return NonNumberTruth::Unknown;
+    TreeGuard body(ce::parseExpr(desc.full_mpl));
+    assert(body.root != nullptr && "evalNonNumberFormula: empty definition body");
+    const NonNumberTruth t = evalNonNumberFormula(body.root, subTargets, subAnchors, subSubsets, subCodoms);
+    return negated ? negate3(t) : t;
+}
+
+/// @brief Evaluate `nonNumberAtomTruth` on a single atom `atomText` (positive
+///        or negated) with `var` set to `u ∉ N` and `anchorArgs` anchored over `N`.
+///
+/// @details
+/// Parses a standalone positive or negated atom string via `ce::parseExpr`
+/// and delegates evaluation to `evalNonNumberFormula` with `targetParams = {var}`,
+/// `anchorParams` populated from `anchorArgs`, and empty bound-container
+/// sets (`subsetOfN`, `codomainInN`), freeing the temporary syntax tree via
+/// `TreeGuard`. Used by Pass 2 of `conclusionNamesUntypedVariable` to test
+/// each untainted/tainted clause atom uniformly without hardcoding per-predicate rules.
+///
+/// @param atomText   Positive or `'!`-prefixed atom string.
+/// @param var        Conjecture variable mapped to `u ∉ N`.
+/// @param anchorArgs Anchor arguments from `chainTuples[0]`.
+/// @return Three-valued truth of `atomText` for `var = u ∉ N`.
+/// @invariant `var` is not present in `anchorArgs` and `atomText` parses
+///            to a non-null syntax tree (asserted).
+Conjecturer::NonNumberTruth Conjecturer::nonNumberAtomTruth(
+    const std::string& atomText,
+    const std::string& var,
+    const std::vector<std::string>& anchorArgs) const {
+    assert(std::find(anchorArgs.begin(), anchorArgs.end(), var) == anchorArgs.end()
+           && "nonNumberAtomTruth: target variable must not be an anchor argument");
+    const std::set<std::string> targetParams = {var};
+    const std::set<std::string> anchorParams(anchorArgs.begin(), anchorArgs.end());
+    const std::set<std::string> emptySet;
+    TreeGuard atomTree(ce::parseExpr(atomText));
+    assert(atomTree.root != nullptr && "nonNumberAtomTruth: failed to parse atom");
+    return evalNonNumberFormula(atomTree.root, targetParams, anchorParams, emptySet, emptySet);
+}
+
+/// @brief Whether a conjecture concludes a relation of a variable the
+///        premises say nothing about (isolated object or non-number `u ∉ N`
+///        under comprehension defining premises).
+///
+/// @details
+/// Two sound eliminability models over a chain of atoms under the anchor:
+/// 1. Isolated object (D-667): if the conclusion is positive and names a
+///    non-anchor variable where `conclusion.falseFor[j]` holds and no
+///    premise types it (`mentions && !holds`), an isolated object satisfies
+///    all premises and fails the conclusion.
+/// 2. Non-number `u ∉ N` under bounded-comprehension defining premises: if
+///    a non-anchor `(1)` variable `v` (type resolved from non-`=` atoms per
+///    [I-267]) inputs into an acyclic comprehension chain
+///    (`isComprehensionDefiningExpr`), all other positive premises mentioning
+///    `v` stay `True` (and none outside the chain mention tainted
+///    comprehension outputs), and every positive-polarity clause atom
+///    (conclusion and negated premises) mentioning `v` or a tainted output
+///    stays `False` with at least one `False`: for every assignment to the
+///    untainted variables, choosing `v = u ∉ N` and the ZFC witness sets
+///    satisfies every premise while falsifying every tainted positive-polarity
+///    atom. When `head` mentions a tainted variable, this directly falsifies
+///    the conjecture (false, or vacuous if the untainted premises are
+///    unsatisfiable); when `head` mentions no tainted variable, the tainted
+///    premises and negated premises are unconditionally eliminable so the
+///    conjecture is either false or strictly subsumed by its shorter
+///    untainted subclause.
+/// Preserves polymorphic `=`, pure set-theory element theorems over free
+/// sets/sequences, and exact contrapositive invariance.
 ///
 /// @param conj Pool conjecture text.
-/// @return `true` when the conclusion names such a variable.
+/// @return `true` when the conjecture fails in either model or reduces via
+///         unconditionally eliminable comprehension/negated-premise atoms.
 /// @pre `conj` starts with the batch anchor.
 bool Conjecturer::conclusionNamesUntypedVariable(const std::string& conj) const {
     using CE = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
@@ -7392,6 +15346,8 @@ bool Conjecturer::conclusionNamesUntypedVariable(const std::string& conj) const 
     }
 
     const std::vector<std::string> anchorArgs = ce::getArgs(std::get<0>(chainTuples[0]));
+
+    // Pass 1 (Model 1 — D-667 isolated object).
     const UnrelatedObjectArguments& conclusion = unrelatedArgumentsOf(ce::extractExpression(head));
     const std::vector<std::string> headArgs = ce::getArgs(head);
     assert(headArgs.size() == conclusion.falseFor.size()
@@ -7418,6 +15374,134 @@ bool Conjecturer::conclusionNamesUntypedVariable(const std::string& conj) const 
         }
         if (!typed) return true;
     }
+
+    // Pass 2 (Model 2 — non-number element `u ∉ N` through comprehension defining premises).
+    struct DefiningPremise {
+        std::size_t index = 0;
+        int outSlot = -1;
+        std::vector<std::string> args;
+    };
+    std::vector<DefiningPremise> definingPremises;
+    for (std::size_t i = 1; i < chainTuples.size(); ++i) {
+        const std::string& premise = std::get<0>(chainTuples[i]);
+        if (premise[0] == '!') continue;
+        int outSlot = -1;
+        if (isComprehensionDefiningExpr(ce::extractExpression(premise), outSlot)) {
+            definingPremises.push_back({i, outSlot, ce::getArgs(premise)});
+        }
+    }
+    if (definingPremises.empty()) return false;
+
+    auto isAnchorArg = [&](const std::string& v) {
+        return std::find(anchorArgs.begin(), anchorArgs.end(), v) != anchorArgs.end();
+    };
+    auto resolveDefSet = [&](const std::string& v) -> std::string {
+        auto checkAtom = [&](const std::string& atom) -> std::string {
+            const std::string name = ce::extractExpression(atom);
+            if (name == "=") return "";
+            const std::vector<std::string> args = ce::getArgs(atom);
+            const auto& desc = config_.data.at(name);
+            for (std::size_t k = 0; k < args.size(); ++k) {
+                if (args[k] != v) continue;
+                const auto dsIt = desc.definition_sets.find(std::to_string(k + 1));
+                assert(dsIt != desc.definition_sets.end()
+                       && "conclusionNamesUntypedVariable: missing definition_sets entry");
+                return std::get<0>(dsIt->second);
+            }
+            return "";
+        };
+        if (const std::string ds = checkAtom(head); !ds.empty()) return ds;
+        for (std::size_t i = 1; i < chainTuples.size(); ++i) {
+            if (const std::string ds = checkAtom(std::get<0>(chainTuples[i])); !ds.empty()) return ds;
+        }
+        return "";
+    };
+
+    std::set<std::string> candidates;
+    for (const DefiningPremise& dp : definingPremises) {
+        for (int k = 0; k < (int)dp.args.size(); ++k) {
+            if (k == dp.outSlot) continue;
+            const std::string& v = dp.args[k];
+            if (isAnchorArg(v)) continue;
+            if (resolveDefSet(v) == "(1)") candidates.insert(v);
+        }
+    }
+    if (candidates.empty()) return false;
+
+    std::vector<std::string> positivePolarityAtoms;
+    positivePolarityAtoms.push_back(head);
+    for (std::size_t i = 1; i < chainTuples.size(); ++i) {
+        const std::string& premise = std::get<0>(chainTuples[i]);
+        if (premise[0] == '!') positivePolarityAtoms.push_back(premise.substr(1));
+    }
+
+    for (const std::string& v : candidates) {
+        std::set<std::string> tainted = {v};
+        std::set<std::size_t> definingIndices;
+        bool constrained = false;
+        for (bool changed = true; changed && !constrained;) {
+            changed = false;
+            for (const DefiningPremise& dp : definingPremises) {
+                if (definingIndices.count(dp.index) != 0) continue;
+                bool mentionsTainted = false;
+                for (int k = 0; k < (int)dp.args.size(); ++k) {
+                    if (k != dp.outSlot && tainted.count(dp.args[k]) != 0) {
+                        mentionsTainted = true;
+                        break;
+                    }
+                }
+                if (!mentionsTainted) continue;
+                const std::string& outVar = dp.args[dp.outSlot];
+                if (isAnchorArg(outVar) || tainted.count(outVar) != 0) {
+                    constrained = true;
+                    break;
+                }
+                tainted.insert(outVar);
+                definingIndices.insert(dp.index);
+                changed = true;
+            }
+        }
+        if (constrained) continue;
+
+        for (std::size_t i = 1; i < chainTuples.size() && !constrained; ++i) {
+            const std::string& premise = std::get<0>(chainTuples[i]);
+            if (premise[0] == '!' || definingIndices.count(i) != 0) continue;
+            const std::vector<std::string> args = ce::getArgs(premise);
+            bool mentionsOtherTainted = false;
+            bool mentionsV = false;
+            for (const std::string& a : args) {
+                if (a == v) mentionsV = true;
+                else if (tainted.count(a) != 0) mentionsOtherTainted = true;
+            }
+            if (mentionsOtherTainted) {
+                constrained = true;
+            } else if (mentionsV && nonNumberAtomTruth(premise, v, anchorArgs) != NonNumberTruth::True) {
+                constrained = true;
+            }
+        }
+        if (constrained) continue;
+
+        bool anyFalse = false;
+        bool allTaintedFalse = true;
+        for (const std::string& atom : positivePolarityAtoms) {
+            const std::vector<std::string> args = ce::getArgs(atom);
+            bool mentionsTainted = false;
+            for (const std::string& a : args) {
+                if (tainted.count(a) != 0) {
+                    mentionsTainted = true;
+                    break;
+                }
+            }
+            if (!mentionsTainted) continue;
+            if (nonNumberAtomTruth(atom, v, anchorArgs) == NonNumberTruth::False) {
+                anyFalse = true;
+            } else {
+                allTaintedFalse = false;
+                break;
+            }
+        }
+        if (anyFalse && allTaintedFalse) return true;
+    }
     return false;
 }
 
@@ -7434,11 +15518,22 @@ bool Conjecturer::conclusionNamesUntypedVariable(const std::string& conj) const 
 ///        from it.
 /// @return Number of conjectures removed.
 int Conjecturer::dropUntypedConclusions(std::vector<std::string>& pool) const {
-    const std::size_t before = pool.size();
-    pool.erase(std::remove_if(pool.begin(), pool.end(),
-                              [this](const std::string& conj) { return conclusionNamesUntypedVariable(conj); }),
-               pool.end());
-    return (int)(before - pool.size());
+    const std::size_t n = pool.size();
+    std::vector<uint8_t> drop(n, 0);
+    parallelForPool(n, [&](std::size_t s, std::size_t e) {
+        for (std::size_t i = s; i < e; ++i) {
+            if (conclusionNamesUntypedVariable(pool[i])) drop[i] = 1;
+        }
+    });
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!drop[i]) {
+            if (out != i) pool[out] = std::move(pool[i]);
+            ++out;
+        }
+    }
+    pool.resize(out);
+    return static_cast<int>(n - out);
 }
 
 /// @brief Find the relations whose definition one operator atom settles.
@@ -7588,6 +15683,40 @@ bool Conjecturer::commutativeInputSlots(const std::string& name, const std::vect
     return true;
 }
 
+/// @brief Input slots of an atom over a configured `symmetric: true` two-input
+///        relation (`output_args` empty).
+///
+/// @details
+/// Inspects `config_.data` for @p name and succeeds when the expression is
+/// declared `symmetric: true`, takes exactly two input arguments and zero
+/// output arguments, and `@p args.size()` matches its configured `arity`.
+/// Unlike `commutativeInputSlots`, handles relations (such as `=`,
+/// `coprime`, `bez1`) rather than two-input-one-output operators, and is not
+/// consulted by `premiseSettledByDefinition`.
+///
+/// @param name The atom's expression name.
+/// @param args The atom's argument tokens.
+/// @param first Out: 0-based index of the first input slot when true.
+/// @param second Out: 0-based index of the second input slot when true.
+/// @return True iff @p name is a matching `symmetric: true` two-input relation.
+/// @invariant Asserts `first` and `second` are distinct valid indices `< arity`
+///            before returning true.
+/// @see commutativeInputSlots, smallestSpelling, isSymmetricRelationLemma.
+bool Conjecturer::symmetricRelationInputSlots(const std::string& name, const std::vector<std::string>& args,
+                                              int& first, int& second) const {
+    const auto found = config_.data.find(name);
+    if (found == config_.data.end()) return false;
+    const ExpressionDescription& desc = found->second;
+    if (!desc.symmetric || desc.indices_input_args.size() != 2 || !desc.indices_output_args.empty())
+        return false;
+    if (static_cast<int>(args.size()) != desc.arity) return false;
+    first = desc.indices_input_args[0];
+    second = desc.indices_input_args[1];
+    assert(first >= 0 && first < desc.arity && second >= 0 && second < desc.arity && first != second
+        && "symmetricRelationInputSlots: symmetric input slots are valid distinct indices");
+    return true;
+}
+
 /// @brief The atoms of a chain of atoms under the anchor.
 ///
 /// @details
@@ -7604,23 +15733,70 @@ bool Conjecturer::commutativeInputSlots(const std::string& name, const std::vect
 /// @invariant A conjecture that does not start with the batch's anchor asserts.
 bool Conjecturer::chainOfAtoms(const std::string& conj, std::vector<std::string>& anchorArgs,
                                std::vector<std::string>& atoms) const {
-    using CE = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
-    std::vector<CE> chain;
-    const std::string head = ce::disintegrateImplication(conj, chain, coreExprMap_);
-    assert(!chain.empty() && ce::extractExpression(std::get<0>(chain[0])) == config_.getAnchorName()
-           && "chainOfAtoms: a pool conjecture starts with the anchor");
-    const auto isAtom = [](const std::string& text) {
+    const auto isAtom = [](std::string_view text) {
         const std::size_t from = (!text.empty() && text[0] == '!') ? 1 : 0;
-        return text.size() > from && text[from] == '(' && text.find('(', from + 1) == std::string::npos;
+        return text.size() > from && text[from] == '(' && text.find('(', from + 1) == std::string_view::npos;
     };
+
     atoms.clear();
-    for (std::size_t i = 1; i < chain.size(); ++i) {
-        if (!isAtom(std::get<0>(chain[i]))) { atoms.clear(); return false; }
-        atoms.push_back(std::get<0>(chain[i]));
+    const std::string_view s(conj);
+    std::size_t cursor = 0;
+    std::size_t end = s.size();
+    bool sawAnchor = false;
+
+    while (cursor + 3 <= end && s[cursor] == '(' && s[cursor + 1] == '>' && s[cursor + 2] == '[') {
+        const std::size_t bvClose = s.find(']', cursor + 3);
+        if (bvClose == std::string_view::npos || bvClose + 1 >= end) break;
+
+        const std::size_t premRealStart = bvClose + 1;
+        std::size_t balanceFrom = std::string_view::npos;
+        if (s[premRealStart] == '(') {
+            balanceFrom = premRealStart;
+        } else if (s[premRealStart] == '!' && premRealStart + 1 < end && s[premRealStart + 1] == '(') {
+            balanceFrom = premRealStart + 1;
+        } else {
+            break;
+        }
+
+        std::size_t premEnd = balanceFrom;
+        int depth = 0;
+        for (; premEnd < end; ++premEnd) {
+            const char ch = s[premEnd];
+            if (ch == '(') ++depth;
+            else if (ch == ')') { --depth; if (depth == 0) break; }
+        }
+        if (premEnd >= end) break;
+
+        const std::string_view prem = s.substr(premRealStart, premEnd - premRealStart + 1);
+        if (!sawAnchor) {
+            sawAnchor = true;
+            const std::size_t lb = prem.find('[');
+            const std::size_t rb = (lb != std::string_view::npos) ? prem.find(']', lb + 1) : std::string_view::npos;
+            assert(lb != std::string_view::npos && rb != std::string_view::npos && prem.size() >= 2 && prem[0] == '('
+                   && prem.substr(1, lb - 1) == config_.getAnchorName()
+                   && "chainOfAtoms: a pool conjecture starts with the anchor");
+            anchorArgs.clear();
+            std::size_t p = lb + 1;
+            while (p < rb) {
+                std::size_t c = prem.find(',', p);
+                if (c == std::string_view::npos || c > rb) c = rb;
+                anchorArgs.emplace_back(prem.substr(p, c - p));
+                p = c + 1;
+            }
+        } else {
+            if (!isAtom(prem)) { atoms.clear(); return false; }
+            atoms.emplace_back(prem);
+        }
+
+        cursor = premEnd + 1;
+        assert(end > cursor && s[end - 1] == ')' && "chainOfAtoms: malformed closing wrapper paren");
+        --end;
     }
+
+    assert(sawAnchor && "chainOfAtoms: a pool conjecture starts with the anchor");
+    const std::string_view head = s.substr(cursor, end - cursor);
     if (!isAtom(head)) { atoms.clear(); return false; }
-    atoms.push_back(head);
-    anchorArgs = ce::getArgs(std::get<0>(chain[0]));
+    atoms.emplace_back(head);
     return true;
 }
 
@@ -7770,30 +15946,31 @@ bool Conjecturer::holdsForEveryNumber(const std::string& atom, const std::vector
     return zero != operatorZeros_.end() && m == anchorArgs[zero->second - 1];
 }
 
-/// @brief The settled shape of a conjecture, in the order of `SettledShape`.
+/// @brief The shape of a chain of atoms among the first three settled
+///        shapes.
 ///
 /// @details
-/// Judges a chain of atoms under the anchor (`chainOfAtoms`) when the batch
-/// declares a unit or a zero of an operator (`operator_units`,
-/// `operator_zeros`). A conclusion that holds for every number
-/// (`holdsForEveryNumber`) follows from its typings alone, so further
-/// premises only weaken it: `a · b = c, 1 ≤ d ⇒ 1 ∣ d` says less than
-/// `d ∈ ℕ ⇒ 1 ∣ d`. A positive premise that holds for every number can be
-/// dropped (`a + b = c, 1 ∣ c ⇒ a ≤ c`); a negated one never holds, so the
-/// conjecture is vacuous. A conclusion a premise settles through the
-/// definition (`settlingPremise`) follows from that premise alone, so a
-/// further premise only weakens the two-atom conjecture
-/// (`a · b = c, b ≤ a ⇒ a ∣ c`). Typings are the premises `in[x,S]` over the
-/// anchor's number set `S`. A conjecture of none of the shapes, or no chain
-/// of atoms, is `None` (D-764).
+/// Judges an already split chain: the anchor's arguments and the atoms,
+/// premises then conclusion, as `chainOfAtoms` gives them. A conclusion that
+/// holds for every number (`holdsForEveryNumber`) beside a premise other
+/// than a typing is `UniversalConclusion`; a premise of either sign that
+/// holds for every number is `UniversalPremise`; a positive conclusion a
+/// premise settles through the definition (`settlingPremise`) beside a
+/// further premise other than a typing is `WitnessedConclusion`. Typings are
+/// the premises `in[x,S]` over the anchor's number set `S`. `settledShape`
+/// asks it of a conjecture and of each of its substituted readings
+/// (`substitutedReadings`), so the three tests exist once.
 ///
-/// @param conj Pool conjecture text.
-/// @return The first shape the conjecture has, or `SettledShape::None`.
+/// @param anchorArgs The chain's anchor arguments, in slot order.
+/// @param atoms The chain's premises then its conclusion, `!` kept on
+///        negated ones.
+/// @return The first of the three shapes the chain has, or
+///         `SettledShape::None`; never `SettledShape::SubstitutedEquality`.
 /// @pre The constructor ran (witnesses, commutative operators, units and zeros resolved).
-Conjecturer::SettledShape Conjecturer::settledShape(const std::string& conj) const {
-    if (operatorUnits_.empty() && operatorZeros_.empty()) return SettledShape::None;
-    std::vector<std::string> anchorArgs, atoms;
-    if (!chainOfAtoms(conj, anchorArgs, atoms)) return SettledShape::None;
+/// @invariant `atoms` holds at least the conclusion; an empty chain asserts.
+Conjecturer::SettledShape Conjecturer::settledShapeOfChain(const std::vector<std::string>& anchorArgs,
+                                                           const std::vector<std::string>& atoms) const {
+    assert(!atoms.empty() && "settledShapeOfChain: a chain has a conclusion");
     const std::size_t premiseCount = atoms.size() - 1;
     const std::string& conclusion = atoms.back();
     const auto isTyping = [&](const std::string& text) {
@@ -7820,6 +15997,136 @@ Conjecturer::SettledShape Conjecturer::settledShape(const std::string& conj) con
     return SettledShape::None;
 }
 
+/// @brief The readings of a chain of atoms with one of its equalities
+///        substituted.
+///
+/// @details
+/// A chain says that its assumptions, the premises and the negation of its
+/// conclusion, cannot hold together. Each positive equality `x = t` among
+/// the assumptions with a variable (an argument that is no anchor argument)
+/// on at least one side gives readings: a positive premise `(=[x,t])` gives
+/// one, the other premises and the conclusion; a conclusion `!(=[x,t])`
+/// gives one per negated premise `!R`, the other premises with `R` as the
+/// positive conclusion. A chain without a negated premise has no reading of
+/// the second kind. In a reading the variable is replaced by the other side
+/// in every atom; when both sides are variables, the one with the larger
+/// number (compared as integers) is replaced by the one with the smaller.
+/// Whole argument tokens are replaced, never a part of one. The readings of
+/// the premise equalities come first, in premise order, then those of the
+/// conclusion, in the order of the negated premises. An equality between
+/// two anchor arguments gives no reading.
+///
+/// @param anchorArgs The chain's anchor arguments, in slot order.
+/// @param atoms The chain's premises then its conclusion, `!` kept on
+///        negated ones.
+/// @return Each reading as its premises then its conclusion; empty when the
+///         chain has none.
+/// @invariant Every atom is in the compiled spelling `(name[args])` or
+///            `!(name[args])`, every equality has two sides, and two
+///            variable sides are written as numbers; otherwise it asserts.
+std::vector<std::vector<std::string>> Conjecturer::substitutedReadings(const std::vector<std::string>& anchorArgs,
+                                                                       const std::vector<std::string>& atoms) const {
+    assert(!atoms.empty() && "substitutedReadings: a chain has a conclusion");
+    const std::size_t premiseCount = atoms.size() - 1;
+    const auto isVariable = [&](const std::string& arg) {
+        return std::find(anchorArgs.begin(), anchorArgs.end(), arg) == anchorArgs.end();
+    };
+    const auto number = [](const std::string& arg) {
+        assert(!arg.empty() && arg.find_first_not_of("0123456789") == std::string::npos
+               && "substitutedReadings: a variable is written as a number");
+        return std::stoull(arg);
+    };
+    // The argument an equality replaces and the one it puts in its place.
+    struct Replacement {
+        std::string from;
+        std::string to;
+    };
+    const auto replacementOf = [&](const std::string& equality) {
+        const std::vector<std::string> sides = ce::getArgs(equality);
+        assert(sides.size() == 2 && "substitutedReadings: an equality has two sides");
+        if (isVariable(sides[0]) && isVariable(sides[1]))
+            return number(sides[0]) > number(sides[1]) ? Replacement{sides[0], sides[1]}
+                                                       : Replacement{sides[1], sides[0]};
+        return isVariable(sides[0]) ? Replacement{sides[0], sides[1]} : Replacement{sides[1], sides[0]};
+    };
+    const auto hasVariable = [&](const std::string& equality) {
+        const std::vector<std::string> sides = ce::getArgs(equality);
+        assert(sides.size() == 2 && "substitutedReadings: an equality has two sides");
+        return isVariable(sides[0]) || isVariable(sides[1]);
+    };
+    const auto substitute = [](const std::string& atom, const Replacement& replacement) {
+        const bool negated = atom[0] == '!';
+        const std::string name = ce::extractExpression(atom);
+        std::vector<std::string> args = ce::getArgs(atom);
+        const auto spell = [&](const std::vector<std::string>& arguments) {
+            return std::string(negated ? "!(" : "(") + name + "[" + ce::joinWithComma(arguments) + "])";
+        };
+        assert(spell(args) == atom && "substitutedReadings: an atom in the compiled spelling");
+        std::replace(args.begin(), args.end(), replacement.from, replacement.to);
+        return spell(args);
+    };
+    // The other premises than `without`, then `conclusion`, all substituted.
+    const auto reading = [&](std::size_t without, const std::string& conclusion, const Replacement& replacement) {
+        std::vector<std::string> substituted;
+        for (std::size_t i = 0; i < premiseCount; ++i)
+            if (i != without) substituted.push_back(substitute(atoms[i], replacement));
+        substituted.push_back(substitute(conclusion, replacement));
+        return substituted;
+    };
+    std::vector<std::vector<std::string>> readings;
+    for (std::size_t i = 0; i < premiseCount; ++i) {
+        const std::string& premise = atoms[i];
+        if (premise[0] != '!' && ce::extractExpression(premise) == "=" && hasVariable(premise))
+            readings.push_back(reading(i, atoms.back(), replacementOf(premise)));
+    }
+    const std::string& conclusion = atoms.back();
+    if (conclusion[0] == '!' && ce::extractExpression(conclusion) == "=" && hasVariable(conclusion)) {
+        const Replacement replacement = replacementOf(conclusion);
+        for (std::size_t j = 0; j < premiseCount; ++j)
+            if (atoms[j][0] == '!') readings.push_back(reading(j, atoms[j].substr(1), replacement));
+    }
+    return readings;
+}
+
+/// @brief The settled shape of a conjecture, in the order of `SettledShape`.
+///
+/// @details
+/// Judges a chain of atoms under the anchor (`chainOfAtoms`) when the batch
+/// declares a unit or a zero of an operator (`operator_units`,
+/// `operator_zeros`). A conclusion that holds for every number
+/// (`holdsForEveryNumber`) follows from its typings alone, so further
+/// premises only weaken it: `a · b = c, 1 ≤ d ⇒ 1 ∣ d` says less than
+/// `d ∈ ℕ ⇒ 1 ∣ d`. A positive premise that holds for every number can be
+/// dropped (`a + b = c, 1 ∣ c ⇒ a ≤ c`); a negated one never holds, so the
+/// conjecture is vacuous. A conclusion a premise settles through the
+/// definition (`settlingPremise`) follows from that premise alone, so a
+/// further premise only weakens the two-atom conjecture
+/// (`a · b = c, b ≤ a ⇒ a ∣ c`). Typings are the premises `in[x,S]` over the
+/// anchor's number set `S`; `settledShapeOfChain` holds these three tests. A
+/// conjecture of none of them is judged in its substituted readings
+/// (`substitutedReadings`): it is `SubstitutedEquality` when a reading's
+/// conclusion is one of its premises (a tautology) or the three tests fit a
+/// reading: `a ≤ b, ¬(c ≤ b) ⇒ a ≠ c` reads `a ≤ b ⇒ a ≤ b`. A conjecture of
+/// none of the shapes, or no chain of atoms, is `None` (D-764).
+///
+/// @param conj Pool conjecture text.
+/// @return The first shape the conjecture has, or `SettledShape::None`.
+/// @pre The constructor ran (witnesses, commutative operators, units and zeros resolved).
+Conjecturer::SettledShape Conjecturer::settledShape(const std::string& conj) const {
+    if (operatorUnits_.empty() && operatorZeros_.empty()) return SettledShape::None;
+    std::vector<std::string> anchorArgs, atoms;
+    if (!chainOfAtoms(conj, anchorArgs, atoms)) return SettledShape::None;
+    const SettledShape shape = settledShapeOfChain(anchorArgs, atoms);
+    if (shape != SettledShape::None) return shape;
+    for (const std::vector<std::string>& reading : substitutedReadings(anchorArgs, atoms)) {
+        const auto premisesEnd = reading.end() - 1;
+        const bool tautology = std::find(reading.begin(), premisesEnd, reading.back()) != premisesEnd;
+        if (tautology || settledShapeOfChain(anchorArgs, reading) != SettledShape::None)
+            return SettledShape::SubstitutedEquality;
+    }
+    return SettledShape::None;
+}
+
 /// @brief Drop the conjectures of a settled shape.
 ///
 /// @details
@@ -7832,25 +16139,44 @@ Conjecturer::SettledShape Conjecturer::settledShape(const std::string& conj) con
 /// @param universalConclusion Out: removed for a conclusion that holds for every number.
 /// @param universalPremise Out: removed for a premise that holds for every number.
 /// @param witnessedConclusion Out: removed for a conclusion a premise settles, with a further premise.
+/// @param substitutedEquality Out: removed for a reading with an equality substituted that is settled.
 /// @return Number of conjectures removed.
 int Conjecturer::dropSettledShapes(std::vector<std::string>& pool, int& universalConclusion, int& universalPremise,
-                                   int& witnessedConclusion) const {
+                                   int& witnessedConclusion, int& substitutedEquality) const {
     universalConclusion = 0;
     universalPremise = 0;
     witnessedConclusion = 0;
-    const std::size_t before = pool.size();
-    pool.erase(std::remove_if(pool.begin(), pool.end(), [&](const std::string& conj) {
-                   switch (settledShape(conj)) {
-                       case SettledShape::UniversalConclusion: ++universalConclusion; return true;
-                       case SettledShape::UniversalPremise: ++universalPremise; return true;
-                       case SettledShape::WitnessedConclusion: ++witnessedConclusion; return true;
-                       case SettledShape::None: return false;
-                   }
-                   assert(false && "dropSettledShapes: a shape without its case");
-                   return false;
-               }),
-               pool.end());
-    return (int)(before - pool.size());
+    substitutedEquality = 0;
+    const std::size_t n = pool.size();
+    if (n == 0) return 0;
+
+    std::vector<uint8_t> verdicts(n, 0);
+    parallelForPool(n, [&](std::size_t s, std::size_t e) {
+        for (std::size_t i = s; i < e; ++i) {
+            verdicts[i] = static_cast<uint8_t>(settledShape(pool[i]));
+        }
+    });
+
+    std::size_t write = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        switch (static_cast<SettledShape>(verdicts[i])) {
+            case SettledShape::UniversalConclusion: ++universalConclusion; break;
+            case SettledShape::UniversalPremise: ++universalPremise; break;
+            case SettledShape::WitnessedConclusion: ++witnessedConclusion; break;
+            case SettledShape::SubstitutedEquality: ++substitutedEquality; break;
+            case SettledShape::None:
+                if (write != i) pool[write] = std::move(pool[i]);
+                ++write;
+                break;
+            default:
+                assert(false && "dropSettledShapes: a shape without its case");
+                if (write != i) pool[write] = std::move(pool[i]);
+                ++write;
+                break;
+        }
+    }
+    pool.resize(write);
+    return (int)(n - write);
 }
 
 /// @brief Relation rule 3: in a four-atom conjecture, more comparisons
@@ -7861,12 +16187,15 @@ int Conjecturer::dropSettledShapes(std::vector<std::string>& pool, int& universa
 /// any sign), the comparisons between two variables (atoms of a relation
 /// with two inputs, no output and `symmetric: false` whose two inputs are
 /// not anchor arguments) and the operator atoms (atoms of an expression
-/// with an output argument). See the header declaration
-/// (D-705).
+/// with an output argument). A closure law (`closureLawRelation`) has one
+/// comparison, one property stated of each term of its operator atom, and
+/// is never dropped. See the header declaration (D-705,
+/// D-985).
 ///
 /// @param conj Pool conjecture text.
-/// @return True when the conjecture has four atoms and more comparisons
-///         between two variables than operator atoms.
+/// @return True when the conjecture has four atoms, is no closure law,
+///         and has more comparisons between two variables than operator
+///         atoms.
 bool Conjecturer::comparisonsOutnumberOperators(const std::string& conj) const {
     std::vector<std::string> anchorArgs, atoms;
     if (!chainOfAtoms(conj, anchorArgs, atoms) || atoms.size() != 4) return false;
@@ -7888,7 +16217,107 @@ bool Conjecturer::comparisonsOutnumberOperators(const std::string& conj) const {
         if (!isAnchorArg(args[desc.indices_input_args[0]]) && !isAnchorArg(args[desc.indices_input_args[1]]))
             ++comparisons;
     }
-    return comparisons > operators;
+    if (comparisons <= operators) return false;
+    std::string relation;
+    return !closureLawRelation(conj, relation);
+}
+
+/// @brief Is a pool conjecture a closure law, and of which relation?
+///
+/// @details
+/// String form of `closureLawRelationInt` on a pool conjecture, built on
+/// `chainOfAtoms`; the conjecture has the anchor, so the after-the-anchor
+/// form applies: exactly one positive operator atom (an expression with
+/// an output argument) whose terms (its input and output arguments) are
+/// pairwise different and no anchor arguments; as many positive atoms of
+/// one relation R (two inputs, no output, `symmetric: false`) as terms,
+/// equal in every argument except one input position, which holds the
+/// terms, each once; the argument at R's other input position (the
+/// partner) is no term; the conclusion an atom of R; nothing else. A
+/// conjecture that is no chain of atoms, or holds a negated atom, is no
+/// closure law (a defined answer). Example: `a | b, b + c = d, a | d =>
+/// a | c` is a closure law of `preorder` (over `*`); `a | b, b + c = d,
+/// e | d => a | c` is not (two partners).
+///
+/// @param conj     Pool conjecture text.
+/// @param relation Out: the name of R when true; left unchanged otherwise.
+/// @return True when the conjecture is a closure law.
+/// @see closureLawRelationInt
+bool Conjecturer::closureLawRelation(const std::string& conj, std::string& relation) const {
+    std::vector<std::string> anchorArgs, atoms;
+    if (!chainOfAtoms(conj, anchorArgs, atoms) || atoms.size() < 2) return false;
+    const auto isAnchorArg = [&anchorArgs](const std::string& a) {
+        return std::find(anchorArgs.begin(), anchorArgs.end(), a) != anchorArgs.end();
+    };
+
+    std::vector<std::string> names;
+    std::vector<std::vector<std::string>> args;
+    int operatorIndex = -1;
+    std::string relationName;
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        if (atoms[i][0] == '!') return false;
+        names.push_back(ce::extractExpression(atoms[i]));
+        args.push_back(ce::getArgs(atoms[i]));
+        const auto found = config_.data.find(names.back());
+        assert(found != config_.data.end() && "closureLawRelation: an atom the batch does not define");
+        if (!found->second.output_args.empty()) {
+            if (operatorIndex >= 0) return false;
+            operatorIndex = (int)i;
+        } else if (relationName.empty()) {
+            relationName = names.back();
+        } else if (relationName != names.back()) {
+            return false;
+        }
+    }
+    if (operatorIndex < 0 || relationName.empty() || names.back() != relationName) return false;
+    const ExpressionDescription& rd = config_.data.at(relationName);
+    if (rd.indices_input_args.size() != 2 || !rd.output_args.empty() || rd.symmetric) return false;
+
+    const ExpressionDescription& od = config_.data.at(names[operatorIndex]);
+    const std::vector<std::string>& opArgs = args[operatorIndex];
+    std::vector<std::string> terms;
+    for (int k : od.indices_input_args) terms.push_back(opArgs[k]);
+    for (int k : od.indices_output_args) terms.push_back(opArgs[k]);
+    if (atoms.size() - 1 != terms.size()) return false;
+    for (std::size_t k = 0; k < terms.size(); ++k) {
+        if (isAnchorArg(terms[k])) return false;
+        for (std::size_t j = k + 1; j < terms.size(); ++j) {
+            if (terms[k] == terms[j]) return false;
+        }
+    }
+
+    for (int which = 0; which < 2; ++which) {
+        const int subject = rd.indices_input_args[which];
+        const int partner = rd.indices_input_args[1 - which];
+        std::set<std::string> subjects;
+        const std::vector<std::string>* reference = nullptr;
+        bool holds = true;
+        for (std::size_t i = 0; i < atoms.size() && holds; ++i) {
+            if ((int)i == operatorIndex) continue;
+            const std::vector<std::string>& a = args[i];
+            const bool subjectIsTerm = std::find(terms.begin(), terms.end(), a[subject]) != terms.end();
+            const bool partnerIsTerm = std::find(terms.begin(), terms.end(), a[partner]) != terms.end();
+            if (!subjectIsTerm || partnerIsTerm || !subjects.insert(a[subject]).second) {
+                holds = false;
+                break;
+            }
+            if (reference == nullptr) {
+                reference = &a;
+                continue;
+            }
+            for (std::size_t s = 0; s < a.size(); ++s) {
+                if ((int)s != subject && a[s] != (*reference)[s]) {
+                    holds = false;
+                    break;
+                }
+            }
+        }
+        if (holds) {
+            relation = relationName;
+            return true;
+        }
+    }
+    return false;
 }
 
 /// @brief Drop the conjectures that break relation rule 1 or 3.
@@ -7905,14 +16334,28 @@ bool Conjecturer::comparisonsOutnumberOperators(const std::string& conj) const {
 int Conjecturer::dropRelationRuleViolations(std::vector<std::string>& pool, int& settled, int& comparisons) const {
     settled = 0;
     comparisons = 0;
-    const std::size_t before = pool.size();
-    pool.erase(std::remove_if(pool.begin(), pool.end(), [&](const std::string& conj) {
-                   if (premiseSettledByDefinition(conj)) { ++settled; return true; }
-                   if (comparisonsOutnumberOperators(conj)) { ++comparisons; return true; }
-                   return false;
-               }),
-               pool.end());
-    return (int)(before - pool.size());
+    const std::size_t n = pool.size();
+    if (n == 0) return 0;
+
+    std::vector<uint8_t> verdicts(n, 0);
+    parallelForPool(n, [&](std::size_t s, std::size_t e) {
+        for (std::size_t i = s; i < e; ++i) {
+            if (premiseSettledByDefinition(pool[i])) verdicts[i] = 1;
+            else if (comparisonsOutnumberOperators(pool[i])) verdicts[i] = 2;
+        }
+    });
+
+    std::size_t write = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (verdicts[i] == 1) ++settled;
+        else if (verdicts[i] == 2) ++comparisons;
+        else {
+            if (write != i) pool[write] = std::move(pool[i]);
+            ++write;
+        }
+    }
+    pool.resize(write);
+    return (int)(n - write);
 }
 
 /// @brief Does the conjecture hold a positive premise of an expression that
@@ -7952,11 +16395,22 @@ bool Conjecturer::holdsBarredPositivePremise(const std::string& conj) const {
 /// @param pool The batch's pool; the removed conjectures are erased.
 /// @return Number of conjectures removed.
 int Conjecturer::dropBarredPositivePremises(std::vector<std::string>& pool) const {
-    const std::size_t before = pool.size();
-    pool.erase(std::remove_if(pool.begin(), pool.end(),
-                              [this](const std::string& conj) { return holdsBarredPositivePremise(conj); }),
-               pool.end());
-    return (int)(before - pool.size());
+    const std::size_t n = pool.size();
+    std::vector<uint8_t> drop(n, 0);
+    parallelForPool(n, [&](std::size_t s, std::size_t e) {
+        for (std::size_t i = s; i < e; ++i) {
+            if (holdsBarredPositivePremise(pool[i])) drop[i] = 1;
+        }
+    });
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!drop[i]) {
+            if (out != i) pool[out] = std::move(pool[i]);
+            ++out;
+        }
+    }
+    pool.resize(out);
+    return static_cast<int>(n - out);
 }
 
 // ============================================================================
@@ -8002,8 +16456,11 @@ int Conjecturer::dropBarredPositivePremises(std::vector<std::string>& pool) cons
 ///       classifications, the int-path lookup tables, and
 ///       `projectRoot_` are all populated.
 Conjecturer::Conjecturer(const std::string& anchorId)
-    : projectRoot_(gl::projectRoot())
+    : projectRoot_(gl::projectRoot()),
+      anchorId_(anchorId),
+      memoryLimitBytes_(gl::configuredRamLimitBytes())
 {
+    assert(memoryLimitBytes_ > 0 && "Conjecturer: memoryLimitBytes_ must be positive");
     config_ = loadConfiguration(anchorId);
     buildCoreExprMapAdapter();
 
@@ -8027,6 +16484,7 @@ Conjecturer::Conjecturer(const std::string& anchorId)
     // Build int-path data structures
     buildNameMap();
     buildIntExprConfigs();
+    compileExclusionPatterns();
     anchorInt_ = encodeExpr(anchor_.short_mpl_normalized);
     anchorDefSetsInt_ = encodeDefSetMap(anchor_.definition_sets);
 }
@@ -8111,7 +16569,73 @@ std::string Conjecturer::equivalenceKey(const std::string& conj) const {
     std::vector<ChainLiteral> premises;
     ChainLiteral head;
     if (!readLiteralChain(conj, anchorArgs, premises, head)) return conj;
-    std::string key = smallestSpelling(premises, head, anchorArgs);
+    return chainEquivalenceKey(premises, head, anchorArgs);
+}
+
+/// @brief Whether a chain states a direct two-slot symmetry lemma
+///        `R(..., a, b, ...) ⇒ R(..., b, a, ...)` for a non-`=`
+///        `symmetric: true` relation.
+///
+/// @details
+/// Matches single-premise positive-premise/positive-head chains sharing one
+/// non-`=` predicate `R` (`symmetricRelationInputSlots`), agreeing identically
+/// on every non-input slot and swapping two distinct non-anchor quantified
+/// input arguments `(first, second)`. Used by `chainEquivalenceKey` so
+/// symmetry lemmas receive `"sym|..."` keys and are never folded away.
+///
+/// @param premises The premises after the anchor.
+/// @param head The conclusion.
+/// @param anchorArgs The anchor's arguments in slot order.
+/// @return True iff the chain is a non-`=` two-input relation symmetry lemma.
+/// @invariant Pure.
+/// @see symmetricRelationInputSlots, chainEquivalenceKey,
+///      generateSymmetricRelationLemmas.
+bool Conjecturer::isSymmetricRelationLemma(const std::vector<ChainLiteral>& premises, const ChainLiteral& head,
+                                           const std::vector<std::string>& anchorArgs) const {
+    if (premises.size() != 1) return false;
+    const ChainLiteral& premise = premises[0];
+    if (premise.negated || head.negated || premise.name != head.name || premise.name == "=")
+        return false;
+    int first = -1;
+    int second = -1;
+    if (!symmetricRelationInputSlots(premise.name, premise.args, first, second))
+        return false;
+    if (premise.args.size() != head.args.size()) return false;
+    if (premise.args[first] == premise.args[second]) return false;
+    if (premise.args[first] != head.args[second] || premise.args[second] != head.args[first])
+        return false;
+    for (int k = 0; k < static_cast<int>(premise.args.size()); ++k) {
+        if (k != first && k != second && premise.args[k] != head.args[k]) return false;
+    }
+    const bool inAnchor =
+        std::find(anchorArgs.begin(), anchorArgs.end(), premise.args[first]) != anchorArgs.end()
+        || std::find(anchorArgs.begin(), anchorArgs.end(), premise.args[second]) != anchorArgs.end();
+    return !inAnchor;
+}
+
+/// @brief The `equivalenceKey` of a conjecture already split into its
+///        parts.
+///
+/// @details
+/// For a direct non-`=` relation symmetry lemma (`isSymmetricRelationLemma`),
+/// returns `"sym|" + smallestSpelling(premises, head, anchorArgs, false)` so
+/// directed symmetry lemmas keep distinct keys from folded equivalences and
+/// alpha-equivalent duplicates collapse. Otherwise returns the smallest spelling
+/// (`smallestSpelling`), or when the last premise is negated and the
+/// conclusion is not, the smaller of that spelling and the contrapositive's.
+///
+/// @param premises The premises after the anchor, in order.
+/// @param head The conclusion.
+/// @param anchorArgs The anchor's arguments, which keep their names.
+/// @return The key; equal keys mean equal statements.
+/// @pre `commutativeAnchorIds_` is resolved.
+/// @see equivalenceKey, smallestSpelling, isSymmetricRelationLemma.
+std::string Conjecturer::chainEquivalenceKey(const std::vector<ChainLiteral>& premises, const ChainLiteral& head,
+                                             const std::vector<std::string>& anchorArgs) const {
+    if (isSymmetricRelationLemma(premises, head, anchorArgs))
+        return "sym|" + smallestSpelling(premises, head, anchorArgs, false);
+    const bool foldSym = !config_.parameters.incubator_mode;
+    std::string key = smallestSpelling(premises, head, anchorArgs, foldSym);
     if (!premises.empty() && premises.back().negated && !head.negated) {
         std::vector<ChainLiteral> contraBody(premises.begin(), premises.end() - 1);
         ChainLiteral negatedHead = head;
@@ -8119,10 +16643,51 @@ std::string Conjecturer::equivalenceKey(const std::string& conj) const {
         contraBody.push_back(negatedHead);
         ChainLiteral contraHead = premises.back();
         contraHead.negated = false;
-        const std::string contra = smallestSpelling(contraBody, contraHead, anchorArgs);
+        const std::string contra = smallestSpelling(contraBody, contraHead, anchorArgs, foldSym);
         if (contra < key) key = contra;
     }
     return key;
+}
+
+/// @brief Remove the conjectures an earlier batch already settled.
+///
+/// @details
+/// A batch loads the theorems the earlier batches proved over its anchor.
+/// A conjecture is settled when @p earlier holds its `equivalenceKey` (an
+/// earlier batch proved it) or, for a chain of atoms under the anchor, the
+/// key of the conjecture with its conclusion negated (an earlier batch
+/// disproved it). The prover would settle such a conjecture by citing the
+/// earlier theorem, which states the new theorem itself, and the chapter
+/// export cannot write a theorem that cites itself. Settled conjectures
+/// leave @p pool; the others keep their order. A conjecture that is no
+/// chain has its text as key (`equivalenceKey`) and is settled only by
+/// that key.
+///
+/// @param pool The final pool; the unsettled conjectures on return.
+/// @param earlier The earlier batches' keys (`earlierTheoremKeys`).
+/// @return Number of conjectures removed.
+/// @pre `commutativeAnchorIds_` is resolved.
+/// @see earlierTheoremKeys, chainEquivalenceKey.
+int Conjecturer::dropEarlierSettled(std::vector<std::string>& pool, const std::set<std::string>& earlier) const {
+    std::vector<std::string> kept;
+    kept.reserve(pool.size());
+    for (std::string& conj : pool) {
+        std::vector<std::string> anchorArgs;
+        std::vector<ChainLiteral> premises;
+        ChainLiteral head;
+        bool settled = false;
+        if (readLiteralChain(conj, anchorArgs, premises, head)) {
+            settled = earlier.count(chainEquivalenceKey(premises, head, anchorArgs)) != 0;
+            head.negated = !head.negated;
+            settled = settled || earlier.count(chainEquivalenceKey(premises, head, anchorArgs)) != 0;
+        } else {
+            settled = earlier.count(conj) != 0;
+        }
+        if (!settled) kept.push_back(std::move(conj));
+    }
+    const int removed = static_cast<int>(pool.size() - kept.size());
+    pool = std::move(kept);
+    return removed;
 }
 
 /// @brief Split a conjecture into its anchor, premises and conclusion.
@@ -8191,68 +16756,156 @@ bool Conjecturer::readLiteralChain(const std::string& conj, std::vector<std::str
 ///
 /// @details
 /// The text `literal|literal|...|` over every premise order and every
-/// input order of the atoms over a declared commutative operator
-/// (`commutativeInputSlots`), the conclusion last, with the variables
-/// that are no anchor argument renamed `x0`, `x1`, ... in first-occurrence
-/// order; the smallest text wins. `equivalenceKey` is the smaller of this
-/// spelling and, for a negated last premise and a positive conclusion, its
-/// contrapositive's.
+/// input order of atoms over a declared commutative operator
+/// (`commutativeInputSlots`) or (when @p foldSymmetricRelations is true)
+/// a `symmetric: true` two-input relation (`symmetricRelationInputSlots`),
+/// the conclusion last, with the variables that are no anchor argument
+/// renamed `x0`, `x1`, ... in first-occurrence order; the smallest text
+/// wins. `equivalenceKey` is the smaller of this spelling and, for a
+/// negated last premise and a positive conclusion, its contrapositive's.
 ///
 /// @param body The premises.
 /// @param last The conclusion.
 /// @param anchorArgs The anchor's arguments, which keep their names.
+/// @param foldSymmetricRelations When true (default), also swap input slots
+///        of `symmetric: true` two-input relations (`symmetricRelationInputSlots`);
+///        set false to preserve direction on explicit symmetry lemmas.
 /// @return The smallest spelling.
 std::string Conjecturer::smallestSpelling(const std::vector<ChainLiteral>& body, const ChainLiteral& last,
-                                          const std::vector<std::string>& anchorArgs) const {
+                                          const std::vector<std::string>& anchorArgs,
+                                          bool foldSymmetricRelations) const {
     auto isAnchorArg = [&anchorArgs](const std::string& a) {
         return std::find(anchorArgs.begin(), anchorArgs.end(), a) != anchorArgs.end();
     };
-    std::vector<ChainLiteral> atoms = body;
-    atoms.push_back(last);
-    std::vector<std::pair<int, int>> swaps(atoms.size(), {-1, -1});
-    std::vector<int> swappable;
-    for (int i = 0; i < (int)atoms.size(); ++i) {
-        if (commutativeInputSlots(atoms[i].name, atoms[i].args, anchorArgs, swaps[i].first, swaps[i].second))
-            swappable.push_back(i);
-    }
-    std::vector<int> order(body.size());
-    for (int i = 0; i < (int)order.size(); ++i) order[i] = i;
-    std::string best;
-    bool any = false;
-    do {
-        for (int mask = 0; mask < (1 << swappable.size()); ++mask) {
-            std::map<std::string, std::string> rename;
-            std::string text;
-            auto spellAtom = [&](int index) {
-                const ChainLiteral& atom = atoms[index];
-                std::vector<std::string> args = atom.args;
-                for (int s = 0; s < (int)swappable.size(); ++s) {
-                    if (swappable[s] == index && (mask >> s & 1))
-                        std::swap(args[swaps[index].first], args[swaps[index].second]);
-                }
-                if (atom.negated) text += '!';
-                text += '(';
-                text += atom.name;
-                text += '[';
-                for (int a = 0; a < (int)args.size(); ++a) {
-                    if (a > 0) text += ',';
-                    if (isAnchorArg(args[a])) {
-                        text += args[a];
-                        continue;
-                    }
-                    auto named = rename.find(args[a]);
-                    if (named == rename.end())
-                        named = rename.emplace(args[a], "x" + std::to_string(rename.size())).first;
-                    text += named->second;
-                }
-                text += "])|";
-            };
-            for (int index : order) spellAtom(index);
-            spellAtom((int)atoms.size() - 1);
-            if (!any || text < best) best = text;
-            any = true;
+    const int nBody = (int)body.size();
+    const int nAtoms = nBody + 1;
+
+    struct AtomInfo {
+        const ChainLiteral* lit = nullptr;
+        int numArgs = 0;
+        int16_t tokIds[gl::ExecutionParameters::MAX_ARITY] = {};
+        bool isAnchor[gl::ExecutionParameters::MAX_ARITY] = {};
+        int swapA = -1;
+        int swapB = -1;
+    };
+    std::vector<AtomInfo> atoms(nAtoms);
+    std::vector<std::string> nonAnchorToks;
+    auto internNonAnchor = [&](const std::string& s) -> int16_t {
+        for (size_t i = 0; i < nonAnchorToks.size(); ++i)
+            if (nonAnchorToks[i] == s) return (int16_t)i;
+        nonAnchorToks.push_back(s);
+        return (int16_t)(nonAnchorToks.size() - 1);
+    };
+
+    for (int i = 0; i < nAtoms; ++i) {
+        const ChainLiteral& src = (i < nBody) ? body[i] : last;
+        AtomInfo& ai = atoms[i];
+        ai.lit = &src;
+        ai.numArgs = (int)src.args.size();
+        assert(ai.numArgs <= gl::ExecutionParameters::MAX_ARITY);
+        for (int a = 0; a < ai.numArgs; ++a) {
+            if (isAnchorArg(src.args[a])) {
+                ai.isAnchor[a] = true;
+            } else {
+                ai.isAnchor[a] = false;
+                ai.tokIds[a] = internNonAnchor(src.args[a]);
+            }
         }
-    } while (std::next_permutation(order.begin(), order.end()));
+        if (!commutativeInputSlots(src.name, src.args, anchorArgs, ai.swapA, ai.swapB)
+            && foldSymmetricRelations) {
+            symmetricRelationInputSlots(src.name, src.args, ai.swapA, ai.swapB);
+        }
+    }
+
+    const int nToks = (int)nonAnchorToks.size();
+    std::vector<int16_t> renameId(nToks, -1);
+    int16_t nextRename = 0;
+    std::string best;
+    bool hasBest = false;
+    std::string cand;
+    cand.reserve(512);
+    std::vector<bool> usedBody(nBody, false);
+
+    auto appendAtom = [&](int atomIdx, bool doSwap, int16_t* undo, int& nUndo) {
+        const AtomInfo& ai = atoms[atomIdx];
+        const ChainLiteral& lit = *ai.lit;
+        if (lit.negated) cand.push_back('!');
+        cand.push_back('(');
+        cand.append(lit.name);
+        cand.push_back('[');
+        nUndo = 0;
+        for (int a = 0; a < ai.numArgs; ++a) {
+            if (a > 0) cand.push_back(',');
+            const int srcIdx = (doSwap && a == ai.swapA) ? ai.swapB
+                             : (doSwap && a == ai.swapB) ? ai.swapA : a;
+            if (ai.isAnchor[srcIdx]) {
+                cand.append(lit.args[srcIdx]);
+            } else {
+                const int16_t tid = ai.tokIds[srcIdx];
+                if (renameId[tid] < 0) {
+                    renameId[tid] = nextRename++;
+                    assert(nUndo < gl::ExecutionParameters::MAX_ARITY);
+                    undo[nUndo++] = tid;
+                }
+                cand.push_back('x');
+                char d[8];
+                int n = 0, v = renameId[tid];
+                do { d[n++] = char('0' + v % 10); v /= 10; } while (v > 0);
+                for (int k = n - 1; k >= 0; --k) cand.push_back(d[k]);
+            }
+        }
+        cand.append("])|");
+    };
+
+    auto dfs = [&](auto& self, int depth) -> void {
+        if (depth == nBody) {
+            const int swapTries = (atoms[nBody].swapA >= 0) ? 2 : 1;
+            for (int sw = 0; sw < swapTries; ++sw) {
+                const size_t savedLen = cand.size();
+                const int16_t savedNext = nextRename;
+                int16_t undo[gl::ExecutionParameters::MAX_ARITY];
+                int nUndo = 0;
+                appendAtom(nBody, sw == 1, undo, nUndo);
+
+                if (!hasBest || cand < best) {
+                    best = cand;
+                    hasBest = true;
+                }
+                for (int k = 0; k < nUndo; ++k) renameId[undo[k]] = -1;
+                nextRename = savedNext;
+                cand.resize(savedLen);
+            }
+            return;
+        }
+
+        for (int i = 0; i < nBody; ++i) {
+            if (usedBody[i]) continue;
+            const int swapTries = (atoms[i].swapA >= 0) ? 2 : 1;
+            usedBody[i] = true;
+            for (int sw = 0; sw < swapTries; ++sw) {
+                const size_t savedLen = cand.size();
+                const int16_t savedNext = nextRename;
+                int16_t undo[gl::ExecutionParameters::MAX_ARITY];
+                int nUndo = 0;
+                appendAtom(i, sw == 1, undo, nUndo);
+
+                bool pruned = false;
+                if (hasBest) {
+                    const size_t common = cand.size() < best.size() ? cand.size() : best.size();
+                    const int cmp = common ? std::memcmp(cand.data(), best.data(), common) : 0;
+                    if (cmp > 0 || (cmp == 0 && cand.size() > best.size())) pruned = true;
+                }
+                if (!pruned) {
+                    self(self, depth + 1);
+                }
+                for (int k = 0; k < nUndo; ++k) renameId[undo[k]] = -1;
+                nextRename = savedNext;
+                cand.resize(savedLen);
+            }
+            usedBody[i] = false;
+        }
+    };
+    dfs(dfs, 0);
     return best;
 }
 
@@ -8269,19 +16922,541 @@ std::string Conjecturer::smallestSpelling(const std::vector<ChainLiteral>& body,
 /// @param pool Final pool; sorted on return.
 /// @return Number of conjectures removed.
 int Conjecturer::foldEquivalentConjectures(std::vector<std::string>& pool) const {
-    if (commutativeAnchorIds_.empty()) return 0;
-    std::map<std::string, std::string> kept;
-    for (const std::string& conj : pool) {
-        const std::string key = equivalenceKey(conj);
-        const auto it = kept.find(key);
-        if (it == kept.end()) kept.emplace(key, conj);
-        else if (conj < it->second) it->second = conj;
+    if (commutativeAnchorIds_.empty() || pool.empty()) return 0;
+    const std::size_t n = pool.size();
+    std::vector<std::string> keys(n);
+    parallelForPool(n, [&](std::size_t s, std::size_t e) {
+        for (std::size_t i = s; i < e; ++i) keys[i] = equivalenceKey(pool[i]);
+    });
+
+    std::unordered_map<std::string, std::string> kept;
+    kept.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        auto [it, inserted] = kept.emplace(std::move(keys[i]), pool[i]);
+        if (!inserted && pool[i] < it->second) it->second = pool[i];
     }
-    const int removed = (int)pool.size() - (int)kept.size();
+    const int removed = (int)n - (int)kept.size();
     pool.clear();
-    for (const auto& entry : kept) pool.push_back(entry.second);
+    pool.reserve(kept.size());
+    for (auto& entry : kept) pool.push_back(std::move(entry.second));
     std::sort(pool.begin(), pool.end());
     return removed;
+}
+
+/// @brief Generate missing single-premise symmetry lemmas `R(a, b) => R(b, a)`
+///        for non-`=` two-input `symmetric: true` relations present in @p pool.
+///
+/// @details
+/// Scans chains in @p pool (`readLiteralChain`) for atoms whose expression
+/// satisfies `symmetricRelationInputSlots` with `name != "="`. For each
+/// distinct `(predName, first, second, nonInputTemplate)` configuration (anchor
+/// slots fixed verbatim; any non-anchor non-input variable distinct from the
+/// two swapped arguments normalized deterministically, skipping atoms where
+/// an extra slot aliases either swapped argument), formats the single-premise
+/// lemma `(>[anchor](Anchor[...])(>[vars](R[...a...b...])(R[...b...a...])))`.
+/// Callers deduplicate emitted rows against @p pool by `equivalenceKey`.
+///
+/// @param pool Conjecture pool to inspect for non-`=` symmetric relations.
+/// @return Deterministic sorted vector of candidate symmetry lemmas.
+/// @invariant Pure; non-input slots aliasing either swapped input are skipped.
+/// @see symmetricRelationInputSlots, isSymmetricRelationLemma,
+///      foldEquivalentConjectures.
+std::vector<std::string> Conjecturer::generateSymmetricRelationLemmas(const std::vector<std::string>& pool) const {
+    const std::string& anchorAtom = anchor_.short_mpl_normalized;
+    const std::vector<std::string> canonicalAnchorArgs = ce::getArgs(anchorAtom);
+    const std::string anchorPrefix = "(>[" + ce::joinWithComma(canonicalAnchorArgs) + "]" + anchorAtom;
+
+    struct LemmaSpec {
+        std::string predName;
+        int first = -1;
+        int second = -1;
+        std::vector<std::string> slotKinds;
+        std::vector<int> slotValues;
+        bool operator<(const LemmaSpec& other) const {
+            return std::tie(predName, first, second, slotKinds, slotValues)
+                 < std::tie(other.predName, other.first, other.second, other.slotKinds, other.slotValues);
+        }
+    };
+
+    std::vector<std::set<LemmaSpec>> perWorker(parallelPoolWorkerCount(pool.size()));
+    const std::size_t sliceCount = parallelForPoolIndexed(pool.size(), [&](std::size_t w, std::size_t s, std::size_t e) {
+        std::set<LemmaSpec>& localSpecs = perWorker[w];
+        for (std::size_t i = s; i < e; ++i) {
+            const std::string& conj = pool[i];
+            std::vector<std::string> anchorArgs;
+            std::vector<ChainLiteral> premises;
+            ChainLiteral head;
+            if (!readLiteralChain(conj, anchorArgs, premises, head)) continue;
+            assert(anchorArgs.size() == canonicalAnchorArgs.size()
+                && "generateSymmetricRelationLemmas: anchor arity mismatch");
+
+            auto inspectAtom = [&](const ChainLiteral& atom) {
+                if (atom.name == "=") return;
+                int first = -1;
+                int second = -1;
+                if (!symmetricRelationInputSlots(atom.name, atom.args, first, second)) return;
+
+                const int arity = static_cast<int>(atom.args.size());
+                LemmaSpec spec;
+                spec.predName = atom.name;
+                spec.first = first;
+                spec.second = second;
+                spec.slotKinds.resize(arity);
+                spec.slotValues.resize(arity, -1);
+
+                std::map<std::string, int> nonAnchorSlots;
+                int nextExtraVar = 0;
+                for (int k = 0; k < arity; ++k) {
+                    if (k == first || k == second) {
+                        spec.slotKinds[k] = "I";
+                        continue;
+                    }
+                    const auto at = std::find(anchorArgs.begin(), anchorArgs.end(), atom.args[k]);
+                    if (at != anchorArgs.end()) {
+                        spec.slotKinds[k] = "A";
+                        spec.slotValues[k] = static_cast<int>(at - anchorArgs.begin());
+                    } else {
+                        if (atom.args[k] == atom.args[first] || atom.args[k] == atom.args[second])
+                            return;
+                        auto [it, inserted] = nonAnchorSlots.emplace(atom.args[k], nextExtraVar);
+                        if (inserted) ++nextExtraVar;
+                        spec.slotKinds[k] = "V";
+                        spec.slotValues[k] = it->second;
+                    }
+                }
+                localSpecs.insert(std::move(spec));
+            };
+
+            for (const ChainLiteral& premise : premises) inspectAtom(premise);
+            inspectAtom(head);
+        }
+    });
+    std::set<LemmaSpec> specs;
+    for (std::size_t w = 0; w < sliceCount; ++w) {
+        specs.insert(perWorker[w].begin(), perWorker[w].end());
+    }
+
+    std::vector<std::string> lemmas;
+    lemmas.reserve(specs.size());
+    for (const LemmaSpec& spec : specs) {
+        const int arity = static_cast<int>(spec.slotKinds.size());
+        int nextVar = static_cast<int>(canonicalAnchorArgs.size()) + 1;
+        std::vector<std::string> boundVars;
+        boundVars.reserve(arity);
+        std::map<int, std::string> extraVarNames;
+        std::vector<std::string> premArgs(arity);
+        std::vector<std::string> headArgs(arity);
+        std::string aVar;
+        std::string bVar;
+        for (int k = 0; k < arity; ++k) {
+            if (k == spec.first) {
+                aVar = std::to_string(nextVar++);
+                boundVars.push_back(aVar);
+                premArgs[k] = aVar;
+            } else if (k == spec.second) {
+                bVar = std::to_string(nextVar++);
+                boundVars.push_back(bVar);
+                premArgs[k] = bVar;
+            } else if (spec.slotKinds[k] == "A") {
+                const std::string& token = canonicalAnchorArgs[spec.slotValues[k]];
+                premArgs[k] = token;
+                headArgs[k] = token;
+            } else {
+                auto [it, inserted] = extraVarNames.emplace(spec.slotValues[k], std::string());
+                if (inserted) {
+                    it->second = std::to_string(nextVar++);
+                    boundVars.push_back(it->second);
+                }
+                premArgs[k] = it->second;
+                headArgs[k] = it->second;
+            }
+        }
+        assert(!aVar.empty() && !bVar.empty()
+            && "generateSymmetricRelationLemmas: both symmetric input slots were assigned");
+        headArgs[spec.first] = bVar;
+        headArgs[spec.second] = aVar;
+        const std::string& handle = config_.data.at(spec.predName).handle;
+        lemmas.push_back(anchorPrefix
+            + "(>[" + ce::joinWithComma(boundVars) + "]"
+            + handle + ce::joinWithComma(premArgs) + "])"
+            + handle + ce::joinWithComma(headArgs) + "])" + "))");
+    }
+    return lemmas;
+}
+
+/// @brief Extract element-tuple argument slots for multi-element finite enumerations.
+///
+/// @details
+/// Pure AST inspection of `desc.full_mpl` (no hardcoded predicate names):
+/// accepts a configured non-primitive definition whose top-level biconditional
+/// is `in_m(vars, out) <=> Phi` in either conjunct order (`m` in `{1, 2, 3}`,
+/// matching `definition_sets` slot type `P(1)`, `P(x(1)(1))`, or
+/// `P(x(1)(x(1)(1)))` on `out`, regardless of `uniquely_definable`) with
+/// identical `Phi` and `out` absent from `Phi`, where `Phi` is a De Morgan
+/// disjunction `!(& ...)` of `k >= 2` element equalities pinning each distinct
+/// non-output parameter slot once. Returns empty for primitive expressions,
+/// single-element enumerations (`k == 1`), empty predicates, or non-enumeration
+/// definitions.
+///
+/// @param name Configured expression name (`config_.data` key, asserted).
+/// @return Vector of `k >= 2` slot-index tuples (0-based into `args`), or empty.
+/// @invariant Requires `name` in `config_.data` and consistent parameter/arity counts.
+std::vector<std::vector<int>> Conjecturer::finiteEnumerationTupleSlots(const std::string& name) const {
+    const auto it = config_.data.find(name);
+    assert(it != config_.data.end() && "finiteEnumerationTupleSlots: unknown expression");
+    const ExpressionDescription& desc = it->second;
+    if (desc.full_mpl == desc.short_mpl_normalized) return {};
+
+    TreeGuard body(ce::parseExpr(desc.full_mpl));
+    assert(body.root != nullptr && "finiteEnumerationTupleSlots: empty definition body");
+    if (body.root->value != "&") return {};
+    assert(body.root->left != nullptr && body.root->right != nullptr
+           && "finiteEnumerationTupleSlots: conjunction without its two parts");
+
+    const ce::TreeNode1* leftImp = body.root->left;
+    const ce::TreeNode1* rightImp = body.root->right;
+    if (leftImp->value.compare(0, 2, ">[") != 0 || rightImp->value.compare(0, 2, ">[") != 0) return {};
+    assert(leftImp->left != nullptr && leftImp->right != nullptr
+           && rightImp->left != nullptr && rightImp->right != nullptr
+           && "finiteEnumerationTupleSlots: implication without its two parts");
+
+    const std::vector<std::string> vars = ce::getArgs(leftImp->value);
+    if (vars.empty() || vars.size() > 3 || ce::getArgs(rightImp->value) != vars) return {};
+    const int expectedBoundCount = static_cast<int>(vars.size());
+
+    std::string expectedMemName;
+    std::string expectedDs;
+    if (expectedBoundCount == 1) {
+        expectedMemName = "in";
+        expectedDs = "P(1)";
+    } else if (expectedBoundCount == 2) {
+        expectedMemName = "in2";
+        expectedDs = "P(x(1)(1))";
+    } else {
+        expectedMemName = "in3";
+        expectedDs = "P(x(1)(x(1)(1)))";
+    }
+
+    const std::vector<std::string> params = ce::getArgs(desc.short_mpl_raw);
+    assert((int)params.size() == desc.arity
+           && "finiteEnumerationTupleSlots: interface parameter count mismatch");
+
+    std::unordered_map<std::string, int> paramSlot;
+    for (int k = 0; k < desc.arity; ++k) {
+        const bool inserted = paramSlot.emplace(params[k], k).second;
+        assert(inserted && "finiteEnumerationTupleSlots: duplicate interface parameter");
+        (void)inserted;
+    }
+    std::unordered_map<std::string, int> varIndex;
+    for (int i = 0; i < expectedBoundCount; ++i) {
+        if (!varIndex.emplace(vars[i], i).second || paramSlot.count(vars[i]) != 0) return {};
+    }
+
+    auto extractMemOutSlot = [&](const ce::TreeNode1* n) -> int {
+        assert(n != nullptr && "finiteEnumerationTupleSlots: null implication part");
+        if (n->left != nullptr || n->right != nullptr) return -1;
+        const std::string& val = n->value;
+        assert(!val.empty() && "finiteEnumerationTupleSlots: empty AST node value");
+        if (val[0] == '!' || val == "&" || val.compare(0, 2, ">[") == 0) return -1;
+        if (ce::extractExpression(val) != expectedMemName) return -1;
+        const std::vector<std::string> args = ce::getArgs(val);
+        if ((int)args.size() != expectedBoundCount + 1) return -1;
+        for (int i = 0; i < expectedBoundCount; ++i) {
+            if (args[i] != vars[i]) return -1;
+        }
+        const auto pIt = paramSlot.find(args[expectedBoundCount]);
+        if (pIt == paramSlot.end()) return -1;
+        const int candidateOut = pIt->second;
+        const auto dsIt = desc.definition_sets.find(std::to_string(candidateOut + 1));
+        assert(dsIt != desc.definition_sets.end()
+               && "finiteEnumerationTupleSlots: missing definition_sets entry for output slot");
+        if (std::get<0>(dsIt->second) != expectedDs) return -1;
+        return candidateOut;
+    };
+
+    const int leftLeftOut = extractMemOutSlot(leftImp->left);
+    const int leftRightOut = extractMemOutSlot(leftImp->right);
+    const int rightLeftOut = extractMemOutSlot(rightImp->left);
+    const int rightRightOut = extractMemOutSlot(rightImp->right);
+
+    int outSlot = -1;
+    const ce::TreeNode1* phi1 = nullptr;
+    const ce::TreeNode1* phi2 = nullptr;
+    if (leftLeftOut >= 0 && leftLeftOut == rightRightOut) {
+        outSlot = leftLeftOut;
+        phi1 = leftImp->right;
+        phi2 = rightImp->left;
+    } else if (leftRightOut >= 0 && leftRightOut == rightLeftOut) {
+        outSlot = leftRightOut;
+        phi1 = leftImp->left;
+        phi2 = rightImp->right;
+    } else {
+        return {};
+    }
+    assert(phi1 != nullptr && phi2 != nullptr);
+
+    auto treesIdentical = [](const auto& self, const ce::TreeNode1* a, const ce::TreeNode1* b) -> bool {
+        if (a == b) return true;
+        if (a == nullptr || b == nullptr) return false;
+        return a->value == b->value && self(self, a->left, b->left) && self(self, a->right, b->right);
+    };
+    if (!treesIdentical(treesIdentical, phi1, phi2)) return {};
+
+    // Top-level Phi must be a De Morgan disjunction: !(& ...)
+    if (phi1->value != "!&") return {};
+    assert(phi1->left != nullptr && phi1->right != nullptr
+           && "finiteEnumerationTupleSlots: negated conjunction without its two parts");
+
+    auto flattenPositiveAnd = [](const auto& self, const ce::TreeNode1* n,
+                                 std::vector<const ce::TreeNode1*>& leaves) -> void {
+        assert(n != nullptr && "finiteEnumerationTupleSlots: null conjunction child");
+        if (n->value == "&") {
+            assert(n->left != nullptr && n->right != nullptr
+                   && "finiteEnumerationTupleSlots: conjunction without its two parts");
+            self(self, n->left, leaves);
+            self(self, n->right, leaves);
+            return;
+        }
+        leaves.push_back(n);
+    };
+
+    std::vector<const ce::TreeNode1*> negDisjuncts;
+    flattenPositiveAnd(flattenPositiveAnd, phi1->left, negDisjuncts);
+    flattenPositiveAnd(flattenPositiveAnd, phi1->right, negDisjuncts);
+    assert(negDisjuncts.size() >= 2
+           && "finiteEnumerationTupleSlots: binary conjunction has at least two leaves");
+
+    auto extractEqualitySlot = [&](const std::string& atomText, int& matchedVarIdx, int& matchedParamSlot) -> bool {
+        if (atomText.empty() || atomText[0] == '!' || ce::extractExpression(atomText) != "=") return false;
+        const std::vector<std::string> args = ce::getArgs(atomText);
+        if (args.size() != 2) return false;
+        auto tryOrder = [&](const std::string& vCandidate, const std::string& pCandidate) -> bool {
+            const auto vIt = varIndex.find(vCandidate);
+            const auto pIt = paramSlot.find(pCandidate);
+            if (vIt == varIndex.end() || pIt == paramSlot.end() || pIt->second == outSlot) return false;
+            matchedVarIdx = vIt->second;
+            matchedParamSlot = pIt->second;
+            return true;
+        };
+        return tryOrder(args[0], args[1]) || tryOrder(args[1], args[0]);
+    };
+
+    std::vector<bool> usedSlot(desc.arity, false);
+    usedSlot[outSlot] = true;
+    std::vector<std::vector<int>> tuples;
+    tuples.reserve(negDisjuncts.size());
+    for (const ce::TreeNode1* disjunct : negDisjuncts) {
+        assert(disjunct != nullptr && !disjunct->value.empty()
+               && "finiteEnumerationTupleSlots: empty disjunct node");
+        if (disjunct->value[0] != '!') return {};
+        std::vector<int> tuple(expectedBoundCount, -1);
+        if (expectedBoundCount == 1) {
+            if (disjunct->left != nullptr || disjunct->right != nullptr) return {};
+            int vIdx = -1;
+            int pSlot = -1;
+            if (!extractEqualitySlot(disjunct->value.substr(1), vIdx, pSlot)) return {};
+            if (vIdx != 0 || usedSlot[pSlot]) return {};
+            usedSlot[pSlot] = true;
+            tuple[0] = pSlot;
+        } else {
+            if (disjunct->value != "!&") return {};
+            assert(disjunct->left != nullptr && disjunct->right != nullptr
+                   && "finiteEnumerationTupleSlots: negated conjunction without its two parts");
+            std::vector<const ce::TreeNode1*> eqNodes;
+            flattenPositiveAnd(flattenPositiveAnd, disjunct->left, eqNodes);
+            flattenPositiveAnd(flattenPositiveAnd, disjunct->right, eqNodes);
+            if ((int)eqNodes.size() != expectedBoundCount) return {};
+            for (const ce::TreeNode1* eqNode : eqNodes) {
+                assert(eqNode != nullptr && "finiteEnumerationTupleSlots: null equality leaf");
+                if (eqNode->left != nullptr || eqNode->right != nullptr) return {};
+                int vIdx = -1;
+                int pSlot = -1;
+                if (!extractEqualitySlot(eqNode->value, vIdx, pSlot)) return {};
+                if (tuple[vIdx] != -1 || usedSlot[pSlot]) return {};
+                usedSlot[pSlot] = true;
+                tuple[vIdx] = pSlot;
+            }
+            for (int slot : tuple) {
+                assert(slot >= 0
+                       && "finiteEnumerationTupleSlots: tuple slot unassigned after exact bound-variable match");
+                (void)slot;
+            }
+        }
+        tuples.push_back(std::move(tuple));
+    }
+    for (bool used : usedSlot) {
+        if (!used) return {};
+    }
+    return tuples;
+}
+
+/// @brief Drop degenerate multi-element enumerations and fold tuple-order permutations.
+///
+/// @details
+/// Walks literal chains parsed by `readLiteralChain`: for every atom whose
+/// expression satisfies `finiteEnumerationTupleSlots` (`k >= 2` tuples),
+/// sorts its element tuples in canonical token order and drops the conjecture
+/// immediately if any two element tuples are identical (a degenerate
+/// lower-cardinality duplicate). For atoms whose tuples contain only fixed
+/// anchor arguments, the canonical sorted order is written once in O(1) before
+/// `smallestSpelling`. For atoms containing at least one non-anchor variable,
+/// all `k!` tuple permutations across those atoms are searched to take the
+/// lexicographically smallest `smallestSpelling`, preserving alpha-equivalence
+/// and cross-predicate symmetry. Keeps the lexicographically smallest original
+/// row per equivalence class so asymmetric slot filters are respected and
+/// uninvolved conjectures pass through untouched.
+///
+/// @param pool Final conjecture pool; sorted on return.
+/// @return Number of conjectures removed.
+int Conjecturer::dropNonCanonicalEnumerations(std::vector<std::string>& pool) const {
+    if (pool.empty()) return 0;
+
+    std::unordered_map<std::string, std::vector<std::vector<int>>> enumTuples;
+    for (const auto& [name, desc] : config_.data) {
+        (void)desc;
+        std::vector<std::vector<int>> slots = finiteEnumerationTupleSlots(name);
+        if (!slots.empty()) enumTuples.emplace(name, std::move(slots));
+    }
+    if (enumTuples.empty()) return 0;
+
+    auto isDigits = [](const std::string& s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(),
+            [](unsigned char ch) { return std::isdigit(ch) != 0; });
+    };
+    auto compareArgToken = [&](const std::string& a, const std::string& b) -> int {
+        const bool da = isDigits(a);
+        const bool db = isDigits(b);
+        if (da != db) return da ? -1 : 1;
+        if (da && a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+        const int cmp = a.compare(b);
+        return cmp < 0 ? -1 : (cmp > 0 ? 1 : 0);
+    };
+    auto tupleLess = [&](const std::vector<std::string>& lhs, const std::vector<std::string>& rhs) -> bool {
+        assert(lhs.size() == rhs.size());
+        for (std::size_t i = 0; i < lhs.size(); ++i) {
+            const int c = compareArgToken(lhs[i], rhs[i]);
+            if (c != 0) return c < 0;
+        }
+        return false;
+    };
+
+    struct VarEnumSite {
+        ChainLiteral* lit = nullptr;
+        const std::vector<std::vector<int>>* tupleSlots = nullptr;
+        std::vector<std::vector<std::string>> tuples;
+    };
+
+    const std::size_t oldSize = pool.size();
+    std::vector<std::string> passthrough;
+    passthrough.reserve(oldSize);
+    std::unordered_map<std::string, std::string> keptEnum;
+
+    for (const std::string& row : pool) {
+        std::vector<std::string> anchorArgs;
+        std::vector<ChainLiteral> premises;
+        ChainLiteral head;
+        if (!readLiteralChain(row, anchorArgs, premises, head)) {
+            passthrough.push_back(row);
+            continue;
+        }
+
+        auto processAtom = [&](ChainLiteral& lit, bool& touchedEnum,
+                               std::vector<VarEnumSite>& varSites) -> bool {
+            const auto it = enumTuples.find(lit.name);
+            if (it == enumTuples.end()) return true;
+            touchedEnum = true;
+            const std::vector<std::vector<int>>& tupleSlots = it->second;
+            assert(lit.args.size() == static_cast<std::size_t>(config_.data.at(lit.name).arity)
+                   && "dropNonCanonicalEnumerations: enumeration atom arity mismatch");
+            std::vector<std::vector<std::string>> tuples;
+            tuples.reserve(tupleSlots.size());
+            bool allAnchor = true;
+            for (const auto& slots : tupleSlots) {
+                std::vector<std::string> values;
+                values.reserve(slots.size());
+                for (int slot : slots) {
+                    const std::string& tok = lit.args[slot];
+                    if (allAnchor && std::find(anchorArgs.begin(), anchorArgs.end(), tok) == anchorArgs.end()) {
+                        allAnchor = false;
+                    }
+                    values.push_back(tok);
+                }
+                tuples.push_back(std::move(values));
+            }
+            std::sort(tuples.begin(), tuples.end(), tupleLess);
+            for (std::size_t i = 0; i + 1 < tuples.size(); ++i) {
+                if (tuples[i] == tuples[i + 1]) return false;
+            }
+            if (allAnchor) {
+                for (std::size_t i = 0; i < tupleSlots.size(); ++i) {
+                    for (std::size_t j = 0; j < tupleSlots[i].size(); ++j) {
+                        lit.args[tupleSlots[i][j]] = tuples[i][j];
+                    }
+                }
+            } else {
+                varSites.push_back(VarEnumSite{&lit, &tupleSlots, std::move(tuples)});
+            }
+            return true;
+        };
+
+        bool touchedEnum = false;
+        bool valid = true;
+        std::vector<VarEnumSite> varSites;
+        for (ChainLiteral& premise : premises) {
+            if (!processAtom(premise, touchedEnum, varSites)) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid && !processAtom(head, touchedEnum, varSites)) valid = false;
+        if (!touchedEnum) {
+            passthrough.push_back(row);
+            continue;
+        }
+        if (!valid) continue;
+
+        std::string key;
+        if (varSites.empty()) {
+            key = smallestSpelling(premises, head, anchorArgs);
+        } else {
+            bool hasKey = false;
+            auto searchPerms = [&](auto& self, std::size_t idx) -> void {
+                if (idx == varSites.size()) {
+                    std::string cand = smallestSpelling(premises, head, anchorArgs);
+                    if (!hasKey || cand < key) {
+                        key = std::move(cand);
+                        hasKey = true;
+                    }
+                    return;
+                }
+                VarEnumSite& site = varSites[idx];
+                const auto& slots = *site.tupleSlots;
+                const int k = static_cast<int>(site.tuples.size());
+                std::vector<int> order(k);
+                for (int i = 0; i < k; ++i) order[i] = i;
+                do {
+                    for (int i = 0; i < k; ++i) {
+                        for (std::size_t j = 0; j < slots[i].size(); ++j) {
+                            site.lit->args[slots[i][j]] = site.tuples[order[i]][j];
+                        }
+                    }
+                    self(self, idx + 1);
+                } while (std::next_permutation(order.begin(), order.end()));
+            };
+            searchPerms(searchPerms, 0);
+            assert(hasKey);
+        }
+
+        auto [it, inserted] = keptEnum.emplace(std::move(key), row);
+        if (!inserted && row < it->second) it->second = row;
+    }
+
+    pool.clear();
+    pool.reserve(passthrough.size() + keptEnum.size());
+    for (std::string& s : passthrough) pool.push_back(std::move(s));
+    for (auto& entry : keptEnum) pool.push_back(std::move(entry.second));
+    std::sort(pool.begin(), pool.end());
+    return static_cast<int>(oldSize - pool.size());
 }
 
 // ============================================================================
@@ -8537,6 +17712,42 @@ std::vector<std::string> pruneMirrorPairRows(const std::vector<std::string>& row
     return kept;
 }
 
+/// @brief The mirror pairs both of whose rows a sorted pool vector keeps.
+///
+/// @details
+/// Zero-copy binary-search twin of `pruneMirrorPairRows` avoiding construction
+/// of a temporary `std::set<std::string>` when the caller already holds a sorted
+/// vector of kept conjectures. Uses `std::string_view` slices against
+/// `std::lower_bound`.
+///
+/// @param rows       The `mirror_pairs.txt` rows (`source<TAB>mirror`).
+/// @param sortedPool Sorted vector of kept conjectures.
+/// @return The rows that stay, in their input order.
+/// @invariant Asserts @p sortedPool is sorted and every row contains `'\t'`.
+/// @see pruneMirrorPairRows.
+std::vector<std::string> pruneMirrorPairRowsSorted(const std::vector<std::string>& rows,
+                                                   const std::vector<std::string>& sortedPool) {
+    assert(std::is_sorted(sortedPool.begin(), sortedPool.end())
+        && "pruneMirrorPairRowsSorted: pool must be sorted");
+    auto contains = [&sortedPool](std::string_view target) -> bool {
+        const auto it = std::lower_bound(
+            sortedPool.begin(), sortedPool.end(), target,
+            [](const std::string& entry, std::string_view needle) {
+                return std::string_view(entry) < needle;
+            });
+        return it != sortedPool.end() && std::string_view(*it) == target;
+    };
+    std::vector<std::string> kept;
+    for (const std::string& row : rows) {
+        const std::string_view sv(row);
+        const std::size_t tab = sv.find('\t');
+        assert(tab != std::string_view::npos
+            && "pruneMirrorPairRowsSorted: a mirror pair row without its tab");
+        if (contains(sv.substr(0, tab)) && contains(sv.substr(tab + 1))) kept.push_back(row);
+    }
+    return kept;
+}
+
 /// @brief The batch's theorems folder below the output root.
 ///
 /// @details
@@ -8558,12 +17769,13 @@ std::filesystem::path Conjecturer::theoremsFolder() const {
 /// whose expression is true there. An equality `a = b` types `a` when `b`
 /// is a number of the anchor (an anchor argument of definition set `(1)`)
 /// or a typed variable, and the other way round, to a fixpoint; a negated
-/// equality types nothing. Stricter than the reading of
-/// `conclusionNamesUntypedVariable`, for which a premise that is neither
-/// true nor false there counts: a merge needs a proof that the variable
-/// is a number. The proof is as good as the analysis's trust in the
-/// definition sets (`analyzeUnrelatedArguments`): an atomic `in`, `in2`
-/// or `in3` counts as false for such an object in every argument.
+/// equality types nothing. Differs from `conclusionNamesUntypedVariable`:
+/// its isolated-object pass treats neither-flag premises as typing while
+/// its non-number pass drops `(1)` elements constrained only by
+/// comprehension defining premises. The proof is as good as the analysis's
+/// trust in the definition sets (`analyzeUnrelatedArguments`): an atomic
+/// `in`, `in2` or `in3` counts as false for such an object in every
+/// argument.
 ///
 /// @param premises The premises, the anchor excluded.
 /// @param anchorArgs The anchor's arguments.
@@ -8736,7 +17948,10 @@ std::string Conjecturer::truthTable(const ChainLiteral& shape, int variableCount
 ///
 /// @details
 /// Collects the shapes of every premise and conclusion of the pool's
-/// chains of atoms, addon rows excluded. A shape takes part when it is a
+/// chains of atoms, addon rows excluded. When an accepted positive
+/// literal belongs to an expression with `allow_negation` enabled, its
+/// negated twin is also collected even if slot rules excluded that
+/// negated atom from the pool. A shape takes part when it is a
 /// number shape whose table holds both `T` and `F` (a constant shape,
 /// such as `x ∈ ℕ` or `1 ∣ x`, never does). Two shapes with the same
 /// number of variables are linked when one correspondence of their
@@ -8749,7 +17964,7 @@ std::string Conjecturer::truthTable(const ChainLiteral& shape, int variableCount
 ///
 /// @param pool The batch's final pool.
 /// @param addons The pool's addon rows (typed second, totality,
-///        trichotomy and asymmetry conjectures).
+///        trichotomy, asymmetry and transitivity conjectures).
 /// @param table The fact table.
 /// @param shapeCount Out: the number of shapes that took part.
 /// @return One entry per member that is no representative.
@@ -8763,31 +17978,62 @@ std::vector<EquivalenceMember> Conjecturer::literalClasses(const std::vector<std
     };
     std::map<std::string, Shape> shapes;
     std::set<std::string> rejected;
-    for (const std::string& row : pool) {
-        if (addons.count(row) != 0) continue;
-        std::vector<std::string> anchorArgs;
-        std::vector<ChainLiteral> literals;
-        ChainLiteral head;
-        if (!readLiteralChain(row, anchorArgs, literals, head)) continue;
-        literals.push_back(head);
-        for (const ChainLiteral& literal : literals) {
-            std::vector<std::string> variables;
-            const std::string text = literalShape(literal, anchorArgs, variables);
-            if (shapes.count(text) != 0 || rejected.count(text) != 0) continue;
-            Shape shape;
-            shape.literal = parseLiteralText(text);
-            shape.variables = (int)variables.size();
-            if (variables.empty() || !numberShape(shape.literal)) {
-                rejected.insert(text);
-                continue;
+    std::vector<std::unordered_map<std::string, std::pair<int, bool>>> perWorker(
+        parallelPoolWorkerCount(pool.size()));
+    const std::size_t sliceCount = parallelForPoolIndexed(pool.size(),
+        [&](std::size_t w, std::size_t s, std::size_t e) {
+            auto& local = perWorker[w];
+            for (std::size_t i = s; i < e; ++i) {
+                const std::string& row = pool[i];
+                if (addons.count(row) != 0) continue;
+                std::vector<std::string> anchorArgs;
+                std::vector<ChainLiteral> literals;
+                ChainLiteral head;
+                if (!readLiteralChain(row, anchorArgs, literals, head)) continue;
+                literals.push_back(head);
+                for (const ChainLiteral& literal : literals) {
+                    std::vector<std::string> variables;
+                    const std::string text = literalShape(literal, anchorArgs, variables);
+                    bool alsoNegate = false;
+                    if (!literal.negated) {
+                        const auto descIt = config_.data.find(literal.name);
+                        assert(descIt != config_.data.end() && "literalClasses: an expression of the batch");
+                        alsoNegate = descIt->second.allow_negation;
+                    }
+                    auto [it, inserted] = local.emplace(text, std::make_pair(static_cast<int>(variables.size()), alsoNegate));
+                    if (!inserted) {
+                        if (alsoNegate) it->second.second = true;
+                    }
+                }
             }
-            shape.table = truthTable(shape.literal, shape.variables, table);
-            if (shape.table.find('T') == std::string::npos || shape.table.find('F') == std::string::npos) {
-                rejected.insert(text);
-                continue;
-            }
-            shapes.emplace(text, std::move(shape));
+        });
+    std::map<std::string, std::pair<int, bool>> candidates;
+    for (std::size_t w = 0; w < sliceCount; ++w) {
+        for (const auto& [text, info] : perWorker[w]) {
+            auto [it, inserted] = candidates.emplace(text, info);
+            if (!inserted && info.second) it->second.second = true;
         }
+    }
+    const auto addShape = [&](const std::string& shapeText, int varCount) {
+        if (shapes.count(shapeText) != 0 || rejected.count(shapeText) != 0) return false;
+        Shape shape;
+        shape.literal = parseLiteralText(shapeText);
+        shape.variables = varCount;
+        if (varCount == 0 || !numberShape(shape.literal)) {
+            rejected.insert(shapeText);
+            return false;
+        }
+        shape.table = truthTable(shape.literal, shape.variables, table);
+        if (shape.table.find('T') == std::string::npos || shape.table.find('F') == std::string::npos) {
+            rejected.insert(shapeText);
+            return false;
+        }
+        shapes.emplace(shapeText, std::move(shape));
+        return true;
+    };
+    for (const auto& [text, info] : candidates) {
+        const bool added = addShape(text, info.first);
+        if (added && info.second) addShape("!" + text, info.first);
     }
     shapeCount = (int)shapes.size();
 
@@ -9331,8 +18577,13 @@ Conjecturer::MergeSpellings Conjecturer::mergeSpellings(const std::string& conj,
         const std::set<std::string> mappedTyped = numberTypedVariables(mapped, anchorArgs);
         const bool equivalent =
             std::includes(mappedTyped.begin(), mappedTyped.end(), boundByRules.begin(), boundByRules.end());
-        out.keys.push_back(equivalent ? smallestSpelling(mapped, last, anchorArgs)
-                                      : smallestSpelling(spellings[s].first, spellings[s].second, anchorArgs));
+        if (equivalent) {
+            const bool foldSym = !isSymmetricRelationLemma(mapped, last, anchorArgs);
+            out.keys.push_back(smallestSpelling(mapped, last, anchorArgs, foldSym));
+        } else {
+            const bool foldSym = !isSymmetricRelationLemma(spellings[s].first, spellings[s].second, anchorArgs);
+            out.keys.push_back(smallestSpelling(spellings[s].first, spellings[s].second, anchorArgs, foldSym));
+        }
     }
     return out;
 }
@@ -9724,6 +18975,133 @@ std::vector<MergeDrop> Conjecturer::sessionMerge(const std::vector<std::string>&
 }
 
 // ============================================================================
+// Memory control (D-1080)
+// ============================================================================
+
+/// @brief Combine resident working set and private commit into the
+///        conjecturer's process-memory reading.
+///
+/// @details
+/// Returns the larger of @p workingSetBytes and @p privateBytes so both mapped
+/// RAM residency and paged-out Windows commit charge are counted against
+/// `GL_RAM_LIMIT_BYTES` before heavy pagefile thrashing begins.
+///
+/// @param workingSetBytes Current resident working set in bytes (>= 0).
+/// @param privateBytes    Current private commit charge in bytes (>= 0).
+/// @return Effective process memory footprint in bytes.
+/// @invariant Asserts non-negative inputs (Rule 19).
+int64_t Conjecturer::processMemoryBytes(int64_t workingSetBytes, int64_t privateBytes) {
+    assert(workingSetBytes >= 0 && privateBytes >= 0
+           && "Conjecturer::processMemoryBytes: memory counters must be non-negative");
+    return std::max(workingSetBytes, privateBytes);
+}
+
+/// @brief Test whether process memory counters stay within @p limitBytes.
+///
+/// @details
+/// Computes @p usedBytesOut via `processMemoryBytes` and returns `true` if and
+/// only if `usedBytesOut <= limitBytes`.
+///
+/// @param workingSetBytes Current resident working set in bytes (>= 0).
+/// @param privateBytes    Current private commit charge in bytes (>= 0).
+/// @param limitBytes      Hard ceiling in bytes (> 0).
+/// @param usedBytesOut    Receives `processMemoryBytes(workingSetBytes, privateBytes)`.
+/// @return `true` when within the configured limit; `false` on breach.
+/// @invariant Asserts `limitBytes > 0` and non-negative counters (Rule 19).
+bool Conjecturer::memoryWithinLimit(int64_t workingSetBytes, int64_t privateBytes,
+                                    int64_t limitBytes, int64_t& usedBytesOut) {
+    assert(limitBytes > 0 && "Conjecturer::memoryWithinLimit: limitBytes must be positive");
+    usedBytesOut = processMemoryBytes(workingSetBytes, privateBytes);
+    return usedBytesOut <= limitBytes;
+}
+
+/// @brief Compute the exclusive upper bound for one chunk of a main-loop
+///        worker wave.
+///
+/// @details
+/// Bounds `[chunkStart, chunkEnd)` to at most @p chunkSize elements while never
+/// advancing past @p waveEnd. Uses `chunkStart + std::min(waveEnd - chunkStart,
+/// chunkSize)` so large @p chunkSize values cannot overflow signed 32-bit
+/// addition.
+///
+/// @param chunkStart Inclusive start index (`0 <= chunkStart < waveEnd`).
+/// @param waveEnd    Exclusive wave end index (`> chunkStart`).
+/// @param chunkSize  Positive maximum chunk size (`> 0`).
+/// @return Exclusive chunk end index `std::min(chunkStart + chunkSize, waveEnd)`.
+/// @invariant Asserts valid non-empty range and positive @p chunkSize.
+int Conjecturer::waveChunkEnd(int chunkStart, int waveEnd, int chunkSize) {
+    assert(chunkStart >= 0 && chunkStart < waveEnd && chunkSize > 0
+           && "Conjecturer::waveChunkEnd: invalid chunk range");
+    const int remaining = waveEnd - chunkStart;
+    return chunkStart + std::min(remaining, chunkSize);
+}
+
+/// @brief Read live process memory counters and compare against
+///        `memoryLimitBytes_`.
+///
+/// @details
+/// Queries `gl::memory_census::readProcess()` once, populates all three byte
+/// outputs, and evaluates `memoryWithinLimit`.
+///
+/// @param usedBytesOut       Receives `std::max(workingSet, private)`.
+/// @param workingSetBytesOut Receives current resident working set in bytes.
+/// @param privateBytesOut    Receives current private commit in bytes.
+/// @return `true` when `usedBytesOut <= memoryLimitBytes_`; `false` on breach.
+/// @invariant Pure read; asserts valid operating-system counter query inside `readProcess()`.
+bool Conjecturer::checkMemoryWithinLimit(int64_t& usedBytesOut,
+                                         int64_t& workingSetBytesOut,
+                                         int64_t& privateBytesOut) const {
+    const gl::memory_census::ProcessSample sample = gl::memory_census::readProcess();
+    workingSetBytesOut = sample.workingSetBytes;
+    privateBytesOut = sample.privateBytes;
+    return memoryWithinLimit(workingSetBytesOut, privateBytesOut, memoryLimitBytes_, usedBytesOut);
+}
+
+/// @brief Enforce `memoryLimitBytes_` at conjecturer dispatch, worker, and stage
+///        seams.
+///
+/// @details
+/// Validates @p stage via `assert`, then calls `checkMemoryWithinLimit` and
+/// returns at once when within budget. On breach, acquires a local mutex, prints
+/// a `[RAM-EXHAUSTED]` diagnostic line naming the stage, anchor, byte ceiling,
+/// counters, `nse`, growing count, result count, and active expression to
+/// `std::cerr`, and fails fast with `assert` and `std::abort` (Rule 19).
+///
+/// @param stage        Non-empty stage label (e.g. `"main_loop"`, `"worker_dispatch"`).
+/// @param nse          Current simple-expression count (or `0` outside waves).
+/// @param growingCount Current growing-candidate count (`growingEntries.size()` at outer seams,
+///                     `result.growing_list.size()` inside `worker_emit`, or `0` where unavailable).
+/// @param resultCount  Current result conjecture count.
+/// @param exprName     Active seed expression name (empty outside seed waves).
+/// @return None; aborts the process on memory exhaustion.
+/// @invariant Asserts @p stage is non-null and non-empty (Rule 19).
+void Conjecturer::enforceMemoryLimit(const char* stage, int nse, std::size_t growingCount,
+                                       std::size_t resultCount, const std::string& exprName) const {
+    assert(stage != nullptr && stage[0] != '\0'
+           && "Conjecturer::enforceMemoryLimit: stage must be non-empty");
+    int64_t usedBytes = 0;
+    int64_t workingSetBytes = 0;
+    int64_t privateBytes = 0;
+    if (checkMemoryWithinLimit(usedBytes, workingSetBytes, privateBytes)) return;
+
+    static std::mutex abortMutex;
+    std::lock_guard<std::mutex> lock(abortMutex);
+    std::cerr << "[RAM-EXHAUSTED] stage=conjecturer." << stage
+              << " anchor=" << anchorId_
+              << " limit_bytes=" << memoryLimitBytes_
+              << " used_bytes=" << usedBytes
+              << " private_bytes=" << privateBytes
+              << " working_set_bytes=" << workingSetBytes
+              << " nse=" << nse
+              << " growing_entries=" << growingCount
+              << " result_conjectures=" << resultCount
+              << " expr=" << (exprName.empty() ? "-" : exprName)
+              << std::endl;
+    assert(false && "RAM exhausted: conjecturer reached the RAM limit (run setting 'RAM limit')");
+    std::abort();
+}
+
+// ============================================================================
 // Main orchestrator (Phase 9)
 // ============================================================================
 
@@ -9734,8 +19112,10 @@ std::vector<MergeDrop> Conjecturer::sessionMerge(const std::vector<std::string>&
 /// @details
 /// One-shot orchestrator. Steps performed:
 /// 1. Pre-compute the bijection / permutation / binary-sequence
-///    tables (`createMap`, `createMapAnchor`,
-///    `generateAllPermutations`, ...) into the immutable caches.
+///    tables (`buildFlatMappingsDirect`, `generateAllPermutations`, ...)
+///    into the immutable caches, and the anchor table's bounds; the anchor
+///    table itself (`createMapAnchor`) only when the template add-on
+///    has a qualifying operator, bounded by `templateRightMax`.
 ///    Cached tables are read-only afterwards and shared across
 ///    every worker thread without locks.
 /// 2. Seed `growing_theorems` with the initial expressions from
@@ -9776,18 +19156,38 @@ std::vector<MergeDrop> Conjecturer::sessionMerge(const std::vector<std::string>&
 ///       `config_.theorems_folder`) carries the five output files.
 void Conjecturer::run() {
     auto _run_t0 = std::chrono::steady_clock::now();
-    std::set<std::string> resultExprSet;
-    std::set<std::string> reshuffledExprSet;
-    std::set<std::string> reshuffledMirroredExprSet;
-    std::set<std::string> controlSet;
+    std::unordered_set<std::string> resultExprSet;
+    std::unordered_set<std::string> reshuffledExprSet;
+    std::unordered_set<std::string> reshuffledMirroredExprSet;
+    std::unordered_set<std::string> controlSet;
+    resultExprSet.reserve(4096);
+    reshuffledExprSet.reserve(4096);
+    reshuffledMirroredExprSet.reserve(4096);
+    controlSet.reserve(4096);
 
     // Pre-computation
     auto _prec_t0 = std::chrono::steady_clock::now();
-    mappingsMap_ = createMap(config_.parameters.max_size_mapping_def_set);
+    buildFlatMappingsDirect(config_.parameters.max_size_mapping_def_set);
 
-    int leftBound = determineLeftSideBoundary();
-    int rightBound = determineRightSideBoundary();
-    mappingsMapAnchor_ = createMapAnchor(leftBound, rightBound);
+    anchorLeftBound_ = determineLeftSideBoundary();
+    anchorRightBound_ = determineRightSideBoundary();
+    // The integer anchor step builds its maps from the slot domains; only
+    // the template add-on's string lane reads the anchor table (D-911),
+    // so bound `rightMax` by the template stumps' own max same-type count.
+    const auto templateOps = templateQualifyingOperators();
+    if (!templateOps.empty()) {
+        int templateRightMax = 1;
+        for (const auto& opName : templateOps) {
+            auto [stump, stumpMap] = buildTemplateStump(opName);
+            (void)stump;
+            std::unordered_map<std::string, int> counts;
+            for (const auto& [arg, val] : stumpMap) {
+                (void)arg;
+                templateRightMax = std::max(templateRightMax, ++counts[std::get<0>(val)]);
+            }
+        }
+        mappingsMapAnchor_ = createMapAnchor(anchorLeftBound_, templateRightMax);
+    }
 
     allPermutations_ = ce::generateAllPermutations(config_.parameters.max_number_simple_expressions + 1);
 
@@ -9803,21 +19203,18 @@ void Conjecturer::run() {
     }
     // One entry per growing theorem in growing-theorem order: the seed
     // expressions, then every grown theorem as the main loop admits it.
-    // The deque keeps entries in place while the main loop appends.
-    struct ExprLeafEntry {
-        int nse;
-        IntConjBuf intBuf;
-        IntDefSetMap intDefSets;
-    };
-    std::deque<ExprLeafEntry> growingEntries;
+    // Stored as variable-length packed slabs with an open-addressing hash index.
+    PackedGrowingPool growingPool;
+    growingPool.reserve(exprList.size() * 4 + 64);
     for (auto& expr : exprList) {
         const std::string coreExpr = ce::extractExpression(expr);
-        growingEntries.push_back({1, encodeExpr(expr),
-                                  encodeDefSetMap(config_.data.at(coreExpr).definition_sets)});
+        growingPool.appendSeed(1, encodeExpr(expr),
+                               encodeDefSetMap(config_.data.at(coreExpr).definition_sets));
     }
 
     prof::g_phase_precomp.add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - _prec_t0).count());
+    enforceMemoryLimit("precomp", 0, growingPool.size(), resultExprSet.size(), "");
 
     // Source→mirror pairs captured at pool admission, where connExpr and
     // reshMir are byte-identical to their future conjectures.txt lines.
@@ -9827,9 +19224,12 @@ void Conjecturer::run() {
     // --- Preliminary pass: nse=1 ---
     auto _prel_t0 = std::chrono::steady_clock::now();
     if (config_.parameters.min_number_simple_expressions <= 1) {
+        IntConjBuf seedBuf;
+        IntDefSetMap seedDefSets;
         for (int exprIndex = 0; exprIndex < (int)exprList.size(); ++exprIndex) {
-            const ExprLeafEntry& entry = growingEntries[exprIndex];
-            auto workerResult = singleExprAnchorConnectionInt(entry.intBuf, entry.intDefSets);
+            int seedNse = 0;
+            growingPool.unpack(static_cast<std::size_t>(exprIndex), seedNse, seedBuf, seedDefSets);
+            auto workerResult = singleExprAnchorConnectionInt(seedBuf, seedDefSets);
 
             for (int i = 0; i < (int)workerResult.connected_list2.size(); ++i) {
                 auto& connExpr = workerResult.connected_list2[i];
@@ -9847,103 +19247,214 @@ void Conjecturer::run() {
                     }
                 }
             }
+            enforceMemoryLimit("prelim", 1, growingPool.size(), resultExprSet.size(), exprList[exprIndex]);
         }
         std::cout << "Preliminary pass (nse=1): " << resultExprSet.size() << " conjectures\n";
     }
 
     prof::g_phase_prelim.add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - _prel_t0).count());
+    enforceMemoryLimit("prelim", 1, growingPool.size(), resultExprSet.size(), "");
 
     // --- Main combination loop ---
     auto _main_t0 = std::chrono::steady_clock::now();
-    std::unordered_set<std::string> growingTheoremsSet(exprList.begin(), exprList.end());
     std::vector<int> lastVisitedMap(exprList.size(), -1);
 
     int created = (config_.parameters.max_number_simple_expressions >= 2) ? 1 : 0;
 
-    while (created) {
-        created = 0;
-        for (int exprIndex = 0; exprIndex < (int)exprList.size(); ++exprIndex) {
-            const ExprLeafEntry& stmtEntry = growingEntries[exprIndex];
+    struct PersistentPool {
+        const Conjecturer* self = nullptr;
+        std::mutex mtx;
+        std::condition_variable cvWork;
+        std::condition_variable cvDone;
+        const PackedGrowingPool* growingPool = nullptr;
+        const std::unordered_set<std::string>* existingResults = nullptr;
+        const std::unordered_set<std::string>* existingControl = nullptr;
+        int stmtNse = 0;
+        const IntConjBuf* stmtBuf = nullptr;
+        const IntDefSetMap* stmtDefSets = nullptr;
+        uint32_t chunkStart = 0;
+        int chunkCount = 0;
+        std::vector<WorkerResult>* results = nullptr;
+        std::atomic<int> nextIdx{0};
+        int activeCount = 0;
+        uint64_t generation = 0;
+        bool stop = false;
+        std::vector<std::thread> threads;
 
-            int start = lastVisitedMap[exprIndex] + 1;
-            int end = (int)growingEntries.size();
-            if (start >= end) continue;
+        PersistentPool(const Conjecturer* s, int poolSize) : self(s) {
+            assert(poolSize >= 1 && "PersistentPool: poolSize must be positive");
+            threads.reserve((size_t)poolSize);
+            for (int t = 0; t < poolSize; ++t) {
+                threads.emplace_back([this]() {
+                    uint64_t myGen = 0;
+                    while (true) {
+                        std::unique_lock<std::mutex> lk(mtx);
+                        cvWork.wait(lk, [&]() { return stop || generation != myGen; });
+                        if (stop) break;
+                        myGen = generation;
+                        const PackedGrowingPool* poolPtr = growingPool;
+                        const std::unordered_set<std::string>* resSetPtr = existingResults;
+                        const std::unordered_set<std::string>* ctrlSetPtr = existingControl;
+                        const int curStmtNse = stmtNse;
+                        const IntConjBuf* curStmtBuf = stmtBuf;
+                        const IntDefSetMap* curStmtDefSets = stmtDefSets;
+                        const uint32_t curChunkStart = chunkStart;
+                        const int curChunkCount = chunkCount;
+                        std::vector<WorkerResult>* resPtr = results;
+                        lk.unlock();
 
-            struct WorkInput {
-                int nseStatement;
-                int nseGrowingTheorem;
-                const IntConjBuf* intStatement;
-                const IntConjBuf* intGrowingTheorem;
-                const IntDefSetMap* intArgsStatement;
-                const IntDefSetMap* intArgsGrowingTheorem;
-            };
-
-            std::vector<WorkInput> inputs;
-            for (int gti = start; gti < end; ++gti) {
-                const ExprLeafEntry& gtEntry = growingEntries[gti];
-                inputs.push_back({stmtEntry.nse, gtEntry.nse,
-                                  &stmtEntry.intBuf, &gtEntry.intBuf,
-                                  &stmtEntry.intDefSets, &gtEntry.intDefSets});
-            }
-
-            // Multi-threaded execution
-            int numThreads = std::min((int)std::thread::hardware_concurrency(), (int)inputs.size());
-            if (numThreads < 1) numThreads = 1;
-            std::vector<WorkerResult> results(inputs.size());
-            std::atomic<int> nextIdx(0);
-
-            auto worker = [&]() {
-                while (true) {
-                    int idx = nextIdx.fetch_add(1);
-                    if (idx >= (int)inputs.size()) break;
-                    auto& inp = inputs[idx];
-                    results[idx] = singleThreadCalculationInt(
-                        *inp.intStatement, *inp.intGrowingTheorem,
-                        inp.nseStatement, inp.nseGrowingTheorem,
-                        *inp.intArgsStatement, *inp.intArgsGrowingTheorem);
-                }
-            };
-
-            std::vector<std::thread> threads;
-            for (int t = 0; t < numThreads; ++t) threads.emplace_back(worker);
-            for (auto& t : threads) t.join();
-
-            lastVisitedMap[exprIndex] = end - 1;
-
-            // Process results
-            for (int ind = 0; ind < (int)results.size(); ++ind) {
-                auto& res = results[ind];
-                int nse = inputs[ind].nseStatement + inputs[ind].nseGrowingTheorem;
-
-                // The workers emit only connections that grow further
-                // (qualifiesAsGrowingTheorem, a property of the expression);
-                // the first arrival of each becomes a growing theorem.
-                for (auto& candidate : res.growing_list) {
-                    if (growingTheoremsSet.insert(std::move(candidate.expr)).second) {
-                        growingEntries.push_back({nse, candidate.intBuf, candidate.intDefSets});
-                        created = 1;
-                    }
-                }
-
-                for (int entryIdx = 0; entryIdx < (int)res.connected_list2.size(); ++entryIdx) {
-                    auto& connExpr = res.connected_list2[entryIdx];
-                    if (exprGood(connExpr) && resultExprSet.find(connExpr) == resultExprSet.end()) {
-                        auto& reshuffled = res.reshuffled_list[entryIdx];
-                        auto& reshMir = res.reshuffled_mirrored_list[entryIdx];
-                        if (controlSet.find(reshuffled) == controlSet.end()
-                            && controlSet.find(reshMir) == controlSet.end()) {
-                            resultExprSet.insert(connExpr);
-                            reshuffledExprSet.insert(reshuffled);
-                            if (!reshMir.empty()) reshuffledMirroredExprSet.insert(reshMir);
-                            controlSet.insert(reshuffled);
-                            if (!reshMir.empty()) controlSet.insert(reshMir);
-                            if (!reshMir.empty()) mirrorPairCaptures[connExpr] = reshMir;
+                        int gtNse = 0;
+                        IntConjBuf gtBuf;
+                        IntDefSetMap gtDefSets;
+                        while (true) {
+                            const int batchStart = nextIdx.fetch_add(kWorkerClaimBatch, std::memory_order_relaxed);
+                            if (batchStart >= curChunkCount) break;
+                            const int batchEnd = std::min(batchStart + kWorkerClaimBatch, curChunkCount);
+                            if ((batchStart & (kWorkerMemoryPollStride - 1)) == 0) {
+                                self->enforceMemoryLimit("worker_dispatch", curStmtNse, 0, 0, "");
+                            }
+                            for (int idx = batchStart; idx < batchEnd; ++idx) {
+                                poolPtr->unpack(
+                                    static_cast<std::size_t>(curChunkStart) + static_cast<std::size_t>(idx),
+                                    gtNse, gtBuf, gtDefSets);
+                                self->singleThreadCalculationIntInto(
+                                    *curStmtBuf, gtBuf,
+                                    curStmtNse, gtNse,
+                                    *curStmtDefSets, gtDefSets,
+                                    (*resPtr)[idx], poolPtr, resSetPtr, ctrlSetPtr);
+                            }
                         }
+
+                        lk.lock();
+                        if (--activeCount == 0) cvDone.notify_one();
                     }
+                });
+            }
+        }
+        ~PersistentPool() {
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                stop = true;
+            }
+            cvWork.notify_all();
+            for (auto& t : threads) {
+                if (t.joinable()) t.join();
+            }
+        }
+        void dispatch(const PackedGrowingPool* gp,
+                      const std::unordered_set<std::string>* resSet,
+                      const std::unordered_set<std::string>* ctrlSet,
+                      int sNse, const IntConjBuf* sBuf, const IntDefSetMap* sDefSets,
+                      uint32_t cStart, int cCount, std::vector<WorkerResult>& outVec) {
+            assert(gp != nullptr && "PersistentPool::dispatch: growingPool must not be null");
+            assert(cCount > 0 && static_cast<std::size_t>(cCount) <= outVec.size()
+                   && "PersistentPool::dispatch: chunkCount out of bounds");
+            assert(static_cast<std::size_t>(cStart) + static_cast<std::size_t>(cCount) <= gp->size()
+                   && "PersistentPool::dispatch: chunk range exceeds growingPool");
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                growingPool = gp;
+                existingResults = resSet;
+                existingControl = ctrlSet;
+                stmtNse = sNse;
+                stmtBuf = sBuf;
+                stmtDefSets = sDefSets;
+                chunkStart = cStart;
+                chunkCount = cCount;
+                results = &outVec;
+                nextIdx.store(0, std::memory_order_relaxed);
+                activeCount = (int)threads.size();
+                ++generation;
+            }
+            cvWork.notify_all();
+            std::unique_lock<std::mutex> lk(mtx);
+            cvDone.wait(lk, [&]() { return activeCount == 0; });
+        }
+    };
+
+    const int poolThreads = std::max(1, (int)std::thread::hardware_concurrency());
+    {
+        std::unique_ptr<PersistentPool> pool;
+        std::vector<WorkerResult> waveResults;
+        if (created) {
+            pool = std::make_unique<PersistentPool>(this, poolThreads);
+            waveResults.resize(static_cast<std::size_t>(kWaveChunkSize));
+        }
+
+        while (created) {
+            created = 0;
+            for (int exprIndex = 0; exprIndex < (int)exprList.size(); ++exprIndex) {
+                int stmtNse = 0;
+                IntConjBuf stmtBuf;
+                IntDefSetMap stmtDefSets;
+                growingPool.unpack(static_cast<std::size_t>(exprIndex), stmtNse, stmtBuf, stmtDefSets);
+
+                const int start = lastVisitedMap[exprIndex] + 1;
+                const int end = (int)growingPool.size();
+                if (start >= end) continue;
+                lastVisitedMap[exprIndex] = end - 1;
+
+                for (int chunkStart = start; chunkStart < end; ) {
+                    const int chunkEnd = waveChunkEnd(chunkStart, end, kWaveChunkSize);
+                    const int chunkCount = chunkEnd - chunkStart;
+                    if (chunkCount == 1) {
+                        int gtNse = 0;
+                        IntConjBuf gtBuf;
+                        IntDefSetMap gtDefSets;
+                        growingPool.unpack(static_cast<std::size_t>(chunkStart), gtNse, gtBuf, gtDefSets);
+                        singleThreadCalculationIntInto(
+                            stmtBuf, gtBuf, stmtNse, gtNse, stmtDefSets, gtDefSets,
+                            waveResults[0], &growingPool, &resultExprSet, &controlSet);
+                    } else {
+                        pool->dispatch(&growingPool, &resultExprSet, &controlSet, stmtNse, &stmtBuf, &stmtDefSets,
+                                       static_cast<uint32_t>(chunkStart), chunkCount, waveResults);
+                    }
+
+                    // Process results in exact [chunkStart, chunkEnd) order and clear slots for reuse.
+                    for (int ind = 0; ind < chunkCount; ++ind) {
+                        auto& res = waveResults[ind];
+                        const int nse = stmtNse + growingPool.entryNse(static_cast<std::size_t>(chunkStart + ind));
+
+                        for (auto& candidate : res.growing_list) {
+                            if (growingPool.tryInsert(nse, candidate.intBuf, candidate.intDefSets)) {
+                                created = 1;
+                            }
+                        }
+
+                        for (int entryIdx = 0; entryIdx < (int)res.connected_list2.size(); ++entryIdx) {
+                            auto& connExpr = res.connected_list2[entryIdx];
+                            assert(connExpr.size() >= 3 && connExpr[0] == '(' && connExpr[1] == '>'
+                                && connExpr[2] == '[' && !(connExpr.size() >= 4 && connExpr[3] == ']')
+                                && "Conjecturer::run: worker must emit only exprGood candidates");
+                            if (resultExprSet.find(connExpr) == resultExprSet.end()) {
+                                auto& reshuffled = res.reshuffled_list[entryIdx];
+                                auto& reshMir = res.reshuffled_mirrored_list[entryIdx];
+                                if (controlSet.find(reshuffled) == controlSet.end()
+                                    && (reshMir.empty() || controlSet.find(reshMir) == controlSet.end())) {
+                                    resultExprSet.insert(connExpr);
+                                    reshuffledExprSet.insert(reshuffled);
+                                    if (!reshMir.empty()) reshuffledMirroredExprSet.insert(reshMir);
+                                    controlSet.insert(reshuffled);
+                                    if (!reshMir.empty()) controlSet.insert(reshMir);
+                                    if (!reshMir.empty()) mirrorPairCaptures[connExpr] = reshMir;
+                                }
+                            }
+                        }
+                        res.clearKeepingSmallCapacity();
+                    }
+
+                    enforceMemoryLimit(
+                        "main_loop",
+                        stmtNse + growingPool.entryNse(static_cast<std::size_t>(chunkEnd - 1)),
+                        growingPool.size(),
+                        resultExprSet.size(),
+                        exprList[exprIndex]);
+                    chunkStart = chunkEnd;
                 }
             }
         }
+        std::vector<WorkerResult>().swap(waveResults);
     }
 
     prof::g_phase_mainLoop.add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -9976,15 +19487,64 @@ void Conjecturer::run() {
         }
         std::cout << "Template addon: " << addedTemplates << " conjectures\n";
     }
+    enforceMemoryLimit("template_addon", 0, growingPool.size(), resultExprSet.size(), "");
 
     // Sort results
     auto _sort_t0 = std::chrono::steady_clock::now();
+    const std::size_t growingEntriesPeak = growingPool.size();
     std::vector<std::string> sortedList(resultExprSet.begin(), resultExprSet.end());
     std::vector<std::string> reshuffledSortedList(reshuffledExprSet.begin(), reshuffledExprSet.end());
     std::vector<std::string> reshuffledMirroredSortedList(reshuffledMirroredExprSet.begin(), reshuffledMirroredExprSet.end());
-    std::sort(sortedList.begin(), sortedList.end());
-    std::sort(reshuffledSortedList.begin(), reshuffledSortedList.end());
-    std::sort(reshuffledMirroredSortedList.begin(), reshuffledMirroredSortedList.end());
+    // Main-loop sets and growingPool are never read past this copy; release
+    // them before mirror merge, addons, output buffering, and equivalence export.
+    growingPool.clearAndRelease();
+    std::unordered_set<std::string>().swap(resultExprSet);
+    std::unordered_set<std::string>().swap(reshuffledExprSet);
+    std::unordered_set<std::string>().swap(reshuffledMirroredExprSet);
+    std::unordered_set<std::string>().swap(controlSet);
+    if (sortedList.size() >= 4096) {
+        std::thread sortResh([&]() {
+            std::sort(reshuffledSortedList.begin(), reshuffledSortedList.end());
+        });
+        std::thread sortMirr([&]() {
+            std::sort(reshuffledMirroredSortedList.begin(), reshuffledMirroredSortedList.end());
+        });
+        std::sort(sortedList.begin(), sortedList.end());
+        sortResh.join();
+        sortMirr.join();
+    } else {
+        std::sort(sortedList.begin(), sortedList.end());
+        std::sort(reshuffledSortedList.begin(), reshuffledSortedList.end());
+        std::sort(reshuffledMirroredSortedList.begin(), reshuffledMirroredSortedList.end());
+    }
+
+    // ---- Injective mirror capture (pre-mirror forward pool only) ----
+    // Collect 1-hop outer-operator inversions strictly from the pre-mirror
+    // forward `sortedList` (before `mergeMirrorConjecturesIntoPool` below), so
+    // normal mirrors and injective mirrors are true side-by-side siblings and
+    // mirror-of-mirror chains are impossible (D-1102).
+    std::vector<std::string> injectiveMirrors;
+    if (!config_.parameters.incubator_mode) {
+        std::vector<std::vector<std::string>> perWorker(parallelPoolWorkerCount(sortedList.size()));
+        const std::size_t sliceCount = parallelForPoolIndexed(sortedList.size(),
+            [&](std::size_t w, std::size_t s, std::size_t e) {
+                auto& local = perWorker[w];
+                for (std::size_t i = s; i < e; ++i) {
+                    std::vector<std::string> emitted = createReshuffledInjectiveMirrors(sortedList[i]);
+                    local.insert(local.end(),
+                                 std::make_move_iterator(emitted.begin()),
+                                 std::make_move_iterator(emitted.end()));
+                }
+            });
+        std::size_t totalInj = 0;
+        for (std::size_t w = 0; w < sliceCount; ++w) totalInj += perWorker[w].size();
+        injectiveMirrors.reserve(totalInj);
+        for (std::size_t w = 0; w < sliceCount; ++w) {
+            injectiveMirrors.insert(injectiveMirrors.end(),
+                                    std::make_move_iterator(perWorker[w].begin()),
+                                    std::make_move_iterator(perWorker[w].end()));
+        }
+    }
 
     // ---- Mirror conjectures: prove the reverse direction for real ----
     // Fold each conjecture's reverse-direction mirror into the prove pool so it
@@ -9993,9 +19553,30 @@ void Conjecturer::run() {
     {
         const int addedMirrors =
             mergeMirrorConjecturesIntoPool(sortedList, reshuffledMirroredSortedList);
-        std::sort(sortedList.begin(), sortedList.end());
+        if (config_.parameters.incubator_mode) {
+            std::sort(sortedList.begin(), sortedList.end());
+        }
         std::cout << "Mirror addon: " << addedMirrors
                   << " mirror conjectures added to conjectures.txt\n";
+    }
+    enforceMemoryLimit("mirror_merge", 0, growingEntriesPeak, sortedList.size(), "");
+
+    // ---- Injective mirror conjectures: 1-hop outer-operator inversions ----
+    // Sibling to Mirror addon for positive operator-headed chains: swaps a
+    // premise P_cand whose output feeds an input of an alternative producer P_alt
+    // of the head's output into the conclusion. Excluded from mirror_pairs.txt
+    // because refuting a non-injective premise inversion does not refute the
+    // forward theorem. Merged after Mirror addon so it deduplicates against both
+    // forward and mirrored pools without ever mirroring mirrored rows.
+    // Skipped in incubator_mode (D-1102).
+    if (!config_.parameters.incubator_mode) {
+        const int addedInjectiveMirrors =
+            mergeMirrorConjecturesIntoPool(sortedList, injectiveMirrors);
+        std::vector<std::string>().swap(injectiveMirrors);
+        std::sort(sortedList.begin(), sortedList.end());
+        std::cout << "Injective mirror addon: " << addedInjectiveMirrors
+                  << " injective mirror conjectures added to conjectures.txt\n";
+        enforceMemoryLimit("injective_mirror_merge", 0, growingEntriesPeak, sortedList.size(), "");
     }
 
     // ---- Relation rules 1 and 3 (non-incubator; D-705) ----
@@ -10013,12 +19594,13 @@ void Conjecturer::run() {
     // ---- Settled shapes (batches declaring units or zeros of operators; D-764) ----
     // Right after the relation rules: mirrors are judged, the addon rows are not.
     if (!config_.parameters.incubator_mode && (!operatorUnits_.empty() || !operatorZeros_.empty())) {
-        int universalConclusion = 0, universalPremise = 0, witnessedConclusion = 0;
-        dropSettledShapes(sortedList, universalConclusion, universalPremise, witnessedConclusion);
+        int universalConclusion = 0, universalPremise = 0, witnessedConclusion = 0, substitutedEquality = 0;
+        dropSettledShapes(sortedList, universalConclusion, universalPremise, witnessedConclusion, substitutedEquality);
         std::cout << "Settled shapes: " << universalConclusion
                   << " conjectures removed (a conclusion that holds for every number, beside other premises), "
                   << universalPremise << " removed (a premise that holds for every number), " << witnessedConclusion
-                  << " removed (a conclusion a premise settles through the definition, beside other premises)\n";
+                  << " removed (a conclusion a premise settles through the definition, beside other premises), "
+                  << substitutedEquality << " removed (settled once an equality is substituted)\n";
     }
 
     // ---- Premises only when negated (D-709) ----
@@ -10032,10 +19614,21 @@ void Conjecturer::run() {
                   << " conjectures removed (a positive premise of an expression that is a premise only when negated)\n";
     }
 
-    // Incubator: reformulate operator-headed conjectures
+    // Incubator: reformulate operator-headed conjectures and add operator-existence shapes
     if (config_.parameters.incubator_mode) {
         for (auto& expr : sortedList) expr = reformulateOperatorHead(expr);
         std::sort(sortedList.begin(), sortedList.end());
+
+        std::set<std::string> poolSet(sortedList.begin(), sortedList.end());
+        int addedOpExistence = 0;
+        for (auto& expr : generateIncubatorOperatorExistenceConjectures()) {
+            if (!poolSet.insert(expr).second) continue;
+            sortedList.push_back(std::move(expr));
+            ++addedOpExistence;
+        }
+        if (addedOpExistence > 0) std::sort(sortedList.begin(), sortedList.end());
+        std::cout << "Incubator operator-existence addon: " << addedOpExistence
+                  << " conjectures added to conjectures.txt\n";
     }
 
     // ---- Typed second conjectures (non-incubator only) ----
@@ -10043,23 +19636,33 @@ void Conjecturer::run() {
     // premise is a negated definition of one variable also enters typed
     // (D-625). The originals stay unless the untyped-conclusion step below
     // drops them.
-    // The addon rows (typed second, totality, trichotomy and asymmetry
-    // conjectures) state their negated literals on purpose: the equivalence
-    // merge leaves them alone (D-763).
+    // The addon rows (typed second, totality, trichotomy, asymmetry and
+    // transitivity conjectures) are special shapes the equivalence merge
+    // leaves alone (D-763); the first four state their negated literals on
+    // purpose.
     std::set<std::string> addonRows;
     if (!config_.parameters.incubator_mode) {
-        std::set<std::string> poolSet(sortedList.begin(), sortedList.end());
+        std::unordered_set<std::string> poolSet;
+        poolSet.reserve(sortedList.size() + 256);
+        for (const auto& s : sortedList) poolSet.insert(s);
+        const std::size_t nBase = sortedList.size();
+        std::vector<uint8_t> qual(nBase, 0);
+        parallelForPool(nBase, [&](std::size_t s, std::size_t e) {
+            for (std::size_t i = s; i < e; ++i) {
+                if (qualifiesForTypedSecondConjecture(sortedList[i])) qual[i] = 1;
+            }
+        });
         std::vector<std::string> typed;
-        for (const auto& expr : sortedList) {
-            if (!qualifiesForTypedSecondConjecture(expr)) continue;
-            std::string second = buildTypedSecondConjecture(expr);
+        for (std::size_t i = 0; i < nBase; ++i) {
+            if (!qual[i]) continue;
+            std::string second = buildTypedSecondConjecture(sortedList[i]);
             if (poolSet.insert(second).second) {
                 addonRows.insert(second);
                 typed.push_back(std::move(second));
             }
         }
+        bool anyAddonAdded = !typed.empty();
         for (auto& expr : typed) sortedList.push_back(std::move(expr));
-        std::sort(sortedList.begin(), sortedList.end());
         std::cout << "Typed addon: " << typed.size()
                   << " typed second conjectures added to conjectures.txt\n";
 
@@ -10073,15 +19676,81 @@ void Conjecturer::run() {
             sortedList.push_back(std::move(expr));
             ++addedTotality;
         }
-        std::sort(sortedList.begin(), sortedList.end());
+        if (addedTotality > 0) anyAddonAdded = true;
         std::cout << "Totality addon: " << addedTotality
                   << " typed totality conjectures added to conjectures.txt\n";
+
+        // The transitivity of every relation the batch uses
+        // (D-984): the relation's own atoms bind its
+        // three numbers. The core search may already have written a row.
+        int addedTransitivity = 0;
+        for (auto& expr : generateTransitivityConjectures()) {
+            if (!poolSet.insert(expr).second) continue;
+            addonRows.insert(expr);
+            sortedList.push_back(std::move(expr));
+            ++addedTransitivity;
+        }
+        if (addedTransitivity > 0) anyAddonAdded = true;
+        std::cout << "Transitivity addon: " << addedTransitivity
+                  << " transitivity conjectures added to conjectures.txt\n";
+
+        // Domain-restricted operator-existence and operator-uniqueness special
+        // shapes for qualifying `allow_special_shapes` operators.
+        int addedOpExistence = 0;
+        for (auto& expr : generateOperatorExistenceConjectures()) {
+            if (!poolSet.insert(expr).second) continue;
+            addonRows.insert(expr);
+            sortedList.push_back(std::move(expr));
+            ++addedOpExistence;
+        }
+        if (addedOpExistence > 0) anyAddonAdded = true;
+        std::cout << "Operator-existence addon: " << addedOpExistence
+                  << " conjectures added to conjectures.txt\n";
+
+        int addedOpUniqueness = 0;
+        for (auto& expr : generateOperatorUniquenessConjectures()) {
+            if (!poolSet.insert(expr).second) continue;
+            addonRows.insert(expr);
+            sortedList.push_back(std::move(expr));
+            ++addedOpUniqueness;
+        }
+        if (addedOpUniqueness > 0) anyAddonAdded = true;
+        if (anyAddonAdded) std::sort(sortedList.begin(), sortedList.end());
+        std::cout << "Operator-uniqueness addon: " << addedOpUniqueness
+                  << " conjectures added to conjectures.txt\n";
 
         // A positive relation of a variable that the premises say nothing
         // about does not follow: the variable need not be a number.
         const int untyped = dropUntypedConclusions(sortedList);
         std::cout << "Untyped conclusions: " << untyped
                   << " conjectures removed (a conclusion variable the premises say nothing about)\n";
+    }
+
+    enforceMemoryLimit("addons", 0, growingEntriesPeak, sortedList.size(), "");
+
+    // ---- Symmetry lemmas for symmetric: true relations (non-incubator) ----
+    if (!config_.parameters.incubator_mode && !commutativeAnchorIds_.empty()) {
+        const std::vector<std::string> symCandidates = generateSymmetricRelationLemmas(sortedList);
+        if (!symCandidates.empty()) {
+            const std::size_t nSym = sortedList.size();
+            std::vector<std::string> keys(nSym);
+            parallelForPool(nSym, [&](std::size_t s, std::size_t e) {
+                for (std::size_t i = s; i < e; ++i) keys[i] = equivalenceKey(sortedList[i]);
+            });
+            std::unordered_set<std::string> existingKeys;
+            existingKeys.reserve(nSym + symCandidates.size());
+            for (std::size_t i = 0; i < nSym; ++i) existingKeys.insert(std::move(keys[i]));
+            int addedSymLemmas = 0;
+            for (const std::string& lemma : symCandidates) {
+                if (!existingKeys.insert(equivalenceKey(lemma)).second) continue;
+                addonRows.insert(lemma);
+                sortedList.push_back(lemma);
+                ++addedSymLemmas;
+            }
+            if (addedSymLemmas > 0) std::sort(sortedList.begin(), sortedList.end());
+            std::cout << "Symmetric-relation addon: " << addedSymLemmas
+                      << " symmetry conjectures added to conjectures.txt\n";
+        }
     }
 
     // ---- Fold of equal statements (batches declaring commutative operators) ----
@@ -10091,10 +19760,30 @@ void Conjecturer::run() {
                   << " conjectures removed (input swaps over a commutative operator, contrapositive pairs)\n";
     }
 
+    // ---- Canonicalize multi-element finite enumerations (D-1084) ----
+    {
+        const int nonCanonicalEnums = dropNonCanonicalEnumerations(sortedList);
+        std::cout << "Enumerations: " << nonCanonicalEnums
+                  << " conjectures removed (degenerate or permuted finite enumerations)\n";
+    }
+
+    enforceMemoryLimit("post_filter", 0, growingEntriesPeak, sortedList.size(), "");
+
     // Determine output folder: the batch's theorem folder below the output
     // root (the run's folder, or its shortcut folder when the shortcut
     // replays the batch).
     const std::filesystem::path theoremsFolder = this->theoremsFolder();
+
+    // ---- Conjectures an earlier batch settled (incubator batches) ----
+    // An incubator batch loads the theorems its anchor's earlier batches
+    // proved; a conjecture one of them proves or disproves would be settled
+    // by citing itself (D-912). The folder's
+    // theorem lists hold those theorems before this batch proves anything.
+    if (config_.parameters.incubator_mode) {
+        const int settled = dropEarlierSettled(sortedList, earlierTheoremKeys(theoremsFolder / "theorems.txt"));
+        std::cout << "Earlier batches: " << settled
+                  << " conjectures removed (an earlier batch proved them or their negation)\n";
+    }
 
     // Clean folder (keep the run's records, keptByTheoremsFolderCleanup).
     // vacuous_theorems.txt is the run-cumulative vacuity classification
@@ -10116,10 +19805,21 @@ void Conjecturer::run() {
         std::filesystem::create_directories(theoremsFolder);
     }
 
-    // Write output files
+    // Write output files (keep text mode std::ios::out so Windows CRLF matches baseline)
     auto writeFile = [](const std::filesystem::path& path, const std::vector<std::string>& lines) {
+        std::size_t totalBytes = 0;
+        for (const auto& line : lines) totalBytes += line.size() + 1;
+        std::string buf;
+        buf.reserve(totalBytes);
+        for (const auto& line : lines) {
+            buf.append(line);
+            buf.push_back('\n');
+        }
         std::ofstream out(path, std::ios::out);
-        for (auto& line : lines) out << line << "\n";
+        assert(out.is_open() && "Conjecturer::run: failed to open output file");
+        if (!buf.empty()) out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+        out.flush();
+        assert(out.good() && "Conjecturer::run: failed writing output file");
     };
 
     writeFile(theoremsFolder / "conjectures.txt", sortedList);
@@ -10137,19 +19837,23 @@ void Conjecturer::run() {
         if (!config_.parameters.incubator_mode) {
             // The fold keeps one conjecture per statement; a pair whose
             // source or mirror it removed is no pair of the pool.
-            mirrorPairRows = pruneMirrorPairRows(buildMirrorPairRows(mirrorPairCaptures),
-                                                 std::set<std::string>(sortedList.begin(), sortedList.end()));
+            mirrorPairRows = pruneMirrorPairRowsSorted(buildMirrorPairRows(mirrorPairCaptures),
+                                                       sortedList);
         }
         writeFile(theoremsFolder / "mirror_pairs.txt", mirrorPairRows);
         std::cout << "Mirror pairs: " << mirrorPairRows.size()
                   << " operator-only pairs written to mirror_pairs.txt\n";
     }
 
+    enforceMemoryLimit("write_output", 0, growingEntriesPeak, sortedList.size(), "");
+
     // The equivalence round's candidates: the literal classes of the final
     // pool on the fact table and their lemmas (D-763).
-    if (config_.parameters.equivalence_round && !config_.parameters.incubator_mode)
+    if (config_.parameters.equivalence_round && !config_.parameters.incubator_mode) {
         writeEquivalenceCandidates(sortedList, addonRows, theoremsFolder,
                                    readFactTable(gl::outputFolder("simple_facts")));
+        enforceMemoryLimit("equivalence_candidates", 0, growingEntriesPeak, sortedList.size(), "");
+    }
 
     std::cout << "Number conjectures: " << sortedList.size() << "\n";
 
@@ -10444,6 +20148,57 @@ bool Conjecturer::isStrictPartOfRelation(const std::string& name) const {
     return relation && inequality;
 }
 
+/// @brief The fillings of a relation's slots other than its two inputs
+///        with anchor arguments, shared by the totality and the
+///        transitivity addons.
+///
+/// @details
+/// Each slot other than the two inputs takes every anchor argument of the
+/// slot's definition-set type, in the order of the anchor's definition
+/// sets; the fillings run in odometer order over the slots, the last slot
+/// fastest, each with the two input positions left empty. A slot no anchor
+/// argument can fill leaves the relation without a filling, so it gets no
+/// row. See the header declaration.
+///
+/// @param desc The relation: two input arguments, no output.
+/// @param anchorArgs The anchor's arguments in signature order.
+/// @return The fillings in odometer order; empty when a slot has no anchor
+///         argument of its type.
+/// @pre `desc` has exactly two input positions (asserted).
+/// @see generateTotalityConjectures, generateTransitivityConjectures
+std::vector<std::vector<std::string>> Conjecturer::relationSlotFillings(
+        const ExpressionDescription& desc, const std::vector<std::string>& anchorArgs) const {
+    assert(desc.indices_input_args.size() == 2 && "relationSlotFillings: a relation has two input positions");
+    const int first = desc.indices_input_args[0];
+    const int second = desc.indices_input_args[1];
+    std::vector<std::vector<std::string>> fillings;
+    std::vector<std::vector<std::string>> choices(desc.arity);
+    for (int pos = 0; pos < desc.arity; ++pos) {
+        if (pos == first || pos == second) continue;
+        const std::string& type = std::get<0>(desc.definition_sets.at(std::to_string(pos + 1)));
+        for (const auto& [posStr, tpl] : anchor_.definition_sets)
+            if (std::get<0>(tpl) == type) choices[pos].push_back(anchorArgs[std::stoi(posStr) - 1]);
+        // a slot no anchor argument can fill: the relation has no filling
+        if (choices[pos].empty()) return fillings;
+    }
+
+    std::vector<std::size_t> digit(desc.arity, 0);
+    while (true) {
+        std::vector<std::string> filling(desc.arity);
+        for (int pos = 0; pos < desc.arity; ++pos)
+            if (pos != first && pos != second) filling[pos] = choices[pos][digit[pos]];
+        fillings.push_back(std::move(filling));
+        int pos = desc.arity - 1;
+        while (pos >= 0) {
+            if (pos != first && pos != second && digit[pos] + 1 < choices[pos].size()) { ++digit[pos]; break; }
+            if (pos != first && pos != second) digit[pos] = 0;
+            --pos;
+        }
+        if (pos < 0) break;
+    }
+    return fillings;
+}
+
 /// @brief Formulate the typed totality of every non-symmetric relation.
 ///
 /// @details
@@ -10459,6 +20214,7 @@ bool Conjecturer::isStrictPartOfRelation(const std::string& name) const {
 ///
 /// @return The totality conjectures; empty when no relation qualifies.
 /// @pre The config defines `in`; the anchor has exactly one `P(1)` slot.
+/// @see relationSlotFillings
 std::vector<std::string> Conjecturer::generateTotalityConjectures() const {
     std::vector<std::string> result;
     const std::vector<std::string> relations = totalityQualifyingRelations();
@@ -10487,25 +20243,13 @@ std::vector<std::string> Conjecturer::generateTotalityConjectures() const {
         assert((!strict || config_.data.count("=")) && "generateTotalityConjectures: a strict relation's batch defines =");
         const int first = desc.indices_input_args[0];
         const int second = desc.indices_input_args[1];
-        std::vector<std::vector<std::string>> choices(desc.arity);
-        bool hasFilling = true;
-        for (int pos = 0; pos < desc.arity; ++pos) {
-            if (pos == first || pos == second) continue;
-            const std::string& type = std::get<0>(desc.definition_sets.at(std::to_string(pos + 1)));
-            for (const auto& [posStr, tpl] : anchor_.definition_sets)
-                if (std::get<0>(tpl) == type) choices[pos].push_back(anchorArgs[std::stoi(posStr) - 1]);
-            if (choices[pos].empty()) hasFilling = false;
-        }
-        if (!hasFilling) continue;
-
-        std::vector<std::size_t> digit(desc.arity, 0);
-        while (true) {
-            std::vector<std::string> forward(desc.arity), backward(desc.arity);
-            for (int pos = 0; pos < desc.arity; ++pos) {
-                if (pos == first) { forward[pos] = a; backward[pos] = b; }
-                else if (pos == second) { forward[pos] = b; backward[pos] = a; }
-                else { forward[pos] = backward[pos] = choices[pos][digit[pos]]; }
-            }
+        for (const auto& filling : relationSlotFillings(desc, anchorArgs)) {
+            std::vector<std::string> forward = filling;
+            std::vector<std::string> backward = filling;
+            forward[first] = a;
+            forward[second] = b;
+            backward[first] = b;
+            backward[second] = a;
             result.push_back(anchorPart
                 + "(>[" + a + "]" + inHandle + a + "," + setArg + "])"
                 + "(>[" + b + "]" + inHandle + b + "," + setArg + "])"
@@ -10524,13 +20268,879 @@ std::vector<std::string> Conjecturer::generateTotalityConjectures() const {
                     + "(>[" + a + "," + b + "]" + desc.handle + ce::joinWithComma(forward) + "])"
                     + "!" + desc.handle + ce::joinWithComma(backward) + "])))");
             }
-            int pos = desc.arity - 1;
-            while (pos >= 0) {
-                if (pos != first && pos != second && digit[pos] + 1 < choices[pos].size()) { ++digit[pos]; break; }
-                if (pos != first && pos != second) digit[pos] = 0;
-                --pos;
+        }
+    }
+    return result;
+}
+
+// ============================================================================
+// Transitivity addon: transitivity of relations (D-984)
+// ============================================================================
+
+/// @brief Names of the relations the transitivity addon formulates.
+///
+/// @details
+/// Every expression with two inputs and no output whose name is not `=`
+/// (GL assumes the transitivity of equality), whose
+/// `max_count_per_conjecture` is 1 or more (a relation the batch has
+/// switched off gets no row), and whose two input slots have the same
+/// definition-set type (the middle term stands at both). See the header
+/// declaration (D-984).
+///
+/// @return Qualifying relation names in `expressionOrder`; empty when no
+///         relation meets the conditions.
+/// @invariant A relation's two input arguments have two input positions.
+std::vector<std::string> Conjecturer::transitivityQualifyingRelations() const {
+    std::vector<std::string> result;
+    for (const auto& name : config_.expressionOrder) {
+        const auto& desc = config_.data.at(name);
+        if (desc.input_args.size() != 2 || !desc.output_args.empty()) continue;
+        assert(desc.indices_input_args.size() == 2
+               && "transitivityQualifyingRelations: a relation's two inputs have two positions");
+        if (name == "=" || desc.max_count_per_conjecture < 1) continue;
+        const std::string& firstType =
+            std::get<0>(desc.definition_sets.at(std::to_string(desc.indices_input_args[0] + 1)));
+        const std::string& secondType =
+            std::get<0>(desc.definition_sets.at(std::to_string(desc.indices_input_args[1] + 1)));
+        if (firstType != secondType) continue;
+        result.push_back(name);
+    }
+    return result;
+}
+
+/// @brief Formulate the transitivity of every qualifying relation.
+///
+/// @details
+/// Fills each non-input slot of a qualifying relation as the totality addon
+/// does (`relationSlotFillings`) and writes
+/// `R(..a..b..), R(..b..c..) → R(..a..c..)` with `a`, `b`, `c` the three
+/// numbers after the anchor's arguments. The relation's own atoms bind the
+/// three numbers, so the row has no typing premise. No rule of the batch
+/// filters the rows. See the header declaration
+/// (D-984).
+///
+/// @return The transitivity conjectures in relation, then filling order;
+///         empty when no relation qualifies or none has a filling.
+/// @see transitivityQualifyingRelations, relationSlotFillings
+std::vector<std::string> Conjecturer::generateTransitivityConjectures() const {
+    std::vector<std::string> result;
+    const std::string& anchorAtom = anchor_.short_mpl_normalized;
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchorAtom);
+    const std::string a = std::to_string(anchorArgs.size() + 1);
+    const std::string b = std::to_string(anchorArgs.size() + 2);
+    const std::string c = std::to_string(anchorArgs.size() + 3);
+    const std::string anchorPart = "(>[" + ce::joinWithComma(anchorArgs) + "]" + anchorAtom;
+
+    for (const auto& name : transitivityQualifyingRelations()) {
+        const auto& desc = config_.data.at(name);
+        const int first = desc.indices_input_args[0];
+        const int second = desc.indices_input_args[1];
+        for (const auto& filling : relationSlotFillings(desc, anchorArgs)) {
+            // R(x,y): x at the relation's first input position, y at its second
+            const auto atom = [&](const std::string& x, const std::string& y) {
+                std::vector<std::string> args = filling;
+                args[first] = x;
+                args[second] = y;
+                return desc.handle + ce::joinWithComma(args) + "])";
+            };
+            result.push_back(anchorPart
+                + "(>[" + a + "," + b + "]" + atom(a, b)
+                + "(>[" + c + "]" + atom(b, c) + atom(a, c) + ")))");
+        }
+    }
+    return result;
+}
+
+// ============================================================================
+// Operator-existence addon: ground incubator & domain main shapes
+// ============================================================================
+
+/// @brief Names of qualifying operators with `allow_special_shapes` set.
+///
+/// @details
+/// Walks `config_.expressionOrder`; collects every expression whose
+/// `allow_special_shapes` flag is `true`. Asserts that every flagged
+/// expression has 1 output argument and >= 1 input argument.
+///
+/// @return Qualifying operator names in `expressionOrder`.
+/// @see Header declaration for the contract.
+std::vector<std::string> Conjecturer::operatorExistenceQualifyingOperators() const {
+    std::vector<std::string> qualifying;
+    for (const auto& name : config_.expressionOrder) {
+        const auto it = config_.data.find(name);
+        if (it == config_.data.end()) continue;
+        const auto& desc = it->second;
+        if (!desc.allow_special_shapes) continue;
+        assert(desc.indices_output_args.size() == 1 && !desc.indices_input_args.empty()
+               && "operatorExistenceQualifyingOperators: special_shapes requires a 1-output operator with >= 1 input");
+        qualifying.push_back(name);
+    }
+    return qualifying;
+}
+
+/// @brief Anchor argument indices admitted in one MPL slot of type @p defSet.
+///
+/// @details
+/// Iterates anchor positions `1..M` in numeric order, collects those matching
+/// @p defSet, and applies any `config_.slot_values[mplName][oneBasedSlot]`
+/// rule (`only` or `never`).
+///
+/// @param mplName      Expression name in `config_.data`.
+/// @param oneBasedSlot 1-based slot index within @p mplName.
+/// @param defSet       Required definition-set string.
+/// @return Sorted ascending 1-based anchor argument indices.
+/// @see Header declaration for the contract.
+std::vector<int> Conjecturer::slotAdmittedAnchorArgs(const std::string& mplName,
+                                                     int oneBasedSlot,
+                                                     const std::string& defSet) const {
+    const auto descIt = config_.data.find(mplName);
+    assert(descIt != config_.data.end() && "slotAdmittedAnchorArgs: unknown MPL name");
+    assert(oneBasedSlot >= 1 && oneBasedSlot <= descIt->second.arity
+           && "slotAdmittedAnchorArgs: 1-based slot out of range");
+
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchor_.short_mpl_normalized);
+    std::vector<int> candidates;
+    for (int idx = 1; idx <= static_cast<int>(anchorArgs.size()); ++idx) {
+        const auto dsIt = anchor_.definition_sets.find(std::to_string(idx));
+        assert(dsIt != anchor_.definition_sets.end()
+               && "slotAdmittedAnchorArgs: anchor missing definition_sets entry");
+        if (std::get<0>(dsIt->second) == defSet) candidates.push_back(idx);
+    }
+
+    const auto svMpl = config_.slot_values.find(mplName);
+    if (svMpl == config_.slot_values.end()) return candidates;
+    const auto svSlot = svMpl->second.find(oneBasedSlot);
+    if (svSlot == svMpl->second.end()) return candidates;
+
+    const SlotValueRule& rule = svSlot->second;
+    std::vector<int> filtered;
+    for (const int idx : candidates) {
+        const bool listed = std::binary_search(rule.values.begin(), rule.values.end(), idx);
+        if (rule.only ? listed : !listed) filtered.push_back(idx);
+    }
+    return filtered;
+}
+
+/// @brief Instantiate this parameterless domain predicate with @p varName.
+///
+/// @details
+/// Asserts `freeParamSlots.empty()` and forwards to
+/// `instantiate(varName, {})`.
+///
+/// @param varName Bound variable token.
+/// @return Formatted MPL atom string.
+/// @see Header declaration for the contract.
+std::string Conjecturer::DomainAtomSpec::instantiate(const std::string& varName) const {
+    assert(freeParamSlots.empty()
+           && "DomainAtomSpec::instantiate(varName): free parameter variables required");
+    return instantiate(varName, {});
+}
+
+/// @brief Instantiate this domain predicate with @p varName and parameter variables @p paramVars.
+///
+/// @details
+/// Places @p varName at `freeSlot` and each `paramVars[i]` at
+/// `freeParamSlots[i]` in a copy of `args`, and formats
+/// `handle + joinWithComma(filled) + "])"`.
+///
+/// @param varName   Bound variable token.
+/// @param paramVars Bound free-parameter tokens matching `freeParamSlots`.
+/// @return Formatted MPL atom string.
+/// @see Header declaration for the contract.
+std::string Conjecturer::DomainAtomSpec::instantiate(const std::string& varName,
+                                                     const std::vector<std::string>& paramVars) const {
+    assert(freeSlot >= 0 && freeSlot < static_cast<int>(args.size())
+           && "DomainAtomSpec::instantiate: freeSlot out of range");
+    assert(paramVars.size() == freeParamSlots.size()
+           && "DomainAtomSpec::instantiate: parameter count mismatch");
+    std::vector<std::string> filled = args;
+    filled[static_cast<std::size_t>(freeSlot)] = varName;
+    for (std::size_t i = 0; i < freeParamSlots.size(); ++i) {
+        const int pSlot = freeParamSlots[i];
+        assert(pSlot >= 0 && pSlot < static_cast<int>(args.size()) && pSlot != freeSlot
+               && "DomainAtomSpec::instantiate: freeParamSlot out of range");
+        filled[static_cast<std::size_t>(pSlot)] = paramVars[i];
+    }
+    return handle + ce::joinWithComma(filled) + "])";
+}
+
+/// @brief 1-based anchor argument index carrying definition set `P(1)`.
+///
+/// @details
+/// Scans `anchor_.definition_sets` in anchor argument order and asserts
+/// that exactly one slot has type `"P(1)"`.
+///
+/// @return 1-based anchor argument index.
+/// @see Header declaration for the contract.
+int Conjecturer::anchorNumberSetSlot() const {
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchor_.short_mpl_normalized);
+    int setSlot = 0;
+    for (int idx = 1; idx <= static_cast<int>(anchorArgs.size()); ++idx) {
+        const auto dsIt = anchor_.definition_sets.find(std::to_string(idx));
+        assert(dsIt != anchor_.definition_sets.end()
+               && "anchorNumberSetSlot: anchor missing definition_sets entry");
+        if (std::get<0>(dsIt->second) != "P(1)") continue;
+        assert(setSlot == 0
+               && "anchorNumberSetSlot: the anchor has more than one P(1) slot");
+        setSlot = idx;
+    }
+    assert(setSlot >= 1 && setSlot <= static_cast<int>(anchorArgs.size())
+           && "anchorNumberSetSlot: the anchor has no P(1) slot");
+    return setSlot;
+}
+
+/// @brief Formulate ground numbered operator-existence queries for incubator mode.
+///
+/// @details
+/// Enumerates fixed non-output slots followed by input slots across admitted
+/// anchor arguments. Any input argument colliding with the anchor's `P(1)` set,
+/// an already-used fixed argument, or an earlier input argument is wrapped in
+/// `(>[w](=[w,k])...)` so the compiled `existenceNNN` arity remains uniform
+/// across diagonal and off-diagonal tuples alike.
+///
+/// @return Generated ground operator-existence conjectures.
+/// @see Header declaration for the contract.
+std::vector<std::string> Conjecturer::generateIncubatorOperatorExistenceConjectures() const {
+    std::vector<std::string> result;
+    const std::vector<std::string> ops = operatorExistenceQualifyingOperators();
+    if (ops.empty()) return result;
+
+    assert(config_.data.count("in") > 0
+           && "generateIncubatorOperatorExistenceConjectures: the config defines in");
+    assert(config_.data.count("=") > 0
+           && "generateIncubatorOperatorExistenceConjectures: the config defines =");
+    const std::string& anchorAtom = anchor_.short_mpl_normalized;
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchorAtom);
+    const int setSlot = anchorNumberSetSlot();
+
+    const std::string& setArg = anchorArgs[setSlot - 1];
+    const std::string anchorPart = "(>[" + ce::joinWithComma(anchorArgs) + "]" + anchorAtom;
+    const std::string& inHandle = config_.data.at("in").handle;
+    const std::string& eqHandle = config_.data.at("=").handle;
+
+    for (const auto& opName : ops) {
+        const auto& desc = config_.data.at(opName);
+        const int outSlot = desc.indices_output_args[0] + 1;
+        const std::string& outDefSet = std::get<0>(desc.definition_sets.at(std::to_string(outSlot)));
+        assert(outDefSet == "(1)"
+               && "generateIncubatorOperatorExistenceConjectures: incubator special_shapes operator output must have definition set (1)");
+        const int outPos = desc.indices_output_args[0];
+        std::vector<bool> isInput(desc.arity, false);
+        for (const int inPos : desc.indices_input_args) isInput[inPos] = true;
+
+        std::vector<int> freeFixedPositions;
+        for (int pos = 0; pos < desc.arity; ++pos) {
+            if (pos != outPos && !isInput[pos]) freeFixedPositions.push_back(pos);
+        }
+
+        std::vector<int> enumeratedPositions = freeFixedPositions;
+        enumeratedPositions.insert(enumeratedPositions.end(),
+                                   desc.indices_input_args.begin(),
+                                   desc.indices_input_args.end());
+
+        std::vector<std::vector<int>> choices(enumeratedPositions.size());
+        bool anyEmpty = false;
+        for (std::size_t i = 0; i < enumeratedPositions.size(); ++i) {
+            const int pos = enumeratedPositions[i];
+            const std::string& defSet = std::get<0>(desc.definition_sets.at(std::to_string(pos + 1)));
+            choices[i] = slotAdmittedAnchorArgs(opName, pos + 1, defSet);
+            if (choices[i].empty()) {
+                anyEmpty = true;
+                break;
             }
-            if (pos < 0) break;
+        }
+        if (anyEmpty) continue;
+
+        std::vector<std::size_t> digit(enumeratedPositions.size(), 0);
+        const std::size_t nFixed = freeFixedPositions.size();
+        while (true) {
+            std::vector<std::string> opArgs(desc.arity);
+            std::set<int> seenArgs{setSlot};
+            for (std::size_t i = 0; i < nFixed; ++i) {
+                const int argIdx = choices[i][digit[i]];
+                opArgs[freeFixedPositions[i]] = anchorArgs[argIdx - 1];
+                seenArgs.insert(argIdx);
+            }
+
+            int nextVar = static_cast<int>(anchorArgs.size()) + 1;
+            std::string wrappers;
+            int wrapperCount = 0;
+            for (std::size_t i = nFixed; i < enumeratedPositions.size(); ++i) {
+                const int argIdx = choices[i][digit[i]];
+                const int pos = enumeratedPositions[i];
+                if (seenArgs.count(argIdx) > 0) {
+                    const int w = nextVar++;
+                    wrappers += "(>[" + std::to_string(w) + "]" + eqHandle
+                              + std::to_string(w) + "," + anchorArgs[argIdx - 1] + "])";
+                    opArgs[pos] = std::to_string(w);
+                    ++wrapperCount;
+                } else {
+                    seenArgs.insert(argIdx);
+                    opArgs[pos] = anchorArgs[argIdx - 1];
+                }
+            }
+
+            const std::string witnessVar = std::to_string(nextVar);
+            opArgs[outPos] = witnessVar;
+
+            result.push_back(anchorPart + wrappers
+                + "!(>[" + witnessVar + "]" + inHandle + witnessVar + "," + setArg + "])!"
+                + desc.handle + ce::joinWithComma(opArgs) + "]))"
+                + std::string(static_cast<std::size_t>(wrapperCount), ')') + ")");
+
+            int carry = static_cast<int>(enumeratedPositions.size()) - 1;
+            while (carry >= 0) {
+                if (digit[carry] + 1 < choices[carry].size()) {
+                    ++digit[carry];
+                    break;
+                }
+                digit[carry] = 0;
+                --carry;
+            }
+            if (carry < 0) break;
+        }
+    }
+    return result;
+}
+
+/// @brief Enumerate single-variable domain premise atoms for type @p targetDefSet.
+///
+/// @details
+/// Iterates `config_.expressionOrder`, validating every `allow_as_domain`
+/// predicate (`output_args.empty()`, 1 or 2 `indices_input_args`). Enumerates
+/// all non-free slots across `slotAdmittedAnchorArgs`, deduplicating symmetric
+/// 2-input predicates when both orientations admit identical anchor values.
+///
+/// @param targetDefSet Required definition set of the quantified slot.
+/// @return Domain specifications in author and slot-filling order.
+/// @see Header declaration for the contract.
+std::vector<Conjecturer::DomainAtomSpec> Conjecturer::generateDomainAtoms(const std::string& targetDefSet) const {
+    std::vector<DomainAtomSpec> domains;
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchor_.short_mpl_normalized);
+
+    for (const auto& domName : config_.expressionOrder) {
+        const auto it = config_.data.find(domName);
+        if (it == config_.data.end()) continue;
+        const auto& desc = it->second;
+        if (!desc.allow_as_domain) continue;
+
+        assert(desc.output_args.empty()
+               && "generateDomainAtoms: domain predicate cannot have output args");
+        assert((desc.indices_input_args.size() == 1 || desc.indices_input_args.size() == 2)
+               && "generateDomainAtoms: domain predicate must have 1 or 2 input args");
+
+        std::vector<int> candidateFreePositions;
+        if (desc.indices_input_args.size() == 1) {
+            candidateFreePositions.push_back(desc.indices_input_args[0]);
+        } else {
+            const int in0 = desc.indices_input_args[0];
+            const int in1 = desc.indices_input_args[1];
+            candidateFreePositions.push_back(in0);
+            const std::string& ds0 = std::get<0>(desc.definition_sets.at(std::to_string(in0 + 1)));
+            const std::string& ds1 = std::get<0>(desc.definition_sets.at(std::to_string(in1 + 1)));
+            const bool symmetricDup = desc.symmetric && ds0 == ds1
+                && slotAdmittedAnchorArgs(domName, in0 + 1, ds0) == slotAdmittedAnchorArgs(domName, in1 + 1, ds1);
+            if (!symmetricDup) candidateFreePositions.push_back(in1);
+        }
+
+        for (const int freePos : candidateFreePositions) {
+            const std::string& freeDefSet = std::get<0>(desc.definition_sets.at(std::to_string(freePos + 1)));
+            if (freeDefSet != targetDefSet) continue;
+
+            std::vector<int> fixedPositions;
+            std::vector<std::vector<int>> choices;
+            std::vector<int> freeParamPositions;
+            const bool allowFreeParams = (desc.indices_input_args.size() == 1 && freeDefSet != "(1)");
+            bool anyEmpty = false;
+            for (int pos = 0; pos < desc.arity; ++pos) {
+                if (pos == freePos) continue;
+                const auto& dsEntry = desc.definition_sets.at(std::to_string(pos + 1));
+                const std::string& ds = std::get<0>(dsEntry);
+                const bool combinable = std::get<1>(dsEntry);
+                if (allowFreeParams && ds == "(1)" && combinable) {
+                    freeParamPositions.push_back(pos);
+                    continue;
+                }
+                auto admitted = slotAdmittedAnchorArgs(domName, pos + 1, ds);
+                if (admitted.empty()) {
+                    anyEmpty = true;
+                    break;
+                }
+                fixedPositions.push_back(pos);
+                choices.push_back(std::move(admitted));
+            }
+            if (anyEmpty) continue;
+
+            if (fixedPositions.empty()) {
+                DomainAtomSpec spec;
+                spec.mplName = domName;
+                spec.handle = desc.handle;
+                spec.arity = desc.arity;
+                spec.freeSlot = freePos;
+                spec.freeParamSlots = freeParamPositions;
+                spec.args.resize(static_cast<std::size_t>(desc.arity));
+                domains.push_back(std::move(spec));
+                continue;
+            }
+
+            std::vector<std::size_t> digit(fixedPositions.size(), 0);
+            while (true) {
+                DomainAtomSpec spec;
+                spec.mplName = domName;
+                spec.handle = desc.handle;
+                spec.arity = desc.arity;
+                spec.freeSlot = freePos;
+                spec.freeParamSlots = freeParamPositions;
+                spec.args.resize(static_cast<std::size_t>(desc.arity));
+                for (std::size_t i = 0; i < fixedPositions.size(); ++i) {
+                    const int argIdx = choices[i][digit[i]];
+                    spec.args[static_cast<std::size_t>(fixedPositions[i])] = anchorArgs[argIdx - 1];
+                }
+                domains.push_back(std::move(spec));
+
+                int carry = static_cast<int>(fixedPositions.size()) - 1;
+                while (carry >= 0) {
+                    if (digit[carry] + 1 < choices[carry].size()) {
+                        ++digit[carry];
+                        break;
+                    }
+                    digit[carry] = 0;
+                    --carry;
+                }
+                if (carry < 0) break;
+            }
+        }
+    }
+    return domains;
+}
+
+/// @brief Formulate domain-restricted operator-existence special shapes for main batches.
+///
+/// @details
+/// Collects qualifying operators (`operatorExistenceQualifyingOperators`).
+/// When an operator's sole input appears in `indices_uniquely_definable`, builds
+/// preimage existence (surjectivity) from `fixedChoices` x
+/// `generateDomainAtoms(outDefSet)` -> existential inner input domain
+/// (`generateDomainAtoms(inDefSet)` or `in[w, N]`), sharing any free `(1)`
+/// operator parameters with the inner domain's free parameters. Otherwise,
+/// builds forward existence (totality) from `fixedChoices` x
+/// `generateDomainAtoms` for each input slot (and for non-`(1)` outputs,
+/// `generateDomainAtoms(outDefSet)`).
+///
+/// @return Generated conjectures in operator, fixed-slot, outer-domain, and
+///         inner-domain Cartesian order.
+/// @see Header declaration for the contract.
+std::vector<std::string> Conjecturer::generateOperatorExistenceConjectures() const {
+    std::vector<std::string> result;
+    const std::vector<std::string> ops = operatorExistenceQualifyingOperators();
+    if (ops.empty()) return result;
+
+    assert(config_.data.count("in") > 0
+           && "generateOperatorExistenceConjectures: the config defines in");
+    const std::string& anchorAtom = anchor_.short_mpl_normalized;
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchorAtom);
+    const int setSlot = anchorNumberSetSlot();
+    const std::string& setArg = anchorArgs[setSlot - 1];
+    const std::string anchorPart = "(>[" + ce::joinWithComma(anchorArgs) + "]" + anchorAtom;
+    const std::string& inHandle = config_.data.at("in").handle;
+
+    for (const auto& opName : ops) {
+        const auto& desc = config_.data.at(opName);
+        const int outPos = desc.indices_output_args[0];
+        const std::string& outDefSet = std::get<0>(desc.definition_sets.at(std::to_string(outPos + 1)));
+        const bool outIsNumeric = (outDefSet == "(1)");
+        const bool hasUniqueSoleInput = (desc.indices_input_args.size() == 1)
+            && (std::find(desc.indices_uniquely_definable.begin(),
+                          desc.indices_uniquely_definable.end(),
+                          desc.indices_input_args[0]) != desc.indices_uniquely_definable.end());
+        std::vector<bool> isInput(desc.arity, false);
+        for (const int inPos : desc.indices_input_args) isInput[inPos] = true;
+
+        std::vector<int> freeFixedPositions;
+        std::vector<std::vector<int>> fixedChoices;
+        std::vector<int> freeParamPositions;
+        bool anyEmpty = false;
+        for (int pos = 0; pos < desc.arity; ++pos) {
+            if (pos == outPos || isInput[pos]) continue;
+            const auto& defEntry = desc.definition_sets.at(std::to_string(pos + 1));
+            const std::string& ds = std::get<0>(defEntry);
+            const bool isComb = std::get<1>(defEntry);
+            if (isComb) {
+                assert(ds == "(1)"
+                       && "generateOperatorExistenceConjectures: combinable parameter slot must be (1)-typed");
+                freeParamPositions.push_back(pos);
+                continue;
+            }
+            auto admitted = slotAdmittedAnchorArgs(opName, pos + 1, ds);
+            if (admitted.empty()) {
+                anyEmpty = true;
+                break;
+            }
+            freeFixedPositions.push_back(pos);
+            fixedChoices.push_back(std::move(admitted));
+        }
+        if (anyEmpty) continue;
+
+        const std::size_t nFixed = freeFixedPositions.size();
+
+        if (hasUniqueSoleInput) {
+            const int inPos = desc.indices_input_args[0];
+            const std::string& inDefSet = std::get<0>(desc.definition_sets.at(std::to_string(inPos + 1)));
+            std::vector<DomainAtomSpec> outputDomains = generateDomainAtoms(outDefSet);
+            if (outputDomains.empty()) continue;
+
+            std::vector<DomainAtomSpec> inputDomains;
+            if (inDefSet == "(1)") {
+                DomainAtomSpec numDom;
+                numDom.mplName = "in";
+                numDom.handle = inHandle;
+                numDom.arity = 2;
+                numDom.freeSlot = 0;
+                numDom.args = { "", setArg };
+                inputDomains.push_back(std::move(numDom));
+            } else {
+                inputDomains = generateDomainAtoms(inDefSet);
+            }
+            if (inputDomains.empty()) continue;
+
+            const std::size_t totalDims = nFixed + 2;
+            std::vector<std::size_t> sizes(totalDims);
+            for (std::size_t i = 0; i < nFixed; ++i) sizes[i] = fixedChoices[i].size();
+            sizes[nFixed] = outputDomains.size();
+            sizes[nFixed + 1] = inputDomains.size();
+
+            std::vector<std::size_t> digit(totalDims, 0);
+            while (true) {
+                std::vector<std::string> opArgs(desc.arity);
+                for (std::size_t i = 0; i < nFixed; ++i) {
+                    const int argIdx = fixedChoices[i][digit[i]];
+                    opArgs[freeFixedPositions[i]] = anchorArgs[argIdx - 1];
+                }
+
+                int nextVar = static_cast<int>(anchorArgs.size()) + 1;
+                int outerBinderCount = 0;
+                std::string domainBinders;
+                const DomainAtomSpec& outDom = outputDomains[digit[nFixed]];
+                std::vector<std::string> outParamVars;
+                outParamVars.reserve(outDom.freeParamSlots.size());
+                for (std::size_t k = 0; k < outDom.freeParamSlots.size(); ++k) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    domainBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    outParamVars.push_back(pVar);
+                    ++outerBinderCount;
+                }
+                const std::string outVar = std::to_string(nextVar++);
+                opArgs[outPos] = outVar;
+                domainBinders += "(>[" + outVar + "]" + outDom.instantiate(outVar, outParamVars);
+                ++outerBinderCount;
+
+                const DomainAtomSpec& inDom = inputDomains[digit[nFixed + 1]];
+                std::vector<std::string> inParamVars;
+                std::string inParamBinders;
+                inParamVars.reserve(inDom.freeParamSlots.size());
+                for (std::size_t k = 0; k < inDom.freeParamSlots.size(); ++k) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    inParamBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    inParamVars.push_back(pVar);
+                }
+                const std::size_t sharedParams =
+                    freeParamPositions.size() < inParamVars.size()
+                    ? freeParamPositions.size() : inParamVars.size();
+                for (std::size_t p = 0; p < sharedParams; ++p) {
+                    opArgs[freeParamPositions[p]] = inParamVars[p];
+                }
+                const std::size_t extraParamCount = freeParamPositions.size() - sharedParams;
+                for (std::size_t p = sharedParams; p < freeParamPositions.size(); ++p) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    inParamBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    opArgs[freeParamPositions[p]] = pVar;
+                }
+                const std::string witnessVar = std::to_string(nextVar);
+                opArgs[inPos] = witnessVar;
+                const std::string inDomAtom = inDom.instantiate(witnessVar, inParamVars);
+                result.push_back(anchorPart + domainBinders
+                    + "!" + inParamBinders
+                    + "(>[" + witnessVar + "]" + inDomAtom + "!"
+                    + desc.handle + ce::joinWithComma(opArgs) + "])"
+                    + std::string(inParamVars.size() + extraParamCount + 1, ')')
+                    + std::string(static_cast<std::size_t>(outerBinderCount), ')') + ")");
+
+                int carry = static_cast<int>(totalDims) - 1;
+                while (carry >= 0) {
+                    if (digit[carry] + 1 < sizes[carry]) {
+                        ++digit[carry];
+                        break;
+                    }
+                    digit[carry] = 0;
+                    --carry;
+                }
+                if (carry < 0) break;
+            }
+            continue;
+        }
+
+        const std::size_t nInputs = desc.indices_input_args.size();
+        std::vector<std::vector<DomainAtomSpec>> domainChoices(nInputs);
+        for (std::size_t j = 0; j < nInputs; ++j) {
+            const int inPos = desc.indices_input_args[j];
+            const std::string& inDefSet = std::get<0>(desc.definition_sets.at(std::to_string(inPos + 1)));
+            domainChoices[j] = generateDomainAtoms(inDefSet);
+            if (domainChoices[j].empty()) {
+                anyEmpty = true;
+                break;
+            }
+        }
+        if (anyEmpty) continue;
+
+        std::vector<DomainAtomSpec> outputDomains;
+        if (!outIsNumeric) {
+            outputDomains = generateDomainAtoms(outDefSet);
+            if (outputDomains.empty()) continue;
+        }
+
+        const std::size_t totalDims = nFixed + nInputs + (outIsNumeric ? 0 : 1);
+        std::vector<std::size_t> sizes(totalDims);
+        for (std::size_t i = 0; i < nFixed; ++i) sizes[i] = fixedChoices[i].size();
+        for (std::size_t j = 0; j < nInputs; ++j) sizes[nFixed + j] = domainChoices[j].size();
+        if (!outIsNumeric) sizes[nFixed + nInputs] = outputDomains.size();
+
+        std::vector<std::size_t> digit(totalDims, 0);
+        while (true) {
+            std::vector<std::string> opArgs(desc.arity);
+            for (std::size_t i = 0; i < nFixed; ++i) {
+                const int argIdx = fixedChoices[i][digit[i]];
+                opArgs[freeFixedPositions[i]] = anchorArgs[argIdx - 1];
+            }
+
+            int nextVar = static_cast<int>(anchorArgs.size()) + 1;
+            int outerBinderCount = 0;
+            std::string domainBinders;
+            for (std::size_t j = 0; j < nInputs; ++j) {
+                const DomainAtomSpec& dom = domainChoices[j][digit[nFixed + j]];
+                std::vector<std::string> inParamVars;
+                inParamVars.reserve(dom.freeParamSlots.size());
+                for (std::size_t k = 0; k < dom.freeParamSlots.size(); ++k) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    domainBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    inParamVars.push_back(pVar);
+                    ++outerBinderCount;
+                }
+                const std::string inVar = std::to_string(nextVar++);
+                opArgs[desc.indices_input_args[j]] = inVar;
+                domainBinders += "(>[" + inVar + "]" + dom.instantiate(inVar, inParamVars);
+                ++outerBinderCount;
+            }
+
+            if (outIsNumeric) {
+                std::string paramBinders;
+                for (std::size_t p = 0; p < freeParamPositions.size(); ++p) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    paramBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    opArgs[freeParamPositions[p]] = pVar;
+                }
+                const std::string witnessVar = std::to_string(nextVar);
+                opArgs[outPos] = witnessVar;
+                result.push_back(anchorPart + domainBinders
+                    + "!" + paramBinders
+                    + "(>[" + witnessVar + "]" + inHandle + witnessVar + "," + setArg + "])!"
+                    + desc.handle + ce::joinWithComma(opArgs) + "]))"
+                    + std::string(freeParamPositions.size(), ')')
+                    + std::string(static_cast<std::size_t>(outerBinderCount), ')') + ")");
+            } else {
+                const DomainAtomSpec& outDom = outputDomains[digit[nFixed + nInputs]];
+                std::vector<std::string> outParamVars;
+                std::string outParamBinders;
+                outParamVars.reserve(outDom.freeParamSlots.size());
+                for (std::size_t k = 0; k < outDom.freeParamSlots.size(); ++k) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    outParamBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    outParamVars.push_back(pVar);
+                }
+                const std::size_t sharedParams =
+                    freeParamPositions.size() < outParamVars.size()
+                    ? freeParamPositions.size() : outParamVars.size();
+                for (std::size_t p = 0; p < sharedParams; ++p) {
+                    opArgs[freeParamPositions[p]] = outParamVars[p];
+                }
+                const std::size_t extraParamCount = freeParamPositions.size() - sharedParams;
+                for (std::size_t p = sharedParams; p < freeParamPositions.size(); ++p) {
+                    const std::string pVar = std::to_string(nextVar++);
+                    outParamBinders += "(>[" + pVar + "]" + inHandle + pVar + "," + setArg + "])";
+                    opArgs[freeParamPositions[p]] = pVar;
+                }
+                const std::string witnessVar = std::to_string(nextVar);
+                opArgs[outPos] = witnessVar;
+                const std::string outDomAtom = outDom.instantiate(witnessVar, outParamVars);
+                result.push_back(anchorPart + domainBinders
+                    + "!" + outParamBinders
+                    + "(>[" + witnessVar + "]" + outDomAtom + "!"
+                    + desc.handle + ce::joinWithComma(opArgs) + "])"
+                    + std::string(outParamVars.size() + extraParamCount + 1, ')')
+                    + std::string(static_cast<std::size_t>(outerBinderCount), ')') + ")");
+            }
+
+            int carry = static_cast<int>(totalDims) - 1;
+            while (carry >= 0) {
+                if (digit[carry] + 1 < sizes[carry]) {
+                    ++digit[carry];
+                    break;
+                }
+                digit[carry] = 0;
+                --carry;
+            }
+            if (carry < 0) break;
+        }
+    }
+    return result;
+}
+
+/// @brief Formulate injectivity or output-uniqueness special shapes for qualifying operators.
+///
+/// @details
+/// For each qualifying operator (`operatorExistenceQualifyingOperators`),
+/// selects operators whose sole input or sole output appears in
+/// `indices_uniquely_definable`. When the sole input is uniquely definable,
+/// emits input uniqueness (injectivity) sharing the output slot across both
+/// premises and equating the two independently bound input arguments; otherwise,
+/// emits output uniqueness sharing all input slots across both premises and
+/// equating the two outputs. Fixed non-input/non-output (`!combinable`) slots
+/// are enumerated via `slotAdmittedAnchorArgs` and combinable `(1)` parameter
+/// slots are bound independently in each operator premise, with variables
+/// numbered in slot occurrence order (`target1 < target2`).
+///
+/// @return Generated uniqueness conjectures in operator and fixed-slot order.
+/// @see Header declaration for the contract.
+std::vector<std::string> Conjecturer::generateOperatorUniquenessConjectures() const {
+    std::vector<std::string> result;
+    const std::vector<std::string> ops = operatorExistenceQualifyingOperators();
+    if (ops.empty()) return result;
+
+    std::vector<std::string> uniqueOps;
+    for (const auto& opName : ops) {
+        const auto& desc = config_.data.at(opName);
+        const int outPos = desc.indices_output_args[0];
+        const bool hasUniqueSoleInput = (desc.indices_input_args.size() == 1)
+            && (std::find(desc.indices_uniquely_definable.begin(),
+                          desc.indices_uniquely_definable.end(),
+                          desc.indices_input_args[0]) != desc.indices_uniquely_definable.end());
+        const bool outIsUnique = std::find(desc.indices_uniquely_definable.begin(),
+                                           desc.indices_uniquely_definable.end(),
+                                           outPos) != desc.indices_uniquely_definable.end();
+        if (hasUniqueSoleInput || outIsUnique) {
+            uniqueOps.push_back(opName);
+        }
+    }
+    if (uniqueOps.empty()) return result;
+
+    assert(config_.data.count("=") > 0
+           && "generateOperatorUniquenessConjectures: the config defines =");
+    const std::string& anchorAtom = anchor_.short_mpl_normalized;
+    const std::vector<std::string> anchorArgs = ce::getArgs(anchorAtom);
+    const std::string anchorPart = "(>[" + ce::joinWithComma(anchorArgs) + "]" + anchorAtom;
+    const std::string& eqHandle = config_.data.at("=").handle;
+
+    for (const auto& opName : uniqueOps) {
+        const auto& desc = config_.data.at(opName);
+        const int outPos = desc.indices_output_args[0];
+        const bool hasUniqueSoleInput = (desc.indices_input_args.size() == 1)
+            && (std::find(desc.indices_uniquely_definable.begin(),
+                          desc.indices_uniquely_definable.end(),
+                          desc.indices_input_args[0]) != desc.indices_uniquely_definable.end());
+        std::vector<bool> isInput(desc.arity, false);
+        for (const int inPos : desc.indices_input_args) isInput[inPos] = true;
+
+        std::vector<bool> isParam(desc.arity, false);
+        std::vector<int> freeFixedPositions;
+        std::vector<std::vector<int>> fixedChoices;
+        bool anyEmpty = false;
+        for (int pos = 0; pos < desc.arity; ++pos) {
+            if (pos == outPos || isInput[pos]) continue;
+            const auto& defEntry = desc.definition_sets.at(std::to_string(pos + 1));
+            const std::string& ds = std::get<0>(defEntry);
+            const bool isComb = std::get<1>(defEntry);
+            if (isComb) {
+                assert(ds == "(1)"
+                       && "generateOperatorUniquenessConjectures: combinable parameter slot must be (1)-typed");
+                isParam[pos] = true;
+                continue;
+            }
+            auto admitted = slotAdmittedAnchorArgs(opName, pos + 1, ds);
+            if (admitted.empty()) {
+                anyEmpty = true;
+                break;
+            }
+            freeFixedPositions.push_back(pos);
+            fixedChoices.push_back(std::move(admitted));
+        }
+        if (anyEmpty) continue;
+
+        const std::size_t nFixed = freeFixedPositions.size();
+        std::vector<std::size_t> digit(nFixed, 0);
+        while (true) {
+            std::vector<std::string> prem1Args(desc.arity);
+            std::vector<std::string> prem2Args(desc.arity);
+            for (std::size_t i = 0; i < nFixed; ++i) {
+                const std::string& anchorVal = anchorArgs[fixedChoices[i][digit[i]] - 1];
+                prem1Args[freeFixedPositions[i]] = anchorVal;
+                prem2Args[freeFixedPositions[i]] = anchorVal;
+            }
+
+            int nextVar = static_cast<int>(anchorArgs.size()) + 1;
+            std::vector<std::string> firstBinders;
+            std::vector<std::string> secondBinders;
+            std::string target1;
+            std::string target2;
+            if (hasUniqueSoleInput) {
+                const int inPos = desc.indices_input_args[0];
+                for (int pos = 0; pos < desc.arity; ++pos) {
+                    if (pos != outPos && pos != inPos && !isParam[pos]) continue;
+                    const std::string v = std::to_string(nextVar++);
+                    prem1Args[pos] = v;
+                    firstBinders.push_back(v);
+                    if (pos == outPos) prem2Args[pos] = v;
+                    else if (pos == inPos) target1 = v;
+                }
+                for (int pos = 0; pos < desc.arity; ++pos) {
+                    if (pos != inPos && !isParam[pos]) continue;
+                    const std::string v = std::to_string(nextVar++);
+                    prem2Args[pos] = v;
+                    secondBinders.push_back(v);
+                    if (pos == inPos) target2 = v;
+                }
+            } else {
+                for (int pos = 0; pos < desc.arity; ++pos) {
+                    if (pos != outPos && !isInput[pos] && !isParam[pos]) continue;
+                    const std::string v = std::to_string(nextVar++);
+                    prem1Args[pos] = v;
+                    firstBinders.push_back(v);
+                    if (pos == outPos) target1 = v;
+                    else if (isInput[pos]) prem2Args[pos] = v;
+                }
+                for (int pos = 0; pos < desc.arity; ++pos) {
+                    if (pos != outPos && !isParam[pos]) continue;
+                    const std::string v = std::to_string(nextVar++);
+                    prem2Args[pos] = v;
+                    secondBinders.push_back(v);
+                    if (pos == outPos) target2 = v;
+                }
+            }
+
+            result.push_back(anchorPart
+                + "(>[" + ce::joinWithComma(firstBinders) + "]" + desc.handle + ce::joinWithComma(prem1Args) + "])"
+                + "(>[" + ce::joinWithComma(secondBinders) + "]" + desc.handle + ce::joinWithComma(prem2Args) + "])"
+                + eqHandle + target1 + "," + target2 + "]))))");
+
+            if (nFixed == 0) break;
+            int carry = static_cast<int>(nFixed) - 1;
+            while (carry >= 0) {
+                if (digit[carry] + 1 < fixedChoices[carry].size()) {
+                    ++digit[carry];
+                    break;
+                }
+                digit[carry] = 0;
+                --carry;
+            }
+            if (carry < 0) break;
         }
     }
     return result;

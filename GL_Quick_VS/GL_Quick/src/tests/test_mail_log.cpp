@@ -7,9 +7,15 @@
 
 #include "../memory.hpp"
 #include <cstddef>
+#include <filesystem>
 #include <utility>
 #include "test_harness.hpp"
 #include "../mail_log.hpp"
+#include "../logical_block/shared_fact_store.hpp"
+#include "../memory_infra/lb_deload.hpp"
+#include "../memory_infra/staged_mail_out.hpp"
+#include "prover_fixture.hpp"
+#include "../prover.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -151,7 +157,7 @@ TEST(mail_log, repeated_retire_pull_cycles_are_bounded) {
         ASSERT_FALSE(log.mailPeek(child));
 
         ASSERT_EQ(log.retireDeliveredBatches(), oneCommit);
-        ASSERT_TRUE(log.mailBlobPool.empty());
+        ASSERT_TRUE(log.blobPoolEmpty());
         ASSERT_TRUE(log.mailRefs.empty());
         const gl::MailHead* head = log.mailHeads.find(gl::MailLog::lbKey(root));
         ASSERT_TRUE(head != nullptr);
@@ -918,4 +924,528 @@ TEST(routing_cold_mail_codec, deserialize_into_pool_matches_char) {
 
     poolDecodeEquals(1 << 13, 0);   // default 8 KiB page, aligned — contiguous
     poolDecodeEquals(32, 2);        // 32 B page + 2 B pad — forces the straddle
+}
+
+// StagedMailOutStore::stageBlock + commitEntry produces bit-identical
+// Codec<Mail> wire bytes AND identical global mailInterner() id assignments
+// to Codec<Mail>::serialize(mailOut, mailOutInterner), including multi-level
+// statements, multi-dependency origins, statement flags, and page-straddling
+// strings (small 64-byte staging page size).
+TEST(staged_mail_out, bit_identical_to_codec_serialize_and_straddles) {
+    auto populate = [](gl::Memory& mem) {
+        mem.insertMailOutStatement(
+            ev("(implies_very_long_expression_for_page_straddle_test[alpha_1,beta_2,gamma_3])"),
+            std::set<int>{ 3, 1, 5 });
+        mem.insertMailOutStatement(ev("(in[a,N])"), std::set<int>{});
+        mem.insertMailOutStatement(ev("(in[b,N])"), std::set<int>{ 2, 4 });
+        mem.addMailOutOrigin(
+            ev("(in[a,N])"),
+            std::make_pair("theorem", std::vector<gl::ExpressionWithValidity>{}),
+            8);
+        mem.addMailOutOrigin(
+            ev("(implies_very_long_expression_for_page_straddle_test[alpha_1,beta_2,gamma_3])"),
+            std::make_pair(
+                "disintegration",
+                std::vector<gl::ExpressionWithValidity>{
+                    ev("(&[long_premise_one_to_cross_small_pages,long_premise_two_to_cross_small_pages])"),
+                    ev("(=[left_side_identifier,right_side_identifier])") }),
+            8);
+        mem.setMailOutStatementFlag(
+            gl::StrSpan("(in[b,N])"),
+            gl::StrSpan("main"),
+            gl::kMailStatementFlagUnconditionalOrdis,
+            2);
+    };
+
+    gl::Memory oracleMem;
+    populate(oracleMem);
+    gl::resetMailInterner();
+    const std::vector<char> oracleBlob =
+        gl::Codec<gl::Mail>::serialize(oracleMem.mailOut, oracleMem.mailOutInterner);
+    const int32_t oracleInternCount = gl::mailInterner().count();
+    std::vector<std::string> oracleStrings;
+    oracleStrings.reserve(static_cast<std::size_t>(oracleInternCount));
+    for (int32_t id = 1; id <= oracleInternCount; ++id) {
+        oracleStrings.push_back(gl::mailInterner().decodeString(id));
+    }
+
+    // Small 64-byte pages on a private mail pool force private strings and
+    // records in StagedMailOutStore to straddle physical page boundaries.
+    gl::GlobalMemoryManager stagingPool;
+    stagingPool.init(gl::StaticMemoryConfig{
+        1 << 20, 1 << 16, 64, gl::PoolKind::Mail });
+    gl::StagedMailOutStore store(&stagingPool);
+    MailLogFixture f;
+    gl::ScratchArena scratch(&f.mem);
+    gl::Memory stagedMem;
+    populate(stagedMem);
+    const int64_t expectedLiveBytes = stagedMem.mailOutLiveBytes;
+    f.log.registerLb(&stagedMem, {});
+
+    gl::resetMailInterner();
+    store.open(2);
+    store.stageBlock(stagedMem, 1, scratch);
+
+    // stageBlock clears the source mailbox before releasing claim.
+    ASSERT_TRUE(stagedMem.mailOut.empty());
+    ASSERT_FALSE(stagedMem.mailOutPending);
+    ASSERT_EQ(stagedMem.mailOutLiveBytes, int64_t(0));
+    ASSERT_EQ(store.totalStagedEntries(), int32_t(1));
+    ASSERT_EQ(store.totalStagedSourceLiveBytes(), expectedLiveBytes);
+
+    gl::LbArena idxArena(&f.mem);
+    gl::DirtyState idxDirty = gl::DirtyState::Clean;
+    gl::TypedColdMap<int64_t, gl::StagedMailOutStore::EntryLocation> index(
+        &idxArena, &idxDirty);
+    store.buildIndex(index);
+    const gl::StagedMailOutStore::EntryLocation* loc =
+        index.find(gl::MailLog::lbKey(&stagedMem));
+    ASSERT_TRUE(loc != nullptr);
+
+    gl::StagedMailOutStore::CommitScratch commitScratch;
+    store.commitEntry(&stagedMem, *loc, f.log, commitScratch);
+
+    ASSERT_EQ(commitScratch.blobBuf.size(), oracleBlob.size());
+    ASSERT_TRUE(commitScratch.blobBuf == oracleBlob);
+    ASSERT_EQ(gl::mailInterner().count(), oracleInternCount);
+    for (int32_t id = 1; id <= oracleInternCount; ++id) {
+        ASSERT_EQ(gl::mailInterner().decodeString(id),
+                  oracleStrings[static_cast<std::size_t>(id - 1)]);
+    }
+
+    index.resetToFresh();
+    idxArena.releaseAll();
+    store.closeAndRelease();
+    ASSERT_FALSE(store.isOpen());
+    ASSERT_EQ(stagingPool.blocksInUse(), int64_t(0));
+}
+
+// Multi-slot lifecycle: open(4), stage blocks on different worker slots,
+// inspect totals and index, commit in deterministic order, and release all
+// pool blocks via closeAndRelease().
+TEST(staged_mail_out, multi_slot_index_and_release) {
+    gl::GlobalMemoryManager stagingPool;
+    stagingPool.init(gl::StaticMemoryConfig{
+        1 << 20, 1 << 18, 1 << 13, gl::PoolKind::Mail });
+    gl::StagedMailOutStore store(&stagingPool);
+    MailLogFixture f;
+    gl::ScratchArena scratch(&f.mem);
+
+    gl::Memory m0;
+    gl::Memory m1;
+    m0.insertMailOutStatement(ev("(in[1,N])"), std::set<int>{ 1 });
+    m1.insertMailOutStatement(ev("(in[2,N])"), std::set<int>{ 2 });
+    const int64_t live0 = m0.mailOutLiveBytes;
+    const int64_t live1 = m1.mailOutLiveBytes;
+
+    const gl::Memory* child0 = fakeLb(0x1100);
+    const gl::Memory* child1 = fakeLb(0x1200);
+    f.log.registerLb(&m0, {});
+    f.log.registerLb(&m1, {});
+    f.log.registerLb(child0, { &m0 });
+    f.log.registerLb(child1, { &m1 });
+
+    store.open(4);
+    ASSERT_TRUE(store.isOpen());
+    ASSERT_FALSE(store.isExcluded(&m0));
+    store.stageBlock(m0, 0, scratch);
+    store.stageBlock(m1, 3, scratch);
+    store.observeResidentRanges();
+    ASSERT_EQ(store.totalStagedEntries(), int32_t(2));
+    ASSERT_EQ(store.totalStagedSourceLiveBytes(), live0 + live1);
+
+    gl::LbArena idxArena(&f.mem);
+    gl::DirtyState idxDirty = gl::DirtyState::Clean;
+    gl::TypedColdMap<int64_t, gl::StagedMailOutStore::EntryLocation> index(
+        &idxArena, &idxDirty);
+    store.buildIndex(index);
+
+    gl::StagedMailOutStore::CommitScratch commitScratch;
+    const auto* l1 = index.find(gl::MailLog::lbKey(&m1));
+    const auto* l0 = index.find(gl::MailLog::lbKey(&m0));
+    ASSERT_TRUE(l0 != nullptr && l1 != nullptr);
+    store.commitEntry(&m1, *l1, f.log, commitScratch);
+    store.commitEntry(&m0, *l0, f.log, commitScratch);
+
+    index.resetToFresh();
+    idxArena.releaseAll();
+    store.closeAndRelease();
+    ASSERT_FALSE(store.isOpen());
+    ASSERT_EQ(store.totalStagedSourceLiveBytes(), int64_t(0));
+    ASSERT_EQ(stagingPool.blocksInUse(), int64_t(0));
+
+    gl::Mail in0, in1;
+    f.log.pull(child0, in0);
+    f.log.pull(child1, in1);
+    ASSERT_EQ(in0.statements.size(), std::size_t(1));
+    ASSERT_EQ(in1.statements.size(), std::size_t(1));
+}
+
+// ProofBarrier::finish commits off-arena staged outgoing mail without
+// reloading an evicted/deloaded sender logic block.
+TEST(staged_mail_out, proof_barrier_commits_without_reloading_deloaded_block) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    engine.steward = std::make_unique<gl::MemorySteward>();
+
+    gl::Memory* sender = engine.lbStore.create<gl::Memory>();
+    sender->parentMemory = &engine.body;
+    sender->setExprKey("(staged_mail_out_sender_test)");
+    gl::Memory* child = engine.lbStore.create<gl::Memory>();
+    child->parentMemory = sender;
+    child->setExprKey("(staged_mail_out_child_test)");
+
+    engine.mailLog.registerLb(&engine.body, {});
+    engine.mailLog.registerLb(sender, { &engine.body });
+    engine.mailLog.registerLb(child, { sender, &engine.body });
+
+    sender->insertMailOutStatement(ev("(in[5,N])"), std::set<int>{ 1 });
+    sender->addMailOutOrigin(
+        ev("(in[5,N])"),
+        std::make_pair("theorem", std::vector<gl::ExpressionWithValidity>{}),
+        8);
+
+    engine.stagedMailOut.open(1);
+    engine.stagedMailOut.stageBlock(*sender, 0, gl::genScratchArenas().forSlot(0));
+    ASSERT_TRUE(sender->mailOut.empty());
+    ASSERT_FALSE(sender->mailOutPending);
+
+    const std::filesystem::path deloadDir =
+        std::filesystem::temp_directory_path() / "gl_staged_mail_out_deload_test";
+    std::filesystem::remove_all(deloadDir);
+    std::filesystem::create_directories(deloadDir);
+    sender->ensureDeloadOrdinal();
+    sender->deloadStaticContainers(deloadDir.string());
+    ASSERT_FALSE(sender->lbMemory.manager.resident());
+
+    engine.deferredAncestorPages.emplace();
+    engine.deferredAncestorPages->bind(&gl::staticMemory());
+    engine.updateGlobalSingleChapterPages.emplace();
+    engine.updateGlobalSingleChapterPages->bind(&gl::staticMemory());
+
+    const std::vector<gl::Memory*> bodies = { &engine.body, sender, child };
+    const std::vector<gl::Memory*> active;
+    engine.proofBarrier.finish(
+        bodies, active, active, 1u, gl::genScratchArenas().slotCount() - 1);
+
+    // Evicted sender must remain cold (never reloaded by Seam Window A).
+    ASSERT_FALSE(sender->lbMemory.manager.resident());
+    ASSERT_FALSE(engine.stagedMailOut.isOpen());
+
+    gl::Mail childInbox;
+    engine.mailLog.pull(child, childInbox);
+    ASSERT_EQ(childInbox.statements.size(), std::size_t(1));
+    ASSERT_TRUE(childInbox.statements.count(
+        std::make_pair(ev("(in[5,N])"), std::set<int>{ 1 })) == 1);
+    ASSERT_TRUE(childInbox.exprOriginMap.count(ev("(in[5,N])")) == 1);
+
+    engine.steward->quiesce();
+    engine.steward.reset();
+    // Clean up temporary deload dir; keep sender/child slots valid until destroy.
+    sender->ensureLoaded(deloadDir.string());
+    engine.lbStore.destroy(child);
+    engine.lbStore.destroy(sender);
+    engine.mailLog.clear();
+    gl::batchByteCandidates().releaseAll();
+    std::filesystem::remove_all(deloadDir);
+}
+
+// Under shared_anchor_facts, the incubator anchor LB is excluded from
+// StagedMailOutStore::stageBlock in performElemPhase3 and commits through
+// SharedFactStore at ProofBarrier::finish alongside ordinary staged siblings.
+TEST(staged_mail_out, excluded_anchor_bypasses_staging_and_commits_at_barrier) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    gl::sharedFactStore().reset();
+    gl::sharedFactStore().setActive(true);
+    engine.parameters.incubator_mode = true;
+    engine.parameters.shared_anchor_facts = true;
+    engine.steward = std::make_unique<gl::MemorySteward>();
+
+    gl::Memory* anchor = engine.lbStore.create<gl::Memory>();
+    anchor->parentMemory = &engine.body;
+    anchor->setExprKey("(" + engine.anchorInfo.name + "[1])");
+    anchor->isActive = true;
+    anchor->level = 1;
+    anchor->nameMap.encode("main");
+    engine.simpleMapStore.linkChild(&engine.body, anchor->exprKey(), anchor);
+    ASSERT_EQ(engine.blockMailProcessor.incubatorAnchorLb(), anchor);
+
+    gl::Memory* sibling = engine.lbStore.create<gl::Memory>();
+    sibling->parentMemory = anchor;
+    sibling->setExprKey("(staged_anchor_sibling_test)");
+    sibling->isActive = true;
+    sibling->level = 2;
+
+    gl::Memory* leaf = engine.lbStore.create<gl::Memory>();
+    leaf->parentMemory = sibling;
+    leaf->setExprKey("(staged_anchor_sibling_leaf_test)");
+    leaf->isActive = true;
+    leaf->level = 3;
+
+    engine.mailLog.registerLb(&engine.body, {});
+    engine.mailLog.registerLb(anchor, { &engine.body });
+    engine.mailLog.registerLb(sibling, { anchor, &engine.body });
+    engine.mailLog.registerLb(leaf, { sibling, anchor, &engine.body });
+
+    const int lv[1] = { 0 };
+    anchor->insertMailOutStatement(
+        gl::StrSpan("(in2[a,b,s])"), gl::StrSpan("main"), lv, 1);
+    anchor->insertMailOutStatement(
+        gl::StrSpan("(=[a,b])"), gl::StrSpan("main"), lv, 1);
+    sibling->insertMailOutStatement(ev("(in[9,N])"), std::set<int>{ 1 });
+
+    engine.stagedMailOut.open(1, anchor);
+    ASSERT_TRUE(engine.stagedMailOut.isExcluded(anchor));
+    ASSERT_FALSE(engine.stagedMailOut.isExcluded(sibling));
+
+    // Phase 3 skips staging on the excluded anchor LB and stages its sibling.
+    engine.performElemPhase3(*anchor, 0u, /*manageClaim=*/true);
+    ASSERT_TRUE(anchor->mailOutPending);
+    ASSERT_EQ(engine.stagedMailOut.totalStagedEntries(), int32_t(0));
+    engine.performElemPhase3(*sibling, 0u, /*manageClaim=*/true);
+    ASSERT_FALSE(sibling->mailOutPending);
+    ASSERT_EQ(engine.stagedMailOut.totalStagedEntries(), int32_t(1));
+
+    engine.deferredAncestorPages.emplace();
+    engine.deferredAncestorPages->bind(&gl::staticMemory());
+    engine.updateGlobalSingleChapterPages.emplace();
+    engine.updateGlobalSingleChapterPages->bind(&gl::staticMemory());
+
+    const std::vector<gl::Memory*> bodies = { &engine.body, anchor, sibling, leaf };
+    const std::vector<gl::Memory*> active;
+    engine.proofBarrier.finish(
+        bodies, active, active, 1u, gl::genScratchArenas().slotCount() - 1);
+
+    ASSERT_FALSE(anchor->mailOutPending);
+    ASSERT_FALSE(engine.stagedMailOut.isOpen());
+    ASSERT_EQ(gl::sharedFactStore().count(), int32_t(1));
+
+    gl::Mail siblingInbox;
+    engine.mailLog.pull(sibling, siblingInbox);
+    ASSERT_TRUE(siblingInbox.statements.count(
+        std::make_pair(ev("(=[a,b])"), std::set<int>{ 0 })) == 1);
+    ASSERT_TRUE(siblingInbox.statements.count(
+        std::make_pair(ev("(in2[a,b,s])"), std::set<int>{ 0 })) == 0);
+
+    engine.steward->quiesce();
+    engine.steward.reset();
+    engine.lbStore.destroy(leaf);
+    engine.lbStore.destroy(sibling);
+    engine.lbStore.destroy(anchor);
+    engine.mailLog.clear();
+    gl::sharedFactStore().reset();
+    gl::batchByteCandidates().releaseAll();
+}
+
+// StagedMailOutStore::stageBlock + commitEntry preserves empty strings alongside
+// multi-level statements, multi-dep origins, and statement flags bit-identically.
+TEST(staged_mail_out, empty_string_entry_matches_codec_serialize) {
+    auto populate = [](gl::Memory& mem) {
+        mem.insertMailOutStatement(gl::ExpressionWithValidity("(in[e,N])", ""), std::set<int>{ 2, 0 });
+        mem.addMailOutOrigin(
+            gl::ExpressionWithValidity("(in[e,N])", ""),
+            std::make_pair("theorem", std::vector<gl::ExpressionWithValidity>{}),
+            8);
+        mem.setMailOutStatementFlag(
+            gl::StrSpan("(in[e,N])"),
+            gl::StrSpan(""),
+            gl::kMailStatementFlagUnconditionalOrdis,
+            1);
+    };
+
+    gl::Memory oracleMem;
+    populate(oracleMem);
+    gl::resetMailInterner();
+    const std::vector<char> oracleBlob =
+        gl::Codec<gl::Mail>::serialize(oracleMem.mailOut, oracleMem.mailOutInterner);
+
+    gl::GlobalMemoryManager stagingPool;
+    stagingPool.init(gl::StaticMemoryConfig{
+        1 << 20, 1 << 16, 64, gl::PoolKind::Mail });
+    gl::StagedMailOutStore store(&stagingPool);
+    MailLogFixture f;
+    gl::ScratchArena scratch(&f.mem);
+    gl::Memory stagedMem;
+    populate(stagedMem);
+    f.log.registerLb(&stagedMem, {});
+
+    gl::resetMailInterner();
+    store.open(1);
+    store.stageBlock(stagedMem, 0, scratch);
+
+    gl::LbArena idxArena(&f.mem);
+    gl::DirtyState idxDirty = gl::DirtyState::Clean;
+    gl::TypedColdMap<int64_t, gl::StagedMailOutStore::EntryLocation> index(
+        &idxArena, &idxDirty);
+    store.buildIndex(index);
+    const gl::StagedMailOutStore::EntryLocation* loc =
+        index.find(gl::MailLog::lbKey(&stagedMem));
+    ASSERT_TRUE(loc != nullptr);
+
+    gl::StagedMailOutStore::CommitScratch commitScratch;
+    store.commitEntry(&stagedMem, *loc, f.log, commitScratch);
+    ASSERT_TRUE(commitScratch.blobBuf == oracleBlob);
+
+    index.resetToFresh();
+    idxArena.releaseAll();
+    store.closeAndRelease();
+}
+
+// Chunked MailLog rolls across chunk boundaries cleanly for commit, pull
+// (both Mail and RoutingColdMail), readBlob, readBlobInto, appendDetachedBlob,
+// blobPoolLiveBytes, retireDeliveredBatches, and clear/empty.
+TEST(mail_log, chunked_blob_pool_crosses_chunk_boundary_and_retires) {
+    gl::GlobalMemoryManager mem;
+    mem.init(gl::StaticMemoryConfig{
+        1 << 20, 1 << 18, 1 << 13, gl::PoolKind::Mail });
+    gl::LbArena arena(&mem);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::MailLog log(&arena, &dirty, /*maxBlobChunkBytes=*/128);
+
+    const gl::Memory* root = fakeLb(0x1000);
+    const gl::Memory* child = fakeLb(0x2000);
+    log.registerLb(root, {});
+    log.registerLb(child, { root });
+
+    std::uint64_t expectedBytes = 0;
+    std::uint64_t expectedCommits = 0;
+    std::vector<gl::BlobRef> detachedRefs;
+    for (int i = 0; i < 6; ++i) {
+        const gl::Mail batch = oneStatement("(p[a" + std::to_string(i) + "])");
+        const std::vector<char> bytes = gl::Codec<gl::Mail>::serialize(batch);
+        ASSERT_TRUE(bytes.size() > 0 && bytes.size() <= 128);
+        log.commit(root, batch);
+        expectedBytes += static_cast<std::uint64_t>(bytes.size()) + sizeof(gl::BlobRef);
+        ++expectedCommits;
+        const gl::BlobRef dref = log.appendDetachedBlob(bytes);
+        detachedRefs.push_back(dref);
+        expectedBytes += static_cast<std::uint64_t>(bytes.size());
+    }
+    ASSERT_TRUE(log.mailBlobChunks.size() >= 3);
+    ASSERT_TRUE(log.blobPoolLiveBytes() > 0);
+    ASSERT_FALSE(log.blobPoolEmpty());
+    ASSERT_EQ(log.totalCommittedHistoryBytes, expectedBytes);
+    ASSERT_EQ(log.peakRetainedHistoryBytes, expectedBytes);
+
+    for (std::size_t i = 0; i < detachedRefs.size(); ++i) {
+        const gl::BlobRef& dr = detachedRefs[i];
+        const gl::Mail dm = log.readBlob(dr.chunk, dr.start, dr.len);
+        ASSERT_EQ(dm.statements.size(), static_cast<std::size_t>(1));
+        ASSERT_TRUE(dm.statements.begin()->first.original
+                    == "(p[a" + std::to_string(i) + "])");
+        gl::RoutingColdMail rcm;
+        rcm.ensureArena();
+        log.readBlobInto(dr.chunk, dr.start, dr.len, rcm);
+        ASSERT_EQ(rcm.statements_.count(), 1);
+        rcm.clear();
+    }
+
+    gl::Mail inbox;
+    log.pull(child, inbox);
+    ASSERT_EQ(inbox.statements.size(), static_cast<std::size_t>(expectedCommits));
+
+    // Reset cursor via a second child pulling via the production RoutingColdMail overload.
+    const gl::Memory* child2 = fakeLb(0x3000);
+    log.registerLb(child2, { root });
+    gl::RoutingColdMail inbox2;
+    inbox2.ensureArena();
+    log.pull(child2, inbox2);
+    ASSERT_EQ(inbox2.statements_.count(), static_cast<int32_t>(expectedCommits));
+    inbox2.clear();
+
+    ASSERT_EQ(log.retireDeliveredBatches(), expectedBytes);
+    ASSERT_TRUE(log.blobPoolEmpty());
+    ASSERT_EQ(log.mailBlobChunks.size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE(log.mailRefs.empty());
+
+    // Multi-chunk commits keep working after retirement.
+    for (int i = 6; i < 12; ++i) {
+        log.commit(root, oneStatement("(p[a" + std::to_string(i) + "])"));
+    }
+    ASSERT_TRUE(log.mailBlobChunks.size() >= 2);
+    gl::Mail afterRetire;
+    log.pull(child, afterRetire);
+    ASSERT_EQ(afterRetire.statements.size(), static_cast<std::size_t>(6));
+
+    log.clear();
+    ASSERT_TRUE(log.empty());
+    ASSERT_TRUE(log.blobPoolEmpty());
+    ASSERT_EQ(log.mailBlobChunks.size(), static_cast<std::size_t>(1));
+}
+
+// MailLog::hasReaders reports true exclusively for blocks registered as an
+// ancestor of at least one recipient, and resets on clear().
+TEST(mail_log, has_readers_tracks_registered_ancestors_only) {
+    MailLogFixture f;
+    const gl::Memory* root = fakeLb(0x100);
+    const gl::Memory* mid = fakeLb(0x200);
+    const gl::Memory* leaf = fakeLb(0x300);
+    const gl::Memory* unregistered = fakeLb(0x400);
+
+    ASSERT_FALSE(f.log.hasReaders(root));
+    f.log.registerLb(root, {});
+    ASSERT_FALSE(f.log.hasReaders(root));
+    f.log.registerLb(mid, { root });
+    ASSERT_TRUE(f.log.hasReaders(root));
+    ASSERT_FALSE(f.log.hasReaders(mid));
+    f.log.registerLb(leaf, { mid, root });
+    ASSERT_TRUE(f.log.hasReaders(root));
+    ASSERT_TRUE(f.log.hasReaders(mid));
+    ASSERT_FALSE(f.log.hasReaders(leaf));
+    ASSERT_FALSE(f.log.hasReaders(unregistered));
+
+    f.log.clear();
+    ASSERT_FALSE(f.log.hasReaders(root));
+    ASSERT_FALSE(f.log.hasReaders(mid));
+    ASSERT_TRUE(f.log.empty());
+}
+
+// A readerless leaf clears mailOut in performElemPhase3 without staging and
+// in ProofBarrier::finish's unstaged path without committing to MailLog.
+TEST(staged_mail_out, readerless_leaf_skips_staging_and_commit) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    engine.steward = std::make_unique<gl::MemorySteward>();
+
+    gl::Memory* leaf = engine.lbStore.create<gl::Memory>();
+    leaf->parentMemory = &engine.body;
+    leaf->setExprKey("(readerless_leaf_test)");
+    leaf->isActive = true;
+    leaf->level = 1;
+
+    engine.mailLog.registerLb(&engine.body, {});
+    engine.mailLog.registerLb(leaf, { &engine.body });
+    ASSERT_TRUE(engine.mailLog.hasReaders(&engine.body));
+    ASSERT_FALSE(engine.mailLog.hasReaders(leaf));
+
+    // Path 1: performElemPhase3 clears mailOut without staging into StagedMailOutStore.
+    leaf->insertMailOutStatement(ev("(in[1,N])"), std::set<int>{ 1 });
+    engine.stagedMailOut.open(1);
+    engine.performElemPhase3(*leaf, 0u, /*manageClaim=*/true);
+    ASSERT_FALSE(leaf->mailOutPending);
+    ASSERT_TRUE(leaf->mailOut.empty());
+    ASSERT_EQ(engine.stagedMailOut.totalStagedEntries(), int32_t(0));
+    engine.stagedMailOut.closeAndRelease();
+
+    // Path 2: ProofBarrier::finish unstaged commit path clears mailOut without committing.
+    leaf->insertMailOutStatement(ev("(in[2,N])"), std::set<int>{ 1 });
+    ASSERT_TRUE(leaf->mailOutPending);
+    engine.deferredAncestorPages.emplace();
+    engine.deferredAncestorPages->bind(&gl::staticMemory());
+    engine.updateGlobalSingleChapterPages.emplace();
+    engine.updateGlobalSingleChapterPages->bind(&gl::staticMemory());
+
+    const std::vector<gl::Memory*> bodies = { &engine.body, leaf };
+    const std::vector<gl::Memory*> active;
+    engine.proofBarrier.finish(
+        bodies, active, active, 1u, gl::genScratchArenas().slotCount() - 1);
+
+    ASSERT_FALSE(leaf->mailOutPending);
+    ASSERT_TRUE(leaf->mailOut.empty());
+    ASSERT_EQ(engine.mailLog.totalCommittedHistoryBytes, std::uint64_t(0));
+    ASSERT_TRUE(engine.mailLog.blobPoolEmpty());
+
+    engine.steward->quiesce();
+    engine.steward.reset();
+    engine.lbStore.destroy(leaf);
+    engine.mailLog.clear();
+    gl::batchByteCandidates().releaseAll();
 }

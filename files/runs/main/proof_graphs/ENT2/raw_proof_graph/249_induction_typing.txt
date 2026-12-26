@@ -1,4 +1,4 @@
-(in[7,1])	main	implication	(>[1,2,3](in3[1,2,3,u_5])(in[2,u_1]))	main	(in3[2,7,8,5])	main
+(in[8,1])	main	implication	(>[1,2,3](in3[1,2,3,u_5])(in[2,u_1]))	main	(in3[9,8,6,5])	main
 (>[1,2,3](in3[1,2,3,u_5])(in[2,u_1]))	main	expansion	(implication12[5,1])	main
 (implication12[5,1])	main	disintegration	(&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main
 (&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main	expansion	(fXYZ[5,1,1,1])	main
@@ -7,4 +7,4 @@
 (NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))	main
 (&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))	main	expansion	(AnchorPeano[1,2,3,4,5,6])	main
 (AnchorPeano[1,2,3,4,5,6])	main	task formulation
-(in3[2,7,8,5])	main	task formulation
+(in3[9,8,6,5])	main	task formulation

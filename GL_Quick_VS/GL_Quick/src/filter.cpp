@@ -281,6 +281,10 @@ namespace gl {
             rounds.first.reserve(conjectures.size());
             for (std::size_t i = 0; i < conjectures.size(); ++i) rounds.first.push_back(i);
         }
+        std::vector<std::string> ceTexts;
+        ceTexts.reserve(conjectures.size());
+        for (const std::string& conjecture : conjectures)
+            ceTexts.push_back(structuralCompiler.tryResolveExistenceHeadForCe(conjecture));
         // Assignments each conjecture's join visited in this pass (the
         // never-fired filter's input, D-714); -1 for a conjecture that did not
         // run (a mirror partner its partner's refutation decided).
@@ -288,7 +292,7 @@ namespace gl {
         // The conjectures held out of the judgment: those the join does not
         // read.
         std::vector<char> passHeldOut(conjectures.size(), 0);
-        runCeFactJoinRound(conjectures, rounds.first.data(), rounds.first.size(),
+        runCeFactJoinRound(ceTexts, rounds.first.data(), rounds.first.size(),
                            passFirings.data(), passHeldOut.data(), passCensus);
         std::vector<std::size_t> secondRound;
         secondRound.reserve(rounds.deferred.size());
@@ -296,7 +300,7 @@ namespace gl {
             if (!contradictionTable[pair.second].successful) secondRound.push_back(pair.first);
         passCensus.deferred = rounds.deferred.size();
         passCensus.skipped = rounds.deferred.size() - secondRound.size();
-        runCeFactJoinRound(conjectures, secondRound.data(), secondRound.size(),
+        runCeFactJoinRound(ceTexts, secondRound.data(), secondRound.size(),
                            passFirings.data(), passHeldOut.data(), passCensus);
         for (std::size_t i = 0; i < conjectures.size(); ++i)
             if (passFirings[i] >= 0) ceFiringsByConjecture[conjectures[i]] += passFirings[i];
@@ -582,6 +586,80 @@ namespace gl {
                 kept.push_back(conjecture);
         }
         return kept;
+    }
+
+    /// @brief Judge a list of conjectures by the fact join on every fact
+    ///        file, outside the counterexample passes.
+    ///
+    /// @details
+    /// Per fact file: the rows are built once (`CeFactJoin::build`), every
+    /// eligible conjecture is read (`ceReadJoinRule`) and, when read, judged
+    /// (`CeFactJoin::judge`) across worker threads (sequentially below 128
+    /// conjectures), and the rows are released (`CeFactJoin::reset`). A
+    /// conjecture's tally counts the files that read it, records a refutation
+    /// in any file and sums the firings. When @p skipDecided is true,
+    /// conjectures already refuted or not read in an earlier file are skipped
+    /// on subsequent passes. Nothing of the counterexample rounds runs: no
+    /// contradiction table, no census line, no mirror refutation.
+    ///
+    /// @param join The batch's fact join, not active.
+    /// @param factFiles The lines of every fact file, in pass order.
+    /// @param conjectures The conjectures to judge.
+    /// @param skipDecided When true, skip conjectures already refuted or
+    ///        missed by an earlier fact file on subsequent passes.
+    /// @return One tally per conjecture, in the order of @p conjectures.
+    /// @invariant The join is not active on entry (asserted by
+    ///            `CeFactJoin::build`) and not active on return.
+    /// @see dropUnneededPremiseConjectures, CeFactJoin::judge.
+    std::vector<CeFactJoinTally> judgeByFactJoin(CeFactJoin& join,
+        const std::vector<std::vector<std::string>>& factFiles,
+        const std::vector<std::string>& conjectures,
+        bool skipDecided) {
+        std::vector<CeFactJoinTally> tallies(conjectures.size());
+        const unsigned hw = std::thread::hardware_concurrency();
+        const std::size_t maxWorkers = std::max<std::size_t>(
+            1u, std::min<std::size_t>(hw > 0 ? static_cast<std::size_t>(hw) : 1u, 16u));
+        constexpr std::size_t kParallelThreshold = 128;
+        constexpr std::size_t kChunkSize = 64;
+        for (std::size_t passIdx = 0; passIdx < factFiles.size(); ++passIdx) {
+            join.build(factFiles[passIdx]);
+            const auto runOne = [&](std::size_t i, CeJoinRule& rule) {
+                if (skipDecided && passIdx > 0
+                    && (tallies[i].refuted || tallies[i].passesRead < static_cast<int32_t>(passIdx))) {
+                    return;
+                }
+                if (!ceReadJoinRule(StrSpan(conjectures[i]), join.names, rule)) return;
+                CeFactJoinTally& tally = tallies[i];
+                ++tally.passesRead;
+                const CeJoinVerdict verdict = join.judge(rule);
+                tally.firings += verdict.firings;
+                if (verdict.refuted) tally.refuted = true;
+            };
+            if (conjectures.size() < kParallelThreshold || maxWorkers <= 1) {
+                CeJoinRule rule;
+                for (std::size_t i = 0; i < conjectures.size(); ++i) runOne(i, rule);
+            } else {
+                const std::size_t workerCount = std::min(
+                    maxWorkers, (conjectures.size() + kChunkSize - 1) / kChunkSize);
+                std::atomic<std::size_t> next{ 0 };
+                std::vector<std::thread> workers;
+                workers.reserve(workerCount);
+                for (std::size_t w = 0; w < workerCount; ++w) {
+                    workers.emplace_back([&]() {
+                        CeJoinRule rule;
+                        while (true) {
+                            const std::size_t begin = next.fetch_add(kChunkSize, std::memory_order_relaxed);
+                            if (begin >= conjectures.size()) break;
+                            const std::size_t end = std::min(conjectures.size(), begin + kChunkSize);
+                            for (std::size_t i = begin; i < end; ++i) runOne(i, rule);
+                        }
+                    });
+                }
+                for (std::thread& worker : workers) worker.join();
+            }
+            join.reset();
+        }
+        return tallies;
     }
 
     /// @brief Split a counterexample pass into the mirror rounds.

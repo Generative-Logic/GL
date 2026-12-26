@@ -7,32 +7,38 @@
 #include <cassert>
 #include <cstdint>
 #include "../parameters.hpp"
-#include "../memory_infra/str_ops.hpp"
+#include "../memory_infra/witness_names.hpp"
 
 namespace gl {
 
 /// @brief The instances at which a strong induction hypothesis may stand
-///        (D-742).
+///        (D-742, D-1024).
 ///
 /// @details
 /// A strong step block on n installs the hypothesis
 /// `m + x = n, m != n, P(m) => Q(m)` and its multiplication catcher
 /// `x * m = n, m != n, P(m) => Q(m)`, with m, x and every lemma variable other
 /// than n open (D-500, D-566). A firing of either rule stands only when
-/// - its bound value m is `rec` (the seed `rec + 1 = n`), or the two values at
-///   the bound's first two slots are the names a catch of the rule's own chain
-///   admitted at `marker1` and `marker2` on the firing scope's path; and
+/// - its bound value m is `rec` (the seed `rec + 1 = n`), or a witness forced
+///   in a block above the step block (`force_lev_<L>_<n>` with L below the
+///   step block's level: a premise of the lemma named it), or the two values
+///   at the bound's first two slots are the names a catch of the rule's own
+///   chain admitted at `marker1` and `marker2` on the firing scope's path; and
 /// - every open variable whose only premises are typings in fixed sets
 ///   (`(in[v,u_S])`) keeps its own value (its name in the rule, the lemma's
-///   value in the step block) when m is `rec`, and is a second name of n
-///   (`<n>_copy`, a variable copy another rule deposits, D-599) when m was
-///   caught.
+///   value in the step block) when m is `rec` or a premise's witness, and is a
+///   second name of n (`<n>_copy`, a variable copy another rule deposits,
+///   D-599) when m was caught.
 /// Every other open variable binds freely. The partner at n itself fires
 /// through the partner-merged hypothesis, the strong hypothesis with that
 /// partner written as n, which stands only at a caught m
 /// (D-737).
 /// `HashRuleEvaluator::applyFiringRecords` drops a refused firing before any
 /// scope, statement, history line or signal.
+/// A statement of the step block that is an instance of either rule's head at
+/// a bound value where the rule may stand (`headInstanceStands`) is split by
+/// force at the statement door like a fired head
+/// (D-1025).
 namespace HypothesisFiringGate {
 
 /// @brief One flat atom `!?(pred[args])`, as spans into its text.
@@ -94,17 +100,6 @@ inline int32_t atomSpans(StrSpan text, StrSpan* out, int32_t cap) {
     return count;
 }
 
-/// @brief Whether a token is a decimal number.
-///
-/// @param token The token.
-/// @return Whether @p token is nonempty and all decimal digits.
-inline bool isDecimal(StrSpan token) {
-    if (token.len == 0) return false;
-    for (int32_t i = 0; i < token.len; ++i)
-        if (token.ptr[i] < '0' || token.ptr[i] > '9') return false;
-    return true;
-}
-
 /// @brief The values a firing gave the open variables of its rule.
 struct Binding {
     static constexpr int32_t kCap = 4 * ExecutionParameters::MAX_ARITY;
@@ -141,8 +136,8 @@ inline bool unify(const Atom& pattern, const Atom& instance, Binding& binding) {
         const StrSpan p = pattern.args[a];
         const StrSpan v = instance.args[a];
         if (startsWithSpan(p, "u_", 2)) {
-            if (!equalSpans(StrSpan(p.ptr + 2, p.len - 2), v)) return false;
-        } else if (isDecimal(p)) {
+            if (!equalSpans(stripUPrefixSpan(p), v)) return false;
+        } else if (isDecimalSpan(p)) {
             const StrSpan bound = binding.valueOf(p);
             if (bound.ptr != nullptr) {
                 if (!equalSpans(bound, v)) return false;
@@ -171,16 +166,42 @@ inline bool unify(const Atom& pattern, const Atom& instance, Binding& binding) {
 /// @return Whether every rule atom from @p at on matches a distinct firing atom.
 inline bool matchPremises(const Atom* rule, int32_t ruleCount, const Atom* firing, int32_t firingCount,
                           bool* used, int32_t at, Binding& binding) {
+    assert(at >= 0 && at <= ruleCount && "matchPremises: premise index out of bounds");
     if (at == ruleCount) return true;
-    for (int32_t k = 0; k < firingCount; ++k) {
-        if (used[k]) continue;
-        const int32_t mark = binding.count;
-        if (unify(rule[at], firing[k], binding)) {
-            used[k] = true;
-            if (matchPremises(rule, ruleCount, firing, firingCount, used, at + 1, binding)) return true;
-            used[k] = false;
+    assert(ruleCount - at <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+        && "matchPremises: premise depth exceeds MAX_ADMISSION_KEY_ELEMENTS");
+    struct Frame {
+        int32_t k = 0;
+        int32_t mark = 0;
+    };
+    Frame frames[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+    int32_t sp = 0;
+    frames[0] = { 0, binding.count };
+    while (sp >= 0) {
+        Frame& f = frames[sp];
+        const int32_t curAt = at + sp;
+        bool descended = false;
+        for (; f.k < firingCount; ++f.k) {
+            if (used[f.k]) continue;
+            f.mark = binding.count;
+            if (unify(rule[curAt], firing[f.k], binding)) {
+                used[f.k] = true;
+                if (curAt + 1 == ruleCount) return true;
+                ++sp;
+                frames[sp] = { 0, binding.count };
+                descended = true;
+                break;
+            }
+            binding.count = f.mark;
         }
-        binding.count = mark;
+        if (!descended) {
+            --sp;
+            if (sp >= 0) {
+                used[frames[sp].k] = false;
+                binding.count = frames[sp].mark;
+                ++frames[sp].k;
+            }
+        }
     }
     return false;
 }
@@ -188,21 +209,35 @@ inline bool matchPremises(const Atom* rule, int32_t ruleCount, const Atom* firin
 /// @brief The binding of a hypothesis firing: the rule's open variables to
 ///        the values its premises and head carry.
 ///
-/// @param rule         The fired hypothesis rule (an implication chain whose
-///                     last atom is the head).
-/// @param premises     The firing's matched premises, in any order.
-/// @param premiseCount Their number; equals the rule's premise count (asserted).
-/// @param head         The fired head.
-/// @param out          Receives the binding.
-/// @return Whether the premises and the head match the rule.
+/// @details
+/// Splits @p rule into its premise and head atoms via `atomSpans` and `parseAtom`
+/// (asserting at least two atoms matching @p premiseCount premises), copies
+/// `ruleAtoms[0]` into @p firstRuleAtomOut when non-null before unification (so
+/// callers still receive the parsed first premise even on a `false` return),
+/// parses @p premises, and backtracks with `matchPremises` before unifying
+/// the head atom into @p out.
+///
+/// @param rule             The fired hypothesis rule (an implication chain whose
+///                         last atom is the head).
+/// @param premises         The firing's matched premises, in any order.
+/// @param premiseCount     Their number; equals the rule's premise count (asserted).
+/// @param head             The fired head.
+/// @param out              Receives the binding.
+/// @param firstRuleAtomOut Optional output receiving the parsed first premise atom of @p rule.
+/// @return True when the premises and the head match the rule, false otherwise.
+/// @invariant Pure read into caller structs; allocates and mints nothing; asserts
+///            that @p rule has exactly @p premiseCount premises.
+/// @see allowed, matchPremises, unify.
 inline bool bindFiring(StrSpan rule, const StrSpan* premises, int32_t premiseCount, StrSpan head,
-                       Binding& out) {
-    constexpr int32_t kCap = ExecutionParameters::MAX_EXPRESSIONS + 2;
+                       Binding& out, Atom* firstRuleAtomOut = nullptr) {
+    // The premises of a fired rule, at most the storage cap of a rule.
+    constexpr int32_t kCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 2;
     StrSpan ruleTexts[kCap + 1];
     const int32_t atoms = atomSpans(rule, ruleTexts, kCap + 1);
     assert(atoms >= 2 && atoms - 1 == premiseCount && "bindFiring: the firing cites every premise of its rule");
     Atom ruleAtoms[kCap + 1];
     for (int32_t i = 0; i < atoms; ++i) parseAtom(ruleTexts[i], ruleAtoms[i]);
+    if (firstRuleAtomOut != nullptr) *firstRuleAtomOut = ruleAtoms[0];
     Atom firing[kCap];
     for (int32_t i = 0; i < premiseCount; ++i) parseAtom(premises[i], firing[i]);
     bool used[kCap] = {};
@@ -220,17 +255,15 @@ inline bool bindFiring(StrSpan rule, const StrSpan* premises, int32_t premiseCou
 /// @param variable An open variable of the rule.
 /// @return Whether @p variable is constrained by typings in fixed sets alone.
 inline bool typedOnly(StrSpan rule, StrSpan variable) {
-    constexpr int32_t kCap = ExecutionParameters::MAX_EXPRESSIONS + 3;
+    // The premises and the head of a rule, at most the storage cap of a rule.
+    constexpr int32_t kCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 3;
     StrSpan texts[kCap];
     const int32_t atoms = atomSpans(rule, texts, kCap);
     bool named = false;
     for (int32_t i = 0; i + 1 < atoms; ++i) {
         Atom atom;
         parseAtom(texts[i], atom);
-        bool names = false;
-        for (int32_t a = 0; a < atom.argCount; ++a)
-            if (equalSpans(atom.args[a], variable)) names = true;
-        if (!names) continue;
+        if (!spanListContains(atom.args, atom.argCount, variable)) continue;
         named = true;
         const bool typing = !atom.negated && equalSpans(atom.predicate, StrSpan("in", 2)) && atom.argCount == 2
             && equalSpans(atom.args[0], variable) && startsWithSpan(atom.args[1], "u_", 2);
@@ -254,38 +287,62 @@ inline bool typedOnly(StrSpan rule, StrSpan variable) {
 /// @param second The name the catch admitted at `marker2`.
 /// @return Whether such a segment is on the path.
 inline bool caughtOnPath(StrSpan scope, StrSpan chain, StrSpan first, StrSpan second) {
-    static const StrSpan open("_boundary_is_", 13);
-    static const StrSpan boundary("_boundary_", 10);
-    for (int32_t at = 0; at + open.len <= scope.len; ++at) {
-        if (!equalSpans(StrSpan(scope.ptr + at, open.len), open)) continue;
-        int32_t p = at + open.len;
+    for (int32_t at = 0; at + 13 <= scope.len; ++at) {
+        if (!startsWithSpan(StrSpan(scope.ptr + at, scope.len - at), "_boundary_is_", 13)) continue;
+        int32_t p = at + 13;
         const auto take = [&](StrSpan part) {
-            if (p + part.len > scope.len || !equalSpans(StrSpan(scope.ptr + p, part.len), part)) return false;
+            if (!startsWithSpan(StrSpan(scope.ptr + p, scope.len - p), part.ptr,
+                    static_cast<std::size_t>(part.len))) return false;
             p += part.len;
             return true;
         };
         if (!take(chain) || !take(StrSpan("_", 1)) || !take(first) || !take(StrSpan("_", 1)) || !take(second))
             continue;
-        if (p == scope.len) return true;
-        if (p + boundary.len <= scope.len && equalSpans(StrSpan(scope.ptr + p, boundary.len), boundary))
+        if (p == scope.len || startsWithSpan(StrSpan(scope.ptr + p, scope.len - p), "_boundary_", 10))
             return true;
     }
     return false;
 }
 
+/// @brief Whether a value is a witness forced in a block above a strong step
+///        block (D-1024).
+///
+/// @details
+/// A forced witness is named `force_lev_<L>_<n>`, where L is the level
+/// (`Memory::level`) of the block whose split forced it
+/// (`TemporaryWitnessStore::materialize`, called by
+/// `DisintegrationProcessor::disintegrateExpr2` with the block's level).
+/// `ProofGridBuilder::addTheoremToMemory` gives a lemma's premise blocks the
+/// levels of their chain positions and its step block one level more than the
+/// last premise's block, so a forced witness of a lower level was forced in a
+/// block above the step block, from the lemma's premises, and one of the step
+/// block's own level was forced in the step block. Every other name (`rec`, a lemma variable, an `it_`, `int_`
+/// or test witness) is no premise's witness.
+///
+/// @param value     The bound value of a hypothesis firing.
+/// @param stepLevel The step block's `Memory::level` (positive, asserted).
+/// @return Whether @p value is `force_lev_<L>_<n>` with L below @p stepLevel.
+inline bool namedByPremise(StrSpan value, int stepLevel) {
+    assert(stepLevel > 0 && "namedByPremise: a step block lies below its lemma's premise blocks");
+    const WitnessName name = classifyWitnessName(value);
+    return name.kind == WitnessNameKind::Forced && name.level < stepLevel;
+}
+
 /// @brief Whether a strong hypothesis firing stands
-///        (D-742).
+///        (D-742, D-1024).
 ///
 /// @details
 /// Binds the rule's open variables (`bindFiring`, asserted to match). The
 /// rule's first premise is its bound, `in3[m,x,n,+]` or, for the
-/// multiplication catcher, `in3[x,m,n,*]`. The bound value m must be `rec`, or
-/// the two values at the bound's first two slots must be the names a catch of
-/// the rule's own chain admitted on the firing scope's path (`caughtOnPath`).
-/// A variable other than m and x whose only premises are typings in fixed sets
-/// (`typedOnly`) must keep its own value (equal to its name in the rule) when m
-/// is `rec`, and must be `<n>_copy` when m was caught. Every other variable is
-/// free.
+/// multiplication catcher, `in3[x,m,n,*]`. The firing stands in two cases:
+/// - m is `rec`, or a witness a premise of the lemma named (`namedByPremise`),
+///   the rule is not partner-merged, and every variable other than m and x
+///   whose only premises are typings in fixed sets (`typedOnly`) keeps its own
+///   value (equal to its name in the rule);
+/// - m is not `rec`, the two values at the bound's first two slots are the
+///   names a catch of the rule's own chain admitted on the firing scope's path
+///   (`caughtOnPath`), and every such typed-alone variable is `<n>_copy`.
+/// Every other variable is free.
 ///
 /// @param rule          The fired hypothesis rule.
 /// @param product       Whether @p rule is the multiplication catcher.
@@ -298,39 +355,118 @@ inline bool caughtOnPath(StrSpan scope, StrSpan chain, StrSpan first, StrSpan se
 /// @param partnerMerged Whether @p rule is a partner-merged hypothesis (a
 ///                      partner written as n); it stands only at a caught m
 ///                      (D-737).
+/// @param stepLevel     The step block's `Memory::level` (positive, asserted).
 /// @return Whether the firing stands.
 inline bool allowed(StrSpan rule, bool product, const StrSpan* premises, int32_t premiseCount,
-                    StrSpan head, StrSpan firingScope, StrSpan catchChain, bool partnerMerged) {
+                    StrSpan head, StrSpan firingScope, StrSpan catchChain, bool partnerMerged,
+                    int stepLevel) {
+    assert(stepLevel > 0 && "allowed: a step block lies below its lemma's premise blocks");
     Binding binding;
-    const bool matched = bindFiring(rule, premises, premiseCount, head, binding);
+    Atom bound;
+    const bool matched = bindFiring(rule, premises, premiseCount, head, binding, &bound);
     assert(matched && "allowed: a hypothesis firing matches its rule");
     (void)matched;
-    constexpr int32_t kCap = ExecutionParameters::MAX_EXPRESSIONS + 3;
-    StrSpan texts[kCap];
-    const int32_t atoms = atomSpans(rule, texts, kCap);
-    assert(atoms >= 2);
-    (void)atoms;
-    Atom bound;
-    parseAtom(texts[0], bound);
     assert(!bound.negated && equalSpans(bound.predicate, StrSpan("in3", 3)) && bound.argCount == 4
         && startsWithSpan(bound.args[2], "u_", 2) && "allowed: a strong hypothesis opens with its bound");
     const StrSpan mVariable = product ? bound.args[1] : bound.args[0];
     const StrSpan xVariable = product ? bound.args[0] : bound.args[1];
     const StrSpan m = binding.valueOf(mVariable);
     const bool mIsRec = equalSpans(m, StrSpan("rec", 3));
-    if (partnerMerged && mIsRec) return false;
-    if (!mIsRec && !(catchChain.len > 0 && caughtOnPath(firingScope, catchChain,
-            binding.valueOf(bound.args[0]), binding.valueOf(bound.args[1]))))
+    const bool ownValues = !partnerMerged && (mIsRec || namedByPremise(m, stepLevel));
+    const bool caught = !mIsRec && catchChain.len > 0 && caughtOnPath(firingScope, catchChain,
+        binding.valueOf(bound.args[0]), binding.valueOf(bound.args[1]));
+    const StrSpan n = stripUPrefixSpan(bound.args[2]);
+    // Whether every typed-alone variable holds its own value, or `<n>_copy`.
+    const auto typedAloneAt = [&](bool copy) {
+        for (int32_t i = 0; i < binding.count; ++i) {
+            const StrSpan variable = binding.variable[i];
+            const StrSpan value = binding.value[i];
+            if (equalSpans(variable, mVariable) || equalSpans(variable, xVariable)) continue;
+            if (!typedOnly(rule, variable)) continue;
+            const bool copyOfN = value.len == n.len + 5 && equalSpans(StrSpan(value.ptr, n.len), n)
+                && equalSpans(StrSpan(value.ptr + n.len, 5), StrSpan("_copy", 5));
+            if (copy ? !copyOfN : !equalSpans(value, variable)) return false;
+        }
+        return true;
+    };
+    return (ownValues && typedAloneAt(false)) || (caught && typedAloneAt(true));
+}
+
+/// @brief Whether a statement is an instance of a strong hypothesis's head at
+///        a bound value where the hypothesis itself may stand
+///        (D-1025).
+///
+/// @details
+/// The rule's head is its last atom, its bound its first (`in3[m,x,n,+]`, or
+/// `in3[x,m,n,*]` for the multiplication catcher, as in `allowed`). The
+/// statement is such an instance when
+/// - it is a positive atom that unifies with the head (`unify`): the same
+///   predicate and argument count, a head argument `u_X` is `X` in the
+///   statement, a rule variable takes the statement's value at its place and
+///   the same value at every place of the same variable;
+/// - the bound's variable m occurs in the head, and its value is `rec` or a
+///   witness a premise of the lemma forced in a block above the step block
+///   (`namedByPremise`);
+/// - every other head variable whose only premises are typings in fixed sets
+///   (`typedOnly`) keeps its own value (equal to its name in the rule), as
+///   point 2 of D-742 demands under `rec`; any other head variable binds
+///   freely.
+/// A caught value is not covered: a catch is read from the firing scope's
+/// path (`caughtOnPath`), which a statement deposited at another scope does
+/// not carry. The head's predicate is compared before the rule is parsed, so a
+/// statement of another predicate costs one backward scan of the rule.
+///
+/// @param rule      The strong hypothesis or its multiplication catcher (an
+///                  implication chain opening with its bound and ending with
+///                  its head; asserted).
+/// @param product   Whether @p rule is the multiplication catcher.
+/// @param statement The deposited statement, one flat atom.
+/// @param stepLevel The step block's `Memory::level` (positive, asserted).
+/// @return Whether @p statement is an instance of the head of @p rule at a
+///         value where @p rule may stand.
+/// @invariant Pure; allocates nothing.
+/// @see allowed, unify, typedOnly, namedByPremise.
+inline bool headInstanceStands(StrSpan rule, bool product, StrSpan statement, int stepLevel) {
+    assert(stepLevel > 0 && "headInstanceStands: a step block lies below its lemma's premise blocks");
+    if (statement.len < 3 || statement.ptr[0] != '(') return false;
+    // The head's argument list closes right before the closing parentheses of
+    // the head and of every implication around it.
+    int32_t close = rule.len;
+    while (close > 0 && rule.ptr[close - 1] == ')') --close;
+    assert(close > 1 && rule.ptr[close - 1] == ']' && "headInstanceStands: a hypothesis rule ends with its head");
+    int32_t open = close - 1;
+    while (open > 0 && rule.ptr[open] != '[') --open;
+    int32_t start = open;
+    while (start > 0 && rule.ptr[start] != '(') --start;
+    assert(rule.ptr[open] == '[' && rule.ptr[start] == '(' && open > start + 1
+        && "headInstanceStands: a hypothesis head is a flat atom");
+    int32_t bracket = 1;
+    while (bracket < statement.len && statement.ptr[bracket] != '[') ++bracket;
+    if (!equalSpans(StrSpan(rule.ptr + start + 1, open - start - 1), StrSpan(statement.ptr + 1, bracket - 1)))
         return false;
-    const StrSpan n(bound.args[2].ptr + 2, bound.args[2].len - 2);
+    constexpr int32_t kCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 3;
+    StrSpan texts[kCap];
+    const int32_t atoms = atomSpans(rule, texts, kCap);
+    assert(atoms >= 2 && texts[atoms - 1].ptr + texts[atoms - 1].len == rule.ptr + close + 1
+        && "headInstanceStands: a hypothesis rule has a bound and ends with its head");
+    Atom bound;
+    parseAtom(texts[0], bound);
+    assert(!bound.negated && equalSpans(bound.predicate, StrSpan("in3", 3)) && bound.argCount == 4
+        && startsWithSpan(bound.args[2], "u_", 2) && "headInstanceStands: a strong hypothesis opens with its bound");
+    Atom head;
+    parseAtom(texts[atoms - 1], head);
+    Atom instance;
+    parseAtom(statement, instance);
+    Binding binding;
+    if (!unify(head, instance, binding)) return false;
+    const StrSpan mVariable = product ? bound.args[1] : bound.args[0];
+    const StrSpan m = binding.valueOf(mVariable);
+    if (m.ptr == nullptr) return false;
+    if (!equalSpans(m, StrSpan("rec", 3)) && !namedByPremise(m, stepLevel)) return false;
     for (int32_t i = 0; i < binding.count; ++i) {
-        const StrSpan variable = binding.variable[i];
-        const StrSpan value = binding.value[i];
-        if (equalSpans(variable, mVariable) || equalSpans(variable, xVariable)) continue;
-        if (!typedOnly(rule, variable)) continue;
-        const bool copyOfN = value.len == n.len + 5 && equalSpans(StrSpan(value.ptr, n.len), n)
-            && equalSpans(StrSpan(value.ptr + n.len, 5), StrSpan("_copy", 5));
-        if (mIsRec ? !equalSpans(value, variable) : !copyOfN) return false;
+        if (equalSpans(binding.variable[i], mVariable)) continue;
+        if (typedOnly(rule, binding.variable[i]) && !equalSpans(binding.value[i], binding.variable[i]))
+            return false;
     }
     return true;
 }

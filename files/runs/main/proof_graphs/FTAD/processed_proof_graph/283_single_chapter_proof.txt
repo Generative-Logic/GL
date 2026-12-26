@@ -1,0 +1,19 @@
+(sequence[N,+,i0,a,f])	main	equality1	(sequence[N,+,i0,b,f])	main	(=[b,a])	main
+(=[b,a])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(=[x̃,a]))	main	(in2[b,y,f])	main
+(in2[b,y,f])	main	disintegration	!(>[y](in[y,N])!(in2[b,y,f]))	main
+!(>[y](in[y,N])!(in2[b,y,f]))	main	expansion	(existence0[N,b,f])	main
+(existence0[N,b,f])	main	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,f]))	main	(in[b,X])	main
+(in[b,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(in[m̃,M̃])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,b,X])	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,f]))	main	expansion	(implication6[X,N,f])	main
+(implication6[X,N,f])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,X,N])	main	disintegration	!(>[X](interval[N,+,i0,b,X])!(fXY[f,X,N]))	main
+(interval[N,+,i0,b,X])	main	disintegration	!(>[X](interval[N,+,i0,b,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,b,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,b,f])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(=[x̃,a]))	main	expansion	(implication7946[f,a])	main
+(implication7946[f,a])	main	disintegration	(&(&(implication7946[f,a])(implication7947[f,b]))(implication7948[a,b,f]))	main
+(&(&(implication7946[f,a])(implication7947[f,b]))(implication7948[a,b,f]))	main	expansion	(EnumerationRelationSet1[a,b,f])	main
+(sequence[N,+,i0,b,f])	main	task formulation
+(EnumerationRelationSet1[a,b,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

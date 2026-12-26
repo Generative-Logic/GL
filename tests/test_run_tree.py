@@ -203,11 +203,27 @@ class LayoutTest(TreeTest):
         run = self.scratch.run
         self.assertEqual(run_tree.batch_dir(run, "Peano"), run / "Peano")
         self.assertEqual(run_tree.view_dir(run, "ENT1"), run / "proof_graphs" / "ENT1")
-        self.assertEqual(run_tree.book_dirs(run), {"main": run / "full_proof_graph",
-                                                   "incubator": run / "incubator" / "full_proof_graph"})
-        for name in ("configs", "Proof_Graphs", "INCUBATOR", "full_proof_graph", ""):
+        self.assertEqual(run_tree.book_dir(run, "ENT2"), run / "books" / "ENT2")
+        self.assertEqual(run_tree.books_dir(run), run / "books")
+        self.assertEqual(run_tree.library_file(run), run / "books" / "index.html")
+        self.assertEqual(run_tree.book_dir(run, "ENT2", "incubator"), run / "books" / "ENT2" / "incubator")
+        self.assertEqual(run_tree.book_dirs(run, "ENT2"), {"main": run / "books" / "ENT2",
+                                                           "incubator": run / "books" / "ENT2" / "incubator"})
+        for bad_tip in ("", ".", "..", "a/b", "a\\b"):
+            with self.subTest(bad_tip=bad_tip), self.assertRaises(AssertionError):
+                run_tree.book_dir(run, bad_tip)
+        for name in ("books", "configs", "Proof_Graphs", "BOOKS", ""):
             with self.subTest(name=name), self.assertRaises(AssertionError):
                 run_tree.batch_dir(run, name)
+        batches = [{"name": "A", "config": "A"}, {"name": "B", "config": "B", "parent": "A", "book_title": " Custom Title "},
+                   {"name": "C", "config": "C", "parent": "A"}]
+        self.assertEqual(run_tree.book_title(batches, "B"), "Custom Title")
+        self.assertEqual(run_tree.book_title(batches, "C"), "C")
+        with self.assertRaisesRegex(AssertionError, "A is no tip"):
+            run_tree.book_title(batches, "A")
+        bad_title = [{"name": "A", "config": "A", "book_title": "   "}]
+        with self.assertRaisesRegex(AssertionError, "non-empty text"):
+            run_tree.book_title(bad_title, "A")
 
     def test_folder_names_are_one_spelling(self):
         self.assertEqual(run_tree.folder_name("./theorems/"), "theorems")
@@ -698,20 +714,110 @@ class LeftoversTest(TreeTest):
         for relative in ("theorems/theorems.txt", "incubator/theorems/theorems.txt", "shortcut/full_input.zip",
                          "GL_binaries/GL_binary_shared.json", "Old/batch.json", "A/batch.json",
                          "theorems_batch/batch.json", "proof_graphs/Old/theorems/theorems.txt",
-                         "proof_graphs/A/theorems/theorems.txt", "incubator/full_proof_graph/index.html",
-                         "full_proof_graph/index.html", "run.json"):
+                         "proof_graphs/A/theorems/theorems.txt", "books/Old/index.html", "books/A/index.html",
+                         "books/index.html", "books/gl-logo.png", "books/favicon.png", "books/stray.txt",
+                         "incubator/full_proof_graph/index.html", "full_proof_graph/index.html", "run.json"):
             write(run / relative, "x")
         removed = run_tree.remove_leftovers(run, ["A", "theorems_batch"], ["A"])
-        self.assertEqual(removed, ["GL_binaries", "theorems", "shortcut", "incubator/theorems", "Old",
-                                   "proof_graphs/Old"])
+        self.assertEqual(removed, ["GL_binaries", "theorems", "shortcut", "full_proof_graph", "incubator",
+                                   "Old", "proof_graphs/Old", "books/Old", "books/stray.txt"])
         for kept in ("A/batch.json", "theorems_batch/batch.json", "proof_graphs/A/theorems/theorems.txt",
-                     "incubator/full_proof_graph/index.html", "full_proof_graph/index.html", "run.json",
-                     "configs/ConfigVisu.json"):
+                     "books/A/index.html", "books/index.html", "books/gl-logo.png", "books/favicon.png",
+                     "run.json", "configs/ConfigVisu.json"):
             with self.subTest(kept=kept):
                 self.assertTrue((run / kept).is_file())
         # A batch named like a folder of the shared layout keeps its subfolder.
         write(run / "simple_facts" / "batch.json", "x")
         self.assertEqual(run_tree.remove_leftovers(run, ["A", "theorems_batch", "simple_facts"], ["A"]), [])
+
+
+class IncubatorReplayTest(TreeTest):
+    def test_replay_incubator_matches_full_replay_and_migrates_retirements(self):
+        s = self.scratch
+
+        def inc_first(root, layout):
+            folder = root / layout["theorems_folder"]
+            with open(folder / "compiled_theorems.txt", "ab") as output:
+                output.write(b"(existence16[a,b,c,d])\n")
+            registries(root, "I1", registry={**ATOMS, "existence16": NUMBERED}, state=ZERO_STATE)
+            chapters(root, ["!(existence16[1,6,2,4])"], folder=layout["raw_folder"])
+
+        def main_retiring(root, layout):
+            folder = root / layout["theorems_folder"]
+            with open(folder / "compiled_theorems.txt", "ab") as output:
+                output.write(b"(preorder[a,d,b,c])\n")
+            registries(root, "M1", registry={**ATOMS, "preorder": NAMED}, state=RETIRING_STATE)
+            chapters(root, ["(preorder[1,2,3,4])"], folder=layout["raw_folder"])
+            compilation_state.migrate_batch(root, "M1", folders=[root / layout["theorems_folder"],
+                                                                 root / layout["raw_folder"]])
+
+        s.run_batch("I1", [], inc_first,
+                    theorems_folder="incubator/theorems", raw_proof_graph_folder="incubator/raw_proof_graph",
+                    prover={"skip_compression": True})
+        s.run_batch("M1", ["I1"], main_retiring, prover={"skip_compression": True})
+
+        full_view = self.scratch.root / "full_view"
+        inc_view = self.scratch.root / "inc_view"
+        run_tree.replay(s.run, ["I1", "M1"], full_view)
+        run_tree.replay_incubator(s.run, ["I1", "M1"], inc_view)
+
+        for sub in ("incubator/theorems", "incubator/raw_proof_graph"):
+            full_files = {p.relative_to(full_view / sub).as_posix(): p.read_bytes()
+                          for p in sorted((full_view / sub).rglob("*")) if p.is_file()}
+            inc_files = {p.relative_to(inc_view / sub).as_posix(): p.read_bytes()
+                         for p in sorted((inc_view / sub).rglob("*")) if p.is_file()}
+            self.assertEqual(inc_files, full_files)
+        self.assertIn("!(preorder[1,4,6,2])\tmain\ttask formulation\n",
+                      (inc_view / "incubator/raw_proof_graph/0_single_chapter_proof.txt").read_text(encoding="utf-8"))
+        self.assertFalse((inc_view / "theorems").exists())
+        self.assertFalse((inc_view / "GL_binaries").exists())
+
+    def test_replay_incubator_asserts_when_compilation_state_sidecar_is_missing(self):
+        s = self.scratch
+        s.run_batch("I1", [], appending("(i1)"),
+                    theorems_folder="incubator/theorems", raw_proof_graph_folder="incubator/raw_proof_graph",
+                    prover={"skip_compression": True})
+        (run_tree.batch_dir(s.run, "I1") / "GL_binaries" / "GL_compilation_state_I1.json").unlink()
+        with self.assertRaisesRegex(AssertionError, "native compiler omitted state: I1"):
+            run_tree.replay_incubator(s.run, ["I1"], self.scratch.root / "broken_inc")
+
+    def test_replay_raw_with_next_chapter_numbering_and_assertions(self):
+        target = self.scratch.root / "raw_target"
+        empty_src = self.scratch.root / "raw_empty"
+        target.mkdir(parents=True)
+        empty_src.mkdir(parents=True)
+
+        self.assertEqual(run_tree._replay_raw_with_next(empty_src, target, None), (0, 0))
+
+        src1 = self.scratch.root / "raw_src1"
+        write(src1 / "0_single_chapter_proof.txt", "c0\n")
+        write(src1 / "2_induction.txt", "c2\n")
+        write(src1 / run_tree.RAW_LIST, "r1\nr2\n")
+        self.assertEqual(run_tree._replay_raw_with_next(src1, target, None), (2, 3))
+        self.assertTrue((target / "0_single_chapter_proof.txt").is_file())
+        self.assertTrue((target / "2_induction.txt").is_file())
+
+        src2 = self.scratch.root / "raw_src2"
+        write(src2 / "0_or_theorem.txt", "c3\n")
+        write(src2 / run_tree.RAW_LIST, "r3\n")
+        self.assertEqual(run_tree._replay_raw_with_next(src2, target, 3), (1, 4))
+        self.assertEqual((target / "3_or_theorem.txt").read_text(encoding="utf-8"), "c3\n")
+        self.assertEqual((target / run_tree.RAW_LIST).read_text(encoding="utf-8"), "r1\nr2\nr3\n")
+
+        src_dup = self.scratch.root / "raw_dup"
+        write(src_dup / "0_or_theorem.txt", "dup\n")
+        with self.assertRaisesRegex(AssertionError, "exists already"):
+            run_tree._replay_raw_with_next(src_dup, target, 3)
+
+        src_bad = self.scratch.root / "raw_bad"
+        write(src_bad / "not_a_chapter.txt", "x\n")
+        with self.assertRaisesRegex(AssertionError, "no chapter of a raw proof-graph folder"):
+            run_tree._replay_raw_with_next(src_bad, target, 4)
+
+        src_dir = self.scratch.root / "raw_dir"
+        (src_dir / "0_dir_chapter").mkdir(parents=True)
+        with self.assertRaisesRegex(AssertionError, "no chapter of a raw proof-graph folder"):
+            run_tree._replay_raw_with_next(src_dir, target, 4)
 
 
 if __name__ == "__main__":

@@ -149,9 +149,14 @@ namespace gl {
         /// it did. The floor is in bytes: a grant that would leave fewer free
         /// bytes than the floor runs the valve first.
         ///
-        /// @param valve      Relief call; empty clears the valve.
-        /// @param floorBytes Free bytes a grant must leave; >= 1 with a valve.
-        void setPressureValve(std::function<bool()> valve, int64_t floorBytes);
+        /// @param valve             Relief call; empty clears both valves.
+        /// @param floorBytes        Free bytes a grant must leave; >= 1 with a valve.
+        /// @param emergencyFallback Optional last-resort relief call invoked only
+        ///                          when `room() < bytes` and `valve` has no
+        ///                          more victims (never runs for floor-only
+        ///                          deficits).
+        void setPressureValve(std::function<bool()> valve, int64_t floorBytes,
+                              std::function<bool()> emergencyFallback = nullptr);
 
         /// @brief Attach a pool's idle trimmer and its idle-bytes probe.
         ///
@@ -184,29 +189,92 @@ namespace gl {
         /// @return Bytes, never negative.
         int64_t idleBytesExcept(const void* requester) const;
 
+        /// @brief Idle committed bytes of one attached pool.
+        /// @details The probe of `owner`, read under `valveMutex_`; 0 for an
+        ///          owner that attached no trimmer (null, or a pool without a
+        ///          budget).
+        /// @param owner The pool.
+        /// @return Bytes, never negative.
+        int64_t idleBytesOf(const void* owner) const;
+
+        /// @brief Suppress the OOM emergency in-window fallback on the current
+        ///        thread for the lifetime of this guard.
+        ///
+        /// @details
+        /// Background steward prefetch loads run on executor threads and must
+        /// never invoke `emergencyFallback` (`pickVictimInsideWindow`) to evict
+        /// another in-window block to make room for a speculative reload.
+        /// Nesting-safe via a thread-local depth counter; restores on scope exit.
+        class SuppressEmergencyFallbackScope {
+        public:
+            /// @brief Increment the thread-local emergency-fallback suppression
+            ///        depth on entry.
+            ///
+            /// @details Nested guards accumulate so inner suppression never
+            ///          clears an outer guard prematurely.
+            /// @return Nothing.
+            SuppressEmergencyFallbackScope();
+
+            /// @brief Restore the thread-local emergency-fallback suppression
+            ///        depth on exit.
+            ///
+            /// @details Asserts the depth is positive before decrementing.
+            /// @return Nothing.
+            ~SuppressEmergencyFallbackScope();
+
+            SuppressEmergencyFallbackScope(const SuppressEmergencyFallbackScope&) = delete;
+            SuppressEmergencyFallbackScope& operator=(const SuppressEmergencyFallbackScope&) = delete;
+        };
+
+        /// @brief Whether the current thread suppresses `emergencyFallback`.
+        ///
+        /// @details Reads the thread-local depth maintained by
+        ///          `SuppressEmergencyFallbackScope`.
+        /// @return `true` inside at least one `SuppressEmergencyFallbackScope`.
+        static bool isEmergencyFallbackSuppressed();
+
+        /// @brief Whether the current thread is executing inside
+        ///        `relieveBeforeReserve`.
+        ///
+        /// @details
+        /// Reads the thread-local relief guard maintained by
+        /// `relieveBeforeReserve`. Nested relief returns `false` without
+        /// trimming other pools, so callers such as the steward's eviction path
+        /// skip optional allocations on `lbMemory()` whenever this returns
+        /// `true` and fall straight through to raw SSD eviction.
+        ///
+        /// @return `true` while `relieveBeforeReserve` is active on this thread.
+        static bool inRelief();
+
         /// @brief Make room before a charge of `bytes`.
         ///
         /// @details
         /// Nothing runs while the charge leaves the valve's floor free (or,
-        /// without a valve, while it fits). Otherwise the idle trimmers run
-        /// first, except the requester's own when it names itself (a pool
-        /// whose grants reuse its idle committed blocks before committing new
-        /// ones gains nothing from trimming them). If the floor is still not
-        /// met, the valve runs once (one relief per charge, the throttle that
-        /// keeps growth at the eviction rate) and the trimmers return what it
-        /// freed; while the charge does not fit at all, the valve keeps running
-        /// as long as it frees memory. Memory the valve returns to the requester
-        /// itself counts as room: an evicted logic block's blocks land in the
-        /// main pool's recycle queue, committed and charged, where the
-        /// requester's grant reuses them (its caller measures the grant again).
-        /// A call made from inside the relief returns at once (the valve's own
-        /// grants are part of its relief).
+        /// without a valve, while it fits) — returning `true` immediately so a
+        /// caller whose `tryReserve` loses a concurrent race to another thread
+        /// retries relief instead of assuming exhaustion. Otherwise the idle
+        /// trimmers run first, except the requester's own when it names itself
+        /// (a pool whose grants reuse its idle committed blocks before
+        /// committing new ones gains nothing from trimming them). If the floor
+        /// is still not met, the valve runs once (one relief per charge, the
+        /// throttle that keeps growth at the eviction rate) and the trimmers
+        /// return what it freed; while the charge does not fit at all, the
+        /// valve keeps running as long as it frees memory. Memory the valve
+        /// returns to the requester itself counts as room: an evicted logic
+        /// block's blocks land in the main pool's recycle queue, committed and
+        /// charged, where the requester's grant reuses them (its caller
+        /// measures the grant again). A call made from inside the relief
+        /// returns `false` at once (the valve's own grants are part of its
+        /// relief and must not re-enter).
         ///
         /// @param bytes     Positive bytes about to be charged.
         /// @param requester The pool whose trimmer is skipped, or null to run
         ///                  every trimmer.
-        /// @return Nothing.
-        void relieveBeforeReserve(int64_t bytes, const void* requester);
+        /// @return `true` when free headroom already cleared the floor/need
+        ///         without invoking relief, OR when trimming or the valve freed
+        ///         at least one block/byte; `false` when nested in relief or
+        ///         neither trimming nor the valve made any progress.
+        bool relieveBeforeReserve(int64_t bytes, const void* requester);
 
     private:
         std::atomic<int64_t> limit_;
@@ -220,14 +288,6 @@ namespace gl {
         /// @return Bytes decommitted.
         int64_t trimIdle(const void* requester);
 
-        /// @brief Idle committed bytes of one attached pool.
-        /// @details The probe of `owner`, read under `valveMutex_`; 0 for an
-        ///          owner that attached no trimmer (null, or a pool without a
-        ///          budget).
-        /// @param owner The pool.
-        /// @return Bytes, never negative.
-        int64_t idleBytesOf(const void* owner) const;
-
         /// @brief One attached idle trimmer.
         struct IdleTrimmer {
             const void* owner;
@@ -237,6 +297,7 @@ namespace gl {
 
         mutable std::mutex valveMutex_;
         std::function<bool()> valve_;
+        std::function<bool()> emergencyFallback_;
         std::atomic<int64_t> floorBytes_{ -1 };
         std::vector<IdleTrimmer> trimmers_;
     };

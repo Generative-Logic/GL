@@ -1,0 +1,32 @@
+(downLevel[N,+,*,i0,i1,n,k,e,X,Z,G,H]) :=
+(&
+	(sequence[N,+,i0,n,X])
+	(&
+		(sequence[N,+,i0,n,Z])
+		(&
+			(sequence[N,+,i0,n,G])
+			(&
+				(sequence[N,+,i0,n,H])
+				(&
+					(>[i,h]
+						(in2[i,h,H])
+						(>[]
+							(in[i,N])
+							(>[]
+								(preorder[N,*,e,i])
+								(in2[i,h,G])
+							)
+						)
+					)
+					(>[i,h]
+						(in2[i,h,H])
+						(>[]
+							(lowerInClass[N,+,*,k,e,i])
+							(finCell[N,i0,i1,+,*,k,e,i,X,Z,G,h])
+						)
+					)
+				)
+			)
+		)
+	)
+)

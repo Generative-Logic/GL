@@ -7,6 +7,8 @@
 #pragma once
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../logical_block/equivalence_queries.hpp"
+#include "../logical_block/shared_fact_store.hpp"
+#include "../memory_infra/witness_names.hpp"
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory.hpp"
@@ -17,8 +19,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -34,7 +34,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -43,8 +42,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -110,6 +107,94 @@ public:
 /// @return None; construction binds the supplied references.
 CaseProcessor(AdmissionPolicy& admissionPolicy, const ce::AnchorInfo& anchorInfo, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, CaseLedger& caseLedger, EquivalenceQueries& equivalenceQueries, ProofHistory& proofHistory);
 
+/// @brief Result of probing an `_ordis_` branch's scope chain for its asserted
+///        disjunct's negation.
+///
+/// @details
+/// Holds the scope along the ancestor walk at which the disjunct's negation is
+/// established — either literally at @ref scopeId (`canonicalized == false`,
+/// `sourceScopeId == scopeId`) or by canonicalizing the raw negation under
+/// @ref scopeId's equivalence classes (`canonicalized == true`) so it matches a
+/// registered `intKnownStatements` row `(knownExprId, sourceScopeId)` at
+/// @ref scopeId or an ancestor. A zero `scopeId` means no refutation was found.
+///
+/// @see CaseProcessor::findOrDisjunctRefutation
+struct OrDisjunctRefutation {
+    NameId scopeId = 0;
+    NameId knownExprId = 0;
+    NameId sourceScopeId = 0;
+    bool canonicalized = false;
+};
+
+/// @brief Probe an ancestor scope chain for an `_ordis_` disjunct refutation,
+///        literally or up to each scope's complete equivalence classes.
+///
+/// @details
+/// Walks the validity chain upward from @p startScopeId to `NameMap::MAIN_ID`.
+/// At each scope `a`, first probes `intKnownStatements` directly for `disjNeg`.
+/// If not literally known and canonical equivalence rewriting applies
+/// (`!parameters.skip_eq_classes` and @p disjNeg is neither an equality nor a
+/// negated equality) while `a` carries a non-empty class bucket, canonicalizes
+/// @p disjNeg under `a`'s complete equivalence classes (`canonicalFormAtScope`)
+/// without minting or collecting evidence and checks `intKnownStatements` for
+/// that canonical form across `a` up to `NameMap::MAIN_ID` (recording the
+/// shallowest matching owner `sourceScopeId`). If that direct canonical form
+/// misses because equivalence classes grew after an equivalent known row was
+/// written, queries `body.lbMemory.canonicalUses.statementMatches` via
+/// `canonicalTemplates.matchingCanonicalTemplatesPrepared` to match any known
+/// spelling at `a` or an ancestor sharing @p disjNeg's canonical form at `a`
+/// (selecting the shallowest owning ancestor, breaking ties by decoded text).
+/// When @p shallowest is false, returns immediately on the first hit; when
+/// @p shallowest is true, continues up to `NameMap::MAIN_ID` so the shallowest
+/// qualifying scope wins — preventing branch-local `equality1` echoes from
+/// shadowing a canonicalized parent contradiction receipt during dead-branch
+/// retirement.
+///
+/// @param body         Owning logical block carrying `nameMap`,
+///                     `intKnownStatements`, `canonicalEquivalenceClassesMap`,
+///                     and `lbMemory.canonicalUses.statementMatches`.
+/// @param disjNeg      Negation of the `_ordis_` branch's asserted disjunct.
+/// @param startScopeId Starting scope for the ancestor walk (typically the
+///                     branch scope or parent cohort scope).
+/// @param shallowest   Whether to keep walking to `NameMap::MAIN_ID` after a
+///                     match in order to select the shallowest qualifying scope.
+/// @return Matching `OrDisjunctRefutation`, or zero-initialized result on miss.
+/// @invariant Does not mint into `body.nameMap` (`NameMap::lookup` only),
+///            zero-heap, deterministic (`I-84`), and thread-safe over per-worker
+///            scratch arenas while called single-threaded per block; fallback
+///            may synchronize `canonicalUses.statementMatches`.
+/// @see OrDisjunctRefutation, refutedOrBranchAtOrAbove, ordisMerge,
+///      drainDeadOrBranches, drainPendingOrReleases.
+inline OrDisjunctRefutation findOrDisjunctRefutation(
+    Memory& body, StrSpan disjNeg, NameId startScopeId, bool shallowest) const;
+
+/// @brief Slow-path ancestor scan for an `_ordis_` disjunct refutation whose
+///        stored known row is non-canonical under the scope's current classes.
+///
+/// @details
+/// Called by `drainDeadOrBranches` only when the O(1) `findOrDisjunctRefutation`
+/// fast path returns zero — for example, when an equivalence class gained a
+/// smaller representative between staging and draining, leaving the previously
+/// matched `intKnownStatements` row under the old spelling. Walks `a` upward
+/// from @p startScopeId to `NameMap::MAIN_ID`; for each scope carrying a
+/// non-empty canonical class bucket, canonicalizes @p disjNeg at `a` and scans
+/// `intEncodedStatements` for a known row at `a` or an ancestor with the same
+/// polarity, core head, and canonical form at `a`, keeping the shallowest
+/// matching scope `a` (and shallowest owning row `sourceScopeId`).
+///
+/// @param body         Owning logical block carrying `nameMap`,
+///                     `intEncodedStatements`, `intKnownStatements`, and
+///                     `canonicalEquivalenceClassesMap`.
+/// @param disjNeg      Negation of the `_ordis_` branch's asserted disjunct.
+/// @param startScopeId Starting scope for the ancestor walk (the branch scope).
+/// @return Matching `OrDisjunctRefutation` with `canonicalized == true`, or
+///         zero-initialized result on miss.
+/// @invariant Non-minting (`NameMap::lookup` only), zero-heap, and thread-safe
+///            over per-worker scratch arenas.
+/// @see OrDisjunctRefutation, findOrDisjunctRefutation, drainDeadOrBranches.
+OrDisjunctRefutation findEquivalentOrDisjunctRefutation(
+    Memory& body, StrSpan disjNeg, NameId startScopeId) const;
+
 private:
 /// @brief Whether one OR disjunct already holds at a scope, so that a
         ///        case split on its OR could only reproduce that scope
@@ -142,6 +227,76 @@ private:
 bool orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memory& mb,
                               int32_t depth = 0);
 
+/// @brief The cohort of one live `_ordis_` case, with its signature and
+///        its assumption.
+///
+/// @details
+/// Classifies the case scope (it must be an `_ordis_` scope with a
+/// wrapped `(disjunct)` payload and a parent, asserted) and recovers the
+/// cohort id from the interned parent text and signature without
+/// minting (`lookupOrCohortId`). The out-spans alias the NameMap's
+/// sub-table bytes and stay valid until the next mint into the NameMap
+/// (I-3).
+///
+/// @param body          Owning resident block.
+/// @param vid           A case scope of `orLiveBranches`.
+/// @param signatureOut  Receives the OR signature of the case scope.
+/// @param disjunctOut   Receives the case's assumption, unwrapped.
+/// @return The cohort id, never 0 (asserted): a case scope exists only
+///         for an opened cohort, whose parent and signature were
+///         interned when it opened.
+/// @see retireSatisfiedOrCohorts, retireHeldOrCohorts, retireOrCohortSet.
+int32_t liveOrCaseCohort(Memory& body, NameId vid, StrSpan& signatureOut,
+                         StrSpan& disjunctOut);
+
+/// @brief Retire a set of open OR cohorts with the steps shared by
+///        `retireSatisfiedOrCohorts` and `retireHeldOrCohorts`.
+///
+/// @details
+/// Every live case of a cohort in @p retired that is not filtered is
+/// queued on `pendingWipeScopes`; every case queued there leaves
+/// `orLiveBranches`; the cohorts' `orDisjunctCount`,
+/// `orPendingBranches`, `orPendingLevels` and `orStarterPick` rows leave
+/// (a stale `pendingOrReleases` staging is the release drain's defined
+/// skip on the missing count row); the block is marked mutated. The
+/// processed-or ledger row, frozen cases, `orBookkeeping` runs,
+/// `orRetiredDisjuncts` and every history line stay.
+///
+/// @param body    Owning resident block.
+/// @param retired The cohort ids to retire; not empty (asserted).
+/// @return (void)
+/// @invariant Mints nothing into the NameMap or the `lbStateInterner`.
+/// @see retireSatisfiedOrCohorts, retireHeldOrCohorts,
+///      retireDuplicateOrCohorts.
+void retireOrCohortSet(Memory& body, ColdHashSet<PodKeyStore<int32_t>>& retired);
+
+/// @brief Remove every parked record of one OR at one parent scope from
+///        `rejectedMapOrdis2`, under any key.
+///
+/// @details
+/// A parked OR is filed under each eligible disjunct's key at its scope
+/// (`consumeOrLeavesCohort`); a wake erases only the woken key and
+/// re-deposits the OR after clearing its processed-or ledger row
+/// (`RejectedSourceReplay::revisitRejectedOrdis2`), and a class merge that
+/// rewrites a parked copy clears the row too. Called by
+/// `retireHeldOrCohorts` for each cohort it retires, so that no remaining
+/// record can open the retired OR again. Each key of @p parent loses, by
+/// `HashMap::eraseBlobFromRun`, the records whose OR statement is
+/// @p signature; a key left empty is erased (`eraseBlobIf`), a key that
+/// keeps other records is reported to `canonicalUses.ordis2Sources`. An OR
+/// that was never parked (its text not in the `valueInterner`) has no
+/// record: nothing to remove.
+///
+/// @param body      Owning resident block.
+/// @param parent    The cohort's parent scope (NameMap id).
+/// @param signature The OR's clean signature text, the parked statement.
+/// @return (void)
+/// @invariant Mints nothing; touches only `rejectedMapOrdis2` and its
+///            source index.
+/// @see retireHeldOrCohorts, consumeOrLeavesCohort,
+///      RejectedSourceReplay::revisitRejectedOrdis2.
+void removeParkedOrRecords(Memory& body, NameId parent, StrSpan signature);
+
 /// @brief Whether one OR disjunct is refuted at a scope: it is false
         ///        there, so a case that must prove it can close only by
         ///        becoming contradictory (D-789).
@@ -169,9 +324,10 @@ bool orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memory& mb,
         ///         ancestor.
         /// @invariant Creates no proof row and mints nothing in the NameMap;
         ///            only `elementKnownAtOrAbove`'s arena-backed derived
-        ///            comparison indexes are synchronized.
-        /// @see orDisjunctTrueAt, elementKnownAtOrAbove,
-        ///      retireRefutedOrIntegrationCases.
+        ///            comparison indexes are synchronized. Delegates directly
+        ///            to `EquivalenceQueries::orDisjunctRefutedAt`.
+        /// @see EquivalenceQueries::orDisjunctRefutedAt, orDisjunctTrueAt,
+        ///      elementKnownAtOrAbove, retireRefutedOrIntegrationCases.
 bool orDisjunctRefutedAt(StrSpan clean, NameId scopeId, Memory& mb,
                               int32_t depth = 0);
 
@@ -185,12 +341,15 @@ public:
 /// The statement is an instance of an `or`-category compact or of an
 /// `implication`-category compact. Its disjuncts are the OR's elements, or,
 /// for an implication `E1 => ... => En-1 => head`, the negations of its
-/// premises `E1 .. En-1` and its head. Each element is instantiated with the
-/// statement's arguments (`replaceKeysScratch`, the substitution
-/// `orDisjunctTrueAt` applies to conjunctions), a premise is negated
-/// (`DefinitionExpansion::negateScratch`), and the disjunct is looked up
-/// with `statementKnownAtOrAbove` at @p scopeId: a row at the scope or an
-/// ancestor, literally or up to the scope's complete classes. An
+/// premises `E1 .. En-1` and its head. Each element is instantiated with the statement's arguments
+/// (`replaceKeysScratch`, the substitution `orDisjunctTrueAt` applies to
+/// conjunctions), a premise is negated (`DefinitionExpansion::negateScratch`),
+/// and the disjuncts are checked in three cheap-to-expensive passes at
+/// @p scopeId: literal lookup (and shared anchor facts when
+/// `mb.readsSharedFacts` is set) before initializing canonical classes,
+/// canonical-text literal lookup before touching the canonical template index,
+/// and finally a single `ensureCanonicalTemplateIndex` plus
+/// `matchingCanonicalTemplatesPrepared` across relevant disjuncts. An
 /// implication whose elements carry a bound variable (an argument that is
 /// not one of its signature's) is not ground and never implied.
 ///
@@ -224,6 +383,30 @@ public:
 /// @see EquivalenceQueries::statementKnownAtOrAbove, orDisjunctTrueAt,
 ///      usedAsPremiseCore, StatementMemory::addExprToMemoryBlock.
 bool compactStatementImplied(StrSpan expr, NameId scopeId, Memory& mb);
+
+/// @brief Whether a positive compiled existence statement already has an
+///        existing witness fulfilling every element at @p scopeId or above.
+///
+/// @details
+/// Instantiates the existence definition's elements with the statement's actual
+/// arguments and renames every bound witness token to `pi_<i>`, ordering non-`(in[`
+/// constraints before domain `(in[` constraints so narrow relational rows drive
+/// the search. Then backtracks across known rows (and shared anchor facts when
+/// `mb.readsSharedFacts` is set) via `EquivalenceQueries` to test whether one
+/// consistent witness tuple already satisfies every element up to the complete
+/// classes of @p scopeId. Used in primed incubator contradiction blocks to avoid
+/// minting redundant `force_lev_` witnesses for already-witnessed existences.
+///
+/// @param expr    Deposited expression text (clean, canonical MPL).
+/// @param scopeId Minted scope of the target deposit.
+/// @param mb      Owning block, its classes, known statements and shared-fact flag.
+/// @return True iff @p expr is a positive flat compiled `existence` compact whose
+///         elements already hold for some witness tuple at @p scopeId or an ancestor.
+/// @invariant Creates no proof row and mints nothing in the NameMap.
+/// @see EquivalenceQueries::collectOpenElementRows,
+///      EquivalenceQueries::elementKnownAtOrAbove,
+///      OrImplicationProcessor::materializeOrImplication.
+bool existenceAlreadyWitnessed(StrSpan expr, NameId scopeId, Memory& mb);
 
 /// @brief Return the refuted `_ordis_` branch scope at or above a
         ///        validity scope, staging it for retirement — or 0 when the
@@ -398,7 +581,7 @@ inline int32_t pickTopOrDisjunct(const StrSpan* disjuncts, int32_t n,
                                          const StrSpan* anchorArgs,
                                          int32_t anchorArgN);
 
-private:
+public:
 /// @brief Collect the LB's anchor arguments — the ranking's
         ///        anchor-slot set.
         ///
@@ -445,8 +628,10 @@ public:
         ///        after its drain; nullptr removes the rows immediately.
         /// @return Nothing; records contributions and emits complete conclusions.
         /// @invariant Contributions never mix cohort parents or OR signatures.
+        /// @invariant At convergence every counted case has a current or a
+        ///            saved level row (asserted, I-291).
         /// @see standardProcessing, addExprToMemoryBlock, drainDeadOrBranches,
-        ///      StatementRegistryOperations::RowRemovalBatch.
+        ///      freezeResolvedOrBranches, StatementRegistryOperations::RowRemovalBatch.
 inline void ordisMerge(StrSpan addExpression,
                                StrSpan effectiveValidity,
                                const int* addExpressionLevels,
@@ -477,6 +662,39 @@ int32_t orCohortStatementCount(const Memory& body, StrSpan parent,
             StrSpan signature, OrScopeKind kind) const;
 
 public:
+/// @brief Tally statement counts for all `_ordis_` cohorts in one pass over `intEncodedStatements`.
+///
+/// @details
+/// Aggregates `body.intEncodedStatements` by `validityId` first (pure integer loop,
+/// zero string decoding), then walks each unique scope's `NameMap::parentOf` chain
+/// and credits every ancestor whose raw final boundary segment begins with `"ordis_"`
+/// (excluding `<goal>_subproof_ordis_...` payloads, matching `orCohortStatementCount`
+/// exactly) and whose signature is already interned in `body.lbStateInterner`.
+/// The output map is keyed by `packInt32Pair(parentId, sigStateId)`.
+///
+/// @param body      Owning resident block.
+/// @param gArena    General-tier scratch arena hosting temporary maps (caller owns frame).
+/// @param outCounts Output map populated with non-zero `(parentId, sigStateId) -> count` entries.
+/// @return Nothing.
+/// @invariant Zero heap allocation; read-only on @p body; exact match with
+///            `orCohortStatementCount(..., OrScopeKind::Disintegration)` for every interned cohort.
+/// @see orCohortStatementCount, retireHeldOrCohorts.
+void buildOrDisintegrationStatementCounts(const Memory& body, ScratchArena& gArena,
+            ColdHashMap<PodKeyStore<int64_t>, int32_t>& outCounts) const;
+
+/// @brief Capture the transient input-version stamp for `retireHeldOrCohorts`.
+///
+/// @details Reads every container write epoch (including `intToBeProved` and
+/// `closedOrGoalLevels`), equivalence-class version, and scalar flag
+/// (including `goalPending`) consumed by `retireHeldOrCohorts`,
+/// `commonOrCaseAt`, and `orDisjunctTrueAt`.
+///
+/// @param body Owning resident block.
+/// @return Populated `Memory::RetireHeldOrStamp` with `valid == true`.
+/// @invariant Pure read; zero heap allocation.
+/// @see retireHeldOrCohorts, Memory::RetireHeldOrStamp.
+Memory::RetireHeldOrStamp captureRetireHeldOrStamp(const Memory& body) const;
+
 /// @brief End-of-burst drain of the dead OR-branch inbox — retire every
 ///        `_ordis_` branch whose asserted disjunct is refuted, shrink
 ///        its cohort's bookkeeping, and re-check convergence at the
@@ -523,10 +741,12 @@ public:
 ///    reaches the reduced count re-fires through `ordisMerge` (the
 ///    canonical promotion path — parent-scope emission via
 ///    `sameIterationInternalMail`, `or convergence` history citing the
-///    surviving branches, per-branch collapse of the converged copy).
-///    A row whose survivor statement is gone from its branch scope is
-///    a defined skip — that expression converged earlier and already
-///    lives at the parent.
+///    surviving branches, per-branch collapse of the converged copy),
+///    deposited from the row's first surviving case with that case's
+///    current level row or, for a frozen case, the levels saved at its
+///    freeze. A row that converged before re-fires too: convergence keeps
+///    every case's level row. The first survivor has one of the two
+///    rows (asserted, I-291).
 ///
 /// A staged branch whose cohort has no `orDisjunctCount` row is a
 /// defined skip: the cohort was retired wholesale by this same seam's
@@ -723,17 +943,18 @@ public:
 /// The deposit-side gate in `consumeOrLeavesCohort` opens no case
 /// split for an OR whose disjunct already holds; this sweep covers a
 /// disjunct that comes to hold after its cohort opened. The
-/// still-open disjuncts of a cohort are the disjunct of its live
-/// branch (at most one per cohort, I-174) and its queued disjuncts
+/// still-open disjuncts of a cohort are the disjuncts of its live
+/// branches (one per cohort, except while a branch that reached a goal
+/// waits for its freeze, I-174) and its queued disjuncts
 /// (`orPendingBranches`); each is tested with `orDisjunctTrueAt` at
 /// the cohort's parent scope. The branch of a disjunct that holds is
 /// the parent scope itself, so the cohort can no longer conclude
 /// anything the parent does not prove by itself.
 ///
 /// A satisfied cohort is retired exactly like a duplicate loser in
-/// `retireDuplicateOrCohorts`: its live branch is queued on
-/// `pendingWipeScopes` and leaves `orLiveBranches`, and its
-/// scheduling rows leave (`orDisjunctCount`, `orPendingBranches`,
+/// `retireDuplicateOrCohorts`, through `retireOrCohortSet`: its live
+/// branch is queued on `pendingWipeScopes` and leaves `orLiveBranches`,
+/// and its scheduling rows leave (`orDisjunctCount`, `orPendingBranches`,
 /// `orPendingLevels`, `orStarterPick`; a stale `pendingOrReleases`
 /// staging is the release drain's defined skip on the missing count
 /// row). Frozen branches, `orBookkeeping` runs, `orRetiredDisjuncts`
@@ -741,12 +962,13 @@ public:
 /// stays, so a re-deposit of the OR at that scope stays suppressed.
 ///
 /// Runs in `standardProcessing` after `retireDuplicateOrCohorts` and
-/// before `freezeResolvedOrBranches` and `drainPendingOrReleases`, so
-/// a retired cohort is neither evaluated nor released and its wipes
-/// land in this same call's `pendingWipeScopes` drain. Heap-free
-/// (Rule 28): the satisfied-cohort set rides the gen-scratch page
-/// tier, reclaimed at exit. Mints nothing into the NameMap or the
-/// `lbStateInterner`, so held `decodeView` spans stay valid (I-3).
+/// before `freezeResolvedOrBranches`, `retireHeldOrCohorts` and
+/// `drainPendingOrReleases`, so a retired cohort is neither evaluated
+/// nor released and its wipes land in this same call's
+/// `pendingWipeScopes` drain. Heap-free (Rule 28): the satisfied-cohort
+/// set rides the gen-scratch page tier, reclaimed at exit. Mints
+/// nothing into the NameMap or the `lbStateInterner`, so held
+/// `decodeView` spans stay valid (I-3).
 ///
 /// @param body The LB whose open cohorts are swept (containers
 ///             resident — the sweep runs inside the LB's own burst).
@@ -755,8 +977,59 @@ public:
 ///            the parent scope are retired; the decision is a pure
 ///            function of container content (I-84).
 /// @see orDisjunctTrueAt, consumeOrLeavesCohort,
-///      retireDuplicateOrCohorts, drainPendingOrReleases.
+///      retireDuplicateOrCohorts, retireOrCohortSet,
+///      drainPendingOrReleases.
 void retireSatisfiedOrCohorts(Memory& body);
+
+/// @brief Retire open OR cohorts subsumed by another open cohort of the
+///        same parent — single-live-case held cohorts (D-1125),
+///        complete-live partition-refining cohorts (D-1197), and goal-complete
+///        held cohorts (D-1263).
+///
+/// @details
+/// Part 1 (D-1125): among open cohorts with exactly one live case and equal
+/// other-leaves keys at the parent, if live case scope Sx holds Y's live
+/// assumption, Y is retired in D-331 order.
+///
+/// Part 2 (D-1197): among remaining
+/// non-closing open cohorts at the same parent (excluding experiment, twin,
+/// and forced targets), Pass 2a lets keeper X with all of its branches live
+/// (at least one live case, zero pending, zero frozen) retire Y when for
+/// every live case scope vid of X there exists a non-retired disjunct D of Y
+/// (live, pending, or frozen, unwrapped) such that
+/// `orDisjunctTrueAt(D, vid, body)` holds, in D-331 order (descending
+/// `orCohortStatementCount`, ties to byte-lex smaller signature).
+///
+/// Part 2b (D-1263): when
+/// `!body.goalPending` and the parent's innermost goal scope has at least one
+/// open goal (not `ancestorKnown` at the parent), a remaining non-closing
+/// cohort X is `goalComplete` when it has at least one live case, zero
+/// pending branches, at least one frozen branch, and every frozen branch of X
+/// carries a `closedOrGoalLevels` row for every open goal at that goal scope.
+/// In D-331 order after Pass 2a, each still-open `goalComplete` X retires
+/// every still-open non-forced, non-`completeLive`, non-`readyToClose` cohort Y
+/// (with at least one non-retired disjunct; a zero-live cohort whose frozen
+/// branches cover every open goal and whose pending disjuncts all match a
+/// completed common case at the parent is skipped so `drainPendingOrReleases`
+/// can close Y via `reuseOrCase`) when (1) for every live case scope vid of X
+/// some non-retired disjunct D of Y holds at vid (`orDisjunctTrueAt`), and
+/// (2) every non-frozen non-retired disjunct D of Y either holds at some live
+/// case scope of X or matches a completed common case at Y's parent
+/// (`commonOrCaseAt(..., true) != 0`).
+///
+/// Retired cohorts leave through `retireOrCohortSet` and have their parked
+/// records stripped from `rejectedMapOrdis2` via `removeParkedOrRecords`.
+/// Heap-free (Rule 28) and non-minting (I-3).
+///
+/// @param body The LB whose open cohorts are swept (containers
+///             resident — the sweep runs inside the LB's own burst).
+/// @return (void)
+/// @invariant Deterministic, independent of id order (I-84). A forced
+///            cohort may retire others but is never retired.
+/// @see orDisjunctTrueAt, commonOrCaseAt, orCohortStatementCount,
+///      retireDuplicateOrCohorts, retireSatisfiedOrCohorts,
+///      retireOrCohortSet, removeParkedOrRecords, freezeResolvedOrBranches.
+void retireHeldOrCohorts(Memory& body);
 
 /// @brief Retire every implication subproof one of whose live OR cases
 ///        holds the negation of a goal of the subproof
@@ -854,22 +1127,32 @@ public:
 /// @brief Queue resolved OR-disintegration branches for subtree wipeout.
 ///
 /// @details
-/// Evaluate every live branch against the current goals on the branch's own
-/// ancestor chain. A goal must be known at the branch or above; unrelated goals
-/// are ignored and an empty chain-goal set qualifies. The resolved marker and
-/// pending wipe queue are updated after the read-only predicate completes.
+/// Evaluate every live branch against the goals of its innermost goal scope,
+/// the deepest goal-holding scope on its chain (D-549). A goal must be known
+/// at the branch or above; shadowed and unrelated goals are ignored and a
+/// chain without goals qualifies outside an active primed contradiction block.
+/// The resolved marker and pending wipe queue are updated after the read-only
+/// predicate completes.
 ///
 /// The ordered end-of-burst wipe removes runtime state throughout each queued
 /// subtree, preserving convergence bookkeeping, cohort counts and history.
-/// Only booked current-goal derivation levels are saved separately for later
-/// reduced-count convergence. Parent-chain goals close through the ordinary
-/// convergence deposit path.
+/// Before the wipe, the derivation levels of every expression a frozen case
+/// has booked in its cohort (`orBookkeeping`), goal or not, converged or not,
+/// are saved into `closedOrGoalLevels` under (expression, case scope): every
+/// later convergence of the cohort that counts the case, and the reduced-count
+/// re-check, read them (I-291, D-922). A
+/// booking with equality support already has its saved row and keeps it. The
+/// bookings of all cases frozen by one call are found in one walk over
+/// `orBookkeeping`. Parent-chain goals close through the ordinary convergence
+/// deposit path.
 ///
 /// @param body The resident logical block whose live branches are evaluated.
 /// @return Nothing.
 /// @invariant The predicate reads statement membership, never origin history.
 /// @invariant No runtime registry is erased while the goal snapshot is scanned.
-/// @see Memory::wipeSubtree, Memory::pendingWipeScopes, ancestorKnown.
+/// @invariant Every booked expression of a frozen case has a current or a
+///            saved level row (asserted).
+/// @see Memory::wipeSubtree, Memory::pendingWipeScopes, ancestorKnown, ordisMerge.
 void freezeResolvedOrBranches(Memory& memoryBlock);
 
 public:
@@ -878,11 +1161,18 @@ public:
 /// @details A settled tree keeps its winning scopes, so scope syntax alone is
 /// insufficient. Unopened OR queues wait until the existing settlement drain
 /// records the firing; ordinary scopes and an induction block's main stay open.
+/// Encountering an `_if_` hypothesis-firing fence (`ScopeSyntax::isIfScope`) on
+/// the upward walk proves the enclosing induction hypothesis already fired on
+/// this branch, so OR splits inside that `_if_` scope (and its descendants,
+/// such as positive-product contradiction scopes) are no longer blocked by the
+/// outer induction tree; although I-380 currently forbids opening `_is_` below
+/// `_if_`, the upward walk naturally checks child scopes before reaching `_if_`
+/// and would still block any unsettled inner `_is_` scope.
 /// @param body Resident owning block.
 /// @param parent Minted parent of the proposed case.
-/// @return True while any enclosing induction tree is unsettled.
+/// @return True while an unsettled induction scope sits between @p parent and the nearest `_if_` firing fence (or root).
 /// @invariant Reads runtime settlement state, never proof history.
-/// @see Memory::settleInductionTrees, drainPendingOrReleases.
+/// @see Memory::settleInductionTrees, drainPendingOrReleases, ScopeSyntax::isIfScope.
 bool orSplitBlockedByInduction(const Memory& body, NameId parent) const;
 
 /// @brief Whether one of an OR leaf's matched demands is a missing expression
@@ -915,10 +1205,16 @@ static bool inductionHypothesisDemanded(const Memory& mb, const PagedVector<int6
 /// The exact demand key of the text at the scope is looked up without
 /// minting: a text or scope never interned, or a key without records in
 /// `admissionMapOrdis2`, has no demand, a defined answer. Otherwise the
-/// key's records are read as `inductionHypothesisDemanded` reads them. The
-/// case-demand build of a free disjunction and the wake of a parked one ask
-/// this, so that they agree with the route-(c) opening, which opens a free
-/// disjunction only for such a demand (D-727).
+/// key's records are read as `inductionHypothesisDemanded` reads them. Route
+/// (c) (`consumeOrLeavesCohort`), waking a parked free disjunction
+/// (`RejectedSourceReplay::revisitRejectedOrdis2`), and building or
+/// re-offering deferred `OrHead` instances
+/// (`RejectedSourceReplay::buildDemandedOrCaseInstances`,
+/// `RejectedSourceReplay::buildWaitingInstances`) all accept either
+/// `inductionHypothesisDemanded` / `inductionHypothesisDemandedAt` or
+/// `goalRuleDemanded` / `goalRuleDemandedAt` (D-727,
+/// D-1224), while `hypothesisDemandHit`
+/// (I-328, D-575) stays strictly induction-hypothesis-only.
 ///
 /// @param mb           The block owning the demand map.
 /// @param groundText   The demanded disjunct, ground text.
@@ -929,9 +1225,36 @@ static bool inductionHypothesisDemanded(const Memory& mb, const PagedVector<int6
 ///         rule of the block as source.
 /// @invariant Pure read; mints nothing.
 /// @see inductionHypothesisDemanded,
+///      goalRuleDemanded,
+///      goalRuleDemandedAt,
 ///      RejectedSourceReplay::buildDemandedOrCaseInstances,
+///      RejectedSourceReplay::buildWaitingInstances,
 ///      RejectedSourceReplay::revisitRejectedOrdis2.
 static bool inductionHypothesisDemandedAt(const Memory& mb, StrSpan groundText, StrSpan validityName,
+    ScratchArena& arena);
+
+/// @brief Whether a rule concluding an open goal of the block demands any of
+///        the matched demand keys in `admissionMapOrdis2`.
+///
+/// @details
+/// Iterates every matched demand key returned by canonical template lookup
+/// against `admissionMapOrdis2`, asserts that the key is present in the demand
+/// map, decodes its ground disjunct text and scope, and delegates to
+/// `goalRuleDemandedAt`. Route (c) (`consumeOrLeavesCohort`) asks this after
+/// `inductionHypothesisDemanded` misses so that a free disjunction opens for
+/// an open-goal rule demand without widening the induction-hypothesis release
+/// exemption (`hypothesisDemandHit`, I-328, D-575) and without opening for
+/// ordinary non-goal demands (D-1224).
+///
+/// @param mb    The block owning the demand map, open goals, and statements.
+/// @param keys  The matched demand keys, each present in `admissionMapOrdis2`
+///              (asserted).
+/// @param arena The per-slot page-tier scratch arena for record reads and head
+///              copies.
+/// @return `true` iff some matched demand key satisfies `goalRuleDemandedAt`.
+/// @invariant Pure read; mints nothing; heap-free; non-recursive.
+/// @see goalRuleDemandedAt, inductionHypothesisDemanded, consumeOrLeavesCohort.
+static bool goalRuleDemanded(const Memory& mb, const PagedVector<int64_t>& keys,
     ScratchArena& arena);
 
 /// @brief Whether a rule that concludes a goal of the block demands one
@@ -943,25 +1266,75 @@ static bool inductionHypothesisDemandedAt(const Memory& mb, StrSpan groundText, 
 /// `inductionHypothesisDemandedAt` looks it up: a text or scope never
 /// interned, or a key without records in `admissionMapOrdis2`, has no
 /// demand, a defined answer. Otherwise each record's source rule is read
-/// from the rule interner; its head, with the `u_` prefixes of its fixed
-/// arguments removed, is the statement the rule concludes. The demand is a
-/// goal's demand when that statement is a goal of the block (`intToBeProved`)
-/// at the demand scope or one of its ancestors: the rule that would prove
-/// the goal waits for the disjunct. The gated OR rules' case builds take
-/// such a demand as they take the induction hypothesis's
-/// (`RejectedSourceReplay::buildGatedOrCaseInstances`).
+/// from the rule interner and taken apart into its premises (every premise
+/// of the chain, the anchor premise included, in chain order) and its head.
+/// The head is read in one of two ways.
 ///
-/// @param mb           The block owning the demand map and the goals.
+/// As spelled, for a head whose every argument has the `u_` prefix: with
+/// the prefixes removed, the head is the statement the rule concludes. The
+/// demand is a goal's demand when that statement is a goal of the block
+/// (`intToBeProved`) at the demand scope or one of its ancestors.
+///
+/// As an instance, for a head that holds a rule variable (an argument
+/// without the `u_` prefix), such as the head of a theorem of the store
+/// (D-1056); such a head is never read
+/// as spelled, since a variable's number can equal a name of the block. The
+/// demand is a goal's demand when the rule has one instance, one value for
+/// each of its rule variables, in which
+/// 1. one premise with the demand's sign and operator is the demand text
+///    (the demanded premise);
+/// 2. the head is a goal of the block at the demand scope or one of its
+///    ancestors;
+/// 3. every other premise, the anchor premise included, is a statement
+///    known at the demand scope or one of its ancestors: an entry of
+///    `intEncodedStatements` with the premise's operator, sign and arguments
+///    (`argFullId`) whose scope is on that chain and whose row is in
+///    `intKnownStatements`. A positive equality whose two arguments have one
+///    value holds without a statement (x = x; the join keeps no such row).
+///
+/// The demanded premise is bound to the demand and the head, read under that
+/// binding, to each goal by text (`IntegrationProcessor::bindRuleHeadToTarget`;
+/// each bound variable is written `u_<value>`, `replaceKeysScratch`). The
+/// other premises are read under both bindings and matched against the known
+/// statements by a backtracking search over name ids: next the premise with
+/// the fewest open variables (the first in chain order on a tie); a positive
+/// equality with one open side may also give that side the other side's
+/// value; a positive equality between two open variables waits until a
+/// premise binds one of them, and when only such equalities are left, one
+/// common value satisfies them all. A premise that is no flat atom, or that
+/// names an operator or a fixed name the block never interned, has no known
+/// instance.
+///
+/// Either way the rule that would prove the goal waits for the disjunct. Gated
+/// OR rules' case builds (`RejectedSourceReplay::buildGatedOrCaseInstances`,
+/// D-751), registered OR-head case builds and re-offers
+/// (`RejectedSourceReplay::buildDemandedOrCaseInstances`,
+/// `RejectedSourceReplay::buildWaitingInstances`), and free-disjunction
+/// opening and waking (`consumeOrLeavesCohort` via `goalRuleDemanded`, and
+/// `RejectedSourceReplay::revisitRejectedOrdis2`,
+/// D-1224) all take such a demand;
+/// `hypothesisDemandHit` (I-328, D-575) stays strictly
+/// induction-hypothesis-only.
+///
+/// @param mb           The block owning the demand map, the goals and the
+///                     statements.
 /// @param groundText   The demanded disjunct, ground text.
 /// @param validityName The demand's scope.
 /// @param arena        The per-slot page-tier scratch arena for the record
-///                     reads and the head copies.
+///                     reads and the head copies; the bound texts ride the
+///                     slot's string-tier scratch arena.
 /// @return `true` iff the key exists and one of its records has a source
-///         rule whose head is a goal of the block on the demand scope's
-///         chain.
-/// @invariant Pure read; mints nothing.
+///         rule whose head, as spelled, is a goal of the block on the demand
+///         scope's chain, or a source rule with an instance as above.
+/// @invariant Pure read; mints nothing; heap-free (stack arrays and the
+///            slot's scratch arenas, every use inside a `ScratchScope`).
 /// @see inductionHypothesisDemandedAt,
-///      RejectedSourceReplay::buildGatedOrCaseInstances.
+///      goalRuleDemanded,
+///      IntegrationProcessor::bindRuleHeadToTarget,
+///      RejectedSourceReplay::buildGatedOrCaseInstances,
+///      RejectedSourceReplay::buildDemandedOrCaseInstances,
+///      RejectedSourceReplay::buildWaitingInstances,
+///      RejectedSourceReplay::revisitRejectedOrdis2.
 static bool goalRuleDemandedAt(const Memory& mb, StrSpan groundText, StrSpan validityName,
     ScratchArena& arena);
 
@@ -1131,16 +1504,30 @@ public:
 ///    group's cohorts lose their pending cases and level rows and keep
 ///    their count rows, so a later deposit of a source table opens no new
 ///    cohort and none of them ever releases a case.
+/// 6. **The join is one of the group's tables.** When the joined table of 5
+///    is, text for text, the signature of one of the group's own tables
+///    (checked before the deposit), that table is the join: nothing is
+///    deposited and no history row is
+///    written (the table is already a statement, and a known statement
+///    opens no cohort). That table keeps its pending cases, its level rows
+///    and its entry in @p cids, so it releases its case in this drain; the
+///    other tables of the group lose their pending cases and level rows and
+///    keep their count rows, as in 5. At the next drain the kept table has
+///    no candidate left in its group, so it is not joined again
+///    (D-923).
 ///
-/// A handled cohort's entry in @p cids is set to 0; the drain skips it
+/// A handled cohort's entry in @p cids is set to 0, except the entry of a
+/// table that is its group's join; the drain skips the zero entries
 /// (D-807).
 ///
 /// @param body    The block whose release inbox is drained.
 /// @param cids    The staged cohort ids in drain order; handled entries
-///                become 0.
+///                become 0, except the entry of a table that is its group's
+///                join.
 /// @param stagedN Number of staged cohorts.
 /// @param sArena  The drain's string scratch arena.
-/// @return The number of joined tables deposited.
+/// @return The number of joined tables deposited (a group whose join is one
+///         of its own tables deposits none).
 /// @invariant Heap-free; at most `kMaxTableJoinCandidates` table cohorts are
 ///            considered per drain, further ones release as before; a
 ///            group's key fits `kMaxTableJoinKeyBytes` and its arguments
@@ -1197,7 +1584,10 @@ public:
 /// source is an induction hypothesis rule (`inductionHypothesisDemanded`) is
 /// recorded in `LbMemory::hypothesisOrCohorts`: its cases are exempt from the
 /// I-328 release block below an unsettled induction scope
-/// (D-575).
+/// (D-575). A free disjunction also opens through route (c) when a matched
+/// demand satisfies `goalRuleDemanded`, without marking
+/// `LbMemory::hypothesisOrCohorts`
+/// (D-1224).
 /// Exclusion is handled separately by finalized source registration and
 /// the on-demand evaluator; this consumer installs no exclusion rules.
 /// @param expr Deposited OR expression for history.
@@ -1217,9 +1607,9 @@ public:
 /// @param negatedConjunction The source is a negated conjunction integration
 ///        premise; false for a category-or entity.
 /// @param forcedAssumptions The OR came from a conjecture premise (in place or
-///        on a flag-6 arrival): a freshly opened cohort is recorded in
-///        `LbMemory::forcedOrCohorts`, so each released case is disintegrated
-///        with force_ witnesses (D-527).
+///        on a flag-6 arrival) or a fired induction hypothesis (`recursionHead`):
+///        a freshly opened cohort is recorded in `LbMemory::forcedOrCohorts`, so
+///        each released case is disintegrated with `force_` witnesses (D-527).
 /// @param sArena Caller string scratch.
 /// @param instructions Caller instruction context.
 /// @param iteration Caller witness iteration.
@@ -1285,7 +1675,494 @@ void consumeOrLeavesCohort(StrSpan expr,
 ///      AdmissionMemory::updateAdmissionMap (arms the step block).
 int32_t twinExperimentLeaf(const Memory& mb, const StrSpan* orLeaves, int32_t orLeafN,
             StrSpan validityName, ScratchArena& sArena) const;
+
+/// @brief Whether every permanent witness named in @p expression is visible at
+///        @p targetScope (`I-422`).
+///
+/// @details Scans @p expression linearly on identifier delimiters `(`, `)`, `[`,
+/// `]`, `,`, `!`, `>`, `&` without allocating, stripping any leading `u_`
+/// prefix and testing tokens classified as permanent witness names against
+/// `Memory::witnessOriginScope` via non-minting `NameMap::lookup`. A witness
+/// with a recorded introduction scope is visible at @p targetScope only when
+/// that scope equals @p targetScope or is a strict ancestor of it; unrecorded
+/// witnesses (introduced at `main` or ambient ancestors) remain visible
+/// everywhere. Used by `CaseProcessor::ordisMerge` so facts naming witnesses
+/// minted strictly inside an `_ordis_` branch never converge to the branch's
+/// parent scope where those witnesses would be unbound.
+/// @param memoryBlock Owning resident logic block.
+/// @param expression  Candidate expression text to check.
+/// @param targetScope Target scope `NameId` where visibility is required (non-zero, asserted).
+/// @return `true` iff every permanent witness named in @p expression is visible at @p targetScope.
+/// @invariant Pure, read-only, non-minting, zero heap or arena allocations.
+/// @see DisintegrationProcessor::recordWitnessOriginScope, ordisMerge.
+static bool expressionWitnessesVisibleAt(const Memory& memoryBlock, StrSpan expression,
+            NameId targetScope);
+
+/// @brief Strip leading negative sentinel levels from a sorted level run in place.
+///
+/// @details Shifts non-negative entries left while preserving their ascending
+/// order. When @p keepNonDerivedFallback is `true` and no non-negative level
+/// remains after stripping, writes the single non-derived sentinel `-1` at
+/// index `0` and returns `1`.
+///
+/// @param levels                 Caller-owned sorted level buffer (non-null whenever @p levelCount > 0 or @p keepNonDerivedFallback is `true`).
+/// @param levelCount             Number of valid entries currently in @p levels (non-negative, asserted).
+/// @param keepNonDerivedFallback Whether an emptied run falls back to `{-1}`.
+/// @return Resulting level count in @p levels.
+/// @invariant Pure in-place shift; zero heap or arena allocation and zero recursion.
+/// @see insertLevelSorted, drainDeadOrBranches, joinTableCohorts.
+static GL_FORCEINLINE int32_t stripNegativeLevelsInPlace(
+    int* levels, int32_t levelCount, bool keepNonDerivedFallback = false) {
+    assert(levelCount >= 0 && "stripNegativeLevelsInPlace: levelCount must be non-negative");
+    assert((levels != nullptr || (levelCount == 0 && !keepNonDerivedFallback))
+        && "stripNegativeLevelsInPlace: levels buffer is required");
+    int32_t nonDerivedIndex = 0;
+    while (nonDerivedIndex < levelCount && levels[nonDerivedIndex] < 0) ++nonDerivedIndex;
+    if (nonDerivedIndex > 0) {
+        for (int32_t index = nonDerivedIndex; index < levelCount; ++index)
+            levels[index - nonDerivedIndex] = levels[index];
+        levelCount -= nonDerivedIndex;
+    }
+    if (keepNonDerivedFallback && levelCount == 0) {
+        levels[0] = -1;
+        levelCount = 1;
+    }
+    return levelCount;
+}
 private:
+
+/// @brief Per-node dispatch result for `walkAndConjunctionTree`.
+///
+/// @details Directs the iterative conjunction walker to accept a node as
+/// settled (`Done`), expand its compiled `EntityCategory::And` definition
+/// (`Descend`), or terminate the walk with `false` (`Abort`).
+///
+/// @see AndConjunctionFrame, walkAndConjunctionTree.
+enum class ConjunctionNodeAction { Done, Descend, Abort };
+
+/// @brief Explicit stack frame for iterative `EntityCategory::And` expansion.
+///
+/// @details Stores one compiled conjunction definition, its positional formal-
+/// to-actual substitution table (left uninitialized until `initializeFrame` populates
+/// `0..count-1` to avoid wasted zero-filling ahead of early exits), current
+/// element cursor, and string-arena rewind mark.
+///
+/// @see walkAndConjunctionTree.
+struct AndConjunctionFrame {
+    const StaticLogicalEntity* definition;
+    StrReplacement substitution[ExecutionParameters::MAX_ARITY];
+    int32_t count;
+    int32_t elementIndex;
+    ArenaOffset childMark;
+};
+
+/// @brief Unwrap a parenthesized `(disjunct)` payload span into its inner disjunct text.
+///
+/// @details Asserts that @p wrappedDisjunct starts with `'('`, ends with `')'`,
+/// and has length at least `2`, then returns the interior slice without
+/// copying or allocating.
+///
+/// @param wrappedDisjunct Parenthesized OR case payload span.
+/// @return Borrowed interior `StrSpan` excluding the outer parentheses.
+/// @invariant Zero allocation; non-minting; loud assertion on malformed payload.
+/// @see liveOrCaseCohort, drainPendingOrReleases, retireSatisfiedOrCohorts.
+static GL_FORCEINLINE StrSpan unwrapOrDisjunctSpan(StrSpan wrappedDisjunct) {
+    assert(wrappedDisjunct.len >= 2 && wrappedDisjunct.ptr[0] == '('
+        && wrappedDisjunct.ptr[wrappedDisjunct.len - 1] == ')'
+        && "unwrapOrDisjunctSpan: payload must be a wrapped (disjunct)");
+    return StrSpan(wrappedDisjunct.ptr + 1, wrappedDisjunct.len - 2);
+}
+
+/// @brief Whether @p scopeId itself is filtered or any ancestor is queued for wiping.
+///
+/// @details Preserves the exact self-filter plus ancestor pending-wipe contract
+/// used by `joinTableCohorts` and `drainPendingOrReleases`, distinct from
+/// `gl::scopeClosedOrQueued` which checks both sets on every ancestor.
+///
+/// @param memoryBlock Owning resident logic block.
+/// @param scopeId     Target parent validity identifier.
+/// @return `true` iff @p scopeId is in `intValidityNamesToFilter` or an ancestor is in `pendingWipeScopes`.
+/// @invariant Pure read; zero allocation and zero minting.
+/// @see gl::scopeClosedOrQueued, joinTableCohorts, drainPendingOrReleases.
+static GL_FORCEINLINE bool isScopeFilteredOrPendingWipeAncestor(
+    const Memory& memoryBlock, NameId scopeId) {
+    if (memoryBlock.intValidityNamesToFilter.lookup(scopeId) != 0) return true;
+    for (NameId ancestorId = scopeId; ancestorId != 0;
+         ancestorId = memoryBlock.nameMap.parentOf(ancestorId)) {
+        if (memoryBlock.pendingWipeScopes.lookup(ancestorId) != 0) return true;
+    }
+    return false;
+}
+
+/// @brief Whether @p cohortId belongs to a base-case experiment or weak-step twin cohort.
+///
+/// @details Twin experiment cohorts release their designated starter case for
+/// twin demand resolution and must be skipped by satisfaction and subsumption
+/// retirement sweeps.
+///
+/// @param memoryBlock Owning resident logic block.
+/// @param cohortId    Interned OR cohort identifier.
+/// @return `true` iff @p cohortId appears in `experimentOrCohorts` or matches a non-zero `twinCohortId`.
+/// @invariant Pure read; zero allocation and zero minting.
+/// @see retireSatisfiedOrCohorts, retireHeldOrCohorts.
+static GL_FORCEINLINE bool isExperimentOrTwinCohort(
+    const Memory& memoryBlock, int32_t cohortId) {
+    return memoryBlock.lbMemory.experimentOrCohorts.lookup(cohortId) != 0
+        || (memoryBlock.twinCohortId != 0 && cohortId == memoryBlock.twinCohortId);
+}
+
+/// @brief Whether @p scopeId is a bare `_orint_` integration case scope.
+///
+/// @details Classifies @p scopeId via `ScopeSyntax::classifyOrScopeView` and
+/// checks both `OrScopeKind::Integration` and that the trailing scope segment
+/// starts with `"orint_"`, excluding goal-qualified `<goal>_subproof_orint_`
+/// scopes.
+///
+/// @param nameMap      Owning block name map (non-minting read).
+/// @param scopeId      Candidate validity scope identifier.
+/// @param signatureOut Receives the OR signature slice on match.
+/// @param wrappedOut   Receives the wrapped disjunct slice on match.
+/// @return `true` iff @p scopeId is a bare OR-integration case scope.
+/// @invariant Non-minting, zero heap or arena allocation.
+/// @see retireDuplicateOrIntegrationFamilies, retireRefutedOrIntegrationCases.
+static GL_FORCEINLINE bool isBareOrIntegrationScope(
+    const NameMap& nameMap, NameId scopeId, StrSpan& signatureOut, StrSpan& wrappedOut) {
+    return ScopeSyntax::classifyOrScopeView(nameMap, scopeId, signatureOut, wrappedOut)
+            == OrScopeKind::Integration
+        && startsWithSpan(nameMap.decodeSubView(nameMap.stackBack(scopeId)), "orint_", 6);
+}
+
+/// @brief Format `<parentScopeText>_boundary_ordis_<orSignatureText>_` on @p stringArena.
+///
+/// @details Allocates the exact prefix length once and copies the parent scope,
+/// `"_boundary_ordis_"`, signature, and trailing underscore sequentially so
+/// callers can append multiple wrapped disjuncts without rebuilding the prefix.
+///
+/// @param stringArena     String-tier scratch arena owning the returned buffer.
+/// @param parentScopeText Parent scope text span.
+/// @param orSignatureText OR signature text span.
+/// @return Borrowed `StrSpan` pointing into @p stringArena.
+/// @invariant Zero heap allocation; exact byte-length assertion.
+/// @see formatOrdisBranchValidityScratch, formatFullOrdisBranchValidityScratch, ordisMerge.
+static GL_FORCEINLINE StrSpan formatOrdisBranchPrefixScratch(
+    ScratchArena& stringArena, StrSpan parentScopeText, StrSpan orSignatureText) {
+    const StrSpan boundaryOrdis("_boundary_ordis_", 16);
+    const int32_t prefixLength =
+        parentScopeText.len + boundaryOrdis.len + orSignatureText.len + 1;
+    char* prefixBuffer = stringArena.allocBytes(prefixLength);
+    int32_t writeOffset = 0;
+    std::memcpy(prefixBuffer + writeOffset, parentScopeText.ptr,
+        static_cast<std::size_t>(parentScopeText.len));
+    writeOffset += parentScopeText.len;
+    std::memcpy(prefixBuffer + writeOffset, boundaryOrdis.ptr,
+        static_cast<std::size_t>(boundaryOrdis.len));
+    writeOffset += boundaryOrdis.len;
+    std::memcpy(prefixBuffer + writeOffset, orSignatureText.ptr,
+        static_cast<std::size_t>(orSignatureText.len));
+    writeOffset += orSignatureText.len;
+    prefixBuffer[writeOffset++] = '_';
+    assert(writeOffset == prefixLength
+        && "formatOrdisBranchPrefixScratch: prefix length mismatch");
+    return StrSpan(prefixBuffer, prefixLength);
+}
+
+/// @brief Concatenate a prebuilt `_boundary_ordis_` prefix with a wrapped disjunct payload.
+///
+/// @details Allocates `branchPrefix.len + wrappedDisjunct.len` bytes on
+/// @p stringArena and copies both slices verbatim.
+///
+/// @param stringArena     String-tier scratch arena owning the returned buffer.
+/// @param branchPrefix    Prefix produced by `formatOrdisBranchPrefixScratch`.
+/// @param wrappedDisjunct Wrapped disjunct payload span `(<disjunct>)`.
+/// @return Borrowed `StrSpan` pointing into @p stringArena.
+/// @invariant Zero heap allocation; lifetime matches caller's `ScratchScope`.
+/// @see formatOrdisBranchPrefixScratch, ordisMerge.
+static GL_FORCEINLINE StrSpan formatOrdisBranchValidityScratch(
+    ScratchArena& stringArena, StrSpan branchPrefix, StrSpan wrappedDisjunct) {
+    const int32_t validityLength = branchPrefix.len + wrappedDisjunct.len;
+    char* validityBuffer = stringArena.allocBytes(validityLength);
+    std::memcpy(validityBuffer, branchPrefix.ptr,
+        static_cast<std::size_t>(branchPrefix.len));
+    std::memcpy(validityBuffer + branchPrefix.len, wrappedDisjunct.ptr,
+        static_cast<std::size_t>(wrappedDisjunct.len));
+    return StrSpan(validityBuffer, validityLength);
+}
+
+/// @brief Format `<parentScopeText>_boundary_ordis_<orSignatureText>_<wrappedDisjunct>` in one allocation.
+///
+/// @details Single-allocation companion to `formatOrdisBranchPrefixScratch` for
+/// call sites that construct a single branch scope validity string.
+///
+/// @param stringArena     String-tier scratch arena owning the returned buffer.
+/// @param parentScopeText Parent scope text span.
+/// @param orSignatureText OR signature text span.
+/// @param wrappedDisjunct Wrapped disjunct payload span `(<disjunct>)`.
+/// @return Borrowed `StrSpan` pointing into @p stringArena.
+/// @invariant Zero heap allocation; exact byte-length assertion.
+/// @see formatOrdisBranchPrefixScratch, drainDeadOrBranches, drainPendingOrReleases.
+static GL_FORCEINLINE StrSpan formatFullOrdisBranchValidityScratch(
+    ScratchArena& stringArena, StrSpan parentScopeText,
+    StrSpan orSignatureText, StrSpan wrappedDisjunct) {
+    const StrSpan boundaryOrdis("_boundary_ordis_", 16);
+    const int32_t validityLength = parentScopeText.len + boundaryOrdis.len
+        + orSignatureText.len + 1 + wrappedDisjunct.len;
+    char* validityBuffer = stringArena.allocBytes(validityLength);
+    int32_t writeOffset = 0;
+    std::memcpy(validityBuffer + writeOffset, parentScopeText.ptr,
+        static_cast<std::size_t>(parentScopeText.len));
+    writeOffset += parentScopeText.len;
+    std::memcpy(validityBuffer + writeOffset, boundaryOrdis.ptr,
+        static_cast<std::size_t>(boundaryOrdis.len));
+    writeOffset += boundaryOrdis.len;
+    std::memcpy(validityBuffer + writeOffset, orSignatureText.ptr,
+        static_cast<std::size_t>(orSignatureText.len));
+    writeOffset += orSignatureText.len;
+    validityBuffer[writeOffset++] = '_';
+    std::memcpy(validityBuffer + writeOffset, wrappedDisjunct.ptr,
+        static_cast<std::size_t>(wrappedDisjunct.len));
+    writeOffset += wrappedDisjunct.len;
+    assert(writeOffset == validityLength
+        && "formatFullOrdisBranchValidityScratch: validity length mismatch");
+    return StrSpan(validityBuffer, validityLength);
+}
+
+/// @brief Format a positive `(=[left,right])` or negated `!(=[left,right])` equality on @p stringArena.
+///
+/// @details Allocates the exact formatted byte count on @p stringArena and
+/// writes the canonical binary equality or inequality text without touching the
+/// heap or any interner.
+///
+/// @param stringArena  String-tier scratch arena owning the returned buffer.
+/// @param leftOperand  Left operand text span.
+/// @param rightOperand Right operand text span.
+/// @param negated      `true` for `!(=[left,right])`, `false` for `(=[left,right])`.
+/// @return Borrowed `StrSpan` pointing into @p stringArena.
+/// @invariant Zero heap allocation; exact byte-length assertion.
+/// @see drainDeadOrBranches, collectSharedOrCaseEqualities, joinTableCohorts.
+static GL_FORCEINLINE StrSpan formatBinaryEqualityScratch(
+    ScratchArena& stringArena, StrSpan leftOperand, StrSpan rightOperand, bool negated) {
+    const int32_t prefixLength = negated ? 4 : 3;
+    const int32_t totalLength = prefixLength + leftOperand.len + 1 + rightOperand.len + 2;
+    char* outputBuffer = stringArena.allocBytes(totalLength);
+    int32_t writeOffset = 0;
+    std::memcpy(outputBuffer + writeOffset, negated ? "!(=[" : "(=[",
+        static_cast<std::size_t>(prefixLength));
+    writeOffset += prefixLength;
+    std::memcpy(outputBuffer + writeOffset, leftOperand.ptr,
+        static_cast<std::size_t>(leftOperand.len));
+    writeOffset += leftOperand.len;
+    outputBuffer[writeOffset++] = ',';
+    std::memcpy(outputBuffer + writeOffset, rightOperand.ptr,
+        static_cast<std::size_t>(rightOperand.len));
+    writeOffset += rightOperand.len;
+    outputBuffer[writeOffset++] = ']';
+    outputBuffer[writeOffset++] = ')';
+    assert(writeOffset == totalLength
+        && "formatBinaryEqualityScratch: formatted length mismatch");
+    return StrSpan(outputBuffer, totalLength);
+}
+
+/// @brief Merge recorded non-negative derivation levels for one equivalent member pair into @p levels.
+///
+/// @details Scans the canonical equivalence-class bucket @p classBucketId
+/// inside per-record `ScratchScope` frames on @p generalArena, locates the
+/// single class containing both @p fromMemberId and @p toMemberId, inserts each
+/// non-negative level via `insertLevelSorted` (capacity `256`), and asserts
+/// that the class was found.
+///
+/// @param memoryBlock   Owning resident logic block holding `canonicalEquivalenceClassesMap`.
+/// @param classBucketId Non-zero bucket row returned by `canonicalEquivalenceClassesMap.lookup`.
+/// @param fromMemberId  Source member `NameId`.
+/// @param toMemberId    Target member `NameId`.
+/// @param generalArena  General-tier scratch arena for transient record peeks.
+/// @param levels        Caller-owned ascending level buffer (capacity `256`).
+/// @param levelCount    Current level count updated in place.
+/// @return Nothing.
+/// @invariant Non-minting, zero heap allocation; loud assertion when the pair shares no class.
+/// @see drainDeadOrBranches, collectSharedOrCaseEqualities.
+static GL_FORCEINLINE void mergePairClassLevels(
+    const Memory& memoryBlock, int32_t classBucketId, NameId fromMemberId,
+    NameId toMemberId, ScratchArena& generalArena, int* levels, int32_t& levelCount) {
+    assert(classBucketId != 0 && "mergePairClassLevels: class bucket must exist");
+    const int32_t classCount = memoryBlock.canonicalEquivalenceClassesMap.runLen(classBucketId);
+    bool foundClass = false;
+    for (int32_t classIndex = 0; classIndex < classCount && !foundClass; ++classIndex) {
+        ScratchScope recordScope(generalArena);
+        int32_t recordLength = 0;
+        const char* recordBytes = memoryBlock.canonicalEquivalenceClassesMap.peekRecordBytes(
+            classBucketId, classIndex, recordLength, generalArena);
+        const EquivalenceClassView classView{ recordBytes, recordLength };
+        bool hasFromMember = false;
+        bool hasToMember = false;
+        for (int32_t memberIndex = 0; memberIndex < classView.memberCount(); ++memberIndex) {
+            const NameId memberId = classView.memberId(memberIndex);
+            hasFromMember = hasFromMember || memberId == fromMemberId;
+            hasToMember = hasToMember || memberId == toMemberId;
+        }
+        if (!hasFromMember || !hasToMember) continue;
+        classView.forEachLevel(packEqPairKey(fromMemberId, toMemberId), [&](int levelValue) {
+            if (levelValue >= 0) levelCount = insertLevelSorted(levels, levelCount, levelValue, 256);
+        });
+        foundClass = true;
+    }
+    assert(foundClass && "mergePairClassLevels: differing argument pair not in one class");
+}
+
+/// @brief Deterministic cohort survival ordering (statement count descending, then signature ascending).
+///
+/// @details Compares two competing OR cohorts or families sharing one parent
+/// scope: higher statement count wins, breaking ties by byte-lexicographically
+/// smaller signature (`compareSpans`).
+///
+/// @param leftStatements  Statement count beneath the left cohort or family.
+/// @param leftSignature   OR signature span of the left cohort or family.
+/// @param rightStatements Statement count beneath the right cohort or family.
+/// @param rightSignature  OR signature span of the right cohort or family.
+/// @return `true` iff the left candidate ranks ahead of the right candidate.
+/// @invariant Pure read; deterministic (`I-84`); zero allocation.
+/// @see retireDuplicateOrCohorts, retireHeldOrCohorts.
+static GL_FORCEINLINE bool ranksBeforeOrCohort(
+    int32_t leftStatements, StrSpan leftSignature,
+    int32_t rightStatements, StrSpan rightSignature) {
+    if (leftStatements != rightStatements) return leftStatements > rightStatements;
+    return compareSpans(leftSignature, rightSignature) < 0;
+}
+
+/// @brief Active origin-history retention cap for the current run mode.
+///
+/// @details Returns `compressor_max_origins_per_expr` under compressor mode and
+/// `max_origin_per_expr` otherwise.
+///
+/// @return Positive maximum origins retained per expression key.
+/// @invariant Pure read; zero allocation.
+/// @see drainDeadOrBranches, copySharedOrCaseHistory, joinTableCohorts, ordisMerge.
+GL_FORCEINLINE int maxOriginsCap() const {
+    return parameters.compressor_mode
+        ? parameters.compressor_max_origins_per_expr
+        : parameters.max_origin_per_expr;
+}
+
+/// @brief Stage an OR cohort for sequenced release when @p expressionId matches an open chain goal.
+///
+/// @details Checks that @p cohortId still has pending branches and is not
+/// already staged, then (when @p expressionId is non-zero) probes
+/// `intToBeProved` at `StatementKnowledge::innermostGoalScope(memoryBlock, parentScopeId)`
+/// and mints @p cohortId into `pendingOrReleases` on a hit.
+///
+/// @param memoryBlock   Owning resident logic block.
+/// @param cohortId      Interned OR cohort identifier.
+/// @param expressionId  Minted expression identifier (zero skips the probe).
+/// @param parentScopeId Interned parent scope of the cohort.
+/// @return Nothing.
+/// @invariant Non-minting on `nameMap`; mutates only `pendingOrReleases`.
+/// @see stageOrReleaseForRefusedDeposit, ordisMerge.
+static GL_FORCEINLINE void probeCohortGoalRelease(
+    Memory& memoryBlock, int32_t cohortId, NameId expressionId, NameId parentScopeId) {
+    if (memoryBlock.orPendingBranches.lookup(cohortId) == 0
+        || memoryBlock.pendingOrReleases.lookup(cohortId) != 0
+        || expressionId == 0) {
+        return;
+    }
+    const NameId goalScopeId = StatementKnowledge::innermostGoalScope(memoryBlock, parentScopeId);
+    if (goalScopeId != 0 && memoryBlock.intToBeProved.lookup(
+            packStatementKey(expressionId, goalScopeId)) != 0) {
+        memoryBlock.pendingOrReleases.mint(cohortId);
+    }
+}
+
+/// @brief Iteratively traverse an expression and any nested compiled `EntityCategory::And` definitions.
+///
+/// @details Evaluates @p onNode on @p rootExpression before touching either
+/// worker scratch arena so non-conjunction fast paths pay zero arena setup
+/// cost. On `ConjunctionNodeAction::Descend`, expands the definition iteratively
+/// with an explicit arena-backed stack of `AndConjunctionFrame` entries,
+/// rewinding string scratch on every settled or completed child frame and
+/// asserting cyclic-definition depth and arity contracts identically to the
+/// original `orDisjunctTrueAt` and `orDisjunctTier` loops.
+///
+/// @tparam OnNode Callable accepting `(StrSpan expression, const StaticLogicalEntity*& conjunctionOut)` and returning `ConjunctionNodeAction`.
+/// @param rootExpression Root expression span in clean form.
+/// @param baseDepth      Initial conjunction nesting depth (must be `< MAX_INSTRUCTION_ELEMENTS`).
+/// @param onNode         Node classifier invoked on the root and each instantiated child element.
+/// @return `true` iff every visited branch terminated with `ConjunctionNodeAction::Done`; `false` on `ConjunctionNodeAction::Abort`.
+/// @invariant Zero heap allocation, zero recursion, uninitialized substitution array per frame.
+/// @see orDisjunctTrueAt, orDisjunctTier.
+template <class OnNode>
+GL_FORCEINLINE bool walkAndConjunctionTree(
+    StrSpan rootExpression, int32_t baseDepth, OnNode&& onNode) const {
+    assert(baseDepth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+        && "walkAndConjunctionTree: cyclic conjunction definition");
+    const StaticLogicalEntity* rootDefinition = nullptr;
+    const ConjunctionNodeAction rootAction = onNode(rootExpression, rootDefinition);
+    if (rootAction == ConjunctionNodeAction::Done) return true;
+    if (rootAction == ConjunctionNodeAction::Abort) return false;
+    assert(rootDefinition != nullptr && rootDefinition->category == EntityCategory::And
+        && "walkAndConjunctionTree: Descend requires a compiled And definition");
+
+    ScratchArena& stringArena = workerStringScratch();
+    ScratchScope stringScope(stringArena);
+    ScratchArena& frameArena = workerGenScratch();
+    ScratchScope frameScope(frameArena);
+    AndConjunctionFrame* frames = allocScratchArray<AndConjunctionFrame>(
+        frameArena, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
+    int32_t stackPointer = 0;
+
+    const auto initializeFrame = [&](int32_t frameIndex, StrSpan currentExpression,
+                                     const StaticLogicalEntity* definition) {
+        assert(baseDepth + frameIndex < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+            && "walkAndConjunctionTree: cyclic conjunction definition");
+        AndConjunctionFrame& frame = frames[frameIndex];
+        frame.definition = definition;
+        StrSpan formalArguments[ExecutionParameters::MAX_ARITY];
+        StrSpan actualArguments[ExecutionParameters::MAX_ARITY];
+        frame.count = getArgsSpans(definition->signature,
+            formalArguments, ExecutionParameters::MAX_ARITY);
+        assert(frame.count == getArgsSpans(currentExpression,
+            actualArguments, ExecutionParameters::MAX_ARITY)
+            && "walkAndConjunctionTree: conjunction arity differs from its definition");
+        for (int32_t argIndex = 0; argIndex < frame.count; ++argIndex) {
+            frame.substitution[argIndex] = { formalArguments[argIndex], actualArguments[argIndex] };
+        }
+        assert(!definition->elements.empty()
+            && "walkAndConjunctionTree: conjunction definition without elements");
+        frame.elementIndex = 0;
+        frame.childMark = stringArena.cursor();
+    };
+
+    initializeFrame(0, rootExpression, rootDefinition);
+    while (stackPointer >= 0) {
+        AndConjunctionFrame& frame = frames[stackPointer];
+        const int32_t elementCount = frame.definition->elements.size();
+        bool descended = false;
+        while (frame.elementIndex < elementCount) {
+            frame.childMark = stringArena.cursor();
+            const ScratchString childText = replaceKeysScratch(stringArena,
+                frame.definition->elements[frame.elementIndex++],
+                frame.substitution, frame.count);
+            const StrSpan childSpan(childText);
+            assert(baseDepth + stackPointer + 1 < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                && "walkAndConjunctionTree: cyclic conjunction definition");
+            const StaticLogicalEntity* childDefinition = nullptr;
+            const ConjunctionNodeAction childAction = onNode(childSpan, childDefinition);
+            if (childAction == ConjunctionNodeAction::Done) {
+                stringArena.popTo(frame.childMark);
+                continue;
+            }
+            if (childAction == ConjunctionNodeAction::Abort) return false;
+            assert(childDefinition != nullptr && childDefinition->category == EntityCategory::And
+                && "walkAndConjunctionTree: Descend requires a compiled And definition");
+            ++stackPointer;
+            initializeFrame(stackPointer, childSpan, childDefinition);
+            descended = true;
+            break;
+        }
+        if (!descended) {
+            --stackPointer;
+            if (stackPointer >= 0) stringArena.popTo(frames[stackPointer].childMark);
+        }
+    }
+    return true;
+}
 
 AdmissionPolicy& admissionPolicy;
 const ce::AnchorInfo& anchorInfo;
@@ -1333,35 +2210,18 @@ namespace gl {
         /// @see elementKnownAtOrAbove, consumeOrLeavesCohort, orDisjunctTier.
 inline bool CaseProcessor::orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memory& mb,
                               int32_t depth) {
-            assert(depth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
-                && "orDisjunctTrueAt: cyclic conjunction definition");
-            if (equivalenceQueries.elementKnownAtOrAbove(clean, scopeId, mb)) return true;
-            if (clean.len == 0 || clean.ptr[0] != '(') return false;
-            const LogicalEntity* definition =
-                this->definitions.compiledEntity(extractExpressionUniversalSpan(clean));
-            if (definition == nullptr || definition->category != "and") return false;
-            StrSpan formal[ExecutionParameters::MAX_ARITY];
-            StrSpan actual[ExecutionParameters::MAX_ARITY];
-            const int32_t count = getArgsSpans(StrSpan(definition->signature),
-                formal, ExecutionParameters::MAX_ARITY);
-            assert(count == getArgsSpans(clean, actual, ExecutionParameters::MAX_ARITY)
-                && "orDisjunctTrueAt: conjunction arity differs from its definition");
-            StrReplacement substitution[ExecutionParameters::MAX_ARITY];
-            for (int32_t i = 0; i < count; ++i) substitution[i] = { formal[i], actual[i] };
-            assert(!definition->elements.empty()
-                && "orDisjunctTrueAt: conjunction definition without elements");
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& arena = scratchArenas().forSlot(slot);
-            ScratchScope scope(arena);
-            for (const auto& element : definition->elements) {
-                const ScratchString child = replaceKeysScratch(arena,
-                    StrSpan(element), substitution, count);
-                if (!orDisjunctTrueAt(StrSpan(child), scopeId, mb, depth + 1))
-                    return false;
-            }
-            return true;
+            return walkAndConjunctionTree(clean, depth,
+                [&](StrSpan nodeExpression, const StaticLogicalEntity*& conjunctionOut) -> ConjunctionNodeAction {
+                    if (equivalenceQueries.elementKnownAtOrAbove(nodeExpression, scopeId, mb))
+                        return ConjunctionNodeAction::Done;
+                    if (nodeExpression.len == 0 || nodeExpression.ptr[0] != '(')
+                        return ConjunctionNodeAction::Abort;
+                    conjunctionOut = this->definitions.staticImage().compiledEntity(
+                        extractExpressionUniversalSpan(nodeExpression));
+                    if (conjunctionOut == nullptr || conjunctionOut->category != EntityCategory::And)
+                        return ConjunctionNodeAction::Abort;
+                    return ConjunctionNodeAction::Descend;
+                });
         }
 
 /// @brief Whether a positive OR or ground implication statement is implied
@@ -1373,12 +2233,15 @@ inline bool CaseProcessor::orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memor
 /// The statement is an instance of an `or`-category compact or of an
 /// `implication`-category compact. Its disjuncts are the OR's elements, or,
 /// for an implication `E1 => ... => En-1 => head`, the negations of its
-/// premises `E1 .. En-1` and its head. Each element is instantiated with the
-/// statement's arguments (`replaceKeysScratch`, the substitution
-/// `orDisjunctTrueAt` applies to conjunctions), a premise is negated
-/// (`DefinitionExpansion::negateScratch`), and the disjunct is looked up
-/// with `statementKnownAtOrAbove` at @p scopeId: a row at the scope or an
-/// ancestor, literally or up to the scope's complete classes. An
+/// premises `E1 .. En-1` and its head. Each element is instantiated with the statement's arguments
+/// (`replaceKeysScratch`, the substitution `orDisjunctTrueAt` applies to
+/// conjunctions), a premise is negated (`DefinitionExpansion::negateScratch`),
+/// and the disjuncts are checked in three cheap-to-expensive passes at
+/// @p scopeId: literal lookup (and shared anchor facts when
+/// `mb.readsSharedFacts` is set) before initializing canonical classes,
+/// canonical-text literal lookup before touching the canonical template index,
+/// and finally a single `ensureCanonicalTemplateIndex` plus
+/// `matchingCanonicalTemplatesPrepared` across relevant disjuncts. An
 /// implication whose elements carry a bound variable (an argument that is
 /// not one of its signature's) is not ground and never implied.
 ///
@@ -1414,15 +2277,15 @@ inline bool CaseProcessor::orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memor
 inline bool CaseProcessor::compactStatementImplied(StrSpan expr, NameId scopeId, Memory& mb) {
             if (expr.len == 0 || expr.ptr[0] != '(') return false;
             const StrSpan core = extractExpressionUniversalSpan(expr);
-            const LogicalEntity* definition = this->definitions.compiledEntity(core);
+            const StaticLogicalEntity* definition = this->definitions.staticImage().compiledEntity(core);
             if (definition == nullptr) return false;
-            const bool implication = definition->category == "implication";
-            if (!implication && definition->category != "or") return false;
+            const bool implication = definition->category == EntityCategory::Implication;
+            if (!implication && definition->category != EntityCategory::Or) return false;
             const NameId coreId = mb.nameMap.lookup(core);
             if (coreId != 0 && usedAsPremiseCore(mb, coreId, 0)) return false;
             StrSpan formal[ExecutionParameters::MAX_ARITY];
             StrSpan actual[ExecutionParameters::MAX_ARITY];
-            const int32_t count = getArgsSpans(StrSpan(definition->signature),
+            const int32_t count = getArgsSpans(definition->signature,
                 formal, ExecutionParameters::MAX_ARITY);
             assert(count == getArgsSpans(expr, actual, ExecutionParameters::MAX_ARITY)
                 && "compactStatementImplied: arity differs from the compact's definition");
@@ -1431,9 +2294,9 @@ inline bool CaseProcessor::compactStatementImplied(StrSpan expr, NameId scopeId,
             if (implication) {
                 // A bound variable makes the implication a universal statement,
                 // not a disjunction of ground statements.
-                for (const auto& element : definition->elements) {
+                for (const StrSpan element : definition->elements) {
                     StrSpan tokens[ExecutionParameters::MAX_ARITY];
-                    const int32_t tokenCount = getArgsSpans(StrSpan(element), tokens,
+                    const int32_t tokenCount = getArgsSpans(element, tokens,
                         ExecutionParameters::MAX_ARITY);
                     for (int32_t t = 0; t < tokenCount; ++t) {
                         bool signatureArgument = false;
@@ -1445,23 +2308,335 @@ inline bool CaseProcessor::compactStatementImplied(StrSpan expr, NameId scopeId,
             }
             StrReplacement substitution[ExecutionParameters::MAX_ARITY];
             for (int32_t i = 0; i < count; ++i) substitution[i] = { formal[i], actual[i] };
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& arena = scratchArenas().forSlot(slot);
+            ScratchArena& arena = workerStringScratch();
+            ScratchArena& genArena = workerGenScratch();
             ScratchScope scope(arena);
-            const std::size_t elementCount = definition->elements.size();
-            for (std::size_t i = 0; i < elementCount; ++i) {
+            ScratchScope genScope(genArena);
+            const int32_t elementN = definition->elements.size();
+            StrSpan* disjuncts = allocScratchArray<StrSpan>(genArena, elementN);
+            // Pass 1: literal known rows and shared facts, without initializing
+            // canonical classes or building the canonical template index.
+            for (int32_t i = 0; i < elementN; ++i) {
                 const ScratchString element = replaceKeysScratch(arena,
-                    StrSpan(definition->elements[i]), substitution, count);
+                    definition->elements[i], substitution, count);
                 // An implication's premise enters the disjunction negated.
-                const StrSpan disjunct = (implication && i + 1 < elementCount)
+                const StrSpan disjunct = (implication && i + 1 < elementN)
                     ? gl::DefinitionExpansion::negateScratch(arena, StrSpan(element))
                     : StrSpan(element);
-                if (equivalenceQueries.statementKnownAtOrAbove(disjunct, scopeId, mb)) return true;
+                disjuncts[i] = disjunct;
+                const NameId origId = mb.nameMap.lookup(disjunct);
+                if (origId != 0 && gl::StatementKnowledge::ancestorKnown(mb, origId, scopeId, true)) return true;
+                if (mb.readsSharedFacts && gl::sharedFactStore().factOfText(disjunct) >= 0) return true;
+            }
+            // Pass 2a: canonicalized literal rows before touching the template index.
+            equivalenceQueries.initializeCanonicalScope(mb, scopeId);
+            const int32_t scopeView = mb.canonicalEquivalenceClassesMap.lookup(scopeId);
+            const bool hasCanonClasses = scopeView != 0 && mb.canonicalEquivalenceClassesMap.runLen(scopeView) > 0;
+            if (!hasCanonClasses) return false;
+            StrSpan* canonicals = allocScratchArray<StrSpan>(genArena, elementN);
+            uint8_t* relevantFlags = allocScratchArray<uint8_t>(genArena, elementN);
+            bool anyRelevant = false;
+            for (int32_t i = 0; i < elementN; ++i) {
+                bool relevant = false;
+                bool queryChanged = false;
+                const StrSpan canonical = canonicalTemplates.canonicalAdmissionTextAndRelevance(
+                    mb, disjuncts[i], scopeId, arena, /*prefixed=*/false, StrSpan(), relevant, queryChanged);
+                canonicals[i] = canonical;
+                relevantFlags[i] = relevant ? 1 : 0;
+                if (!relevant) continue;
+                anyRelevant = true;
+                if (queryChanged) {
+                    const NameId canonId = mb.nameMap.lookup(canonical);
+                    if (canonId != 0 && gl::StatementKnowledge::ancestorKnown(mb, canonId, scopeId, true)) return true;
+                }
+            }
+            if (!anyRelevant) return false;
+            // Pass 2b: single template-index preparation across all relevant disjuncts.
+            auto& index = mb.lbMemory.canonicalUses.statementMatches;
+            canonicalTemplates.ensureCanonicalTemplateIndex(mb, mb.intKnownStatements, index, genArena, true);
+            DirtyState dirty = DirtyState::Clean;
+            PagedVector<int64_t> matches(&genArena, &dirty);
+            const int32_t ancN = mb.nameMap.ancLen(scopeId);
+            for (int32_t i = 0; i < elementN; ++i) {
+                if (relevantFlags[i] == 0) continue;
+                const StrSpan canonical = canonicals[i];
+                int32_t headLen = 0;
+                while (headLen < canonical.len && canonical[headLen] != '[') ++headLen;
+                const int32_t label = index.labels.lookup(StrSpan(canonical.ptr, headLen));
+                if (label == 0) continue;
+                for (int32_t k = 0; k < ancN; ++k) {
+                    const NameId anc = mb.nameMap.ancAt(scopeId, k);
+                    if (!index.keysByShape.containsKey(packInt32Pair(label, anc))) continue;
+                    matches.clear();
+                    canonicalTemplates.matchingCanonicalTemplatesPrepared(mb, mb.intKnownStatements,
+                        index, canonical, label, anc, scopeId, matches, genArena, arena, true, false);
+                    if (matches.size() > 0) return true;
+                }
             }
             return false;
         }
+
+/// @brief Whether a positive compiled existence statement already has an
+///        existing witness fulfilling every element at @p scopeId or above.
+///
+/// @details
+/// Instantiates the existence definition's elements with the statement's actual
+/// arguments and renames every bound witness token to `pi_<i>`, ordering non-`(in[`
+/// constraints before domain `(in[` constraints so narrow relational rows drive
+/// the search. Then backtracks across known rows (and shared anchor facts when
+/// `mb.readsSharedFacts` is set) via `EquivalenceQueries` to test whether one
+/// consistent witness tuple already satisfies every element up to the complete
+/// classes of @p scopeId.
+///
+/// @param expr    Deposited expression text (clean, canonical MPL).
+/// @param scopeId Minted scope of the target deposit.
+/// @param mb      Owning block, its classes, known statements and shared-fact flag.
+/// @return True iff @p expr is a positive flat compiled `existence` compact whose
+///         elements already hold for some witness tuple at @p scopeId or an ancestor.
+/// @invariant Creates no proof row and mints nothing in the NameMap.
+/// @see EquivalenceQueries::collectOpenElementRows,
+///      EquivalenceQueries::elementKnownAtOrAbove,
+///      OrImplicationProcessor::materializeOrImplication.
+inline bool CaseProcessor::existenceAlreadyWitnessed(StrSpan expr, NameId scopeId, Memory& mb) {
+            if (expr.len == 0 || expr.ptr[0] != '(') return false;
+            const StrSpan core = extractExpressionUniversalSpan(expr);
+            const StaticLogicalEntity* definition = this->definitions.staticImage().compiledEntity(core);
+            if (definition == nullptr || definition->category != EntityCategory::Existence) return false;
+            StrSpan formal[ExecutionParameters::MAX_ARITY];
+            StrSpan actual[ExecutionParameters::MAX_ARITY];
+            const int32_t arity = getArgsSpans(definition->signature,
+                formal, ExecutionParameters::MAX_ARITY);
+            const int32_t actualN = getArgsSpans(expr, actual, ExecutionParameters::MAX_ARITY);
+            assert(arity == actualN
+                && "existenceAlreadyWitnessed: arity differs from the compact's definition");
+            const int32_t elementCount = definition->elements.size();
+            if (elementCount == 0 || elementCount > ExecutionParameters::MAX_INSTRUCTION_ELEMENTS)
+                return false;
+
+            const auto isFlatElement = [](const StrSpan& elem) -> bool {
+                int32_t bracket = -1;
+                for (int32_t i = 0; i < elem.len; ++i) {
+                    if (elem[i] == '[') { bracket = i; break; }
+                }
+                if (bracket <= 0 || elem[elem.len - 1] != ')') return false;
+                for (int32_t i = bracket + 1; i + 1 < elem.len; ++i) {
+                    if (elem[i] == '(' || elem[i] == '[' || elem[i] == '!') return false;
+                }
+                return elem[elem.len - 2] == ']';
+            };
+
+            StrSpan boundTokens[ExecutionParameters::MAX_ARITY];
+            int32_t boundTokenN = 0;
+            for (int32_t e = 0; e < elementCount; ++e) {
+                const StrSpan elem = definition->elements[e];
+                if (!isFlatElement(elem)) return false;
+                StrSpan tokens[ExecutionParameters::MAX_ARITY];
+                const int32_t tokenN = getArgsSpans(elem, tokens, ExecutionParameters::MAX_ARITY);
+                for (int32_t t = 0; t < tokenN; ++t) {
+                    bool isFormal = false;
+                    for (int32_t f = 0; f < arity && !isFormal; ++f)
+                        isFormal = equalSpans(tokens[t], formal[f]);
+                    if (isFormal) continue;
+                    bool seen = false;
+                    for (int32_t b = 0; b < boundTokenN && !seen; ++b)
+                        seen = equalSpans(tokens[t], boundTokens[b]);
+                    if (!seen) {
+                        if (boundTokenN >= ExecutionParameters::MAX_ARITY) return false;
+                        boundTokens[boundTokenN++] = tokens[t];
+                    }
+                }
+            }
+            if (boundTokenN == 0) return false;
+
+            char piBuf[ExecutionParameters::MAX_ARITY][16];
+            StrReplacement subs[2 * ExecutionParameters::MAX_ARITY];
+            int32_t subN = 0;
+            for (int32_t f = 0; f < arity; ++f) subs[subN++] = { formal[f], actual[f] };
+            for (int32_t b = 0; b < boundTokenN; ++b) {
+                const int32_t len = std::snprintf(piBuf[b], sizeof(piBuf[b]), "pi_%d", b + 1);
+                subs[subN++] = { boundTokens[b], StrSpan(piBuf[b], len) };
+            }
+
+            ScratchArena& strings = workerStringScratch();
+            ScratchArena& gen = workerGenScratch();
+            ScratchScope strFrame(strings);
+            ScratchScope genFrame(gen);
+
+            StrSpan probes[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+            int32_t order[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+            int32_t orderN = 0;
+            for (int32_t e = 0; e < elementCount; ++e) {
+                probes[e] = StrSpan(replaceKeysScratch(
+                    strings, StrSpan(definition->elements[static_cast<std::size_t>(e)]), subs, subN));
+                if (!startsWithSpan(probes[e], "(in[", 4)) order[orderN++] = e;
+            }
+            for (int32_t e = 0; e < elementCount; ++e) {
+                if (startsWithSpan(probes[e], "(in[", 4)) order[orderN++] = e;
+            }
+
+            const auto isOpenProbe = [](StrSpan text) -> bool {
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(text, args, ExecutionParameters::MAX_ARITY);
+                for (int32_t a = 0; a < argN; ++a)
+                    if (startsWithSpan(args[a], "pi_", 3)) return true;
+                return false;
+            };
+            const auto probeKnown = [&](StrSpan probe) -> bool {
+                if (equivalenceQueries.elementKnownAtOrAbove(probe, scopeId, mb)) return true;
+                return mb.readsSharedFacts && gl::sharedFactStore().factOfText(probe) >= 0;
+            };
+            return equivalenceQueries.matchOpenElementChain(mb, scopeId, probes, order, elementCount,
+                isOpenProbe, probeKnown, /*assertPositiveBinding=*/false, gen, strings);
+        }
+
+/// @brief Probe an ancestor scope chain for an `_ordis_` disjunct refutation,
+///        literally or up to each scope's complete equivalence classes.
+///
+/// @details
+/// Walks the validity chain upward from @p startScopeId to `NameMap::MAIN_ID`.
+/// At each scope `a`, first probes `intKnownStatements` directly for `disjNeg`.
+/// If not literally known and canonical equivalence rewriting applies
+/// (`!parameters.skip_eq_classes` and @p disjNeg is neither an equality nor a
+/// negated equality) while `a` carries a non-empty class bucket, canonicalizes
+/// @p disjNeg under `a`'s complete equivalence classes (`canonicalFormAtScope`)
+/// without minting or collecting evidence. Only when `cf.changed` is true
+/// (preserving the `watch_ledger` contract for already-canonical queries whose
+/// negation is stored under a non-canonical alias), checks `intKnownStatements`
+/// for that canonical form across `a` up to `NameMap::MAIN_ID` (recording the
+/// shallowest matching owner `sourceScopeId`). If that direct canonical form
+/// misses because equivalence classes grew after an equivalent known row was
+/// written, queries `body.lbMemory.canonicalUses.statementMatches` via
+/// `canonicalTemplates.matchingCanonicalTemplatesPrepared` to match any known
+/// spelling at `a` or an ancestor sharing @p disjNeg's canonical form at `a`
+/// (selecting the shallowest owning ancestor, breaking ties by decoded text).
+/// When @p shallowest is false, returns immediately on the first hit; when
+/// @p shallowest is true, continues up to `NameMap::MAIN_ID` so the shallowest
+/// qualifying scope wins — preventing branch-local `equality1` echoes from
+/// shadowing a canonicalized parent contradiction receipt during dead-branch
+/// retirement.
+///
+/// @param body         Owning logical block carrying `nameMap`,
+///                     `intKnownStatements`, `canonicalEquivalenceClassesMap`,
+///                     and `lbMemory.canonicalUses.statementMatches`.
+/// @param disjNeg      Negation of the `_ordis_` branch's asserted disjunct.
+/// @param startScopeId Starting scope for the ancestor walk (typically the
+///                     branch scope or parent cohort scope).
+/// @param shallowest   Whether to keep walking to `NameMap::MAIN_ID` after a
+///                     match in order to select the shallowest qualifying scope.
+/// @return Matching `OrDisjunctRefutation`, or zero-initialized result on miss.
+/// @invariant Does not mint into `body.nameMap` (`NameMap::lookup` only),
+///            zero-heap, deterministic (`I-84`), and thread-safe over per-worker
+///            scratch arenas while called single-threaded per block; fallback
+///            may synchronize `canonicalUses.statementMatches`.
+/// @see OrDisjunctRefutation, refutedOrBranchAtOrAbove, ordisMerge,
+///      drainDeadOrBranches, drainPendingOrReleases.
+inline CaseProcessor::OrDisjunctRefutation CaseProcessor::findOrDisjunctRefutation(
+    Memory& body, StrSpan disjNeg, NameId startScopeId, bool shallowest) const {
+    OrDisjunctRefutation hit{};
+    const NameId negId = body.nameMap.lookup(disjNeg);
+    const bool canCanon = !parameters.skip_eq_classes
+        && !canonicalizer.isEquality(disjNeg)
+        && !canonicalizer.isNegatedEquality(disjNeg);
+    ScratchArena& tmpArena = workerStringScratch();
+
+    for (NameId a = startScopeId; a != 0; a = body.nameMap.parentOf(a)) {
+        if (negId != 0
+            && body.intKnownStatements.find(StatementKey{ negId, a }) != nullptr) {
+            hit = OrDisjunctRefutation{ a, negId, a, false };
+            if (!shallowest) return hit;
+        } else if (canCanon) {
+            const int32_t bucket = body.canonicalEquivalenceClassesMap.lookup(a);
+            if (bucket != 0 && body.canonicalEquivalenceClassesMap.runLen(bucket) > 0) {
+                ScratchScope tmpScope(tmpArena);
+                const StrSpan aView = body.nameMap.decodeView(a);
+                const ScratchString aCopy = ScratchString::copyFrom(tmpArena, aView.ptr, aView.len);
+                int32_t dummyN = 0;
+                const CanonicalForm cf = canonicalizer.canonicalFormAtScope(
+                    disjNeg, StrSpan(aCopy), body, tmpArena,
+                    nullptr, dummyN, 0,
+                    /*rewriteEqualities=*/false,
+                    /*collectEvidence=*/false,
+                    /*collectLevels=*/false,
+                    /*rejectKnownDeposit=*/false);
+                bool matchedHere = false;
+                if (cf.changed) {
+                    const NameId canonId = body.nameMap.lookup(cf.text);
+                    if (canonId != 0) {
+                        NameId srcScope = 0;
+                        for (NameId s = a; s != 0; s = body.nameMap.parentOf(s)) {
+                            if (body.intKnownStatements.find(StatementKey{ canonId, s }) != nullptr)
+                                srcScope = s;
+                            if (s == NameMap::MAIN_ID) break;
+                        }
+                        if (srcScope != 0) {
+                            hit = OrDisjunctRefutation{ a, canonId, srcScope, true };
+                            matchedHere = true;
+                            if (!shallowest) return hit;
+                        }
+                    }
+                }
+                if (!matchedHere && cf.changed) {
+                    // Classes may have grown since an equivalent known row was written,
+                    // moving the canonical form away from that stored spelling. Match
+                    // via the canonical template index only when `disjNeg` itself is
+                    // non-canonical, keeping `watch_ledger`'s contract for canonical
+                    // queries whose negation is stored under a non-canonical alias.
+                    canonicalizer.initializeCanonicalScope(body, a);
+                    bool relevant = false;
+                    bool queryChanged = false;
+                    const StrSpan canonical = canonicalTemplates.canonicalAdmissionTextAndRelevance(
+                        body, disjNeg, a, tmpArena, /*prefixed=*/false, StrSpan(), relevant, queryChanged);
+                    if (relevant) {
+                        ScratchArena& genArena = workerGenScratch();
+                        ScratchScope genFrame(genArena);
+                        auto& index = body.lbMemory.canonicalUses.statementMatches;
+                        canonicalTemplates.ensureCanonicalTemplateIndex(
+                            body, body.intKnownStatements, index, genArena, true);
+                        const int32_t label = index.labels.lookup(
+                            CanonicalTemplateMatcher::shapePrefixSpan(canonical));
+                        if (label != 0) {
+                            DirtyState dirty = DirtyState::Clean;
+                            PagedVector<int64_t> matches(&genArena, &dirty);
+                            const int32_t ancN = body.nameMap.ancLen(a);
+                            NameId bestSrc = 0;
+                            int32_t bestSrcDepth = ancN + 1;
+                            NameId bestExprId = 0;
+                            for (int32_t k = 0; k < ancN; ++k) {
+                                const NameId anc = body.nameMap.ancAt(a, k);
+                                if (!index.keysByShape.containsKey(packInt32Pair(label, anc))) continue;
+                                const int32_t ancDepth = body.nameMap.ancLen(anc);
+                                if (bestSrc != 0 && ancDepth >= bestSrcDepth) continue;
+                                matches.clear();
+                                canonicalTemplates.matchingCanonicalTemplatesPrepared(
+                                    body, body.intKnownStatements, index, canonical,
+                                    label, anc, a, matches, genArena, tmpArena, true, false);
+                                if (matches.size() == 0) continue;
+                                NameId pickOrig = 0;
+                                for (int32_t m = 0; m < matches.size(); ++m) {
+                                    const StatementKey mk = Codec<StatementKey>::decode(matches[m]);
+                                    if (pickOrig == 0
+                                        || compareSpans(body.nameMap.decodeView(mk.orig),
+                                                        body.nameMap.decodeView(pickOrig)) < 0) {
+                                        pickOrig = mk.orig;
+                                    }
+                                }
+                                bestSrc = anc;
+                                bestSrcDepth = ancDepth;
+                                bestExprId = pickOrig;
+                            }
+                            if (bestSrc != 0) {
+                                hit = OrDisjunctRefutation{ a, bestExprId, bestSrc, true };
+                                if (!shallowest) return hit;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (a == NameMap::MAIN_ID) break;
+    }
+    return hit;
+}
 
 /// @brief Return the refuted `_ordis_` branch scope at or above a
         ///        validity scope, staging it for retirement — or 0 when the
@@ -1478,10 +2653,9 @@ inline bool CaseProcessor::compactStatementImplied(StrSpan expr, NameId scopeId,
         ///    (`classifyOrScopeView`), the branch's asserted disjunct is
         ///    negated (a leading `!` sliced off, otherwise a `!`-prefixed
         ///    form built on the string-scratch arena) and probed `known` at
-        ///    the branch scope or any ancestor — the exact staging predicate
-        ///    `ordisMerge` uses (D-242): a scope's fact set is monotone and
-        ///    the `known` record immortal (I-58), so a once-derived
-        ///    refutation stays a refutation. On a hit the branch is minted
+        ///    the branch scope or any ancestor via `findOrDisjunctRefutation`
+        ///    (literally or canonicalized under the scope's equivalence
+        ///    classes). On a hit the branch is minted
         ///    into `pendingDeadOrBranches` so the SAME burst's
         ///    `drainDeadOrBranches` retires it, and its id is returned. A
         ///    branch already retired (its scope is in
@@ -1508,10 +2682,11 @@ inline bool CaseProcessor::compactStatementImplied(StrSpan expr, NameId scopeId,
         ///         branch at or above @p validityId is refuted.
         /// @invariant Single-threaded (phase-1/3) — writes only the LB-local
         ///            `pendingDeadOrBranches`.
-        /// @see ordisMerge — the staging peer on the deposit path.
-        /// @see drainDeadOrBranches — the consumer of the staged id.
+        /// @see findOrDisjunctRefutation, ordisMerge, drainDeadOrBranches.
 inline NameId CaseProcessor::refutedOrBranchAtOrAbove(NameId validityId,
                                                Memory& memoryBlock) {
+            if (validityId == NameMap::MAIN_ID && memoryBlock.pendingDeadOrBranches.count() == 0)
+                return 0;
             for (NameId scopeId = validityId; scopeId != 0;
                  scopeId = memoryBlock.nameMap.parentOf(scopeId)) {
                 if (memoryBlock.pendingDeadOrBranches.lookup(scopeId) != 0)
@@ -1521,36 +2696,86 @@ inline NameId CaseProcessor::refutedOrBranchAtOrAbove(NameId validityId,
                 if (gl::ScopeSyntax::classifyOrScopeView(memoryBlock.nameMap, scopeId,
                                         orSigView, branchBodyView)
                         == OrScopeKind::Disintegration) {
-                    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                        : scratchArenas().slotCount() - 1;
-                    ScratchArena& negArena = scratchArenas().forSlot(slot);
+                    ScratchArena& negArena = workerStringScratch();
                     ScratchScope negScope(negArena);
-                    const NameId negId = memoryBlock.nameMap.lookup(
-                        negateOrCaseAssumption(branchBodyView, negArena));
-                    if (negId != 0) {
-                        for (NameId probeId = scopeId; probeId != 0;
-                             probeId = memoryBlock.nameMap.parentOf(probeId)) {
-                            const StatementFlags* row =
-                                memoryBlock.intKnownStatements.find(
-                                    StatementKey{ negId, probeId });
-                            if (row != nullptr) {
-                                // A branch retired earlier sits in the
-                                // filter: still refuted, but drainDeadOrBranches
-                                // already retired it, so it is not staged
-                                // again (each branch retires once, I-172).
-                                if (memoryBlock.intValidityNamesToFilter.lookup(scopeId) == 0)
-                                    memoryBlock.pendingDeadOrBranches.mint(
-                                        scopeId);
-                                return scopeId;
-                            }
-                            if (probeId == NameMap::MAIN_ID) break;
+                    const StrSpan disjNeg = negateOrCaseAssumption(branchBodyView, negArena);
+                    const OrDisjunctRefutation rHit = findOrDisjunctRefutation(memoryBlock, disjNeg, scopeId,
+                            /*shallowest=*/false);
+                    if (rHit.scopeId != 0) {
+                        // A branch retired earlier sits in the filter: still
+                        // refuted, but drainDeadOrBranches already retired it,
+                        // so it is not staged again (each branch retires once,
+                        // I-172).
+                        if (memoryBlock.intValidityNamesToFilter.lookup(scopeId) == 0) {
+                            memoryBlock.pendingDeadOrBranches.mint(scopeId);
                         }
+                        return scopeId;
                     }
                 }
                 if (scopeId == NameMap::MAIN_ID) break;
             }
             return 0;
+        }
+
+/// @brief Whether every permanent witness named in @p expression is visible at
+///        @p targetScope (`I-422`).
+///
+/// @details Scans @p expression linearly on identifier delimiters `(`, `)`, `[`,
+/// `]`, `,`, `!`, `>`, `&` without allocating, stripping any leading `u_`
+/// prefix and testing tokens classified as permanent witness names against
+/// `Memory::witnessOriginScope` via non-minting `NameMap::lookup`. A witness
+/// with a recorded introduction scope is visible at @p targetScope only when
+/// that scope equals @p targetScope or is a strict ancestor of it; unrecorded
+/// witnesses (introduced at `main` or ambient ancestors) remain visible
+/// everywhere. Used by `CaseProcessor::ordisMerge` so facts naming witnesses
+/// minted strictly inside an `_ordis_` branch never converge to the branch's
+/// parent scope where those witnesses would be unbound.
+/// @param memoryBlock Owning resident logic block.
+/// @param expression  Candidate expression text to check.
+/// @param targetScope Target scope `NameId` where visibility is required (non-zero, asserted).
+/// @return `true` iff every permanent witness named in @p expression is visible at @p targetScope.
+/// @invariant Pure, read-only, non-minting, zero heap or arena allocations.
+/// @see DisintegrationProcessor::recordWitnessOriginScope, ordisMerge.
+inline bool CaseProcessor::expressionWitnessesVisibleAt(const Memory& memoryBlock,
+                                                        StrSpan expression,
+                                                        NameId targetScope) {
+            assert(targetScope != 0 && "expressionWitnessesVisibleAt: targetScope must be interned");
+            if (memoryBlock.witnessOriginScope.count() == 0) return true;
+            int32_t i = 0;
+            while (i < expression.len) {
+                while (i < expression.len && (expression.ptr[i] == '(' || expression.ptr[i] == ')'
+                    || expression.ptr[i] == '[' || expression.ptr[i] == ']' || expression.ptr[i] == ','
+                    || expression.ptr[i] == '!' || expression.ptr[i] == '>' || expression.ptr[i] == '&')) {
+                    ++i;
+                }
+                const int32_t start = i;
+                while (i < expression.len && expression.ptr[i] != '(' && expression.ptr[i] != ')'
+                    && expression.ptr[i] != '[' && expression.ptr[i] != ']' && expression.ptr[i] != ','
+                    && expression.ptr[i] != '!' && expression.ptr[i] != '>' && expression.ptr[i] != '&') {
+                    ++i;
+                }
+                if (i == start) continue;
+                StrSpan tok(expression.ptr + start, i - start);
+                if (tok.len > 2 && tok.ptr[0] == 'u' && tok.ptr[1] == '_') {
+                    tok = StrSpan(tok.ptr + 2, tok.len - 2);
+                }
+                if (gl::classifyWitnessName(tok, /*decodeIdentity=*/false).kind
+                    == gl::WitnessNameKind::Ordinary) {
+                    continue;
+                }
+                const NameId wid = memoryBlock.nameMap.lookup(tok);
+                if (wid == 0) continue;
+                const int64_t* intro = memoryBlock.witnessOriginScope.find(static_cast<int64_t>(wid));
+                if (intro == nullptr) continue;
+                const NameId introScope = static_cast<NameId>(*intro);
+                assert(introScope != 0
+                    && "expressionWitnessesVisibleAt: witnessOriginScope holds valid scope NameId");
+                if (introScope != targetScope
+                    && !memoryBlock.nameMap.isStrictAncestor(introScope, targetScope)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
 /// @brief Stage the sequenced-release goal probe (I-174) for a
@@ -1607,15 +2832,7 @@ inline void CaseProcessor::stageOrReleaseForRefusedDeposit(Memory& memoryBlock,
             const int32_t cohortId = lookupOrCohortId(
                 memoryBlock.lbStateInterner, parentId, sigId);
             if (cohortId == 0) return;
-            if (memoryBlock.orPendingBranches.lookup(cohortId) == 0
-                || memoryBlock.pendingOrReleases.lookup(cohortId) != 0) {
-                return;
-            }
-            const NameId goalScope =
-                StatementKnowledge::innermostGoalScope(memoryBlock, parentVid);
-            if (goalScope != 0 && memoryBlock.intToBeProved.lookup(
-                    packStatementKey(origId, goalScope)) != 0)
-                memoryBlock.pendingOrReleases.mint(cohortId);
+            probeCohortGoalRelease(memoryBlock, cohortId, origId, parentVid);
         }
 
 /// @brief Count the argument tokens of an MPL expression — the
@@ -1677,46 +2894,34 @@ inline int32_t CaseProcessor::orDisjunctTier(StrSpan clean,
                                       const StrSpan* anchorArgs,
                                       int32_t anchorArgN,
                                       int32_t depth) {
-            assert(depth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
-                && "orDisjunctTier: cyclic conjunction definition");
-            if (canonicalizer.isEquality(clean)) {
-                StrSpan args[ExecutionParameters::MAX_ARITY];
-                const int32_t argN =
-                    getArgsSpans(clean, args, ExecutionParameters::MAX_ARITY);
-                for (int32_t a = 0; a < argN; ++a)
-                    for (int32_t k = 0; k < anchorArgN; ++k)
-                        if (equalSpans(args[a], anchorArgs[k])) return 2;
-                return 1;
-            }
-            if (clean.len == 0 || clean.ptr[0] != '(') return 0;
-            const LogicalEntity* definition =
-                this->definitions.compiledEntity(extractExpressionUniversalSpan(clean));
-            if (definition == nullptr || definition->category != "and") return 0;
-            StrSpan formal[ExecutionParameters::MAX_ARITY];
-            StrSpan actual[ExecutionParameters::MAX_ARITY];
-            const int32_t count = getArgsSpans(StrSpan(definition->signature),
-                formal, ExecutionParameters::MAX_ARITY);
-            assert(count == getArgsSpans(clean, actual, ExecutionParameters::MAX_ARITY)
-                && "orDisjunctTier: conjunction arity differs from its definition");
-            StrReplacement substitution[ExecutionParameters::MAX_ARITY];
-            for (int32_t i = 0; i < count; ++i) substitution[i] = { formal[i], actual[i] };
-            assert(!definition->elements.empty()
-                && "orDisjunctTier: conjunction definition without elements");
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& arena = scratchArenas().forSlot(slot);
-            ScratchScope scope(arena);
-            int32_t tier = 1;
-            for (const auto& element : definition->elements) {
-                const ScratchString child = replaceKeysScratch(arena,
-                    StrSpan(element), substitution, count);
-                const int32_t elementTier = orDisjunctTier(StrSpan(child),
-                    anchorArgs, anchorArgN, depth + 1);
-                if (elementTier == 0) return 0;
-                if (elementTier > tier) tier = elementTier;
-            }
-            return tier;
+            int32_t maxTier = 0;
+            const bool allEqualities = walkAndConjunctionTree(clean, depth,
+                [&](StrSpan nodeExpression, const StaticLogicalEntity*& conjunctionOut) -> ConjunctionNodeAction {
+                    if (canonicalizer.isEquality(nodeExpression)) {
+                        StrSpan equalityArgs[ExecutionParameters::MAX_ARITY];
+                        const int32_t equalityArgCount =
+                            getArgsSpans(nodeExpression, equalityArgs, ExecutionParameters::MAX_ARITY);
+                        int32_t leafTier = 1;
+                        for (int32_t argIndex = 0; argIndex < equalityArgCount && leafTier == 1; ++argIndex) {
+                            for (int32_t anchorIndex = 0; anchorIndex < anchorArgN; ++anchorIndex) {
+                                if (equalSpans(equalityArgs[argIndex], anchorArgs[anchorIndex])) {
+                                    leafTier = 2;
+                                    break;
+                                }
+                            }
+                        }
+                        if (leafTier > maxTier) maxTier = leafTier;
+                        return ConjunctionNodeAction::Done;
+                    }
+                    if (nodeExpression.len == 0 || nodeExpression.ptr[0] != '(')
+                        return ConjunctionNodeAction::Abort;
+                    conjunctionOut = this->definitions.staticImage().compiledEntity(
+                        extractExpressionUniversalSpan(nodeExpression));
+                    if (conjunctionOut == nullptr || conjunctionOut->category != EntityCategory::And)
+                        return ConjunctionNodeAction::Abort;
+                    return ConjunctionNodeAction::Descend;
+                });
+            return allEqualities ? maxTier : 0;
         }
 
 /// @brief Pick the disjunct the sequenced or-disintegration releases
@@ -1785,7 +2990,7 @@ inline int32_t CaseProcessor::pickTopOrDisjunct(const StrSpan* disjuncts, int32_
         /// @see orDisjunctTier, pickTopOrDisjunct.
 inline int32_t CaseProcessor::collectAnchorArgs(const Memory& memoryBlock,
                                          StrSpan* out, int32_t cap) {
-            return gl::ScopeSyntax::anchorArgumentSpans(memoryBlock, StrSpan(anchorInfo.name), out, cap);
+            return gl::ScopeSyntax::anchorArgumentSpans(memoryBlock, anchorInfo.nameSpan(), out, cap);
         }
 
 /// @brief Record an OR-branch contribution and promote a complete cohort.
@@ -1811,8 +3016,10 @@ inline int32_t CaseProcessor::collectAnchorArgs(const Memory& memoryBlock,
         ///        after its drain; nullptr removes the rows immediately.
         /// @return Nothing; records contributions and emits complete conclusions.
         /// @invariant Contributions never mix cohort parents or OR signatures.
+        /// @invariant At convergence every counted case has a current or a
+        ///            saved level row (asserted, I-291).
         /// @see standardProcessing, addExprToMemoryBlock, drainDeadOrBranches,
-        ///      StatementRegistryOperations::RowRemovalBatch.
+        ///      freezeResolvedOrBranches, StatementRegistryOperations::RowRemovalBatch.
 inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                                StrSpan effectiveValidity,
                                const int* addExpressionLevels,
@@ -1874,46 +3081,18 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
             if (!equalitySupport
                 && memoryBlock.pendingDeadOrBranches.lookup(mergeValId) == 0
                 && memoryBlock.intValidityNamesToFilter.lookup(mergeValId) == 0) {
-                assert(mergeBranchBodyView.len >= 2
-                    && mergeBranchBodyView.ptr[0] == '('
-                    && mergeBranchBodyView.ptr[mergeBranchBodyView.len - 1] == ')'
-                    && "ordis branch payload must be a wrapped (disjunct)");
-                const StrSpan probeAssumption(mergeBranchBodyView.ptr + 1,
-                                              mergeBranchBodyView.len - 2);
-                const unsigned probeSlot = (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : scratchArenas().slotCount() - 1;
-                ScratchArena& probeArena = scratchArenas().forSlot(probeSlot);
+                ScratchArena& probeArena = workerStringScratch();
                 ScratchScope probeScope(probeArena);
                 // negate(assertedDisjunct): slice off a leading '!' or build
                 // the '!'-prefixed form on the string tier (held for both the
                 // staging probe and the refutation emission below).
-                StrSpan disjNeg;
-                if (probeAssumption.len > 0 && probeAssumption.ptr[0] == '!') {
-                    disjNeg = StrSpan(probeAssumption.ptr + 1,
-                                      probeAssumption.len - 1);
-                } else {
-                    char* probeBuf = probeArena.allocBytes(probeAssumption.len + 1);
-                    probeBuf[0] = '!';
-                    std::memcpy(probeBuf + 1, probeAssumption.ptr,
-                                static_cast<std::size_t>(probeAssumption.len));
-                    disjNeg = StrSpan(probeBuf, probeAssumption.len + 1);
-                }
-                const NameId probeNegId = memoryBlock.nameMap.lookup(disjNeg);
+                const StrSpan disjNeg = negateOrCaseAssumption(mergeBranchBodyView, probeArena);
                 bool disjunctRefuted = false;
-                if (probeNegId != 0) {
-                    for (NameId probeScopeId = mergeValId; probeScopeId != 0;
-                         probeScopeId = memoryBlock.nameMap.parentOf(probeScopeId)) {
-                        const StatementFlags* probeRow =
-                            memoryBlock.intKnownStatements.find(
-                                StatementKey{ probeNegId, probeScopeId });
-                        if (probeRow != nullptr) {
-                            memoryBlock.pendingDeadOrBranches.mint(mergeValId);
-                            disjunctRefuted = true;
-                            break;
-                        }
-                        if (probeScopeId == NameMap::MAIN_ID) break;
-                    }
+                const OrDisjunctRefutation mHit = findOrDisjunctRefutation(memoryBlock, disjNeg, mergeValId,
+                        /*shallowest=*/false);
+                if (mHit.scopeId != 0) {
+                    memoryBlock.pendingDeadOrBranches.mint(mergeValId);
+                    disjunctRefuted = true;
                 }
 
                 // Branch-contradiction refutation: the DEPOSIT's negation
@@ -1928,17 +3107,7 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                 // the refutation is not already known (the emission is the
                 // producer, not a duplicate); non-minting probes throughout.
                 if (!disjunctRefuted) {
-                    StrSpan depNeg;
-                    if (addExpression.len > 0 && addExpression.ptr[0] == '!') {
-                        depNeg = StrSpan(addExpression.ptr + 1,
-                                         addExpression.len - 1);
-                    } else {
-                        char* depBuf = probeArena.allocBytes(addExpression.len + 1);
-                        depBuf[0] = '!';
-                        std::memcpy(depBuf + 1, addExpression.ptr,
-                                    static_cast<std::size_t>(addExpression.len));
-                        depNeg = StrSpan(depBuf, addExpression.len + 1);
-                    }
+                    const StrSpan depNeg = gl::DefinitionExpansion::negateScratch(probeArena, addExpression);
                     const NameId depNegId = memoryBlock.nameMap.lookup(depNeg);
                     NameId negKnownScope = 0;
                     if (depNegId != 0) {
@@ -2002,10 +3171,7 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                                 resultMail,
                                 memoryBlock.originInterner, disjNeg,
                                 mergeParentView, OriginTag::contradiction,
-                                contraDeps, 2,
-                                (parameters.compressor_mode
-                                    ? parameters.compressor_max_origins_per_expr
-                                    : parameters.max_origin_per_expr));
+                                contraDeps, 2, maxOriginsCap());
                         }
                     }
                 }
@@ -2021,6 +3187,17 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                 && memoryBlock.pendingDeadOrBranches.lookup(mergeValId) == 0
                 && memoryBlock.intValidityNamesToFilter.lookup(mergeValId) == 0) {
                 memoryBlock.orLiveBranches.mint(mergeValId);
+            }
+
+            // Branch-local witness guard (I-422):
+            // a statement naming an existential or integration witness minted
+            // strictly inside this branch is meaningless at the cohort's parent
+            // scope, so block it from entering `orBookkeeping` or converging on
+            // a reduced cohort while keeping witness-free conclusions eligible.
+            {
+                const NameId mergeParentId = memoryBlock.nameMap.lookup(mergeParentView);
+                assert(mergeParentId != 0 && "ordisMerge: parent scope must be interned");
+                if (!expressionWitnessesVisibleAt(memoryBlock, addExpression, mergeParentId)) return;
             }
 
             // Register this branch's deposit. Single-threaded site — minting into
@@ -2060,11 +3237,7 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                         memoryBlock.nameMap.lookup(mergeParentView);
                     assert(goalParentId != 0
                         && "ordis branch parent scope must be interned");
-                    const NameId goalScope =
-                        StatementKnowledge::innermostGoalScope(memoryBlock, goalParentId);
-                    if (goalScope != 0 && memoryBlock.intToBeProved.lookup(
-                            packStatementKey(goalExprId, goalScope)) != 0)
-                        memoryBlock.pendingOrReleases.mint(mergeCohortId);
+                    probeCohortGoalRelease(memoryBlock, mergeCohortId, goalExprId, goalParentId);
                 }
             }
 
@@ -2087,38 +3260,20 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
             // interned id (post-mint; no lbStateInterner mint occurs after
             // insertSorted, so the span is stable for the rest of the call). The
             // ScratchScope spans both loops below.
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& sArena = scratchArenas().forSlot(slot);
+            ScratchArena& sArena = workerStringScratch();
             ScratchScope sScope(sArena);
             const StrSpan mergeOrSigSpan =
                 memoryBlock.lbStateInterner.decodeView(mergeSigId);
-            const StrSpan BOUNDARY_ORDIS("_boundary_ordis_", 16);
-            const int32_t prefixLen =
-                mergeParentView.len + BOUNDARY_ORDIS.len + mergeOrSigSpan.len + 1;
-            char* prefixBuf = sArena.allocBytes(prefixLen);
-            {
-                int32_t at = 0;
-                std::memcpy(prefixBuf + at, mergeParentView.ptr,
-                    static_cast<std::size_t>(mergeParentView.len));
-                at += mergeParentView.len;
-                std::memcpy(prefixBuf + at, BOUNDARY_ORDIS.ptr,
-                    static_cast<std::size_t>(BOUNDARY_ORDIS.len));
-                at += BOUNDARY_ORDIS.len;
-                std::memcpy(prefixBuf + at, mergeOrSigSpan.ptr,
-                    static_cast<std::size_t>(mergeOrSigSpan.len));
-                at += mergeOrSigSpan.len;
-                prefixBuf[at++] = '_';
-                assert(at == prefixLen);
-            }
-            const StrSpan branchPrefix(prefixBuf, prefixLen);
+            const StrSpan branchPrefix = formatOrdisBranchPrefixScratch(
+                sArena, mergeParentView, mergeOrSigSpan);
 
             // The promoted conclusion depends on every case, so it carries the
             // union of the triggering derivation's levels, every contributing
             // case's current or saved derivation levels, and every refuted
             // case's refutation levels saved at its retirement
-            // (D-470).
+            // (D-470). A live case has its current level row; a frozen case
+            // has the row its freeze saved for every expression it booked
+            // (D-922).
             int mergedLevels[256];
             int32_t mergedLevelCount = 0;
             const auto mergeLevelRun = [&](const auto& table, int32_t row) {
@@ -2139,15 +3294,16 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
             for (int32_t j = 0; j < mergeRunLen; ++j) {
                 const StrSpan disjunct = memoryBlock.lbStateInterner.decodeView(
                     memoryBlock.orBookkeeping.valueAt(mergeObId, j));
-                char* buffer = sArena.allocBytes(prefixLen + disjunct.len);
-                std::memcpy(buffer, prefixBuf, prefixLen);
-                std::memcpy(buffer + prefixLen, disjunct.ptr, disjunct.len);
-                const NameId branch = memoryBlock.nameMap.lookup(StrSpan(buffer, prefixLen + disjunct.len));
+                const StrSpan branchScope = formatOrdisBranchValidityScratch(
+                    sArena, branchPrefix, disjunct);
+                const NameId branch = memoryBlock.nameMap.lookup(branchScope);
                 const StatementKey key{ contributionId, branch };
                 const int32_t current = memoryBlock.intStatementLevelsMap.lookup(key);
                 const int32_t saved = memoryBlock.lbMemory.closedOrGoalLevels.lookup(key);
+                assert((current != 0 || saved != 0)
+                    && "I-291: every counted OR case has a current or a saved level row at convergence");
                 if (current != 0) mergeLevelRun(memoryBlock.intStatementLevelsMap, current);
-                else if (saved != 0) mergeLevelRun(memoryBlock.lbMemory.closedOrGoalLevels, saved);
+                else mergeLevelRun(memoryBlock.lbMemory.closedOrGoalLevels, saved);
             }
             const int32_t retiredRow = memoryBlock.orRetiredDisjuncts.lookup(mergeCohortId);
             if (retiredRow != 0) {
@@ -2156,10 +3312,9 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                         memoryBlock.orRetiredDisjuncts.valueAt(retiredRow, j));
                     const StrSpan disjunct = memoryBlock.lbStateInterner.decodeView(
                         static_cast<int32_t>(record.high));
-                    char* buffer = sArena.allocBytes(prefixLen + disjunct.len);
-                    std::memcpy(buffer, prefixBuf, prefixLen);
-                    std::memcpy(buffer + prefixLen, disjunct.ptr, disjunct.len);
-                    const NameId branch = memoryBlock.nameMap.lookup(StrSpan(buffer, prefixLen + disjunct.len));
+                    const StrSpan branchScope = formatOrdisBranchValidityScratch(
+                        sArena, branchPrefix, disjunct);
+                    const NameId branch = memoryBlock.nameMap.lookup(branchScope);
                     assert(branch != 0 && "a retired case keeps its interned scope");
                     const NameId refutation = memoryBlock.nameMap.lookup(
                         negateOrCaseAssumption(disjunct, sArena));
@@ -2203,30 +3358,22 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                 // onto the string-scratch arena (explicit length), all coexisting
                 // under one ScratchScope live to the single door call below. The
                 // door mints into originInterner, never these stores (I-3).
-                OriginDep mergeDeps[64];
+                OriginDep mergeDeps[ExecutionParameters::kMaxOriginDeps];
                 int mergeDepN = 0;
                 mergeDeps[mergeDepN++] = { mergeOrSigSpan, mergeParentView };
-                const unsigned mcSlot = (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : scratchArenas().slotCount() - 1;
-                ScratchArena& mcArena = scratchArenas().forSlot(mcSlot);
-                ScratchScope mcScope(mcArena);
+                ScratchScope mcScope(sArena);
                 for (int32_t j = 0; j < mergeRunLen; ++j) {
                     const int32_t djId = memoryBlock.orBookkeeping.valueAt(mergeObId, j);
                     const StrSpan djView = memoryBlock.lbStateInterner.decodeView(djId);
-                    const int32_t bvLen = prefixLen + djView.len;
-                    char* bvBuf = mcArena.allocBytes(bvLen);
-                    std::memcpy(bvBuf, branchPrefix.ptr,
-                                static_cast<std::size_t>(prefixLen));
-                    std::memcpy(bvBuf + prefixLen, djView.ptr,
-                                static_cast<std::size_t>(djView.len));
-                    assert(mergeDepN < 64 && "or convergence origin chain exceeds 64");
-                    const NameId branch = memoryBlock.nameMap.lookup(StrSpan(bvBuf, bvLen));
+                    const StrSpan branchValidity = formatOrdisBranchValidityScratch(
+                        sArena, branchPrefix, djView);
+                    assert(mergeDepN < ExecutionParameters::kMaxOriginDeps && "or convergence origin chain exceeds kMaxOriginDeps");
+                    const NameId branch = memoryBlock.nameMap.lookup(branchValidity);
                     assert(branch != 0);
                     const StatementKey target{ contributionId, branch };
                     const int64_t* support = memoryBlock.lbMemory.orSupportFacts.find(target);
                     if (support == nullptr) {
-                        mergeDeps[mergeDepN++] = { addExpression, StrSpan(bvBuf, bvLen) };
+                        mergeDeps[mergeDepN++] = { addExpression, branchValidity };
                     } else {
                         const StatementKey fact = Codec<StatementKey>::decode(*support);
                         mergeDeps[mergeDepN++] = { memoryBlock.nameMap.decodeView(fact.orig),
@@ -2238,7 +3385,7 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                         for (int32_t k = 0; row != 0 && k < memoryBlock.lbMemory.orSupportEqualities.runLen(row); ++k) {
                             const StatementKey equality = Codec<StatementKey>::decode(
                                 memoryBlock.lbMemory.orSupportEqualities.valueAt(row, k));
-                            assert(mergeDepN < 64 && "or convergence origin chain exceeds 64");
+                            assert(mergeDepN < ExecutionParameters::kMaxOriginDeps && "or convergence origin chain exceeds kMaxOriginDeps");
                             mergeDeps[mergeDepN++] = { memoryBlock.nameMap.decodeView(equality.orig),
                                                       memoryBlock.nameMap.decodeView(equality.validity) };
                         }
@@ -2267,9 +3414,9 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                             const StrSpan retDj =
                                 memoryBlock.lbStateInterner.decodeView(
                                     static_cast<int32_t>(rec.high));
-                            const StrSpan retNeg = negateOrCaseAssumption(retDj, mcArena);
-                            assert(mergeDepN < 64
-                                && "or convergence origin chain exceeds 64");
+                            const StrSpan retNeg = negateOrCaseAssumption(retDj, sArena);
+                            assert(mergeDepN < ExecutionParameters::kMaxOriginDeps
+                                && "or convergence origin chain exceeds kMaxOriginDeps");
                             mergeDeps[mergeDepN++] = { retNeg,
                                 memoryBlock.nameMap.decodeView(
                                     static_cast<NameId>(rec.low)) };
@@ -2292,9 +3439,7 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                           memoryBlock.originInterner,
                           addExpression, mergeParentView,
                           OriginTag::orConvergence, mergeDeps, mergeDepN,
-                          (parameters.compressor_mode
-                              ? parameters.compressor_max_origins_per_expr
-                              : parameters.max_origin_per_expr));
+                          maxOriginsCap());
             }
 
             // 2. Remove `addExpression` from each of the N branch scopes via the
@@ -2303,18 +3448,12 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
             //    validity "<prefix><dj>" is built on the scratch arena and fed to
             //    the StrSpan door — no transient EncodedExpression, no per-branch
             //    heap std::string.
-            const int mergeMaxOrigins = parameters.compressor_mode
-                ? parameters.compressor_max_origins_per_expr
-                : parameters.max_origin_per_expr;
+            const int mergeMaxOrigins = maxOriginsCap();
             for (int32_t j = 0; j < mergeRunLen; ++j) {
                 const int32_t djId = memoryBlock.orBookkeeping.valueAt(mergeObId, j);
                 const StrSpan djView = memoryBlock.lbStateInterner.decodeView(djId);
-                const int32_t bvLen = prefixLen + djView.len;
-                char* bvBuf = sArena.allocBytes(bvLen);
-                std::memcpy(bvBuf, branchPrefix.ptr,
-                    static_cast<std::size_t>(prefixLen));
-                std::memcpy(bvBuf + prefixLen, djView.ptr,
-                    static_cast<std::size_t>(djView.len));
+                const StrSpan branchValidity = formatOrdisBranchValidityScratch(
+                    sArena, branchPrefix, djView);
                 // Ship the branch derivation's history BEFORE the removal
                 // erases its delta row: fillMailOut walks only the per-step
                 // delta, and the cohort's last-released branch converges in
@@ -2322,7 +3461,7 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                 // would otherwise never reach a descendant that later walks
                 // this convergence row (D-286 contract; I-64 sanctioned
                 // writer; D-311).
-                const NameId branch = memoryBlock.nameMap.lookup(StrSpan(bvBuf, bvLen));
+                const NameId branch = memoryBlock.nameMap.lookup(branchValidity);
                 const StatementKey target{ contributionId, branch };
                 const int64_t* support = memoryBlock.lbMemory.orSupportFacts.find(target);
                 if (support != nullptr) {
@@ -2341,13 +3480,13 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                     }
                 } else {
                     proofHistory.copyOriginRowsToMailOut(memoryBlock, addExpression,
-                        StrSpan(bvBuf, bvLen), mergeMaxOrigins);
+                        branchValidity, mergeMaxOrigins);
                 }
                 if (rowRemovals != nullptr) {
-                    rowRemovals->stage(addExpression, StrSpan(bvBuf, bvLen), memoryBlock);
+                    rowRemovals->stage(addExpression, branchValidity, memoryBlock);
                 } else {
                     gl::StatementRegistryOperations::removeExpressionFromMemoryBlock(
-                        addExpression, StrSpan(bvBuf, bvLen),
+                        addExpression, branchValidity,
                         memoryBlock, /*state=*/0);
                 }
             }

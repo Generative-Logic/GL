@@ -5,7 +5,6 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
-#include "../memory.hpp"
 #include "compiled_definition_registry.hpp"
 
 #include <string>
@@ -28,7 +27,8 @@ public:
 /// @param integrationBuilder Borrowed integration instruction builder (builds the definition table).
 /// @return Constructed compilation component.
 IntegrationRuleCompiler(CompiledDefinitionRegistry& definitions, StructuralCompiler& structuralCompiler,
-    IntegrationInstructionBuilder& integrationBuilder);
+    IntegrationInstructionBuilder& integrationBuilder)
+    : definitions(definitions), structuralCompiler(structuralCompiler), integrationBuilder(integrationBuilder) {}
 
 /// @brief Compile the integration set of a registry entity at its creation
 ///        and store it on the entity.

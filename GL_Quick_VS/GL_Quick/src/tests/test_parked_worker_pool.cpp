@@ -217,12 +217,64 @@ TEST(parked_worker_pool, ce_join_pool_starts_once) {
     ASSERT_TRUE(gl::ceJoinWorkerPool().started());
     ASSERT_EQ(gl::ceJoinWorkerPool().workerCount(),
               (std::min)(cores - 1, gl::ParkedWorkerPool::kMaxWorkers));
+    const unsigned ensured = gl::ensureCeJoinWorkerPoolStarted();
+    ASSERT_EQ(ensured, gl::ceJoinWorkerPool().workerCount());
     std::vector<int> hits(1000, 0);
     CountingRound work;
     work.count = hits.size();
     work.hits = &hits;
     gl::ceJoinWorkerPool().run(gl::ceJoinWorkerPool().workerCount(), &countItems, &work);
     for (int hit : hits) ASSERT_EQ(hit, 1);
+}
+
+TEST(parked_worker_pool, run_indexed_assigns_dense_slots_and_restores_core_id) {
+    gl::ParkedWorkerPool pool;
+    pool.start(4);
+    gl::WorkerContext::setCoreId(77);
+
+    struct IndexedRound {
+        std::atomic<std::size_t> next{ 0 };
+        std::size_t count = 1000;
+        int seenCore[5] = { -2, -2, -2, -2, -2 };
+        std::atomic<int> countParticipants{ 0 };
+        std::vector<int> hits;
+    };
+
+    const gl::ParkedWorkerPool::IndexedJob job = [](unsigned participant, void* opaque) {
+        IndexedRound& r = *static_cast<IndexedRound*>(opaque);
+        ASSERT_EQ(gl::WorkerContext::coreId(), static_cast<int>(participant));
+        r.seenCore[participant] = gl::WorkerContext::coreId();
+        r.countParticipants.fetch_add(1, std::memory_order_relaxed);
+        for (;;) {
+            const std::size_t idx = r.next.fetch_add(1, std::memory_order_relaxed);
+            if (idx >= r.count) return;
+            ++r.hits[idx];
+        }
+    };
+
+    {
+        IndexedRound zero;
+        zero.count = 64;
+        zero.hits.assign(zero.count, 0);
+        pool.runIndexed(0, job, &zero);
+        ASSERT_EQ(zero.countParticipants.load(), 1);
+        ASSERT_EQ(zero.seenCore[0], 0);
+        ASSERT_EQ(gl::WorkerContext::coreId(), 77);
+        for (int h : zero.hits) ASSERT_EQ(h, 1);
+    }
+
+    {
+        IndexedRound partial;
+        partial.count = 1000;
+        partial.hits.assign(partial.count, 0);
+        pool.runIndexed(2, job, &partial);
+        ASSERT_EQ(partial.seenCore[2], 2);
+        ASSERT_TRUE(partial.countParticipants.load() >= 1 && partial.countParticipants.load() <= 3);
+        ASSERT_EQ(gl::WorkerContext::coreId(), 77);
+        for (int h : partial.hits) ASSERT_EQ(h, 1);
+    }
+
+    gl::WorkerContext::setCoreId(-1);
 }
 
 // The guarded preconditions, one per mode of GL_TEST_PARKED_POOL_PROBE;
@@ -252,6 +304,9 @@ TEST(parked_worker_pool, assertion_probe) {
         pool.run(1, nullptr, &round);
     } else if (mode == "no_cores") {
         gl::startCeJoinWorkerPool(0);
+    } else if (mode == "run_indexed_no_job") {
+        pool.start(1);
+        pool.runIndexed(1, nullptr, &round);
     }
     ASSERT_TRUE(false);
 }

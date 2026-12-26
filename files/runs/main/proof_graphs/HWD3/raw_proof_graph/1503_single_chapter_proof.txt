@@ -1,0 +1,25 @@
+(shiftLeft[1,4,2,9,24,13,22])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](shiftLeft[1,4,2,9,10,11,12])(>[13,14](shiftLeft[1,4,2,9,13,12,14])(>[15](in3[10,13,15,4])(shiftLeft[1,4,2,9,15,11,14])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[23,21,24,4])	main	(shiftLeft[1,4,2,9,21,18,22])	main	(shiftLeft[1,4,2,9,23,13,18])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](shiftLeft[1,4,2,9,10,11,12])(>[13,14](shiftLeft[1,4,2,9,13,12,14])(>[15](in3[10,13,15,4])(shiftLeft[1,4,2,9,15,11,14])))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[23,21,24,4])	main	task formulation
+(shiftLeft[1,4,2,9,21,18,22])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](bsStage[1,4,2,6,9,10,11,12,13])(>[](strictOrder[1,4,11,7])(>[14](in3[11,10,14,5])(shiftLeft[1,4,2,9,14,12,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(bsStage[1,4,2,6,9,19,20,18,22])	main	(in3[20,19,21,5])	main	(strictOrder[1,4,20,7])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](bsStage[1,4,2,6,9,10,11,12,13])(>[](strictOrder[1,4,11,7])(>[14](in3[11,10,14,5])(shiftLeft[1,4,2,9,14,12,13])))))	main	theorem
+(bsStage[1,4,2,6,9,19,20,18,22])	main	disintegration	(&(&(bsStage[1,4,2,6,9,19,20,18,22])(strictOrder[1,4,20,7]))(in3[20,19,21,5]))	main
+(&(&(bsStage[1,4,2,6,9,19,20,18,22])(strictOrder[1,4,20,7]))(in3[20,19,21,5]))	main	expansion	(bsStageBy[1,4,5,2,6,7,9,19,20,21,18,22])	main
+(bsStageBy[1,4,5,2,6,7,9,19,20,21,18,22])	main	task formulation
+(in3[20,19,21,5])	main	disintegration	(&(&(bsStage[1,4,2,6,9,19,20,18,22])(strictOrder[1,4,20,7]))(in3[20,19,21,5]))	main
+(strictOrder[1,4,20,7])	main	disintegration	(&(&(bsStage[1,4,2,6,9,19,20,18,22])(strictOrder[1,4,20,7]))(in3[20,19,21,5]))	main
+(shiftLeft[1,4,2,9,23,13,18])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](shiftLeft[1,4,2,9,10,11,12])(>[13,14](shiftLeft[1,4,2,9,13,12,14])(>[15](in3[10,13,15,4])(shiftLeft[1,4,2,9,15,11,14])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[12,17,23,4])	main	(shiftLeft[1,4,2,9,12,13,14])	main	(shiftLeft[1,4,2,9,17,14,18])	main
+(in3[12,17,23,4])	main	task formulation
+(shiftLeft[1,4,2,9,12,13,14])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](bsStage[1,4,2,6,9,10,11,12,13])(>[](strictOrder[1,4,11,7])(>[14](in3[11,10,14,5])(shiftLeft[1,4,2,9,14,12,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(bsStage[1,4,2,6,9,10,11,13,14])	main	(in3[11,10,12,5])	main	(strictOrder[1,4,11,7])	main
+(bsStage[1,4,2,6,9,10,11,13,14])	main	disintegration	(&(&(bsStage[1,4,2,6,9,10,11,13,14])(strictOrder[1,4,11,7]))(in3[11,10,12,5]))	main
+(&(&(bsStage[1,4,2,6,9,10,11,13,14])(strictOrder[1,4,11,7]))(in3[11,10,12,5]))	main	expansion	(bsStageBy[1,4,5,2,6,7,9,10,11,12,13,14])	main
+(bsStageBy[1,4,5,2,6,7,9,10,11,12,13,14])	main	task formulation
+(in3[11,10,12,5])	main	disintegration	(&(&(bsStage[1,4,2,6,9,10,11,13,14])(strictOrder[1,4,11,7]))(in3[11,10,12,5]))	main
+(strictOrder[1,4,11,7])	main	disintegration	(&(&(bsStage[1,4,2,6,9,10,11,13,14])(strictOrder[1,4,11,7]))(in3[11,10,12,5]))	main
+(shiftLeft[1,4,2,9,17,14,18])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](bsStage[1,4,2,6,9,10,11,12,13])(>[](strictOrder[1,4,11,7])(>[14](in3[11,10,14,5])(shiftLeft[1,4,2,9,14,12,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(bsStage[1,4,2,6,9,15,16,14,18])	main	(in3[16,15,17,5])	main	(strictOrder[1,4,16,7])	main
+(bsStage[1,4,2,6,9,15,16,14,18])	main	disintegration	(&(&(bsStage[1,4,2,6,9,15,16,14,18])(strictOrder[1,4,16,7]))(in3[16,15,17,5]))	main
+(&(&(bsStage[1,4,2,6,9,15,16,14,18])(strictOrder[1,4,16,7]))(in3[16,15,17,5]))	main	expansion	(bsStageBy[1,4,5,2,6,7,9,15,16,17,14,18])	main
+(bsStageBy[1,4,5,2,6,7,9,15,16,17,14,18])	main	task formulation
+(in3[16,15,17,5])	main	disintegration	(&(&(bsStage[1,4,2,6,9,15,16,14,18])(strictOrder[1,4,16,7]))(in3[16,15,17,5]))	main
+(strictOrder[1,4,16,7])	main	disintegration	(&(&(bsStage[1,4,2,6,9,15,16,14,18])(strictOrder[1,4,16,7]))(in3[16,15,17,5]))	main

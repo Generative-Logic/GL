@@ -1,0 +1,14 @@
+(onlyValue[i,t,T])	main	validity name	(=[t,y])	main_boundary_(onlyValue[i,t,T])_subproof_(onlyValue[i,t,T])
+(=[t,y])	main_boundary_(onlyValue[i,t,T])_subproof_(onlyValue[i,t,T])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[k̃,g̃](sequence[N,+,i0,k̃,g̃])(>[ĩ,t̃](termAt[*,ĩ,g̃,f̃,t̃])(>[x̃](termAt[*,ĩ,g̃,f̃,x̃])(=[t̃,x̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(sequence[N,+,i0,k,g])	main	(sequence[N,+,i0,m,f])	main	(termAt[*,i,g,f,t])	main	(termAt[*,i,g,f,y])	main_boundary_(onlyValue[i,t,T])_subproof_(onlyValue[i,t,T])
+(termAt[*,i,g,f,y])	main_boundary_(onlyValue[i,t,T])_subproof_(onlyValue[i,t,T])	implication	(>[x̃,ỹ](in2[x̃,ỹ,T])(termAt[*,x̃,g,f,ỹ]))	main	(in2[i,y,T])	main_boundary_(onlyValue[i,t,T])_subproof_(onlyValue[i,t,T])
+(in2[i,y,T])	main_boundary_(onlyValue[i,t,T])_subproof_(onlyValue[i,t,T])	premise element	(>[y](in2[i,y,T])(=[t,y]))_integration_goal	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[i,t](termAt[*,i,g,f,t])(>[x](termAt[*,i,g,f,x])(=[t,x]))))))	main	theorem
+(>[y](in2[i,y,T])(=[t,y]))_integration_goal	main	expansion for integration	(onlyValue[i,t,T])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,T])(termAt[*,x̃,g,f,ỹ]))	main	expansion	(implication7081[T,*,g,f])	main
+(implication7081[T,*,g,f])	main	disintegration	(&(sequence[N,+,i0,n,T])(implication7081[T,*,g,f]))	main
+(&(sequence[N,+,i0,n,T])(implication7081[T,*,g,f]))	main	expansion	(termSeq[N,+,*,i0,n,g,f,T])	main
+(termAt[*,i,g,f,t])	main	task formulation
+(termSeq[N,+,*,i0,n,g,f,T])	main	task formulation
+(sequence[N,+,i0,k,g])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

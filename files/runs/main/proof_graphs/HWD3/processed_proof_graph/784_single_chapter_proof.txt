@@ -1,0 +1,26 @@
+(classCarry[N,*,k,S,R])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,P̃,Q̃,R̃](classSpan[N,+,*,i0,ñ,k̃,P̃,Q̃,R̃])(>[](exclClass[N,*,i0,k̃,P̃,Q̃])(>[ẽ,P̃₁](classCarry[N,*,ẽ,P̃₁,R̃])(>[S̃](downLevel[N,+,*,i0,i1,ñ,k̃,ẽ,P̃,Q̃,P̃₁,S̃])(>[](in3[k̃,k̃,ẽ,+])(classCarry[N,*,k̃,S̃,R̃])))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(classCarry[N,*,e₁,P₂,R])	main	(classSpan[N,+,*,i0,n,k,P,Q,R])	main	(downLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S])	main	(exclClass[N,*,i0,k,P,Q])	main	(in3[k,k,e₁,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](downLevel[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(>[](in3[k,k,e,+])(classCarry[N,*,k,S,R])))))))	main	theorem
+(classCarry[N,*,e₁,P₂,R])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,P̃,Q̃,R̃](classSpan[N,+,*,i0,ñ,k̃,P̃,Q̃,R̃])(>[](exclClass[N,*,i0,k̃,P̃,Q̃])(>[ẽ,P̃₁](classCarry[N,*,ẽ,P̃₁,R̃])(>[S̃](bk4[N,+,*,i0,i1,ñ,k̃,ẽ,P̃,Q̃,P̃₁,S̃])(classCarry[N,*,k̃,S̃,R̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(bk4[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,P₂])	main	(classCarry[N,*,e,P₁,R])	main	(classSpan[N,+,*,i0,n,e₁,P₃,Q₁,R])	main	(exclClass[N,*,i0,e₁,P₃,Q₁])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk4[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	main	theorem
+(classSpan[N,+,*,i0,n,e₁,P₃,Q₁,R])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,P̃,Q̃,R̃](classSpan[N,+,*,i0,ñ,k̃,P̃,Q̃,R̃])(>[](exclClass[N,*,i0,k̃,P̃,Q̃])(>[ẽ,R̃₁,S̃](classLevel[N,+,*,i0,i1,ñ,k̃,ẽ,P̃,Q̃,R̃₁,S̃])(>[](in3[k̃,k̃,ẽ,+])(classSpan[N,+,*,i0,ñ,ẽ,R̃₁,S̃,R̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(classLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,Q₁])	main	(classSpan[N,+,*,i0,n,k,P,Q,R])	main	(exclClass[N,*,i0,k,P,Q])	main	(in3[k,k,e₁,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,R₁,S](classLevel[N,+,*,i0,i1,n,k,e,P,Q,R₁,S])(>[](in3[k,k,e,+])(classSpan[N,+,*,i0,n,e,R₁,S,R]))))))	main	theorem
+(exclClass[N,*,i0,e₁,P₃,Q₁])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,ẽ,P̃,Q̃,R̃,S̃](classLevel[N,+,*,i0,i1,ñ,k̃,ẽ,P̃,Q̃,R̃,S̃])(>[](in3[k̃,k̃,ẽ,+])(>[](exclClass[N,*,i0,k̃,P̃,Q̃])(exclClass[N,*,i0,ẽ,R̃,S̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(classLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,Q₁])	main	(exclClass[N,*,i0,k,P,Q])	main	(in3[k,k,e₁,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,e,P,Q,R,S](classLevel[N,+,*,i0,i1,n,k,e,P,Q,R,S])(>[](in3[k,k,e,+])(>[](exclClass[N,*,i0,k,P,Q])(exclClass[N,*,i0,e,R,S])))))	main	theorem
+(downLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S])	main	disintegration	(&(in3[k,k,e₁,+])(downLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S]))	main
+(bk4[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,P₂])	main	disintegration	!(>[P₂](bk4[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,P₂])!(bk1[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S]))	main
+(classLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,Q₁])	main	disintegration	!(>[Q₁](classLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,Q₁])!(existence98[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,k,P,Q,S]))	main
+(in3[k,k,e₁,+])	main	disintegration	(&(in3[k,k,e₁,+])(downLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S]))	main
+(&(in3[k,k,e₁,+])(downLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S]))	main	expansion	(bk1[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S])	main
+(bk1[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S])	main	disintegration	!(>[P₂](bk4[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,P₂])!(bk1[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S]))	main
+!(>[P₂](bk4[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,P₂])!(bk1[N,+,*,i0,i1,n,k,e₁,P,Q,P₂,S]))	main	expansion	(existence98[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,k,P,Q,S])	main
+(existence98[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,k,P,Q,S])	main	disintegration	!(>[Q₁](classLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,Q₁])!(existence98[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,k,P,Q,S]))	main
+!(>[Q₁](classLevel[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,Q₁])!(existence98[N,+,*,i0,i1,n,e₁,e,P₃,Q₁,P₁,k,P,Q,S]))	main	expansion	(existence99[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,e,P₁,S])	main
+(existence99[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,e,P₁,S])	main	disintegration	!(>[P₃](sequence[N,+,i0,n,P₃])!(existence99[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,e,P₁,S]))	main
+!(>[P₃](sequence[N,+,i0,n,P₃])!(existence99[N,+,*,i0,i1,n,k,e₁,P,Q,P₃,e,P₁,S]))	main	expansion	(existence100[N,+,i0,n,*,i1,k,e₁,P,Q,e,P₁,S])	main
+(existence100[N,+,i0,n,*,i1,k,e₁,P,Q,e,P₁,S])	main	disintegration	!(>[e₁](in[e₁,N])!(existence100[N,+,i0,n,*,i1,k,e₁,P,Q,e,P₁,S]))	main
+!(>[e₁](in[e₁,N])!(existence100[N,+,i0,n,*,i1,k,e₁,P,Q,e,P₁,S]))	main	expansion	(bk5[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])	main
+(bk5[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])	main	task formulation
+(classCarry[N,*,e,P₁,R])	main	task formulation
+(exclClass[N,*,i0,k,P,Q])	main	task formulation
+(classSpan[N,+,*,i0,n,k,P,Q,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

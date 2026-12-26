@@ -1,14 +1,20 @@
-(=[9,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,11,10])(=[9,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,11,force_lev_1_0])	main	(interval[1,4,2,9,force_lev_1_0])	main
-(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,11,10])(=[9,11]))))	main	theorem
+!(=[10,11])	main	symmetry of inequality	!(=[11,10])	main
+!(=[11,10])	main	equality1	!(=[11,9])	main	(=[9,10])	main
+!(=[11,9])	main	disintegration	(&(preorder[1,4,11,9])!(=[11,9]))	main
+(&(preorder[1,4,11,9])!(=[11,9]))	main	expansion	(strictOrder[1,4,11,9])	main
+(strictOrder[1,4,11,9])	main	task formulation
+(=[9,10])	main	symmetry of equality	(=[10,9])	main
+(=[10,9])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[](preorder[1,4,8,7])(=[7,8]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(preorder[1,4,10,9])	main	(preorder[1,4,9,10])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[](NaturalNumbers[u_1,u_2,u_3,u_4,u_5])(>[](in2[u_2,u_6,u_3])(AnchorPeano[u_1,u_2,u_3,u_4,u_5,u_6])))	main	(NaturalNumbers[1,2,3,4,5])	main	(in2[2,6,3])	main
+(>[](NaturalNumbers[u_1,u_2,u_3,u_4,u_5])(>[](in2[u_2,u_6,u_3])(AnchorPeano[u_1,u_2,u_3,u_4,u_5,u_6])))	main	expansion	(implication36[1,2,3,4,5,6])	main
+(implication36[1,2,3,4,5,6])	main	reformulation for integration and	(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))_integration_goal	main
+(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))_integration_goal	main	expansion for integration	(AnchorPeano[1,2,3,4,5,6])_integration_goal	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
 (AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
-(interval[1,4,2,11,force_lev_1_0])	main	equality1	(interval[1,4,2,11,force_lev_2_0])	main	(=[force_lev_2_0,force_lev_1_0])	main
-(interval[1,4,2,11,force_lev_2_0])	main	disintegration	!(>[force_lev_2_0](interval[1,4,2,11,force_lev_2_0])!(fXY[10,force_lev_2_0,1]))	main
-!(>[force_lev_2_0](interval[1,4,2,11,force_lev_2_0])!(fXY[10,force_lev_2_0,1]))	main	expansion	(sequence[1,4,2,11,10])	main
-(sequence[1,4,2,11,10])	main	task formulation
-(=[force_lev_2_0,force_lev_1_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](fXY[9,10,1])(>[11](fXY[9,11,1])(=[10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(fXY[10,force_lev_1_0,1])	main	(fXY[10,force_lev_2_0,1])	main
-(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](fXY[9,10,1])(>[11](fXY[9,11,1])(=[10,11]))))	main	theorem
-(fXY[10,force_lev_1_0,1])	main	disintegration	!(>[force_lev_1_0](interval[1,4,2,9,force_lev_1_0])!(fXY[10,force_lev_1_0,1]))	main
-!(>[force_lev_1_0](interval[1,4,2,9,force_lev_1_0])!(fXY[10,force_lev_1_0,1]))	main	expansion	(sequence[1,4,2,9,10])	main
-(sequence[1,4,2,9,10])	main	task formulation
-(fXY[10,force_lev_2_0,1])	main	disintegration	!(>[force_lev_2_0](interval[1,4,2,11,force_lev_2_0])!(fXY[10,force_lev_2_0,1]))	main
-(interval[1,4,2,9,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](interval[1,4,2,9,force_lev_1_0])!(fXY[10,force_lev_1_0,1]))	main
+(in2[2,6,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(preorder[1,4,10,9])	main	equality1	(preorder[1,4,11,9])	main	(=[11,10])	main
+(preorder[1,4,11,9])	main	disintegration	(&(preorder[1,4,11,9])!(=[11,9]))	main
+(=[11,10])	main	symmetry of equality	(=[10,11])	main
+(=[10,11])	main	task formulation
+(preorder[1,4,9,10])	main	task formulation

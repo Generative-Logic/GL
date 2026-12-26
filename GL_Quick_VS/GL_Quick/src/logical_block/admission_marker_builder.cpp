@@ -9,11 +9,8 @@
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/join_rules.hpp"
 #include "../infra/join_mode.hpp"
-#include "../infra/hashburst_dump.hpp"
 #include "../infra/rt_tracker.hpp"
-#include "../proof/worker_context.hpp"
-#include <fstream>
-#include <sstream>
+#include "rejected_source_memory.hpp"
 namespace gl {
 /// @brief Bind the inputs required to generate admission-marker rules.
 /// @details All references outlive this algorithm; construction installs no rules.
@@ -36,9 +33,8 @@ AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry&
         /// the literal `marker`), then the sorted-ordering main variants —
         /// the normalized key buffer with its reverse map, the reverse-map
         /// decimal rename and, in the first ordering, the marker join record
-        /// via `appendJoinRule` (carrying @p ordisOnly). The regular and OR
-        /// routes share key construction; the OR route marks its records with
-        /// the corresponding rule tag.
+        /// via `appendJoinRule`. The regular and ordis2
+        /// routes share key construction.
         ///
         /// @param key           The full key element run.
         /// @param n             The key element count.
@@ -57,8 +53,6 @@ AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry&
         /// @param ruleInterner  Rule-registry value interner.
         /// @param originalImpl  The admitting implication span (D-72 owner).
         /// @param ownerVid      The owner scope's NameMap id.
-        /// @param ordisOnly     The LMV tag: true only for ordis-route
-        ///                      installs.
         /// @param ordis2Demand  The LMV tag: true only for the qualifying-slot
         ///                      demand-variant install
         ///                      (D-267). The value
@@ -115,7 +109,6 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
         NameId ownerVid,
         RuleOwner owner,
         RuleOwner ruleOwner,
-        bool ordisOnly,
         bool ordis2Demand,
         const RuleIndexOp& op,
         KeyEncodeMemo& memo,
@@ -157,13 +150,7 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
             // Per-registry slot derivation (the two registries differ by one
             // slot; each fallback comes from its OWN slotCount() — see the
             // addToHashMemory site note).
-            const unsigned mnkStrSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            const unsigned mnkGenSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& mnkStrArena = scratchArenas().forSlot(mnkStrSlot);
+            ScratchArena& mnkStrArena = workerStringScratch();
             ScratchScope mnkStrScope(mnkStrArena);
             StrReplacement markerPair[1];
             markerPair[0].key = ordis2Demand ? StrSpan() : markedArg;
@@ -174,16 +161,17 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
                 : replaceKeysScratch(mnkStrArena, key[index], markerPair, 1);
 
             // --- Main variants: the marker records ---
+            // Every variant gets its marker record, whatever its premise
+            // count; the stack runs below hold the key cap asserted above.
             {
                 const int32_t sn = subCount;
-                if (sn > parameters.sizeAllPermutationsAna) return;
                 RT_SCOPE_HERE("ADM_WHOLEKEY");
 
                 StrSpan sids[kKeyCap];
                 for (int32_t i = 0; i < sn; ++i)
                     sids[i] = extractExpressionSpan(subkey[i]);
 
-                ScratchArena& mnkGenArena = genScratchArenas().forSlot(mnkGenSlot);
+                ScratchArena& mnkGenArena = workerGenScratch();
 
                 // getRemainingArgs yields a compareSpans sorted-unique run; the
                 // record's fixed-name ids (ruleInterner) are minted in that order.
@@ -295,7 +283,7 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
                         appendJoinRule(joinRules, intEncoded, sn, valueId, isMarker,
                             keyIds, keyIdsN, remIds, remScratchN, originalImplId, ownerVid,
                             nullptr, 0, demandJustification, false, true,
-                            ordisOnly, /*subsetExclusion=*/false, ordis2Demand,
+                            /*subsetExclusion=*/false, ordis2Demand,
                             owner, mnkGenArena, pool, ruleOwner);
                     }
                 }
@@ -304,90 +292,15 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
     }
 
 /// @brief Span-run overload of @ref makeNormalizedKeysForAdmission — the
-///        span-native body; the `const std::vector<std::string>&` form
-///        forwards.
-///
-/// @details
-/// Equivalent to the vector form: both retain an anchor premise in every
-/// derivative key while leaving the regular, ordis-only, and ordis2-demand
-/// non-anchor qualification gates unchanged. Both use the same
-/// normalization / owner-map / marker LMV machinery on the same bytes and
-/// the same interner-touch sequence. This overload reads the key as a
-/// caller-owned `StrSpan` run and takes value /
-/// originalImpl / validity as spans, so a span-native caller
-/// (`addToHashMemory`) reaches it 0% heap. The vector form builds a stack
-/// `StrSpan` run and delegates here.
-///
-/// @param key                The key elements as a `StrSpan` run; cap
-///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
-/// @param keyN               The element count.
-/// @param joinRules          The block's join rule store.
-/// @param pool               The pool the variants' join records enter (one
-///                           `JoinRuleStore` pool bit).
-/// @param nameMap            `NameMap` for int16 encoding.
-/// @param ruleInterner       Rule-registry value interner.
-/// @param value              Head expression span.
-/// @param minNumOperatorsKey Threshold for `implicationIsQualified`.
-/// @param originalImpl       The admitting implication span (D-72 owner).
-/// @param validityName       Owner scope span.
-/// @param mbTrap             Reserved (debug instrumentation hook).
-/// @param op                 Install (default) or the removal policy.
-/// @param memo               The caller's per-copy premise encode memo
-///                           bound to exactly @p key / @p keyN
-///                           (`addToHashMemory` shares its copy's
-///                           memo); `nullptr` = a standalone call that
-///                           owns a local memo. Either way every
-///                           derivative key reads its premises through
-///                           the memo, never re-encoding a text.
-/// @param integrationJustified Whether the installing rule carries the
-///                           `"integration"` justification — selects the
-///                           integration floor in the ordis2 demand
-///                           pass's minimum-premise gate; refuses the
-///                           theorem-relation pass.
-/// @return (void)
-/// @see makeNormalizedKeysForAdmission(const std::vector<std::string>&, …)
-///      — the twin oracle.
-void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
-        const std::vector<std::string>& key,
-        JoinRuleStore& joinRules,
-        int32_t pool,
-        NameMap& nameMap,
-        ValueInterner& ruleInterner,
-        const std::string& value,
-        int minNumOperatorsKey,
-        const std::string& originalImpl,
-        const std::string& validityName,
-        const Memory* mbTrap,
-        bool integrationJustified) {
-        // Vector forwarder onto the span-run body (the additive twin) — build a
-        // stack StrSpan run over the caller-stable vector strings, byte-identical.
-        // A standalone install lists no rule on the copy: its records carry
-        // no rule ownership (rule owner 0).
-        StrSpan keyRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1];
-        const int32_t keyFwdN = static_cast<int32_t>(key.size());
-        assert(keyFwdN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1
-            && "makeNormalizedKeysForAdmission forwarder: key size exceeds cap");
-        for (int32_t i = 0; i < keyFwdN; ++i) keyRun[i] = StrSpan(key[i]);
-        makeNormalizedKeysForAdmission(keyRun, keyFwdN, joinRules, pool, nameMap,
-            ruleInterner, StrSpan(value), minNumOperatorsKey,
-            StrSpan(originalImpl), StrSpan(validityName), /*ruleOwner=*/0, mbTrap,
-            RuleIndexOp{}, nullptr, integrationJustified);
-    }
-
-/// @brief Span-run overload of @ref makeNormalizedKeysForAdmission — the
-        ///        span-native body; the `const std::vector<std::string>&` form
-        ///        forwards.
+        ///        span-native body.
         ///
         /// @details
-        /// Equivalent to the vector form: both retain an anchor premise in every
-        /// derivative key while leaving the regular, ordis-only, and ordis2-demand
-        /// non-anchor qualification gates unchanged. Both use the same
-        /// normalization / owner-map / marker LMV machinery on the same bytes and
-        /// the same interner-touch sequence. This overload reads the key as a
+        /// Retains an anchor premise in every derivative key while keeping the
+        /// regular, input-slot, theorem-relation, and ordis2-demand
+        /// non-anchor qualification gates unchanged. Reads the key as a
         /// caller-owned `StrSpan` run and takes value /
-        /// originalImpl / validity as spans, so a span-native caller
-        /// (`addToHashMemory`) reaches it 0% heap. The vector form builds a stack
-        /// `StrSpan` run and delegates here.
+        /// originalImpl / validity as spans so callers
+        /// (`addToHashMemory`) reach it with 0% heap.
         ///
         /// @param key                The key elements as a `StrSpan` run; cap
         ///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
@@ -406,7 +319,6 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         ///                           on every variant's join records
         ///                           (`JoinRuleRecord::ruleOwner`); 0 when the
         ///                           install lists no rule on the copy.
-        /// @param mbTrap             Reserved (debug instrumentation hook).
         /// @param op                 Install (default) or the removal policy.
         /// @param memo               The caller's per-copy premise encode memo
         ///                           bound to exactly @p key / @p keyN
@@ -424,13 +336,18 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         ///                           goal's flat integration rule — runs the
         ///                           near-miss pass, which installs a
         ///                           `goalDemand` demand variant for each
-        ///                           qualifying premise slot
-        ///                           (`goalNearMissSlotQualifies`;
-        ///                           D-574).
+        ///                           qualifying single omitted premise slot
+        ///                           (`goalNearMissSlotQualifies`; D-574) and,
+        ///                           when two or more named positive implication
+        ///                           premises hold alongside a grounded
+        ///                           constructive core, one simultaneous
+        ///                           multi-implication variant per omitted named
+        ///                           implication (`isNamedPositiveImplicationCore`,
+        ///                           `goalMultiImplicationNearMissSlotQualifies`;
+        ///                           D-1008).
         ///                           A removal replays it with the same value.
         /// @return (void)
-        /// @see makeNormalizedKeysForAdmission(const std::vector<std::string>&, …)
-        ///      — the twin oracle.
+        /// @see installAdmissionMarkerVariants.
 void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         const StrSpan* key, int32_t keyN,
         JoinRuleStore& joinRules,
@@ -442,7 +359,6 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         StrSpan originalImpl,
         StrSpan validityName,
         RuleOwner ruleOwner,
-        const Memory* mbTrap,
         const RuleIndexOp& op,
         KeyEncodeMemo* memo,
         bool integrationJustified,
@@ -453,34 +369,9 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         // files is ever served: its rules install none, and a removal has
         // none to remove (D-867).
         if (markersLost(parameters)) return;
-
-        static const bool traceEnabled = [] {
-#ifdef _WIN32
-            size_t required = 0;
-            const errno_t result = getenv_s(&required, nullptr, 0, "GL_FTA_BLOWUP_TRACE");
-            assert(result == 0);
-            return required != 0;
-#else
-            return std::getenv("GL_FTA_BLOWUP_TRACE") != nullptr;
-#endif
-        }();
-        const bool traceTarget = traceEnabled && mbTrap && hashburst_dump::isTargetLB(*mbTrap);
-        const auto traceQualification = [&](const char* stage, int32_t index, int32_t validCount,
-                bool classic = false, bool local = false, bool headOverlap = false) {
-            if (!traceTarget) return;
-            std::ostringstream line;
-            line << "[FTA-DEMAND-RULE] " << stage << " scope=" << validityName.toStdString()
-                 << " remove=" << op.isRemove() << " index=" << index << " valid=" << validCount
-                 << " minimum=" << minNumOperatorsKey << " classic=" << classic << " local=" << local
-                 << " headOverlap=" << headOverlap << " key={";
-            for (int32_t i = 0; i < keyN; ++i) line << (i ? ";" : "") << key[i].toStdString();
-            line << "} head=" << value.toStdString() << " carrier=" << originalImpl.toStdString() << "\n";
-            // permanent instrument: GL_FTA_BLOWUP_TRACE (AGENTS.md Rule 36), off unless the variable is set
-            std::ofstream trace(".debug/traps.log", std::ios::app);
-            assert(trace.is_open());
-            trace << line.str();
-        };
-        traceQualification("enter", -1, -1);
+        constexpr int32_t kKeyCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
+        assert(keyN <= kKeyCap
+            && "makeNormalizedKeysForAdmission: key size exceeds cap");
 
         // The premise encode memo: the install's per-copy memo when the
         // caller shares one (bound to this very key run — asserted), else a
@@ -501,436 +392,290 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         // id + the install scope id).
         const RuleOwner owner =
             packRuleOwner(ruleInterner.encode(originalImpl), ownerVid);
-        const auto isAnchor = [](StrSpan elem) -> bool {
-            return elem.len >= 7
-                && equalSpans(StrSpan(elem.ptr, 7), StrSpan("(Anchor", 7));
+        const auto installLeavingOut = [&](int32_t index, StrSpan markedArg, bool ordis2Demand,
+                                           RuleJustification justification) {
+            int binary[kKeyCap];
+            StrSpan subkey[kKeyCap];
+            int32_t subCount = 0;
+            for (int32_t i = 0; i < keyN; ++i) {
+                binary[i] = (i == index) ? 0 : 1;
+                if (i != index) subkey[subCount++] = key[i];
+            }
+            assert(subCount >= 1
+                && "makeNormalizedKeysForAdmission: qualifying slot with empty subkey");
+            installAdmissionMarkerVariants(key,
+                static_cast<std::size_t>(keyN),
+                static_cast<std::size_t>(index), markedArg,
+                binary, subkey, subCount, joinRules, pool, nameMap,
+                ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                ordis2Demand, op, encMemo, justification);
         };
 
-        // THIRD, independent qualification pass
-        // (D-267) — runs REGARDLESS of the two
-        // mutually exclusive routes below (it neither enables nor
-        // suppresses them): each qualifying premise slot installs a
-        // marker-style variant whose key is every other premise, including
-        // the anchor context, and whose VALUE is the slot verbatim (no marker
-        // token, polarity kept), flagged isMarker + ordis2Demand. Retaining
-        // the anchor preserves the normalized equality classes that bind an
-        // actual rule's anchor slots to its non-anchor premises. When the key
-        // matches, the firing site's demand branch back-substitutes the match
-        // into the value — the GROUND missing premise — and stages a demand
-        // record for the post-fixpoint drain.
+        // THIRD, independent qualification pass (D-267)
         {
             RT_SCOPE_HERE("ADM_PASS_ORDIS2");
-            constexpr int32_t kO2KeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(keyN <= kO2KeyCap
-                && "ordis2-demand pass: key size exceeds cap");
             for (int32_t index = 0; index < keyN; ++index) {
                 if (!admissionPolicy.ordis2DemandSlotQualifies(key, keyN, index,
                         integrationJustified)) continue;
-                int binary[kO2KeyCap];
-                for (int32_t i = 0; i < keyN; ++i) binary[i] = 0;
-                StrSpan subkey[kO2KeyCap];
-                int32_t subCount = 0;
-                for (int32_t i = 0; i < keyN; ++i) {
-                    if (i == index) continue;
-                    binary[i] = 1;
-                    subkey[subCount++] = key[i];
-                }
-                // The subset condition binds >= 4 args through non-anchor
-                // others, so a qualifying slot always has a subkey.
-                assert(subCount >= 1
-                    && "ordis2-demand pass: qualifying slot with empty subkey");
-                installAdmissionMarkerVariants(key,
-                    static_cast<std::size_t>(keyN),
-                    static_cast<std::size_t>(index), StrSpan(),
-                    binary, subkey, subCount, joinRules, pool, nameMap,
-                    ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                    /*ordisOnly=*/false, /*ordis2Demand=*/true, op, encMemo,
+                installLeavingOut(index, StrSpan(), /*ordis2Demand=*/true,
                     integrationJustified ? RuleJustification::integration
                                          : RuleJustification::none);
             }
         }
 
-        // The goal near-miss pass (D-574):
-        // on a root goal's flat integration rule only, each qualifying
-        // premise slot installs a demand-kind variant shaped like the
-        // ordis2 pass's — key every other premise, anchor included, value
-        // the slot verbatim — stamped `goalDemand`. Its firing reports the
-        // ground missing premise to the goal-driven rule search, never to the
-        // OR-demand map. Independent of every other pass.
+        // Goal near-miss (D-574) and goal-shot (D-892) passes on flat goal integration rules.
         if (goalNearMiss) {
-            RT_SCOPE_HERE("ADM_PASS_GOAL_NEAR_MISS");
-            constexpr int32_t kNMKeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(keyN <= kNMKeyCap
-                && "goal near-miss pass: key size exceeds cap");
-            for (int32_t index = 0; index < keyN; ++index) {
-                if (!admissionPolicy.goalNearMissSlotQualifies(key, keyN, index)) continue;
-                int binary[kNMKeyCap];
-                StrSpan subkey[kNMKeyCap];
-                int32_t subCount = 0;
-                for (int32_t i = 0; i < keyN; ++i) {
-                    binary[i] = (i == index) ? 0 : 1;
-                    if (i != index) subkey[subCount++] = key[i];
+            {
+                RT_SCOPE_HERE("ADM_PASS_GOAL_NEAR_MISS");
+                for (int32_t index = 0; index < keyN; ++index) {
+                    if (!admissionPolicy.goalNearMissSlotQualifies(key, keyN, index)) continue;
+                    installLeavingOut(index, StrSpan(), /*ordis2Demand=*/true,
+                        RuleJustification::goalDemand);
                 }
-                assert(subCount >= 1
-                    && "goal near-miss pass: qualifying slot with empty subkey");
-                installAdmissionMarkerVariants(key,
-                    static_cast<std::size_t>(keyN),
-                    static_cast<std::size_t>(index), StrSpan(),
-                    binary, subkey, subCount, joinRules, pool, nameMap,
-                    ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                    /*ordisOnly=*/false, /*ordis2Demand=*/true, op, encMemo,
-                    RuleJustification::goalDemand);
+                int binary[kKeyCap];
+                StrSpan subkey[kKeyCap];
+                int32_t subCount = 0;
+                int32_t impCount = 0;
+                for (int32_t i = 0; i < keyN; ++i) {
+                    const bool isImp = admissionPolicy.isNamedPositiveImplicationCore(key[i]);
+                    binary[i] = isImp ? 0 : 1;
+                    if (isImp) {
+                        ++impCount;
+                    } else {
+                        subkey[subCount++] = key[i];
+                    }
+                }
+                if (impCount >= 2 && subCount >= 1) {
+                    for (int32_t index = 0; index < keyN; ++index) {
+                        if (!admissionPolicy.goalMultiImplicationNearMissSlotQualifies(
+                                key, keyN, index)) {
+                            continue;
+                        }
+                        installAdmissionMarkerVariants(key,
+                            static_cast<std::size_t>(keyN),
+                            static_cast<std::size_t>(index), StrSpan(),
+                            binary, subkey, subCount, joinRules, pool, nameMap,
+                            ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                            /*ordis2Demand=*/true, op, encMemo,
+                            RuleJustification::goalDemand);
+                    }
+                }
+            }
+            {
+                RT_SCOPE_HERE("ADM_PASS_GOAL_SHOT");
+                int32_t shotIndex[kKeyCap];
+                StrSpan shotOutput[kKeyCap];
+                int32_t shotN = 0;
+                for (int32_t index = 0; index < keyN; ++index) {
+                    if (!admissionPolicy.goalShotSlotQualifies(key, keyN, index)) continue;
+                    const StaticCoreConfig* cfg =
+                        definitions.staticImage().coreConfig(extractExpressionSpan(key[index]));
+                    StrSpan args[ExecutionParameters::MAX_ARITY];
+                    const int32_t argsN = getArgsSpans(key[index], args,
+                                                       ExecutionParameters::MAX_ARITY);
+                    assert(cfg != nullptr && cfg->outputIndices.size() == 1
+                        && cfg->outputIndices[0] < argsN
+                        && "goal-shot pass: a shot premise has one output slot");
+                    shotIndex[shotN] = index;
+                    shotOutput[shotN] = args[cfg->outputIndices[0]];
+                    ++shotN;
+                }
+                const auto namesShotOutput = [&](StrSpan premise) -> bool {
+                    StrSpan pArgs[ExecutionParameters::MAX_ARITY];
+                    const int32_t pN = getArgsSpans(premise, pArgs,
+                                                    ExecutionParameters::MAX_ARITY);
+                    for (int32_t a = 0; a < pN; ++a)
+                        for (int32_t s = 0; s < shotN; ++s)
+                            if (equalSpans(pArgs[a], shotOutput[s])) return true;
+                    return false;
+                };
+                for (int32_t s = 0; s < shotN; ++s) {
+                    int binary[kKeyCap];
+                    StrSpan subkey[kKeyCap];
+                    int32_t subCount = 0;
+                    int32_t present = 0;
+                    for (int32_t i = 0; i < keyN; ++i) {
+                        const bool kept = i != shotIndex[s] && !namesShotOutput(key[i]);
+                        binary[i] = kept ? 1 : 0;
+                        if (!kept) continue;
+                        subkey[subCount++] = key[i];
+                        if (!AdmissionPolicy::isAnchorSpan(key[i])) ++present;
+                    }
+                    // The key needs `kGoalDemandMinPresentPremises` non-anchor
+                    // premises. A key below that floor still installs when it
+                    // is computed from the goal
+                    // (D-1050): at least one
+                    // non-anchor premise, and every non-anchor premise a
+                    // function value at determined arguments in some order,
+                    // atomic or a compound whose definition is a recipe
+                    // (`AdmissionPolicy::premisesEvaluate`, the walk of
+                    // D-894). Such a key names objects the goal's own
+                    // arguments fix, one function value after the other, so
+                    // it adds no search; row 2.2's `complSpec` keys its two
+                    // `placeVal` shots by two `in2` this way.
+                    if (present < ExecutionParameters::kGoalDemandMinPresentPremises
+                        && !(present >= 1
+                             && admissionPolicy.premisesEvaluate(subkey, subCount, StrSpan()))) continue;
+                    installAdmissionMarkerVariants(key,
+                        static_cast<std::size_t>(keyN),
+                        static_cast<std::size_t>(shotIndex[s]), shotOutput[s],
+                        binary, subkey, subCount, joinRules, pool, nameMap,
+                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                        /*ordis2Demand=*/false, op, encMemo,
+                        RuleJustification::goalDemand);
+                }
+                // Chained shots (D-1113), after the
+                // shots above, which they leave as they are: a compound
+                // operator premise whose inputs the rule defines (outputs of
+                // the shots above, of chained shots of a lower level, of
+                // atomic function values over such inputs) is shot too. The
+                // effective depth of a rule variable is the shallowest depth
+                // among the premises that define it. The key of a chained shot
+                // S of level L is every other premise that is no chained shot
+                // of level L or higher, does not name S's output and names no
+                // rule variable of effective depth L or higher, the anchor
+                // included. S installs when every input of S that is no `u_`
+                // name is named by a premise of its key (a definer of an input
+                // that names S's output, which another premise defines more
+                // shallowly, leaves the key) and the key holds
+                // `kGoalDemandMinPresentPremises` non-anchor premises; the
+                // computed-key exception of D-1050 is not read for it.
+                int32_t chainedLevel[kKeyCap];
+                int32_t definedDepth[kKeyCap];
+                StrSpan definedOutput[kKeyCap];
+                const int32_t chainedN = admissionPolicy.chainedGoalShotLevels(key, keyN, chainedLevel,
+                    definedDepth, definedOutput);
+                // The deepest effective depth among the rule variables each
+                // premise names, -1 for a premise that names none with a depth.
+                int32_t namedDepth[kKeyCap];
+                for (int32_t i = 0; i < keyN && chainedN > 0; ++i) {
+                    namedDepth[i] = -1;
+                    StrSpan pArgs[ExecutionParameters::MAX_ARITY];
+                    const int32_t pN = getArgsSpans(key[i], pArgs, ExecutionParameters::MAX_ARITY);
+                    for (int32_t a = 0; a < pN; ++a) {
+                        if (startsWithSpan(pArgs[a], "u_", 2)) continue;
+                        int32_t effective = -1;
+                        for (int32_t k = 0; k < keyN; ++k) {
+                            if (definedDepth[k] < 0 || !equalSpans(definedOutput[k], pArgs[a])) continue;
+                            if (effective < 0 || definedDepth[k] < effective) effective = definedDepth[k];
+                        }
+                        if (effective > namedDepth[i]) namedDepth[i] = effective;
+                    }
+                }
+                for (int32_t s = 0; s < keyN && chainedN > 0; ++s) {
+                    if (chainedLevel[s] == 0) continue;
+                    const int32_t shotLevel = chainedLevel[s];
+                    int binary[kKeyCap];
+                    StrSpan subkey[kKeyCap];
+                    int32_t subCount = 0;
+                    int32_t present = 0;
+                    for (int32_t i = 0; i < keyN; ++i) {
+                        const bool kept = i != s && chainedLevel[i] < shotLevel
+                            && namedDepth[i] < shotLevel
+                            && !gl::exprHasExactArg(key[i], definedOutput[s]);
+                        binary[i] = kept ? 1 : 0;
+                        if (!kept) continue;
+                        subkey[subCount++] = key[i];
+                        if (!AdmissionPolicy::isAnchorSpan(key[i])) ++present;
+                    }
+                    // Every input of the shot that is no `u_` name must be
+                    // named by its key, so that the fired marked premise
+                    // carries the fired values of its inputs; a shot whose key
+                    // lost every premise naming an input installs nothing.
+                    StrSpan sArgs[ExecutionParameters::MAX_ARITY];
+                    const int32_t sN = getArgsSpans(key[s], sArgs, ExecutionParameters::MAX_ARITY);
+                    bool inputsNamed = true;
+                    for (int32_t a = 0; a < sN && inputsNamed; ++a) {
+                        if (equalSpans(sArgs[a], definedOutput[s])) continue;
+                        if (startsWithSpan(sArgs[a], "u_", 2)) continue;
+                        bool named = false;
+                        for (int32_t k = 0; k < subCount && !named; ++k)
+                            named = gl::exprHasExactArg(subkey[k], sArgs[a]);
+                        inputsNamed = named;
+                    }
+                    if (!inputsNamed) continue;
+                    if (present < ExecutionParameters::kGoalDemandMinPresentPremises) continue;
+                    installAdmissionMarkerVariants(key,
+                        static_cast<std::size_t>(keyN),
+                        static_cast<std::size_t>(s), definedOutput[s],
+                        binary, subkey, subCount, joinRules, pool, nameMap,
+                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                        /*ordis2Demand=*/false, op, encMemo,
+                        RuleJustification::goalDemand);
+                }
             }
         }
 
-        // The goal-shot pass (D-892): on
-        // a root goal's flat integration rule only, each shot premise (a
-        // compound operator whose only open argument is its uniquely
-        // definable output, `goalShotSlotQualifies`) installs a goal-demand
-        // marker variant: the marked premise is the shot with `marker` at its
-        // output, the key every premise that names no shot premise's output,
-        // the anchor included, with at least
-        // `kGoalDemandMinPresentPremises` non-anchor premises. Its firing
-        // shoots the open premise as a marked integration goal at the
-        // firing scope, and the deferred-preparation drain starts the
-        // goal-driven rule search for the rules that conclude it
-        // (`IntegrationProcessor::serveGoalNearMiss`). Independent of every other
-        // pass.
-        if (goalNearMiss) {
-            RT_SCOPE_HERE("ADM_PASS_GOAL_SHOT");
-            constexpr int32_t kShotKeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(keyN <= kShotKeyCap
-                && "goal-shot pass: key size exceeds cap");
-            int32_t shotIndex[kShotKeyCap];
-            StrSpan shotOutput[kShotKeyCap];
-            int32_t shotN = 0;
+        // FOURTH & FIFTH independent qualification passes: input-slot (D-288)
+        // followed by theorem-relation (D-370), preserving pass-then-slot order
+        // while skipping duplicate Pass-4 checks in Pass 5 via pass4Mask.
+        uint64_t pass4Mask[kKeyCap] = {};
+        const auto installInputSlotPass = [&](bool theoremRelation) {
             for (int32_t index = 0; index < keyN; ++index) {
-                if (!admissionPolicy.goalShotSlotQualifies(key, keyN, index)) continue;
-                const ce::CoreExpressionConfig* cfg =
-                    definitions.coreConfig(extractExpressionSpan(key[index]));
-                StrSpan args[ExecutionParameters::MAX_ARITY];
-                const int32_t argsN = getArgsSpans(key[index], args,
-                                                   ExecutionParameters::MAX_ARITY);
-                assert(cfg != nullptr && cfg->outputIndices.size() == 1
-                    && cfg->outputIndices[0] < argsN
-                    && "goal-shot pass: a shot premise has one output slot");
-                shotIndex[shotN] = index;
-                shotOutput[shotN] = args[cfg->outputIndices[0]];
-                ++shotN;
-            }
-            const auto namesShotOutput = [&](StrSpan premise) -> bool {
-                StrSpan pArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t pN = getArgsSpans(premise, pArgs,
-                                                ExecutionParameters::MAX_ARITY);
-                for (int32_t a = 0; a < pN; ++a)
-                    for (int32_t s = 0; s < shotN; ++s)
-                        if (equalSpans(pArgs[a], shotOutput[s])) return true;
-                return false;
-            };
-            for (int32_t s = 0; s < shotN; ++s) {
-                int binary[kShotKeyCap];
-                StrSpan subkey[kShotKeyCap];
-                int32_t subCount = 0;
-                int32_t present = 0;
-                for (int32_t i = 0; i < keyN; ++i) {
-                    const bool kept = i != shotIndex[s] && !namesShotOutput(key[i]);
-                    binary[i] = kept ? 1 : 0;
-                    if (!kept) continue;
-                    subkey[subCount++] = key[i];
-                    if (!isAnchor(key[i])) ++present;
-                }
-                if (present < ExecutionParameters::kGoalDemandMinPresentPremises) continue;
-                installAdmissionMarkerVariants(key,
-                    static_cast<std::size_t>(keyN),
-                    static_cast<std::size_t>(shotIndex[s]), shotOutput[s],
-                    binary, subkey, subCount, joinRules, pool, nameMap,
-                    ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                    /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo,
-                    RuleJustification::goalDemand);
-            }
-        }
-
-        // FOURTH, independent qualification pass
-        // (D-288) — like the ordis2 pass above,
-        // it neither enables nor suppresses the two mutually exclusive
-        // routes below: each qualifying (premise, input slot) pair installs
-        // an UNTAGGED marker variant whose marked argument is the premise's
-        // input-slot candidate and whose subkey is every other premise,
-        // anchor included. When the subkey matches live facts, the marker
-        // branch stages the INSTANTIATED key — the exact marker form under
-        // which a witness-minting disintegration probes (and parks in
-        // rejectedMap): the demanded witness registers instead of parking,
-        // and revisitRejected2 wakes an already-parked product. Untagged,
-        // so isAdmitted reads it (unlike the ordisOnly route's or-cohort
-        // evidence); consumers probe through the ancestor-inclusive twin
-        // because a fired key lands at deeperOf(subkey constituents) while
-        // the disintegration may deposit in a descendant (ordis-branch)
-        // scope.
-        {
-            RT_SCOPE_HERE("ADM_PASS_INPUT_SLOT");
-            constexpr int32_t kISKeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(keyN <= kISKeyCap
-                && "input-slot demand pass: key size exceeds cap");
-            for (int32_t index = 0; index < keyN; ++index) {
-                if (isAnchor(key[index])) continue;
+                if (AdmissionPolicy::isAnchorSpan(key[index])) continue;
                 if (key[index].len > 0 && key[index].ptr[0] == '!') continue;
-                const ce::CoreExpressionConfig* elemCfg =
-                    definitions.coreConfig(extractExpressionSpan(key[index]));
+                const StaticCoreConfig* elemCfg =
+                    definitions.staticImage().coreConfig(extractExpressionSpan(key[index]));
                 if (elemCfg == nullptr) continue;
                 StrSpan elemArgs[ExecutionParameters::MAX_ARITY];
                 const int32_t elemArgsN = getArgsSpans(key[index], elemArgs,
                     ExecutionParameters::MAX_ARITY);
-                const int32_t inputN =
-                    static_cast<int32_t>(elemCfg->inputIndices.size());
+                const int32_t inputN = elemCfg->inputIndices.size();
+                assert(inputN <= 64 && "input-slot demand pass: input count exceeds mask");
                 for (int32_t ip = 0; ip < inputN; ++ip) {
-                    if (!admissionPolicy.inputSlotDemandSlotQualifies(key, keyN, index, ip,
-                            value)) {
-                        continue;
+                    if (!theoremRelation) {
+                        if (!admissionPolicy.inputSlotDemandSlotQualifies(key, keyN, index, ip, value))
+                            continue;
+                        pass4Mask[index] |= uint64_t(1) << ip;
+                    } else {
+                        if (((pass4Mask[index] >> ip) & 1u) != 0
+                            || !admissionPolicy.theoremRelationDemandSlotQualifies(
+                                key, keyN, index, ip, value, integrationJustified)) {
+                            continue;
+                        }
                     }
                     const int idx = elemCfg->inputIndices[ip];
                     assert(idx >= 0 && idx < elemArgsN
                         && "input-slot demand pass: qualified slot out of range");
-                    const StrSpan cand = elemArgs[idx];
-                    int binary[kISKeyCap];
-                    for (int32_t i = 0; i < keyN; ++i) binary[i] = 0;
-                    StrSpan subkey[kISKeyCap];
-                    int32_t subCount = 0;
-                    for (int32_t i = 0; i < keyN; ++i) {
-                        if (i == index) continue;
-                        binary[i] = 1;
-                        subkey[subCount++] = key[i];
-                    }
-                    assert(subCount >= 1
-                        && "input-slot demand pass: qualifying slot with empty subkey");
-                    installAdmissionMarkerVariants(key,
-                        static_cast<std::size_t>(keyN),
-                        static_cast<std::size_t>(index), cand,
-                        binary, subkey, subCount, joinRules, pool, nameMap,
-                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                        /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo);
+                    installLeavingOut(index, elemArgs[idx], false, RuleJustification::none);
                 }
             }
-        }
-
-        // FIFTH, independent qualification pass
-        // (D-370) — the theorem-relation route:
-        // a RECEIVED THEOREM whose other premises are all compound relations
-        // installs an UNTAGGED marker variant for each qualifying input
-        // slot of its one operator premise, exactly like the fourth pass
-        // (marked argument = the input-slot candidate, subkey = every other
-        // premise, anchor included; instantiated by the marker branch when
-        // the subkey matches live facts, drained into the algebra
-        // admissionMap, read through the ancestor-inclusive probe). The
-        // predicate replaces the D-288 head-input condition and premise
-        // floor with the structural description of the rule plus the
-        // bound-argument floor; a pair the fourth pass already installed
-        // installs the same variant again, which the index dedups.
+        };
         {
+            RT_SCOPE_HERE("ADM_PASS_INPUT_SLOT");
+            installInputSlotPass(false);
+        }
+        if (!integrationJustified) {
             RT_SCOPE_HERE("ADM_PASS_THEOREM_RELATION");
-            constexpr int32_t kTRKeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(keyN <= kTRKeyCap
-                && "theorem-relation demand pass: key size exceeds cap");
-            for (int32_t index = 0; index < keyN; ++index) {
-                if (isAnchor(key[index])) continue;
-                if (key[index].len > 0 && key[index].ptr[0] == '!') continue;
-                const ce::CoreExpressionConfig* elemCfg =
-                    definitions.coreConfig(extractExpressionSpan(key[index]));
-                if (elemCfg == nullptr) continue;
-                StrSpan elemArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t elemArgsN = getArgsSpans(key[index], elemArgs,
-                    ExecutionParameters::MAX_ARITY);
-                const int32_t inputN =
-                    static_cast<int32_t>(elemCfg->inputIndices.size());
-                for (int32_t ip = 0; ip < inputN; ++ip) {
-                    // A pair the fourth pass installed is not installed
-                    // twice.
-                    if (admissionPolicy.inputSlotDemandSlotQualifies(key, keyN, index, ip,
-                            value)) {
-                        continue;
-                    }
-                    if (!admissionPolicy.theoremRelationDemandSlotQualifies(key, keyN, index,
-                            ip, integrationJustified)) {
-                        continue;
-                    }
-                    const int idx = elemCfg->inputIndices[ip];
-                    assert(idx >= 0 && idx < elemArgsN
-                        && "theorem-relation demand pass: qualified slot out of range");
-                    const StrSpan cand = elemArgs[idx];
-                    int binary[kTRKeyCap];
-                    for (int32_t i = 0; i < keyN; ++i) binary[i] = 0;
-                    StrSpan subkey[kTRKeyCap];
-                    int32_t subCount = 0;
-                    for (int32_t i = 0; i < keyN; ++i) {
-                        if (i == index) continue;
-                        binary[i] = 1;
-                        subkey[subCount++] = key[i];
-                    }
-                    assert(subCount >= 1
-                        && "theorem-relation demand pass: qualifying slot with empty subkey");
-                    installAdmissionMarkerVariants(key,
-                        static_cast<std::size_t>(keyN),
-                        static_cast<std::size_t>(index), cand,
-                        binary, subkey, subCount, joinRules, pool, nameMap,
-                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                        /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo);
-                }
-            }
+            installInputSlotPass(true);
         }
 
-        // The regular gate's verdict, read by the two mutually exclusive
-        // routes below.
         const bool regularQualified =
             admissionPolicy.implicationIsQualified(key, keyN, value, minNumOperatorsKey);
-
-        // Two mutually exclusive qualification routes: the regular
-        // (A)/(B)/(C) gates retain their existing eligibility criteria; a
-        // rule failing all three may still install ordisOnly-tagged marker
-        // keys through the ordis candidate loop below — or-cohort opening
-        // demand evidence, invisible to general Pass-B admission.
-        traceQualification(regularQualified ? "regular" : "not-regular", -1, -1);
-        if (!regularQualified && !admissionPolicy.ordisRouteQualifies(key, keyN, value)) {
-            return;
-        }
+        if (!regularQualified) return;
 
         const std::size_t n = static_cast<std::size_t>(keyN);
-
-        if (!regularQualified) {
-            RT_SCOPE_HERE("ADM_PASS_ORDIS");
-            // Ordis-only route: candidates are variables at config INPUT
-            // slots of a premise, gated by (1) presence at a config input
-            // slot of the HEAD (the maintainer-adopted extra filter), (2)
-            // confinement — the candidate appears in no other key element
-            // (the head is allowed), (3) concreteness — every other argument
-            // of the marked premise appears in some subkey element, so a
-            // fired key is fully instantiated. The subkey is every other
-            // premise, including the anchor context (confinement already
-            // guarantees none of them mentions the candidate). Deterministic
-            // order: premise index ascending, config input-slot order.
-            constexpr int32_t kKeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(n <= static_cast<std::size_t>(kKeyCap)
-                && "makeNormalizedKeysForAdmission ordis: key size exceeds cap");
-
-            const ce::CoreExpressionConfig* headCfg =
-                definitions.coreConfig(extractExpressionSpan(value));
-            assert(headCfg
-                && "ordis route: head operator core must be compiled");
-            StrSpan headArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t headArgsN = getArgsSpans(value, headArgs,
-                                                   ExecutionParameters::MAX_ARITY);
-
-            for (std::size_t index = 0; index < n; ++index) {
-                const StrSpan elem = key[index];
-                if (isAnchor(elem)) continue;
-                const ce::CoreExpressionConfig* cfg =
-                    definitions.coreConfig(extractExpressionSpan(elem));
-                assert(cfg && "ordis route: premise operator core must be compiled");
-                StrSpan args[ExecutionParameters::MAX_ARITY];
-                const int32_t argsN = getArgsSpans(elem, args,
-                                                   ExecutionParameters::MAX_ARITY);
-
-                for (const int inIdx : cfg->inputIndices) {
-                    if (inIdx < 0 || inIdx >= argsN) continue;
-                    const StrSpan cand = args[inIdx];
-
-                    // (1) Candidate at a config input slot of the head.
-                    bool atHeadInput = false;
-                    for (const int hIdx : headCfg->inputIndices) {
-                        if (hIdx >= 0 && hIdx < headArgsN
-                            && equalSpans(headArgs[hIdx], cand)) {
-                            atHeadInput = true;
-                            break;
-                        }
-                    }
-                    if (!atHeadInput) continue;
-
-                    // (2) Confinement: cand in no other key element.
-                    bool confined = true;
-                    for (std::size_t i = 0; i < n && confined; ++i) {
-                        if (i == index) continue;
-                        StrSpan iArgs[ExecutionParameters::MAX_ARITY];
-                        const int32_t iArgsN = getArgsSpans(key[i], iArgs,
-                            ExecutionParameters::MAX_ARITY);
-                        for (int32_t a = 0; a < iArgsN; ++a) {
-                            if (equalSpans(iArgs[a], cand)) {
-                                confined = false;
-                                break;
-                            }
-                        }
-                    }
-                    if (!confined) continue;
-
-                    // Subkey = every other premise, including the anchor.
-                    int binary[kKeyCap];
-                    for (int32_t i = 0; i < static_cast<int32_t>(n); ++i)
-                        binary[i] = 0;
-                    StrSpan subkey[kKeyCap];
-                    int32_t subCount = 0;
-                    for (std::size_t i = 0; i < n; ++i) {
-                        if (i == index) continue;
-                        binary[i] = 1;
-                        subkey[subCount++] = key[i];
-                    }
-
-                    // (3) Concreteness: every other argument of the marked
-                    // premise appears among some subkey element's args (a
-                    // repeated candidate arg fails — it cannot be bound).
-                    bool concrete = true;
-                    for (int32_t a = 0; a < argsN && concrete; ++a) {
-                        if (a == inIdx) continue;
-                        const StrSpan other = args[a];
-                        if (equalSpans(other, cand)) {
-                            concrete = false;
-                            break;
-                        }
-                        bool bound = false;
-                        for (int32_t s = 0; s < subCount && !bound; ++s) {
-                            StrSpan sArgs[ExecutionParameters::MAX_ARITY];
-                            const int32_t sArgsN = getArgsSpans(subkey[s],
-                                sArgs, ExecutionParameters::MAX_ARITY);
-                            for (int32_t sa = 0; sa < sArgsN; ++sa) {
-                                if (equalSpans(sArgs[sa], other)) {
-                                    bound = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!bound) concrete = false;
-                    }
-                    if (!concrete) continue;
-
-                    installAdmissionMarkerVariants(key, n, index, cand,
-                        binary, subkey, subCount, joinRules, pool, nameMap,
-                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                        /*ordisOnly=*/true, /*ordis2Demand=*/false, op, encMemo);
-                }
-            }
-            return;
-        }
+        const bool baselineQualified =
+            admissionPolicy.baselineClassicQualifies(key, keyN, value, minNumOperatorsKey);
+        const bool hasUPrefix = AdmissionPolicy::hasUPrefixInKey(key, keyN);
 
         RT_SCOPE_HERE("ADM_PASS_REGULAR");
         for (std::size_t index = 0; index < n; ++index) {
             // The anchor is permanent context for every derivative rule; it
             // is never itself the missing premise.
-            if (isAnchor(key[index])) continue;
-            const ce::CoreExpressionConfig* cfg =
-                definitions.coreConfig(extractExpressionSpan(key[index]));
+            if (AdmissionPolicy::isAnchorSpan(key[index])) continue;
+            const StaticCoreConfig* cfg =
+                definitions.staticImage().coreConfig(extractExpressionSpan(key[index]));
             // A premise without a configuration is an unnamed predicate of a
             // supplied row (D-643). Like every numbered compact it has no slot
             // of its own, its parts carry the types (I-267), so it is no
             // missing-premise candidate, as a configured numbered compact is
             // not.
             if (cfg == nullptr) {
-                const LogicalEntity* unnamed =
-                    definitions.compiledEntity(extractExpressionSpan(key[index]));
-                assert(unnamed != nullptr && unnamed->category != "atomic"
+                const StaticLogicalEntity* unnamed =
+                    definitions.staticImage().compiledEntity(extractExpressionSpan(key[index]));
+                assert(unnamed != nullptr && unnamed->category != EntityCategory::Atomic
                     && "regular pass: a premise without a configuration is an unnamed compact");
-                traceQualification("no-output", static_cast<int32_t>(index), -1);
                 continue;
             }
             StrSpan args[ExecutionParameters::MAX_ARITY];
@@ -938,10 +683,6 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                                                ExecutionParameters::MAX_ARITY);
 
             // Single output arg (0 or 1) — a StrSpan slice of key[index].
-            constexpr int32_t kKeyCap =
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
-            assert(n <= static_cast<std::size_t>(kKeyCap)
-                && "makeNormalizedKeysForAdmission: key size exceeds cap");
             StrSpan outputArg;
             bool haveOutput = false;
             for (int idx : cfg->outputIndices) {
@@ -953,7 +694,6 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                 }
             }
             if (!haveOutput) {
-                traceQualification("no-output", static_cast<int32_t>(index), -1);
                 continue;
             }
 
@@ -965,14 +705,9 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
             int validCount = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 if (i == index) continue;
-                StrSpan iArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t iArgsN = getArgsSpans(key[i], iArgs,
-                                                    ExecutionParameters::MAX_ARITY);
-                bool containsOutput = false;
-                for (int32_t a = 0; a < iArgsN; ++a) {
-                    if (equalSpans(iArgs[a], outputArg)) { containsOutput = true; break; }
-                }
-                if (isAnchor(key[i])) {
+                const bool containsOutput =
+                    gl::AdmissionPolicy::elementContainsArg(key[i], outputArg);
+                if (gl::AdmissionPolicy::isAnchorSpan(key[i])) {
                     // The anchor always remains in the derivative key, while
                     // the existing non-output qualification count is unchanged.
                     binary[i] = 1;
@@ -987,54 +722,31 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                 }
             }
 
-            // Classic eligibility remains based on the existing (A)/(B)
-            // qualification and non-output premise count. Anchor retention
-            // changes only the installed derivative key.
-            // (C) qualification (hasUPrefix + localUCriterion) admits keys
-            // into this loop but does NOT enable the classic per-element
-            // gates. Those keys must go through the local-u path below.
-            // (D) qualification accepts exactly the slots that meet the
-            // operator-relation gate: a missing in3 whose output alone is
-            // unspecified and appears in the head. (E) accepts exactly the
-            // missing compound operator of a four-operator rule
-            // (D-569).
-            const bool baselineQualified = admissionPolicy.baselineClassicQualifies(key, keyN, value, minNumOperatorsKey);
+            // Criteria (A)-(E) match AdmissionPolicy::implicationIsQualified without head-output narrowing.
             const bool acceptedByClassic = baselineQualified && (
                 (validCount == static_cast<int>(n) - 1) ||
                 (validCount == parameters.minLenLongKey - 1));
-            const bool acceptedByLocalU = gl::AdmissionPolicy::hasUPrefixInKey(key, keyN) &&
+            const bool acceptedByLocalU = hasUPrefix &&
                 admissionPolicy.elementMatchesLocalUCriterion(index, key, keyN, value);
             const bool acceptedByOperatorRelation = admissionPolicy.operatorRelationSlotQualifies(
                 key, keyN, static_cast<int32_t>(index), value, minNumOperatorsKey);
             const bool acceptedByCompoundOperator = admissionPolicy.compoundOperatorSlotQualifies(
                 key, keyN, static_cast<int32_t>(index), value);
-            bool accept = acceptedByClassic || acceptedByLocalU || acceptedByOperatorRelation
-                || acceptedByCompoundOperator;
+            const bool accept = acceptedByClassic || acceptedByLocalU
+                || acceptedByOperatorRelation || acceptedByCompoundOperator;
 
-            // Narrowing guard applies ONLY to the local u_-impl path.
-            // Classic, operator-relation and compound-operator behavior is
-            // not narrowed.
-            if (accept && !acceptedByClassic && !acceptedByOperatorRelation
-                && !acceptedByCompoundOperator &&
-                admissionPolicy.outputMatchesHeadOutputSlot(outputArg, value)) {
-                accept = false;
-            }
-
-            traceQualification(accept ? "install-marker" : "reject-marker", static_cast<int32_t>(index),
-                validCount, acceptedByClassic, acceptedByLocalU, admissionPolicy.outputMatchesHeadOutputSlot(outputArg, value));
             if (!accept) continue;
             // Gate C: a request whose derivative key types a value nothing
             // else in the request names is filed once per typed value; it is
             // not installed (D-747).
             if (gl::AdmissionPolicy::holdsDanglingTyping(subkey, subCount, key[index])) {
-                traceQualification("refuse-dangling-typing", static_cast<int32_t>(index), validCount);
                 continue;
             }
 
             installAdmissionMarkerVariants(key, n, index, outputArg,
                 binary, subkey, subCount, joinRules, pool, nameMap,
                 ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
-                /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo);
+                /*ordis2Demand=*/false, op, encMemo);
         }
     }
 } // namespace gl

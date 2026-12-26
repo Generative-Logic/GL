@@ -9,7 +9,9 @@
 #include "../hardware/hardware_compiler.hpp"
 #include "../compiler.hpp"
 #include "../json.hpp"
+#include "../project_paths.hpp"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -98,12 +100,34 @@ fs::path writeLadderWith(const std::string& test, const std::string& name, const
                          const std::vector<Slot>& slots);
 
 // Write a scratch MPL folder: one file per definition and an interfaces.json
-// with the atomic MPLs = and in3 first.
-fs::path writeFolder(const std::string& test, const Files& files, const Interfaces& interfaces) {
+// with the atomic MPLs =, in2 and in3 first. A folder whose definitions type
+// words also gets the atomic `in` and the MPLs the compiler reads by name
+// (`sequence`, `strictOrder`, `preorder`, as files/definitions defines them)
+// that the test does not write itself.
+fs::path writeFolder(const std::string& test, const Files& given, const Interfaces& givenInterfaces) {
     const fs::path folder = fs::path(".debug") / "hardware_compiler_tests" / test;
     std::error_code error;
     fs::remove_all(folder, error);
     fs::create_directories(folder);
+    Files files = given;
+    Interfaces interfaces = givenInterfaces;
+    const bool words = std::any_of(files.begin(), files.end(),
+                                   [](const auto& file) { return file.second.find("(sequence[") != std::string::npos; });
+    if (words) {
+        for (const std::string name : {"sequence", "strictOrder", "preorder"}) {
+            const bool own = std::any_of(files.begin(), files.end(), [&name](const auto& file) { return file.first == name; });
+            if (own) continue;
+            const std::pair<std::vector<std::string>, std::string> definition = namedDefinition(name);
+            std::string line = "(" + name + "[";
+            std::vector<Slot> slots;
+            for (std::size_t j = 0; j < definition.first.size(); ++j) {
+                line += (j == 0 ? "" : ",") + definition.first[j];
+                slots.push_back({definition.first[j], "", false});
+            }
+            files.emplace_back(name, line + "]) :=\n" + definition.second + "\n");
+            interfaces.emplace_back(name, slots);
+        }
+    }
     for (const auto& file : files) {
         std::ofstream out(folder / (file.first + ".mpl"), std::ios::binary | std::ios::trunc);
         out.write(file.second.data(), static_cast<std::streamsize>(file.second.size()));
@@ -127,7 +151,9 @@ fs::path writeFolder(const std::string& test, const Files& files, const Interfac
         list.push_back(entry);
     };
     add("=", true, {{"1", "input", false}, {"2", "input", false}});
+    add("in2", true, {{"1", "input", false}, {"2", "output", true}, {"3", "", false}});
     add("in3", true, {{"1", "input", false}, {"2", "input", false}, {"3", "output", true}, {"4", "", false}});
+    if (words) add("in", true, {{"1", "input", false}, {"2", "", false}});
     for (const auto& entry : interfaces) add(entry.first, false, entry.second);
     nlohmann::ordered_json document;
     document["format"] = "gl-interfaces-1";
@@ -397,8 +423,9 @@ TEST(hardware_compiler, read_mpl_definition_splits_interface_line_and_body) {
 TEST(hardware_compiler, read_interface_table_keeps_roles_unique_flags_and_atomic) {
     const fs::path folder = writeFolder("read_interfaces", {}, {{"fullAdder", fullAdderSlots()}});
     const std::map<std::string, InterfaceEntry> table = readInterfaceTable(folder);
-    ASSERT_EQ(table.size(), std::size_t(3));
+    ASSERT_EQ(table.size(), std::size_t(4));
     ASSERT_TRUE(table.at("=").atomic);
+    ASSERT_TRUE(table.at("in2").atomic);
     ASSERT_TRUE(table.at("in3").atomic);
     const InterfaceEntry& adder = table.at("fullAdder");
     ASSERT_FALSE(adder.atomic);
@@ -1178,10 +1205,28 @@ TEST(hardware_compiler, array_elements_other_than_typings_and_one_cell_clause_ar
     ASSERT_EQ(compileError(start, "rippleCarry"),
               std::string("rippleCarry: the typing (sequence[N,+,i1,n,A]) starts the word at i1; a word starts at the"
                           " index i0"));
-    const fs::path untyped = writeArray("array_untyped",
-                                        conjunctionOf({wordTyping("A"), wordTyping("S"), kLongCarryTyping, kCellClause}));
-    ASSERT_EQ(compileError(untyped, "rippleCarry"),
-              std::string("rippleCarry: the premise (in2[i,b,B]) names B as the successor function; an earlier element"
+    // An untyped read-only input word (like sumWord's C) compiles with typed = false;
+    // an untyped output word is refused, and a conflicting successor name is refused.
+    const fs::path untypedInput = writeArray("array_untyped_input",
+                                             conjunctionOf({wordTyping("A"), wordTyping("S"), kLongCarryTyping, kCellClause}));
+    const HardwareCompileResult untypedOk = compileHardware(untypedInput, "rippleCarry");
+    ASSERT_TRUE(untypedOk.compiled);
+    const auto bWord = std::find_if(untypedOk.design.modules.back().words.begin(),
+                                    untypedOk.design.modules.back().words.end(),
+                                    [](const HardwareWord& w) { return w.name == "B"; });
+    ASSERT_TRUE(bWord != untypedOk.design.modules.back().words.end() && !bWord->typed
+                && bWord->direction == PortDirection::Input);
+    const fs::path untypedOutput = writeArray("array_untyped_output",
+                                              conjunctionOf({wordTyping("A"), wordTyping("B"), kLongCarryTyping, kCellClause}));
+    ASSERT_EQ(compileError(untypedOutput, "rippleCarry"),
+              std::string("rippleCarry: the output word S is not typed by sequence; only read-only input words may omit sequence"));
+    std::string badSuccessorClause = kCellClause;
+    badSuccessorClause.replace(badSuccessorClause.find("(in2[i,j,s])"), std::string("(in2[i,j,s])").size(), "(in2[i,j,B])");
+    const fs::path badSuccessor = writeArray("array_bad_successor",
+                                             conjunctionOf({wordTyping("A"), wordTyping("S"), kLongCarryTyping,
+                                                            badSuccessorClause}));
+    ASSERT_EQ(compileError(badSuccessor, "rippleCarry"),
+              std::string("rippleCarry: the premise (in2[i,j,B]) names B as the successor function; an earlier element"
                           " names s"));
 }
 
@@ -1206,7 +1251,7 @@ TEST(hardware_compiler, array_cell_clauses_read_function_values_and_apply_one_mo
         clause("(>[i,a](in2[i,a,A])(>[b](in2[i,b,B])(>[c](in2[i,c,C])(>[x](in2[i,x,S])(fullAdder[i0,i1,a,b,c,x,n])))))"));
     ASSERT_EQ(compileError(argument, "rippleCarry"),
               std::string("rippleCarry: the argument n of the cell (fullAdder[i0,i1,a,b,c,x,n]) is neither a word's value"
-                          " the clause reads nor a constant i0 or i1"));
+                          " the clause reads, a constant i0 or i1, nor a one-bit parameter every cell reads"));
     const fs::path far = writeArray(
         "array_far_index",
         clause("(>[i,a](in2[i,a,A])(>[j](in2[i,j,s])(>[k](in2[j,k,s])(>[y](in2[k,y,C])(fullAdder[i0,i1,a,a,a,y,y])))))"));
@@ -1262,11 +1307,12 @@ TEST(hardware_compiler, an_array_parameter_is_a_word_the_top_index_a_constant_or
     const fs::path folder = writeLadderWith("array_parameter", "rippleCarry",
                                             "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S,z]) :=\n" + rippleCarryBody() + "\n", slots);
     ASSERT_EQ(compileError(folder, "rippleCarry"),
-              std::string("rippleCarry: the parameter z is neither a word (typed by sequence), the top index, a constant i0"
-                          " or i1, nor a name of the number set, the addition or the successor function"));
+              std::string("rippleCarry: the parameter z is neither a word (typed by sequence), a bit the cell reads, the top"
+                          " index, a constant i0 or i1, nor a name of the number set, the addition or the successor"
+                          " function"));
 }
 
-TEST(hardware_compiler, a_structure_does_not_instantiate_an_array) {
+TEST(hardware_compiler, a_structure_of_arrays_applies_modules_of_words_only) {
     Files files = ladderFiles();
     files.emplace_back("rippleCarry", "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S]) :=\n" + rippleCarryBody() + "\n");
     files.emplace_back("user", "(user[i0,i1,a,b,c]) :=\n(&(xorGate[i0,i1,a,b,c])(rippleCarry[a,a,a,i0,i1,a,a,a,a,a]))\n");
@@ -1275,8 +1321,8 @@ TEST(hardware_compiler, a_structure_does_not_instantiate_an_array) {
     interfaces.emplace_back("user", gateSlots());
     const fs::path folder = writeFolder("array_instance", files, interfaces);
     ASSERT_EQ(compileError(folder, "user"),
-              std::string("user: the application (rippleCarry[a,a,a,i0,i1,a,a,a,a,a]) applies the array rippleCarry; a"
-                          " structure instantiates modules of bits only"));
+              std::string("user: the application (xorGate[i0,i1,a,b,c]) applies the module of bits xorGate; a structure of"
+                          " arrays applies modules of words only"));
 }
 
 TEST(hardware_compiler, emit_word_ports_array_headers_and_array_bodies) {
@@ -1302,4 +1348,1018 @@ TEST(hardware_compiler, emit_word_ports_array_headers_and_array_bodies) {
                "    logic [top+1:0] Q_word;\n    assign Q_word[0] = Q_0;\n    assign Q = Q_word[top+1:1];\n\n"
                "    for (genvar k = 0; k <= top; k++) begin : gen_andGate\n"
                "        andGate andGate_1 (.a(A[k]), .b(Q_word[k]), .c(Q_word[k + 1]));\n    end\n");
+}
+
+namespace {
+
+// The ladder's multiplexer gate (HWD ladder 2): c = a when q = 0, c = b when q = 1; eight rows in MPL row order.
+std::string muxGateMpl() {
+    std::string rows;
+    for (int k = 0; k < 8; ++k) {
+        const int q = k / 4, a = (k / 2) % 2, b = k % 2;
+        const int c = q == 0 ? a : b;
+        rows += "!(&(=[q,i" + std::to_string(q) + "])(&(=[a,i" + std::to_string(a) + "])(&(=[b,i" + std::to_string(b)
+                + "])(=[c,i" + std::to_string(c) + "]))))";
+    }
+    // A disjunction of the eight negated rows, nested to the right.
+    std::vector<std::string> parts;
+    for (std::size_t start = 0; start < rows.size();) {
+        std::size_t depth = 0, end = start;
+        for (; end < rows.size(); ++end) {
+            if (rows[end] == '(') ++depth;
+            if (rows[end] == ')' && --depth == 0) break;
+        }
+        parts.push_back(rows.substr(start, end + 1 - start));
+        start = end + 1;
+    }
+    std::string text = parts.back();
+    for (std::size_t k = parts.size() - 1; k-- > 0;) text = "(&" + parts[k] + text + ")";
+    return "(muxGate[i0,i1,q,a,b,c]) :=\n!" + text + "\n";
+}
+
+std::vector<Slot> muxGateSlots() {
+    return {{"i0", "", false}, {"i1", "", false}, {"q", "input", false}, {"a", "input", false},
+            {"b", "input", false}, {"c", "output", true}};
+}
+
+std::vector<Slot> wordSlots(const std::vector<std::string>& names) {
+    std::vector<Slot> slots;
+    for (const std::string& name : names) slots.push_back({name, "", false});
+    return slots;
+}
+
+// The ladder's multiplexer word: C = A when q = 0, C = B when q = 1, one multiplexer gate per index, q shared by all.
+const std::string kMuxWordBody =
+    "(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,B])(&(sequence[N,+,i0,n,C])"
+    "(>[i,a](in2[i,a,A])(>[b](in2[i,b,B])(>[c](in2[i,c,C])(muxGate[i0,i1,q,a,b,c])))))))";
+
+// The ladder's AND chain: E(i+1) = E(i) AND X(i), the word E over 0..n+1 typed as an existence.
+const std::string kAndChainBody =
+    "(&(sequence[N,+,i0,n,X])(&!(>[m](in2[n,m,s])!(sequence[N,+,i0,m,E]))"
+    "(>[i,x](in2[i,x,X])(>[e](in2[i,e,E])(>[j](in2[i,j,s])(>[f](in2[j,f,E])(andGate[i0,i1,e,x,f])))))))";
+
+fs::path writeMuxWord(const std::string& test, const std::string& body) {
+    Files files = ladderFiles();
+    files.emplace_back("muxGate", muxGateMpl());
+    files.emplace_back("muxWord", "(muxWord[N,+,i0,i1,n,q,A,B,C]) :=\n" + body + "\n");
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("muxGate", muxGateSlots());
+    interfaces.emplace_back("muxWord", wordSlots({"N", "+", "i0", "i1", "n", "q", "A", "B", "C"}));
+    return writeFolder(test, files, interfaces);
+}
+
+fs::path writeAndChain(const std::string& test, const std::string& body) {
+    return writeLadderWith(test, "andChain", "(andChain[N,s,+,i0,i1,n,X,E]) :=\n" + body + "\n",
+                           wordSlots({"N", "s", "+", "i0", "i1", "n", "X", "E"}));
+}
+
+}  // namespace
+
+TEST(hardware_compiler, a_long_word_typed_as_an_existence_compiles_like_the_for_all_form) {
+    const fs::path existence = writeAndChain("and_chain_existence", kAndChainBody);
+    const HardwareCompileResult result = compileHardware(existence, "andChain");
+    ASSERT_TRUE(result.compiled);
+    const HardwareModule& array = result.design.modules.back();
+    ASSERT_TRUE(array.kind == ModuleKind::Array);
+    ASSERT_EQ(array.words.size(), std::size_t(2));
+    ASSERT_TRUE(array.words[1].name == "E" && array.words[1].high == 1 && array.words[1].split);
+    assertText(emitModule(array),
+               "// andChain.mpl: array; one andGate per index 0..n, the words are the MPL sequences\n"
+               "module andChain #(\n    parameter int n = 0\n) (\n    input  logic [n:0] X,\n    input  logic E_0,\n"
+               "    output logic [n+1:1] E\n);\n"
+               "    logic [n+1:0] E_word;\n    assign E_word[0] = E_0;\n    assign E = E_word[n+1:1];\n\n"
+               "    for (genvar i = 0; i <= n; i++) begin : gen_andGate\n"
+               "        andGate andGate_1 (.a(E_word[i]), .b(X[i]), .c(E_word[i + 1]));\n    end\nendmodule\n");
+    // The for-all form of the same word gives the same module.
+    std::string forAll = kAndChainBody;
+    forAll.replace(forAll.find("!(>[m](in2[n,m,s])!(sequence[N,+,i0,m,E]))"),
+                   std::string("!(>[m](in2[n,m,s])!(sequence[N,+,i0,m,E]))").size(),
+                   "(>[m](in2[n,m,s])(sequence[N,+,i0,m,E]))");
+    const HardwareCompileResult same = compileHardware(writeAndChain("and_chain_for_all", forAll), "andChain");
+    ASSERT_TRUE(same.compiled);
+    assertText(emitModule(same.design.modules.back()), emitModule(array));
+}
+
+TEST(hardware_compiler, an_existence_typing_must_type_the_word_up_to_the_bound_index) {
+    std::string end = kAndChainBody;
+    end.replace(end.find("!(sequence[N,+,i0,m,E])"), std::string("!(sequence[N,+,i0,m,E])").size(),
+                "!(sequence[N,+,i0,n,E])");
+    ASSERT_EQ(compileError(writeAndChain("and_chain_end", end), "andChain"),
+              std::string("andChain: the typing (sequence[N,+,i0,n,E]) ends the word at n, not at the bound index m"));
+    std::string premise = kAndChainBody;
+    premise.replace(premise.find("!(>[m](in2[n,m,s])"), std::string("!(>[m](in2[n,m,s])").size(), "!(>[m](in2[m,n,s])");
+    ASSERT_EQ(compileError(writeAndChain("and_chain_premise", premise), "andChain"),
+              std::string("andChain: the typing !(>[m](in2[m,n,s])!(sequence[N,+,i0,m,E])) is not"
+                          " !(>[m](in2[n,m,s])!(sequence[N,+,i0,m,W]))"));
+}
+
+TEST(hardware_compiler, a_bit_every_cell_reads_is_one_input_port_of_the_array) {
+    const HardwareCompileResult result = compileHardware(writeMuxWord("mux_word", kMuxWordBody), "muxWord");
+    ASSERT_TRUE(result.compiled);
+    const HardwareModule& array = result.design.modules.back();
+    ASSERT_EQ(array.bits, std::vector<std::string>{"q"});
+    ASSERT_EQ(array.ports.size(), std::size_t(4));
+    ASSERT_TRUE(array.ports[0].name == "q" && array.ports[0].direction == PortDirection::Input && array.ports[0].range.empty());
+    ASSERT_TRUE(array.cell[0].bit == "q" && array.cell[0].word.empty() && array.cell[0].constant == -1);
+    assertText(emitModule(array),
+               "// muxWord.mpl: array; one muxGate per index 0..n, the words are the MPL sequences\n"
+               "module muxWord #(\n    parameter int n = 0\n) (\n    input  logic q,\n    input  logic [n:0] A,\n"
+               "    input  logic [n:0] B,\n    output logic [n:0] C\n);\n"
+               "    for (genvar i = 0; i <= n; i++) begin : gen_muxGate\n"
+               "        muxGate muxGate_1 (.q(q), .a(A[i]), .b(B[i]), .c(C[i]));\n    end\nendmodule\n");
+    const nlohmann::ordered_json json = nlohmann::ordered_json::parse(emitHardwareJson(result.design));
+    const nlohmann::ordered_json& entry = json["modules"].back();
+    ASSERT_EQ(entry["bits"][0].get<std::string>(), std::string("q"));
+    ASSERT_EQ(entry["cell"]["connections"]["q"].get<std::string>(), std::string("q"));
+    ASSERT_EQ(entry["cell"]["connections"]["a"]["word"].get<std::string>(), std::string("A"));
+}
+
+TEST(hardware_compiler, a_shared_bit_drives_no_cell_output) {
+    std::string output = kMuxWordBody;
+    output.replace(output.find("(muxGate[i0,i1,q,a,b,c])"), std::string("(muxGate[i0,i1,q,a,b,c])").size(),
+                   "(muxGate[i0,i1,c,a,b,q])");
+    ASSERT_EQ(compileError(writeMuxWord("mux_word_output", output), "muxWord"),
+              std::string("muxWord: the cell (muxGate[i0,i1,c,a,b,q]) connects the parameter q to the output c of muxGate;"
+                          " a bit every cell shares is an input of the cells"));
+}
+
+namespace {
+
+// Ladder 2's NOT gate and NOT word, its subtractor A - B = A + NOT B + 1 over the ripple carry, and its incrementer
+// over the half adder chain (files/definitions, whitespace removed).
+const std::string kNotGateMpl = "(notGate[i0,i1,a,c]) :=\n!(&!(&(=[a,i0])(=[c,i1]))!(&(=[a,i1])(=[c,i0])))\n";
+const std::string kNotWordMpl =
+    "(notWord[N,+,i0,i1,n,A,B]) :=\n(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,B])"
+    "(>[i,a](in2[i,a,A])(>[b](in2[i,b,B])(notGate[i0,i1,a,b])))))\n";
+const std::string kHalfAdderMpl = "(halfAdder[i0,i1,a,c,x,y]) :=\n(&(xorGate[i0,i1,a,c,x])(andGate[i0,i1,a,c,y]))\n";
+const std::string kHalfAdderChainMpl =
+    "(halfAdderChain[N,s,+,i0,i1,n,A,C,S]) :=\n(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,S])(&(>[m](in2[n,m,s])"
+    "(sequence[N,+,i0,m,C]))(>[i,a](in2[i,a,A])(>[c](in2[i,c,C])(>[x](in2[i,x,S])(>[j](in2[i,j,s])(>[y](in2[j,y,C])"
+    "(halfAdder[i0,i1,a,c,x,y])))))))))\n";
+const std::string kSubtractorBody =
+    "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])(in2[i0,i1,C])))";
+
+// The ladder's gates, the full adder, the ripple carry, the NOT gate and word, the half adder and its chain, and one
+// more definition `name` with the word slots `slots`.
+fs::path writeWordLadder(const std::string& test, const std::string& name, const std::string& text,
+                         const std::vector<std::string>& slots) {
+    Files files = ladderFiles();
+    files.emplace_back("rippleCarry", "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S]) :=\n" + rippleCarryBody() + "\n");
+    files.emplace_back("notGate", kNotGateMpl);
+    files.emplace_back("notWord", kNotWordMpl);
+    files.emplace_back("halfAdder", kHalfAdderMpl);
+    files.emplace_back("halfAdderChain", kHalfAdderChainMpl);
+    files.emplace_back(name, text);
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("rippleCarry", rippleCarrySlots());
+    interfaces.emplace_back("notGate",
+                            std::vector<Slot>{{"i0", "", false}, {"i1", "", false}, {"a", "input", false}, {"c", "output", true}});
+    interfaces.emplace_back("notWord", wordSlots({"N", "+", "i0", "i1", "n", "A", "B"}));
+    interfaces.emplace_back("halfAdder", std::vector<Slot>{{"i0", "", false}, {"i1", "", false}, {"a", "input", false},
+                                                           {"c", "input", false}, {"x", "", true}, {"y", "", true}});
+    interfaces.emplace_back("halfAdderChain", wordSlots({"N", "s", "+", "i0", "i1", "n", "A", "C", "S"}));
+    interfaces.emplace_back(name, wordSlots(slots));
+    return writeFolder(test, files, interfaces);
+}
+
+fs::path writeSubtractor(const std::string& test, const std::string& body) {
+    return writeWordLadder(test, "subtractor", "(subtractor[N,s,+,i0,i1,n,A,B,C,D]) :=\n" + body + "\n",
+                           {"N", "s", "+", "i0", "i1", "n", "A", "B", "C", "D"});
+}
+
+const char* const kExpectedSubtractorSv =
+    "// subtractor.mpl: structure of arrays; inner words are the MPL witnesses, instances the MPL applications in order\n"
+    "module subtractor #(\n"
+    "    parameter int n = 0\n"
+    ") (\n"
+    "    input  logic [n:0] A,\n"
+    "    input  logic [n:0] B,\n"
+    "    output logic [n+1:1] C,\n"
+    "    output logic [n:0] D\n"
+    ");\n"
+    "    logic [n:0] E;\n"
+    "\n"
+    "    notWord #(.n(n)) notWord_1 (.A(B), .B(E));\n"
+    "    rippleCarry #(.n(n)) rippleCarry_1 (.A(A), .B(E), .C_0(1'b1), .C(C), .S(D));\n"
+    "endmodule\n";
+
+}  // namespace
+
+TEST(hardware_compiler, a_structure_of_arrays_passes_the_top_index_on_and_ties_element_zero) {
+    const HardwareCompileResult result = compileHardware(writeSubtractor("subtractor", kSubtractorBody), "subtractor");
+    ASSERT_TRUE(result.compiled);
+    const HardwareModule& top = result.design.modules.back();
+    ASSERT_TRUE(top.kind == ModuleKind::ArrayStructure);
+    ASSERT_EQ(top.indexParameter, std::string("n"));
+    ASSERT_TRUE(top.shiftParameter.empty());
+    ASSERT_EQ(top.parameterRoles, (std::vector<std::string>{"set", "successor", "plus", "constant", "constant", "top", "word",
+                                                            "word", "word", "word"}));
+    ASSERT_EQ(top.wires, std::vector<std::string>{"E"});
+    ASSERT_EQ(top.facts.size(), std::size_t(1));
+    ASSERT_TRUE(top.facts[0].word == "C" && top.facts[0].value == 1 && top.facts[0].mpl == "(in2[i0,i1,C])");
+    ASSERT_EQ(top.words.size(), std::size_t(5));
+    ASSERT_TRUE(top.words[2].name == "C" && top.words[2].split && top.words[2].zero == 1 && top.words[2].high == 1);
+    ASSERT_TRUE(top.words[4].name == "E" && top.words[4].inner && top.words[4].direction == PortDirection::Output);
+    assertText(emitModule(top), kExpectedSubtractorSv);
+    const nlohmann::ordered_json json = nlohmann::ordered_json::parse(emitHardwareJson(result.design));
+    const nlohmann::ordered_json& entry = json["modules"].back();
+    ASSERT_EQ(entry["kind"].get<std::string>(), std::string("array_structure"));
+    ASSERT_EQ(entry["parameter"].get<std::string>(), std::string("n"));
+    ASSERT_FALSE(entry.contains("shift"));
+    ASSERT_EQ(entry["instances"][1]["parameters"]["n"].get<std::string>(), std::string("n"));
+    ASSERT_EQ(entry["instances"][1]["connections"]["C_0"].get<int>(), 1);
+    ASSERT_EQ(entry["instances"][1]["connections"]["B"].get<std::string>(), std::string("E"));
+    ASSERT_EQ(entry["facts"][0]["mpl"].get<std::string>(), std::string("(in2[i0,i1,C])"));
+    ASSERT_TRUE(entry["words"][4]["inner"].get<bool>());
+    ASSERT_EQ(entry["words"][2]["zero"].get<int>(), 1);
+}
+
+TEST(hardware_compiler, a_structure_of_arrays_without_a_witness_and_an_untied_split_word) {
+    // The incrementer: one array and the carry in tied to 1.
+    const fs::path incrementer = writeWordLadder(
+        "incrementer", "incrementer",
+        "(incrementer[N,s,+,i0,i1,n,A,C,S]) :=\n(&(halfAdderChain[N,s,+,i0,i1,n,A,C,S])(in2[i0,i1,C]))\n",
+        {"N", "s", "+", "i0", "i1", "n", "A", "C", "S"});
+    const HardwareCompileResult tied = compileHardware(incrementer, "incrementer");
+    ASSERT_TRUE(tied.compiled);
+    assertText(emitModule(tied.design.modules.back()),
+               "// incrementer.mpl: structure of arrays; inner words are the MPL witnesses, instances the MPL applications"
+               " in order\nmodule incrementer #(\n    parameter int n = 0\n) (\n    input  logic [n:0] A,\n"
+               "    output logic [n+1:1] C,\n    output logic [n:0] S\n);\n"
+               "    halfAdderChain #(.n(n)) halfAdderChain_1 (.A(A), .C_0(1'b1), .C(C), .S(S));\nendmodule\n");
+    // Without the statement the carry in stays an input bit, as in the array, and the top index may have any name.
+    const fs::path open = writeWordLadder("open_carry", "chain",
+                                          "(chain[M,f,p,i0,i1,k,X,Y,Z]) :=\n(halfAdderChain[M,f,p,i0,i1,k,X,Y,Z])\n",
+                                          {"M", "f", "p", "i0", "i1", "k", "X", "Y", "Z"});
+    const HardwareCompileResult untied = compileHardware(open, "chain");
+    ASSERT_TRUE(untied.compiled);
+    assertText(emitModule(untied.design.modules.back()),
+               "// chain.mpl: structure of arrays; inner words are the MPL witnesses, instances the MPL applications in"
+               " order\nmodule chain #(\n    parameter int k = 0\n) (\n    input  logic [k:0] X,\n    input  logic Y_0,\n"
+               "    output logic [k+1:1] Y,\n    output logic [k:0] Z\n);\n"
+               "    halfAdderChain #(.n(k)) halfAdderChain_1 (.A(X), .C_0(Y_0), .C(Y), .S(Z));\nendmodule\n");
+}
+
+TEST(hardware_compiler, a_structure_of_arrays_refuses_what_has_no_word_level_form) {
+    const auto error = [](const std::string& test, const std::string& body) {
+        return compileError(writeSubtractor(test, body), "subtractor");
+    };
+    ASSERT_EQ(error("soa_atomic", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])(in3[A,B,D,+])))"),
+              std::string("subtractor: subtractor is a specification, a statement about circuits, not a circuit: its body"
+                          " applies the atomic MPL in3 in (in3[A,B,D,+]), beside its modules of words; nothing is compiled"
+                          " to hardware"));
+    ASSERT_EQ(error("soa_index", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])(in2[n,i1,C])))"),
+              std::string("subtractor: subtractor is a specification, a statement about circuits, not a circuit: its body"
+                          " applies the atomic MPL in2 in (in2[n,i1,C]), beside its modules of words; nothing is compiled"
+                          " to hardware"));
+    ASSERT_EQ(error("soa_whole", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])(in2[i0,i1,A])))"),
+              std::string("subtractor: the statement (in2[i0,i1,A]) gives element 0 of A, which is no input bit of a word an"
+                          " array splits"));
+    ASSERT_EQ(error("soa_twice", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])"
+                                 "(&(in2[i0,i1,C])(in2[i0,i0,C]))))"),
+              std::string("subtractor: the statement (in2[i0,i0,C]) gives element 0 of C a second value"));
+    ASSERT_EQ(error("soa_top", "!(>[E](notWord[N,+,i0,i1,A,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])(in2[i0,i1,C])))"),
+              std::string("subtractor: the application (rippleCarry[N,s,+,i0,i1,n,A,E,C,D]) names n as the top index; an"
+                          " earlier element names A"));
+    ASSERT_EQ(error("soa_role", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,n,E,C,D])(in2[i0,i1,C])))"),
+              std::string("subtractor: the application (rippleCarry[N,s,+,i0,i1,n,n,E,C,D]) uses the parameter n as a word;"
+                          " an earlier element uses it as the top index"));
+    ASSERT_EQ(error("soa_unused", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(rippleCarry[N,s,+,i0,i1,n,A,E,C,A]))"),
+              std::string("subtractor: the parameter D is used by no application"));
+    ASSERT_EQ(error("soa_split_witness", "!(>[E](rippleCarry[N,s,+,i0,i1,n,A,B,E,D])!(notWord[N,+,i0,i1,n,A,C]))"),
+              std::string("subtractor: the witness E meets the split word C of rippleCarry; a witness word meets whole words"
+                          " only"));
+    ASSERT_EQ(error("soa_constant", "!(>[E](notWord[N,+,i1,i0,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])(in2[i0,i1,C])))"),
+              std::string("subtractor: the application (notWord[N,+,i1,i0,n,B,E]) gives the constant slot i0 of notWord the"
+                          " argument i1; a constant slot receives the same constant"));
+    ASSERT_EQ(error("soa_driven", "!(>[E](notWord[N,+,i0,i1,n,B,E])!(&(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])"
+                                  "(&(notWord[N,+,i0,i1,n,A,D])(in2[i0,i1,C]))))"),
+              std::string("subtractor: the output D is driven by rippleCarry_1 and notWord_2"));
+}
+
+TEST(hardware_compiler, applies_word_module_reads_the_callees_bodies) {
+    const fs::path folder = writeSubtractor("applies_word_module", kSubtractorBody);
+    HardwareCompiler compiler(folder);
+    ASSERT_TRUE(compiler.appliesWordModule(*parse(kSubtractorBody)));
+    ASSERT_TRUE(compiler.appliesWordModule(*parse("(&(xorGate[i0,i1,a,b,c])(notWord[N,+,i0,i1,n,A,B]))")));
+    ASSERT_FALSE(compiler.appliesWordModule(*parse("!(>[t](xorGate[i0,i1,a,b,t])!(andGate[i0,i1,t,b,c]))")));
+    ASSERT_FALSE(compiler.appliesWordModule(*parse("(&(in2[i0,i1,C])(ghost[a,b]))")));
+    // A structure of arrays is a module of words in turn.
+    ASSERT_TRUE(compiler.appliesWordModule(*parse("(subtractor[N,s,+,i0,i1,n,A,B,C,D])")));
+}
+
+TEST(hardware_compiler, collect_structure_gives_witnesses_and_applications_in_mpl_order) {
+    const fs::path folder = writeSubtractor("collect_structure", kSubtractorBody);
+    HardwareCompiler compiler(folder);
+    const MplDefinition definition = readMplDefinition(folder, "subtractor");
+    std::vector<std::string> witnesses;
+    std::vector<std::pair<std::string, std::size_t>> applications;
+    compiler.collectStructure(definition, *parse(kSubtractorBody), witnesses, applications);
+    ASSERT_EQ(witnesses, std::vector<std::string>{"E"});
+    ASSERT_EQ(applications.size(), std::size_t(3));
+    // A binder's witness is visible to its own premise, which defines it.
+    ASSERT_TRUE(applications[0].first == "(notWord[N,+,i0,i1,n,B,E])" && applications[0].second == 1);
+    ASSERT_TRUE(applications[1].first == "(rippleCarry[N,s,+,i0,i1,n,A,E,C,D])" && applications[1].second == 1);
+    ASSERT_TRUE(applications[2].first == "(in2[i0,i1,C])" && applications[2].second == 1);
+    std::vector<std::string> none;
+    std::vector<std::pair<std::string, std::size_t>> two;
+    ASSERT_EQ(thrownError([&] {
+                  compiler.collectStructure(definition, *parse("!(>[A](notWord[N,+,i0,i1,n,B,A])!(notWord[N,+,i0,i1,n,A,D]))"),
+                                            none, two);
+              }),
+              std::string("subtractor: the witness A is also a parameter"));
+}
+
+TEST(hardware_compiler, emit_inner_words_instance_parameters_and_two_module_parameters) {
+    assertText(emitWireDeclaration("E", "[n:0]"), "    logic [n:0] E;\n");
+    assertText(emitWireDeclaration("t"), "    logic t;\n");
+    HardwareInstance instance;
+    instance.module = "shiftLeft";
+    instance.name = "shiftLeft_1";
+    instance.parameters = {{"n", "n"}, {"k", "k"}};
+    instance.connections = {{"A", PortDirection::Input, "A", -1}, {"S", PortDirection::Output, "S", -1}};
+    assertText(emitInstance(instance), "    shiftLeft #(.n(n), .k(k)) shiftLeft_1 (.A(A), .S(S));\n");
+    HardwareModule module;
+    module.name = "stage";
+    module.kind = ModuleKind::ArrayStructure;
+    module.indexParameter = "n";
+    module.shiftParameter = "k";
+    module.ports = {{"A", PortDirection::Input, "[n:0]"}, {"T", PortDirection::Output, "[n:0]"}};
+    assertText(emitModuleOpening(module),
+               "module stage #(\n    parameter int n = 0,\n    parameter int k = 0\n) (\n    input  logic [n:0] A,\n"
+               "    output logic [n:0] T\n);\n");
+}
+
+namespace {
+
+// Ladder 2's shifts (files/definitions, whitespace removed): S = A << k and R = A >> k on 0..n, zeros shifted in.
+const std::string kShiftLeftClause1 = "(>[i](strictOrder[N,+,i,k])(>[](preorder[N,+,i,n])(in2[i,i0,S])))";
+const std::string kShiftLeftClause2 = "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(>[](preorder[N,+,j,n])(in2[j,a,S]))))";
+const std::string kShiftRightBody =
+    "(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,R])(&(>[i,j](in3[i,k,j,+])(>[](strictOrder[N,+,n,j])"
+    "(>[](preorder[N,+,i,n])(in2[i,i0,R]))))(>[j,a](in2[j,a,A])(>[i](in3[i,k,j,+])(in2[i,a,R]))))))";
+
+std::string shiftLeftBody(const std::string& first, const std::string& second) {
+    return "(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,S])(&" + first + second + ")))";
+}
+
+fs::path writeShift(const std::string& test, const std::string& name, const std::string& body, const std::string& output) {
+    return writeWordLadder(test, name, "(" + name + "[N,+,i0,n,k,A," + output + "]) :=\n" + body + "\n",
+                           {"N", "+", "i0", "n", "k", "A", output});
+}
+
+const char* const kExpectedShiftLeftSv =
+    "// shiftLeft.mpl: wiring; each clause assigns word elements under its index conditions, the words are the MPL"
+    " sequences\n"
+    "module shiftLeft #(\n"
+    "    parameter int n = 0,\n"
+    "    parameter int k = 0\n"
+    ") (\n"
+    "    input  logic [n:0] A,\n"
+    "    output logic [n:0] S\n"
+    ");\n"
+    "    for (genvar i = 0; i <= n; i++) begin : gen_S_1\n"
+    "        if (i < k && i <= n) begin\n"
+    "            assign S[i] = 1'b0;\n"
+    "        end\n"
+    "    end\n"
+    "    for (genvar i = 0; i <= n; i++) begin : gen_S_2\n"
+    "        if (i + k <= n) begin\n"
+    "            assign S[i + k] = A[i];\n"
+    "        end\n"
+    "    end\n"
+    "endmodule\n";
+
+}  // namespace
+
+TEST(hardware_compiler, the_shifts_compile_to_wiring_arrays) {
+    const fs::path left = writeShift("shift_left", "shiftLeft", shiftLeftBody(kShiftLeftClause1, kShiftLeftClause2), "S");
+    const HardwareCompileResult result = compileHardware(left, "shiftLeft");
+    ASSERT_TRUE(result.compiled);
+    ASSERT_EQ(result.design.modules.size(), std::size_t(1));
+    const HardwareModule& shift = result.design.modules[0];
+    ASSERT_TRUE(shift.kind == ModuleKind::Wiring);
+    ASSERT_EQ(shift.indexParameter, std::string("n"));
+    ASSERT_EQ(shift.shiftParameter, std::string("k"));
+    ASSERT_EQ(shift.parameterRoles,
+              (std::vector<std::string>{"set", "plus", "constant", "top", "shift", "word", "word"}));
+    ASSERT_EQ(shift.clauses.size(), std::size_t(2));
+    ASSERT_TRUE(shift.clauses[0].constant == 0 && shift.clauses[0].source.empty() && shift.clauses[0].targetShift == 0);
+    ASSERT_TRUE(shift.clauses[1].source == "A" && shift.clauses[1].targetShift == 1);
+    assertText(emitModule(shift), kExpectedShiftLeftSv);
+    const nlohmann::ordered_json json = nlohmann::ordered_json::parse(emitHardwareJson(result.design));
+    const nlohmann::ordered_json& entry = json["modules"][0];
+    ASSERT_EQ(entry["kind"].get<std::string>(), std::string("wiring"));
+    ASSERT_EQ(entry["shift"].get<std::string>(), std::string("k"));
+    ASSERT_EQ(entry["clauses"][0]["conditions"][0]["left"]["shift"].get<int>(), 0);
+    ASSERT_EQ(entry["clauses"][0]["conditions"][0]["right"].get<std::string>(), std::string("k"));
+    ASSERT_EQ(entry["clauses"][0]["value"].get<int>(), 0);
+    ASSERT_EQ(entry["clauses"][1]["target"]["shift"].get<int>(), 1);
+    ASSERT_EQ(entry["clauses"][1]["value"]["word"].get<std::string>(), std::string("A"));
+    // The right shift: an index the step defines downwards, j - k, exists when k <= j.
+    const HardwareCompileResult right = compileHardware(writeShift("shift_right", "shiftRight", kShiftRightBody, "R"),
+                                                        "shiftRight");
+    ASSERT_TRUE(right.compiled);
+    assertText(emitWiringBody(right.design.modules[0]),
+               "    for (genvar i = 0; i <= n; i++) begin : gen_R_1\n"
+               "        if (n < i + k && i <= n) begin\n            assign R[i] = 1'b0;\n        end\n    end\n"
+               "    for (genvar j = 0; j <= n; j++) begin : gen_R_2\n"
+               "        if (k <= j) begin\n            assign R[j - k] = A[j];\n        end\n    end\n");
+    ASSERT_EQ(right.design.modules[0].clauses[1].conditions[0].mpl, std::string("(in3[i,k,j,+])"));
+}
+
+TEST(hardware_compiler, a_wiring_array_covers_every_element_once_within_its_loop) {
+    const auto error = [](const std::string& test, const std::string& first, const std::string& second) {
+        return compileError(writeShift(test, "shiftLeft", shiftLeftBody(first, second), "S"), "shiftLeft");
+    };
+    ASSERT_EQ(error("wiring_beyond", "(>[i](strictOrder[N,+,i,k])(in2[i,i0,S]))", kShiftLeftClause2),
+              std::string("shiftLeft: the clause (>[i](strictOrder[N,+,i,k])(in2[i,i0,S])) holds at i = 1 (n = 0, k = 2),"
+                          " beyond the loop over 0..n; a premise must keep i within 0..n"));
+    ASSERT_EQ(error("wiring_outside", kShiftLeftClause1, "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(in2[j,a,S])))"),
+              std::string("shiftLeft: the clause (>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(in2[j,a,S]))) writes S at the index"
+                          " 1 (n = 0, k = 1), outside the word; a condition must keep the element within 0..n"));
+    ASSERT_EQ(error("wiring_twice", "(>[i](preorder[N,+,i,k])(>[](preorder[N,+,i,n])(in2[i,i0,S])))", kShiftLeftClause2),
+              std::string("shiftLeft: the element S[0] (n = 0, k = 0) is written by 2 clauses; a wiring array writes every"
+                          " element of an output word once"));
+    ASSERT_EQ(error("wiring_gap", "(>[i](strictOrder[N,+,k,i])(>[](preorder[N,+,i,n])(in2[i,i0,S])))", kShiftLeftClause2),
+              std::string("shiftLeft: the element S[0] (n = 0, k = 1) is written by no clause; a wiring array writes every"
+                          " element of an output word once"));
+}
+
+TEST(hardware_compiler, a_wiring_clause_reads_at_its_loop_index_and_steps_once) {
+    const auto error = [](const std::string& test, const std::string& second) {
+        return compileError(writeShift(test, "shiftLeft", shiftLeftBody(kShiftLeftClause1, second), "S"), "shiftLeft");
+    };
+    ASSERT_EQ(error("wiring_read", "(>[i](preorder[N,+,i,n])(>[j](in3[i,k,j,+])(>[a](in2[j,a,A])(in2[i,a,S]))))"),
+              std::string("shiftLeft: the premise (in2[j,a,A]) reads A at j; a clause reads a word at its loop index only"));
+    ASSERT_EQ(error("wiring_far", "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(>[l](in3[j,k,l,+])(in2[l,a,S]))))"),
+              std::string("shiftLeft: the premise (in3[j,k,l,+]) reaches more than one shift amount from the loop index"));
+    ASSERT_EQ(error("wiring_two_shifts", "(>[i,a](in2[i,a,A])(>[j](in3[i,n,j,+])(>[](preorder[N,+,j,n])(in2[j,a,S]))))"),
+              std::string("shiftLeft: the premise (in3[i,n,j,+]) names n as the shift amount, which is no parameter for it"));
+    ASSERT_EQ(error("wiring_premise", "(>[i,a](in2[i,a,A])(>[](in[a,N])(in2[i,a,S])))"),
+              std::string("shiftLeft: the premise (in[a,N]) of the clause is no read (in2[i,a,W]) of a word, no step"
+                          " (in3[i,k,j,+]) and no order (strictOrder[N,+,a,b]) or (preorder[N,+,a,b])"));
+    ASSERT_EQ(error("wiring_both", "(>[i,a](in2[i,a,S])(>[j](in3[i,k,j,+])(>[](preorder[N,+,j,n])(in2[j,a,S]))))"),
+              std::string("shiftLeft: the word S is read and written by the clauses"));
+}
+
+TEST(hardware_compiler, is_wiring_body_and_read_word_typings_tell_the_clauses) {
+    ASSERT_TRUE(isWiringBody(*parse(shiftLeftBody(kShiftLeftClause1, kShiftLeftClause2))));
+    ASSERT_TRUE(isWiringBody(*parse(kShiftRightBody)));
+    ASSERT_FALSE(isWiringBody(*parse(rippleCarryBody())));
+    ASSERT_FALSE(isWiringBody(*parse(kSubtractorBody)));
+    const fs::path folder = writeShift("read_word_typings", "shiftRight", kShiftRightBody, "R");
+    HardwareCompiler compiler(folder);
+    const WordTypings typings = compiler.readWordTypings(readMplDefinition(folder, "shiftRight"), *parse(kShiftRightBody));
+    ASSERT_EQ(typings.highOf.size(), std::size_t(2));
+    ASSERT_TRUE(typings.set == "N" && typings.plus == "+" && typings.top == "n" && typings.successor.empty());
+    ASSERT_EQ(typings.clauses.size(), std::size_t(2));
+    const WordTypings carry = compiler.readWordTypings(readMplDefinition(folder, "rippleCarry"), *parse(rippleCarryBody()));
+    ASSERT_TRUE(carry.highOf.at("C") == 1 && carry.successor == "s" && carry.clauses.size() == 1);
+}
+
+TEST(hardware_compiler, emit_wiring_body_writes_one_loop_per_clause) {
+    HardwareModule module;
+    module.name = "copy";
+    module.kind = ModuleKind::Wiring;
+    module.indexParameter = "m";
+    WiringClause clause{"t", {}, "Y", 0, "X", 0, -1, "(>[t,a](in2[t,a,X])(in2[t,a,Y]))"};
+    module.clauses.push_back(clause);
+    assertText(emitWiringBody(module), "    for (genvar t = 0; t <= m; t++) begin : gen_Y_1\n        assign Y[t] = X[t];\n"
+                                       "    end\n");
+}
+
+namespace {
+
+// Ladder 2's barrel-shifter stage: T = A when q = 0, T = A << k when q = 1, the shifted word S a witness.
+const std::string kBsStageBody = "!(>[S](shiftLeft[N,+,i0,n,k,A,S])!(muxWord[N,+,i0,i1,n,q,A,S,T]))";
+
+fs::path writeBsStage(const std::string& test, const std::string& body) {
+    Files files = ladderFiles();
+    files.emplace_back("muxGate", muxGateMpl());
+    files.emplace_back("muxWord", "(muxWord[N,+,i0,i1,n,q,A,B,C]) :=\n" + kMuxWordBody + "\n");
+    files.emplace_back("shiftLeft", "(shiftLeft[N,+,i0,n,k,A,S]) :=\n" + shiftLeftBody(kShiftLeftClause1, kShiftLeftClause2)
+                                        + "\n");
+    files.emplace_back("bsStage", "(bsStage[N,+,i0,i1,n,k,q,A,T]) :=\n" + body + "\n");
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("muxGate", muxGateSlots());
+    interfaces.emplace_back("muxWord", wordSlots({"N", "+", "i0", "i1", "n", "q", "A", "B", "C"}));
+    interfaces.emplace_back("shiftLeft", wordSlots({"N", "+", "i0", "n", "k", "A", "S"}));
+    interfaces.emplace_back("bsStage", wordSlots({"N", "+", "i0", "i1", "n", "k", "q", "A", "T"}));
+    return writeFolder(test, files, interfaces);
+}
+
+}  // namespace
+
+TEST(hardware_compiler, a_structure_of_arrays_passes_the_shift_amount_and_a_shared_bit_on) {
+    const HardwareCompileResult result = compileHardware(writeBsStage("bs_stage", kBsStageBody), "bsStage");
+    ASSERT_TRUE(result.compiled);
+    const HardwareModule& stage = result.design.modules.back();
+    ASSERT_TRUE(stage.kind == ModuleKind::ArrayStructure);
+    ASSERT_EQ(stage.shiftParameter, std::string("k"));
+    ASSERT_EQ(stage.parameterRoles,
+              (std::vector<std::string>{"set", "plus", "constant", "constant", "top", "shift", "bit", "word", "word"}));
+    assertText(emitModule(stage),
+               "// bsStage.mpl: structure of arrays; inner words are the MPL witnesses, instances the MPL applications in"
+               " order\n"
+               "module bsStage #(\n    parameter int n = 0,\n    parameter int k = 0\n) (\n"
+               "    input  logic q,\n    input  logic [n:0] A,\n    output logic [n:0] T\n);\n"
+               "    logic [n:0] S;\n\n"
+               "    shiftLeft #(.n(n), .k(k)) shiftLeft_1 (.A(A), .S(S));\n"
+               "    muxWord #(.n(n)) muxWord_1 (.q(q), .A(A), .B(S), .C(T));\n"
+               "endmodule\n");
+    // The shift amount is one parameter: an application that names another one is refused.
+    const std::string twoShifts = "!(>[S](shiftLeft[N,+,i0,n,k,A,S])!(&(muxWord[N,+,i0,i1,n,q,A,S,T])"
+                                  "(shiftLeft[N,+,i0,n,q,A,S])))";
+    ASSERT_EQ(compileError(writeBsStage("bs_stage_two_shifts", twoShifts), "bsStage"),
+              std::string("bsStage: the application (shiftLeft[N,+,i0,n,q,A,S]) uses the parameter q as the shift amount;"
+                          " an earlier element uses it as a bit"));
+}
+
+namespace {
+
+// The reviewer's wiring that passes every point n <= 3, k <= 5 and leaves S[4] undriven at n = 4, k = 1: the zeros
+// below k, then S[i + k] = A[i] for i < k, for k <= i <= 2k, and (only when k = 0) for k < i.
+const std::string kGapClause2 =
+    "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(>[](strictOrder[N,+,i,k])(>[](preorder[N,+,j,n])(in2[j,a,S])))))";
+const std::string kGapClause3 =
+    "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(>[h](in3[h,k,i,+])(>[](preorder[N,+,h,k])(>[](preorder[N,+,j,n])"
+    "(in2[j,a,S]))))))";
+const std::string kGapClause4 =
+    "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(>[](preorder[N,+,j,i])(>[](strictOrder[N,+,k,i])(in2[j,a,S])))))";
+
+const std::string kIncrementerMpl =
+    "(incrementer[N,s,+,i0,i1,n,A,C,S]) :=\n(&(halfAdderChain[N,s,+,i0,i1,n,A,C,S])(in2[i0,i1,C]))\n";
+
+// The word ladder with the incrementer and one more definition over it.
+fs::path writeOverIncrementer(const std::string& test, const std::string& name, const std::string& body) {
+    Files files = ladderFiles();
+    files.emplace_back("rippleCarry", "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S]) :=\n" + rippleCarryBody() + "\n");
+    files.emplace_back("halfAdder", kHalfAdderMpl);
+    files.emplace_back("halfAdderChain", kHalfAdderChainMpl);
+    files.emplace_back("incrementer", kIncrementerMpl);
+    files.emplace_back(name, "(" + name + "[N,s,+,i0,i1,n,A,C,S]) :=\n" + body + "\n");
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("rippleCarry", rippleCarrySlots());
+    interfaces.emplace_back("halfAdder", std::vector<Slot>{{"i0", "", false}, {"i1", "", false}, {"a", "input", false},
+                                                           {"c", "input", false}, {"x", "", true}, {"y", "", true}});
+    interfaces.emplace_back("halfAdderChain", wordSlots({"N", "s", "+", "i0", "i1", "n", "A", "C", "S"}));
+    interfaces.emplace_back("incrementer", wordSlots({"N", "s", "+", "i0", "i1", "n", "A", "C", "S"}));
+    interfaces.emplace_back(name, wordSlots({"N", "s", "+", "i0", "i1", "n", "A", "C", "S"}));
+    return writeFolder(test, files, interfaces);
+}
+
+// The text of a definition of files/definitions with its interface line, the named MPL `name` in it replaced.
+std::string withNamed(const std::string& name, const std::string& line, const std::string& body) {
+    return "(" + name + "[" + line + "]) :=\n" + body + "\n";
+}
+
+}  // namespace
+
+TEST(hardware_compiler, module_kind_text_names_every_kind) {
+    ASSERT_EQ(moduleKindText(ModuleKind::TruthTable), std::string("a truth table"));
+    ASSERT_EQ(moduleKindText(ModuleKind::Structural), std::string("a structure"));
+    ASSERT_EQ(moduleKindText(ModuleKind::Array), std::string("an array"));
+    ASSERT_EQ(moduleKindText(ModuleKind::ArrayStructure), std::string("a structure of arrays"));
+    ASSERT_EQ(moduleKindText(ModuleKind::Wiring), std::string("a wiring array"));
+}
+
+TEST(hardware_compiler, a_cell_or_a_part_that_is_a_module_of_words_is_refused) {
+    // An array whose cell is the left shift, and one whose cell is the barrel-shifter stage.
+    const std::string shiftCell = "(&(sequence[N,+,i0,n,X])(&(sequence[N,+,i0,n,Y])"
+                                  "(>[i,a](in2[i,a,X])(>[b](in2[i,b,Y])(shiftLeft[N,+,i0,n,k,a,b])))))";
+    Files files = ladderFiles();
+    files.emplace_back("muxGate", muxGateMpl());
+    files.emplace_back("muxWord", "(muxWord[N,+,i0,i1,n,q,A,B,C]) :=\n" + kMuxWordBody + "\n");
+    files.emplace_back("shiftLeft", "(shiftLeft[N,+,i0,n,k,A,S]) :=\n" + shiftLeftBody(kShiftLeftClause1, kShiftLeftClause2)
+                                        + "\n");
+    files.emplace_back("bsStage", "(bsStage[N,+,i0,i1,n,k,q,A,T]) :=\n" + kBsStageBody + "\n");
+    files.emplace_back("shiftCells", "(shiftCells[N,+,i0,i1,n,k,X,Y]) :=\n" + shiftCell + "\n");
+    files.emplace_back("stageCells", "(stageCells[N,+,i0,i1,n,k,X,Y]) :=\n"
+                                         "(&(sequence[N,+,i0,n,X])(&(sequence[N,+,i0,n,Y])(>[i,a](in2[i,a,X])(>[b]"
+                                         "(in2[i,b,Y])(bsStage[N,+,i0,i1,n,k,a,X,Y])))))\n");
+    files.emplace_back("bitsOverShift", "(bitsOverShift[i0,i1,a,c]) :=\n(shiftLeft[N,+,i0,n,k,a,c])\n");
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("muxGate", muxGateSlots());
+    interfaces.emplace_back("muxWord", wordSlots({"N", "+", "i0", "i1", "n", "q", "A", "B", "C"}));
+    interfaces.emplace_back("shiftLeft", wordSlots({"N", "+", "i0", "n", "k", "A", "S"}));
+    interfaces.emplace_back("bsStage", wordSlots({"N", "+", "i0", "i1", "n", "k", "q", "A", "T"}));
+    interfaces.emplace_back("shiftCells", wordSlots({"N", "+", "i0", "i1", "n", "k", "X", "Y"}));
+    interfaces.emplace_back("stageCells", wordSlots({"N", "+", "i0", "i1", "n", "k", "X", "Y"}));
+    interfaces.emplace_back("bitsOverShift",
+                            std::vector<Slot>{{"i0", "", false}, {"i1", "", false}, {"a", "input", false}, {"c", "output", true}});
+    const fs::path folder = writeFolder("cell_of_words", files, interfaces);
+    ASSERT_EQ(compileError(folder, "shiftCells"),
+              std::string("shiftCells: the cell (shiftLeft[N,+,i0,n,k,a,b]) is itself a wiring array; a cell is a module of"
+                          " bits"));
+    ASSERT_EQ(compileError(folder, "stageCells"),
+              std::string("stageCells: the cell (bsStage[N,+,i0,i1,n,k,a,X,Y]) is itself a structure of arrays; a cell is a"
+                          " module of bits"));
+    // instantiate, as a structure of bits calls it, refuses every module of words.
+    HardwareCompiler compiler(folder);
+    const MplDefinition caller = readMplDefinition(folder, "bitsOverShift");
+    std::map<std::string, int> counts;
+    ASSERT_EQ(thrownError([&] { compiler.instantiate(caller, {}, "(shiftLeft[N,+,i0,n,k,a,c])", counts); }),
+              std::string("bitsOverShift: the application (shiftLeft[N,+,i0,n,k,a,c]) applies shiftLeft, a wiring array;"
+                          " a structure instantiates modules of bits only"));
+    ASSERT_EQ(thrownError([&] { compiler.instantiate(caller, {}, "(bsStage[N,+,i0,i1,n,k,a,X,c])", counts); }),
+              std::string("bitsOverShift: the application (bsStage[N,+,i0,i1,n,k,a,X,c]) applies bsStage, a structure of"
+                          " arrays; a structure instantiates modules of bits only"));
+    ASSERT_EQ(thrownError([&] { compiler.instantiate(caller, {}, "(muxWord[N,+,i0,i1,n,a,X,X,c])", counts); }),
+              std::string("bitsOverShift: the application (muxWord[N,+,i0,i1,n,a,X,X,c]) applies muxWord, an array; a"
+                          " structure instantiates modules of bits only"));
+}
+
+TEST(hardware_compiler, the_wiring_check_covers_the_views_widths_and_every_shift_amount_up_to_two_beyond) {
+    const std::string body = "(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,S])(&" + kShiftLeftClause1 + "(&" + kGapClause2
+                             + "(&" + kGapClause3 + kGapClause4 + ")))))";
+    ASSERT_EQ(compileError(writeShift("wiring_gap_beyond_three", "shiftLeft", body, "S"), "shiftLeft"),
+              std::string("shiftLeft: the element S[4] (n = 4, k = 1) is written by no clause; a wiring array writes every"
+                          " element of an output word once"));
+    ASSERT_EQ(kWiringCheckTopIndex, 32);
+}
+
+TEST(hardware_compiler, a_definition_that_states_numbers_beside_its_arrays_is_a_specification) {
+    // ladder 2's bsStageBy: the stage, and q < 2 and m = q * k; strictOrder states no circuit.
+    const std::string body = "(&(bsStage[N,+,i0,i1,n,k,q,A,T])(&(strictOrder[N,+,q,i2])(in3[q,k,m,*])))";
+    Files files = ladderFiles();
+    files.emplace_back("muxGate", muxGateMpl());
+    files.emplace_back("muxWord", "(muxWord[N,+,i0,i1,n,q,A,B,C]) :=\n" + kMuxWordBody + "\n");
+    files.emplace_back("shiftLeft", "(shiftLeft[N,+,i0,n,k,A,S]) :=\n" + shiftLeftBody(kShiftLeftClause1, kShiftLeftClause2)
+                                        + "\n");
+    files.emplace_back("bsStage", "(bsStage[N,+,i0,i1,n,k,q,A,T]) :=\n" + kBsStageBody + "\n");
+    files.emplace_back("bsStageBy", "(bsStageBy[N,+,*,i0,i1,i2,n,k,q,m,A,T]) :=\n" + body + "\n");
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("muxGate", muxGateSlots());
+    interfaces.emplace_back("muxWord", wordSlots({"N", "+", "i0", "i1", "n", "q", "A", "B", "C"}));
+    interfaces.emplace_back("shiftLeft", wordSlots({"N", "+", "i0", "n", "k", "A", "S"}));
+    interfaces.emplace_back("bsStage", wordSlots({"N", "+", "i0", "i1", "n", "k", "q", "A", "T"}));
+    interfaces.emplace_back("bsStageBy", wordSlots({"N", "+", "*", "i0", "i1", "i2", "n", "k", "q", "m", "A", "T"}));
+    const fs::path folder = writeFolder("bs_stage_by", files, interfaces);
+    ASSERT_EQ(compileError(folder, "bsStageBy"),
+              std::string("bsStageBy: bsStageBy is a specification, a statement about circuits, not a circuit: its body"
+                          " applies strictOrder in (strictOrder[N,+,q,i2]), which states no circuit, beside its modules of"
+                          " words; nothing is compiled to hardware"));
+    HardwareCompiler compiler(folder);
+    ASSERT_EQ(compiler.noCircuitApplications(*parse(body)),
+              (std::vector<std::string>{"(strictOrder[N,+,q,i2])", "(in3[q,k,m,*])"}));
+    ASSERT_TRUE(compiler.isStatementMpl("strictOrder") && compiler.isStatementMpl("preorder") && compiler.isStatementMpl("in3"));
+    ASSERT_FALSE(compiler.isStatementMpl("=") || compiler.isStatementMpl("bsStage") || compiler.isStatementMpl("shiftLeft")
+                 || compiler.isStatementMpl("muxWord") || compiler.isStatementMpl("muxGate"));
+    ASSERT_EQ(compiler.noCircuitApplications(*parse(kSubtractorBody)), std::vector<std::string>());
+    ASSERT_EQ(compiler.noCircuitApplications(*parse("(&(sequence[N,+,i0,n,W])(&(in2[i0,i1,W])(>[k,x](in2[k,x,W])"
+                                                    "(in3[x,x,x,*]))))")),
+              (std::vector<std::string>{"(in2[i0,i1,W])", "(in3[x,x,x,*])"}));
+}
+
+TEST(hardware_compiler, the_non_circuits_of_ladder_two_keep_their_refusal_lines) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+    const std::string specification = " is a specification, a statement about circuits, not a circuit: its body applies ";
+    ASSERT_EQ(compileError(definitions, "bsStageBy"),
+              "bsStageBy: bsStageBy" + specification + "strictOrder in (strictOrder[N,+,q,i2]), which states no circuit,"
+              " beside its modules of words; nothing is compiled to hardware");
+    ASSERT_EQ(compileError(definitions, "shifter"),
+              "shifter: shifter" + specification + "weights in (weights[N,s,+,*,i0,i1,i2,n,W]), which states no circuit,"
+              " beside its modules of words; nothing is compiled to hardware");
+    ASSERT_EQ(compileError(definitions, "shifterR"),
+              "shifterR: shifterR" + specification + "weights in (weights[N,s,+,*,i0,i1,i2,n,W]), which states no circuit,"
+              " beside its modules of words; nothing is compiled to hardware");
+    ASSERT_EQ(compileError(definitions, "shlCell"),
+              std::string("shlCell: the array types no word; a word typing is (sequence[N,+,i0,n,W])"));
+    ASSERT_EQ(compileError(definitions, "zeroAbove"),
+              "zeroAbove: zeroAbove" + specification + "the atomic MPL in2 in (in2[i,i0,S]), and a circuit applies MPLs of"
+              " bits only; nothing is compiled to hardware");
+    ASSERT_EQ(compileError(definitions, "muxCell"),
+              "muxCell: muxCell" + specification + "the atomic MPL in2 in (in2[i,a,A]), and a circuit applies MPLs of bits"
+              " only; nothing is compiled to hardware");
+}
+
+TEST(hardware_compiler, a_word_a_callee_ties_inside_is_no_port_and_takes_no_second_tie) {
+    const HardwareCompileResult wrap =
+        compileHardware(writeOverIncrementer("inc_wrap", "incWrap", "(incrementer[N,s,+,i0,i1,n,A,C,S])"), "incWrap");
+    ASSERT_TRUE(wrap.compiled);
+    const HardwareModule& module = wrap.design.modules.back();
+    std::vector<std::string> ports;
+    for (const HardwarePort& port : module.ports) ports.push_back(port.name + " " + port.range);
+    ASSERT_EQ(ports, (std::vector<std::string>{"A [n:0]", "C [n+1:1]", "S [n:0]"}));
+    const auto carry = std::find_if(module.words.begin(), module.words.end(), [](const HardwareWord& w) { return w.name == "C"; });
+    ASSERT_TRUE(carry != module.words.end() && carry->split && carry->zero == 1);
+    ASSERT_EQ(module.instances.size(), std::size_t(1));
+    for (const HardwareConnection& connection : module.instances[0].connections) {
+        ASSERT_TRUE(connection.port != "C_0");
+    }
+    assertText(emitModule(module).substr(emitModule(module).find("    incrementer #")),
+               "    incrementer #(.n(n)) incrementer_1 (.A(A), .C(C), .S(S));\nendmodule\n");
+    ASSERT_EQ(compileError(writeOverIncrementer("inc_tie", "incTie", "(&(incrementer[N,s,+,i0,i1,n,A,C,S])(in2[i0,i0,C]))"),
+                           "incTie"),
+              std::string("incTie: the statement (in2[i0,i0,C]) gives element 0 of C, which incrementer_1 ties to i1 inside"
+                          " incrementer; element 0 of a word is stated once"));
+}
+
+TEST(hardware_compiler, the_named_mpls_are_the_folders_today_and_a_folder_that_differs_is_refused) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+    for (const std::string name : {"sequence", "strictOrder", "preorder", "lowerInClass"}) {
+        const MplDefinition own = readMplDefinition(definitions, name);
+        ASSERT_EQ(own.parameters, namedDefinition(name).first);
+        ASSERT_EQ(own.body, namedDefinition(name).second);
+    }
+    // sequence with its last two parameters exchanged, as the typing of rippleCarry meets it.
+    Files files = ladderFiles();
+    files.emplace_back("rippleCarry", "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S]) :=\n" + rippleCarryBody() + "\n");
+    files.emplace_back("sequence", withNamed("sequence", "N,+,n,seq,m", "!(>[I](interval[N,+,n,m,I])!(fXY[seq,I,N]))"));
+    Interfaces interfaces = ladderInterfaces();
+    interfaces.emplace_back("rippleCarry", rippleCarrySlots());
+    interfaces.emplace_back("sequence", wordSlots({"N", "+", "n", "seq", "m"}));
+    ASSERT_EQ(compileError(writeFolder("named_sequence", files, interfaces), "rippleCarry"),
+              std::string("sequence: rippleCarry applies sequence, which the folder defines as (sequence[N,+,n,seq,m]) :="
+                          " !(>[I](interval[N,+,n,m,I])!(fXY[seq,I,N])); the hardware compiler reads sequence as"
+                          " (sequence[N,+,n,m,seq]) := !(>[I](interval[N,+,n,m,I])!(fXY[seq,I,N]))"));
+    // strictOrder as the preorder itself, and preorder with its order reversed, as the left shift meets them.
+    const auto shift = [](const std::string& test, const std::string& name, const std::string& body) {
+        Files f = ladderFiles();
+        f.emplace_back("shiftLeft", "(shiftLeft[N,+,i0,n,k,A,S]) :=\n" + shiftLeftBody(kShiftLeftClause1, kShiftLeftClause2)
+                                        + "\n");
+        f.emplace_back(name, withNamed(name, "N,+,n,m", body));
+        Interfaces i = ladderInterfaces();
+        i.emplace_back("shiftLeft", wordSlots({"N", "+", "i0", "n", "k", "A", "S"}));
+        i.emplace_back(name, wordSlots({"N", "+", "n", "m"}));
+        return compileError(writeFolder(test, f, i), "shiftLeft");
+    };
+    ASSERT_EQ(shift("named_strict", "strictOrder", "(preorder[N,+,n,m])"),
+              std::string("strictOrder: shiftLeft applies strictOrder, which the folder defines as (strictOrder[N,+,n,m]) :="
+                          " (preorder[N,+,n,m]); the hardware compiler reads strictOrder as (strictOrder[N,+,n,m]) :="
+                          " (&(preorder[N,+,n,m])!(=[n,m]))"));
+    ASSERT_EQ(shift("named_preorder", "preorder", "!(>[p](in[p,N])!(in3[m,p,n,+]))"),
+              std::string("preorder: shiftLeft applies preorder, which the folder defines as (preorder[N,+,n,m]) :="
+                          " !(>[p](in[p,N])!(in3[m,p,n,+])); the hardware compiler reads preorder as (preorder[N,+,n,m]) :="
+                          " !(>[p](in[p,N])!(in3[n,p,m,+]))"));
+    // A folder without sequence.
+    HardwareCompiler bits(writeFolder("named_missing", ladderFiles(), ladderInterfaces()));
+    ASSERT_EQ(thrownError([&] { bits.checkNamedDefinition("sequence", "rippleCarry"); }),
+              std::string("sequence: rippleCarry applies sequence, which the folder does not define; the hardware compiler"
+                          " reads sequence as (sequence[N,+,n,m,seq]) := !(>[I](interval[N,+,n,m,I])!(fXY[seq,I,N]))"));
+}
+
+TEST(hardware_compiler, guarded_array_helpers_and_classification_match_body_shape) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+    HardwareCompiler compiler(definitions);
+    ASSERT_TRUE(compiler.isCellHelperMpl("loCell"));
+    ASSERT_TRUE(compiler.isCellHelperMpl("loAndCell"));
+    ASSERT_TRUE(compiler.isCellHelperMpl("hiCell"));
+    ASSERT_TRUE(compiler.isCellHelperMpl("finCell"));
+    ASSERT_FALSE(compiler.isCellHelperMpl("carryCell"));
+    ASSERT_FALSE(compiler.isCellHelperMpl("lowerInClass"));
+    ASSERT_FALSE(compiler.isCellHelperMpl("in2"));
+    ASSERT_FALSE(compiler.isCellHelperMpl("prefixLevel"));
+
+    ASSERT_TRUE(isGuardedArrayBody(*parse(readMplDefinition(definitions, "prefixLevel").body)));
+    ASSERT_TRUE(isGuardedArrayBody(*parse(readMplDefinition(definitions, "classLevel").body)));
+    ASSERT_TRUE(isGuardedArrayBody(*parse(readMplDefinition(definitions, "downLevel").body)));
+    ASSERT_FALSE(isGuardedArrayBody(*parse(readMplDefinition(definitions, "sumWord").body)));
+    ASSERT_FALSE(isGuardedArrayBody(*parse(readMplDefinition(definitions, "shiftLeft").body)));
+    ASSERT_FALSE(isGuardedArrayBody(*parse(readMplDefinition(definitions, "ks1").body)));
+    ASSERT_EQ(moduleKindText(ModuleKind::GuardedArray), std::string("a guarded array"));
+}
+
+TEST(hardware_compiler, ladder_three_sum_word_and_guarded_arrays_emit_expected_systemverilog) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+
+    const HardwareCompileResult sumRes = compileHardware(definitions, "sumWord");
+    ASSERT_TRUE(sumRes.compiled);
+    const HardwareModule& sumMod = sumRes.design.modules.back();
+    ASSERT_TRUE(sumMod.kind == ModuleKind::Array);
+    ASSERT_EQ(sumMod.words.size(), std::size_t(4));
+    ASSERT_TRUE(sumMod.words[2].name == "C" && !sumMod.words[2].typed && sumMod.words[2].direction == PortDirection::Input);
+    const nlohmann::ordered_json sumJson = nlohmann::ordered_json::parse(emitHardwareJson(sumRes.design));
+    ASSERT_FALSE(sumJson["modules"].back()["words"][2]["typed"].get<bool>());
+
+    const HardwareCompileResult prefRes = compileHardware(definitions, "prefixLevel");
+    ASSERT_TRUE(prefRes.compiled);
+    const HardwareModule& pref = prefRes.design.modules.back();
+    ASSERT_TRUE(pref.kind == ModuleKind::GuardedArray);
+    ASSERT_EQ(pref.shiftParameter, std::string("k"));
+    ASSERT_EQ(pref.shiftDefault, 1);
+    ASSERT_TRUE(pref.modulusParameter.empty());
+    assertText(emitGuardedArrayBody(pref),
+               "    for (genvar i = 0; i <= n; i++) begin : gen_H_1\n"
+               "        if (i < k) begin\n"
+               "            carryCell carryCell_1 (.g(X[i]), .p(Z[i]), .c(1'b0), .y(H[i]));\n"
+               "        end\n"
+               "    end\n"
+               "    for (genvar i = 0; i <= n; i++) begin : gen_Q_2\n"
+               "        if (i < k) begin\n"
+               "            andGate andGate_1 (.a(Z[i]), .b(1'b0), .c(Q[i]));\n"
+               "        end\n"
+               "    end\n"
+               "    for (genvar i = 0; i <= n; i++) begin : gen_H_3\n"
+               "        if (k <= i) begin\n"
+               "            carryCell carryCell_1 (.g(X[i]), .p(Z[i]), .c(X[i - k]), .y(H[i]));\n"
+               "            andGate andGate_1 (.a(Z[i]), .b(Z[i - k]), .c(Q[i]));\n"
+               "        end\n"
+               "    end\n");
+
+    const HardwareCompileResult clsRes = compileHardware(definitions, "classLevel");
+    ASSERT_TRUE(clsRes.compiled);
+    const HardwareModule& cls = clsRes.design.modules.back();
+    ASSERT_TRUE(cls.kind == ModuleKind::GuardedArray);
+    ASSERT_EQ(cls.modulusParameter, std::string("e"));
+    ASSERT_EQ(cls.modulusDefault, 2);
+
+    const HardwareCompileResult downRes = compileHardware(definitions, "downLevel");
+    ASSERT_TRUE(downRes.compiled);
+    const HardwareModule& down = downRes.design.modules.back();
+    ASSERT_TRUE(down.kind == ModuleKind::GuardedArray);
+    assertText(emitGuardedArrayBody(down),
+               "    for (genvar i = 0; i <= n; i++) begin : gen_H_1\n"
+               "        if (((i % e) == 0)) begin\n"
+               "            assign H[i] = G[i];\n"
+               "        end\n"
+               "    end\n"
+               "    for (genvar i = 0; i <= n; i++) begin : gen_H_2\n"
+               "        if ((k <= i) && (((i - k) % e) == 0)) begin\n"
+               "            carryCell carryCell_1 (.g(X[i]), .p(Z[i]), .c(G[i - k]), .y(H[i]));\n"
+               "        end\n"
+               "    end\n");
+}
+
+TEST(hardware_compiler, guarded_array_refuses_overlap_and_out_of_bounds_reads) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+    Files files = ladderFiles();
+    Interfaces interfaces = ladderInterfaces();
+    for (const std::string dep : {"carryCell", "loCell", "loAndCell", "hiCell", "finCell", "lowerInClass"}) {
+        const MplDefinition def = readMplDefinition(definitions, dep);
+        std::string header = "(" + dep + "[";
+        for (std::size_t j = 0; j < def.parameters.size(); ++j) header += (j == 0 ? "" : ",") + def.parameters[j];
+        files.emplace_back(dep, header + "]) :=\n" + def.body + "\n");
+    }
+    const std::map<std::string, InterfaceEntry> liveIf = readInterfaceTable(definitions);
+    for (const std::string dep : {"carryCell", "loCell", "loAndCell", "hiCell", "finCell", "lowerInClass"}) {
+        std::vector<Slot> s;
+        for (const InterfaceSlot& sl : liveIf.at(dep).slots) s.push_back({sl.name, sl.role, sl.unique});
+        interfaces.emplace_back(dep, s);
+    }
+    // Overlapping guards on prefixLevel (<= instead of < on loCell) drive H[k] twice.
+    std::string overlapBody = readMplDefinition(definitions, "prefixLevel").body;
+    overlapBody.replace(overlapBody.find("(strictOrder[N,+,i,k])"), std::string("(strictOrder[N,+,i,k])").size(),
+                        "(preorder[N,+,i,k])");
+    Files fOverlap = files;
+    Interfaces iOverlap = interfaces;
+    fOverlap.emplace_back("badOverlap", "(badOverlap[N,+,i0,i1,n,k,X,Z,H,Q]) :=\n" + overlapBody + "\n");
+    iOverlap.emplace_back("badOverlap", wordSlots({"N", "+", "i0", "i1", "n", "k", "X", "Z", "H", "Q"}));
+    ASSERT_TRUE(compileError(writeFolder("guarded_overlap", fOverlap, iOverlap), "badOverlap")
+                    .find("is driven by 2 clauses") != std::string::npos);
+
+    // Out-of-bounds read: hiCell guarded by i <= n instead of k <= i reads X[i - k] at negative index when k = 1, i = 0.
+    std::string oobBody = readMplDefinition(definitions, "prefixLevel").body;
+    oobBody.replace(oobBody.find("(preorder[N,+,k,i])"), std::string("(preorder[N,+,k,i])").size(),
+                    "(preorder[N,+,i,n])");
+    Files fOob = files;
+    Interfaces iOob = interfaces;
+    fOob.emplace_back("badOob", "(badOob[N,+,i0,i1,n,k,X,Z,H,Q]) :=\n" + oobBody + "\n");
+    iOob.emplace_back("badOob", wordSlots({"N", "+", "i0", "i1", "n", "k", "X", "Z", "H", "Q"}));
+    ASSERT_TRUE(compileError(writeFolder("guarded_oob", fOob, iOob), "badOob")
+                    .find("outside the word 0..n") != std::string::npos);
+}
+
+TEST(hardware_compiler, every_circuit_in_definitions_compiles_and_ladder_three_non_circuits_are_refused) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+    const std::set<std::string> expectedCircuits = {
+        // HWD 1 + HWD 2 (20 circuits)
+        "andGate", "orGate", "xorGate", "notGate", "muxGate", "xnorGate", "halfAdder", "fullAdder",
+        "notWord", "muxWord", "xnorWord", "andChain", "halfAdderChain", "rippleCarry",
+        "shiftLeft", "shiftRight", "eqComparator", "incrementer", "subtractor", "bsStage",
+        // HWD 3 (28 circuits)
+        "carryCell", "sumBit", "generateWord", "propagateWord", "sumWord",
+        "prefixLevel", "classLevel", "downLevel",
+        "ks1", "ks2", "ks3", "ks4", "ks5", "ks6",
+        "ksAdder3", "ksAdder4", "ksAdder5", "ksAdder6",
+        "bk1", "bk2", "bk3", "bk4", "bk5", "bk6",
+        "bkAdder3", "bkAdder4", "bkAdder5", "bkAdder6"
+    };
+    std::set<std::string> compiledCircuits;
+    for (const auto& entry : readInterfaceTable(definitions)) {
+        if (entry.second.atomic) continue;
+        const HardwareCompileResult res = compileHardware(definitions, entry.first);
+        if (res.compiled) {
+            compiledCircuits.insert(entry.first);
+            ASSERT_FALSE(emitSystemVerilog(res.design).empty());
+            ASSERT_FALSE(emitHardwareJson(res.design).empty());
+        }
+    }
+    ASSERT_EQ(compiledCircuits, expectedCircuits);
+    // Check ksAdder3 and bkAdder3 key structural properties (localparam m = n + 1, U/V zero assigns, H[n:0] slice).
+    const HardwareCompileResult ksA3 = compileHardware(definitions, "ksAdder3");
+    ASSERT_TRUE(ksA3.compiled);
+    const std::string ksA3Sv = emitModule(ksA3.design.modules.back());
+    ASSERT_TRUE(ksA3Sv.find("localparam int m = n + 1;") != std::string::npos);
+    ASSERT_TRUE(ksA3Sv.find("assign U[0] = c;") != std::string::npos);
+    ASSERT_TRUE(ksA3Sv.find("assign V[0] = 1'b0;") != std::string::npos);
+    ASSERT_TRUE(ksA3Sv.find(".U_0(c), .U(U[n+1:1])") != std::string::npos);
+    ASSERT_TRUE(ksA3Sv.find(".C(H[n:0])") != std::string::npos);
+
+    const HardwareCompileResult bkA3 = compileHardware(definitions, "bkAdder3");
+    ASSERT_TRUE(bkA3.compiled);
+    const std::string bkA3Sv = emitModule(bkA3.design.modules.back());
+    ASSERT_TRUE(bkA3Sv.find("bk3 #(.n(m), .k(1)) bk3_1 (.X(U), .Z(V), .G(U), .H(H));") != std::string::npos);
+    ASSERT_TRUE(bkA3Sv.find(".C(H[n:0])") != std::string::npos);
+
+    // Every HWD3 non-circuit / cell helper / specification stays refused standalone.
+    for (const std::string& nonCircuit : {"loCell", "loAndCell", "hiCell", "finCell", "lowerInClass",
+                                          "sumRun", "rcTop", "rcOut", "carrySpan", "classSpan",
+                                          "carryRun", "adderFrame", "sumAt", "carryAt"}) {
+        const HardwareCompileResult res = compileHardware(definitions, nonCircuit);
+        ASSERT_FALSE(res.compiled);
+    }
+}
+
+TEST(hardware_compiler, review_edge_cases_refuse_invalid_ranges_role_collisions_and_allow_renamed_plus) {
+    const fs::path definitions = gl::projectRoot() / "files" / "definitions";
+    Files baseFiles = ladderFiles();
+    Interfaces baseIf = ladderInterfaces();
+    const std::map<std::string, InterfaceEntry> liveIf = readInterfaceTable(definitions);
+    for (const std::string dep : {"sequence", "strictOrder", "preorder", "rippleCarry", "carryCell", "loCell",
+                                  "loAndCell", "hiCell", "finCell", "lowerInClass", "prefixLevel", "ks1"}) {
+        const MplDefinition def = readMplDefinition(definitions, dep);
+        std::string header = "(" + dep + "[";
+        for (std::size_t j = 0; j < def.parameters.size(); ++j) header += (j == 0 ? "" : ",") + def.parameters[j];
+        baseFiles.emplace_back(dep, header + "]) :=\n" + def.body + "\n");
+        std::vector<Slot> s;
+        for (const InterfaceSlot& sl : liveIf.at(dep).slots) s.push_back({sl.name, sl.role, sl.unique});
+        baseIf.emplace_back(dep, s);
+    }
+
+    // 1. effHigh > 1: rippleCarry (high=1) instantiated at successor m = n + 1 (topOffset=1) reaches n+2 -> refused.
+    {
+        Files f = baseFiles;
+        Interfaces ifs = baseIf;
+        f.emplace_back("badHigh2", "(badHigh2[N,s,+,i0,i1,n,A,B,C,S]) :=\n"
+                                   "!(>[m](in2[n,m,s])!(rippleCarry[N,s,+,i0,i1,m,A,B,C,S]))\n");
+        ifs.emplace_back("badHigh2", wordSlots({"N", "s", "+", "i0", "i1", "n", "A", "B", "C", "S"}));
+        ASSERT_TRUE(compileError(writeFolder("review_eff_high_2", f, ifs), "badHigh2")
+                        .find("reaches index n+2") != std::string::npos);
+    }
+
+    // 2. Guarded array parameter role collision: times == shift -> refused.
+    {
+        Files f = baseFiles;
+        Interfaces ifs = baseIf;
+        std::string clsBody = readMplDefinition(definitions, "classLevel").body;
+        // Replace * with k so times collides with shift.
+        for (std::size_t pos = 0; (pos = clsBody.find(",*,", pos)) != std::string::npos; pos += 3) {
+            clsBody.replace(pos, 3, ",k,");
+        }
+        f.emplace_back("badRoleCol", "(badRoleCol[N,+,i0,i1,n,k,e,X,Z,H,Q]) :=\n" + clsBody + "\n");
+        ifs.emplace_back("badRoleCol", wordSlots({"N", "+", "i0", "i1", "n", "k", "e", "X", "Z", "H", "Q"}));
+        ASSERT_TRUE(compileError(writeFolder("review_guarded_role_col", f, ifs), "badRoleCol")
+                        .find("already has another parameter role") != std::string::npos);
+    }
+
+    // 3. Array untyped word used later as successor function -> refused.
+    {
+        Files f = baseFiles;
+        Interfaces ifs = baseIf;
+        f.emplace_back("badUntypedSucc",
+                       "(badUntypedSucc[N,+,i0,i1,n,A,S,C]) :=\n"
+                       "(&(sequence[N,+,i0,n,A])(&(sequence[N,+,i0,n,S])"
+                       "(>[i,a](in2[i,a,A])(>[c](in2[i,c,C])(>[j](in2[i,j,C])(>[y](in2[j,y,A])"
+                       "(>[s](in2[i,s,S])(xorGate[i0,i1,a,c,s]))))))))\n");
+        ifs.emplace_back("badUntypedSucc", wordSlots({"N", "+", "i0", "i1", "n", "A", "S", "C"}));
+        ASSERT_TRUE(compileError(writeFolder("review_untyped_succ", f, ifs), "badUntypedSucc")
+                        .find("as an untyped word") != std::string::npos);
+    }
+
+    // 4. Guarded array constant-assign clause unbounded beyond 0..n -> refused.
+    {
+        Files f = baseFiles;
+        Interfaces ifs = baseIf;
+        f.emplace_back("badUnboundedConst",
+                       "(badUnboundedConst[N,+,i0,i1,n,k,X,Z,H,Q]) :=\n"
+                       "(&(sequence[N,+,i0,n,X])(&(sequence[N,+,i0,n,Z])(&(sequence[N,+,i0,n,H])(&(sequence[N,+,i0,n,Q])"
+                       "(&(>[i](strictOrder[N,+,i,k])(in2[i,i0,H]))"
+                       "(&(>[i](strictOrder[N,+,i,k])(in2[i,i0,Q]))"
+                       "(>[i,h](in2[i,h,H])(>[q](in2[i,q,Q])(>[](preorder[N,+,k,i])(hiCell[i0,i1,+,k,i,X,Z,h,q]))))))))))\n");
+        ifs.emplace_back("badUnboundedConst", wordSlots({"N", "+", "i0", "i1", "n", "k", "X", "Z", "H", "Q"}));
+        ASSERT_TRUE(compileError(writeFolder("review_unbounded_const", f, ifs), "badUnboundedConst")
+                        .find("beyond the loop over 0..n") != std::string::npos);
+    }
+
+    // 5. Structure of arrays with renamed addition parameter (`add`), doubling fact, and callee-inherited computed_int.
+    {
+        Files f = baseFiles;
+        Interfaces ifs = baseIf;
+        f.emplace_back("renamedPlusDoubling",
+                       "(renamedPlusDoubling[N,add,i0,i1,n,X,Z,H,Q,e]) :=\n"
+                       "(&(prefixLevel[N,add,i0,i1,n,i1,X,Z,H,Q])(in3[i1,i1,e,add]))\n");
+        ifs.emplace_back("renamedPlusDoubling", wordSlots({"N", "add", "i0", "i1", "n", "X", "Z", "H", "Q", "e"}));
+        f.emplace_back("renamedPlusStruct",
+                       "(renamedPlusStruct[N,add,i0,i1,n,X,Z,H,Q,e]) :=\n"
+                       "!(>[W1](sequence[N,add,i0,n,W1])(>[W2](renamedPlusDoubling[N,add,i0,i1,n,X,Z,W1,W2,e])"
+                       "!(prefixLevel[N,add,i0,i1,n,e,W1,W2,H,Q])))\n");
+        ifs.emplace_back("renamedPlusStruct", wordSlots({"N", "add", "i0", "i1", "n", "X", "Z", "H", "Q", "e"}));
+        const HardwareCompileResult res = compileHardware(writeFolder("review_renamed_plus", f, ifs), "renamedPlusStruct");
+        ASSERT_TRUE(res.compiled);
+        const std::string sv = emitModule(res.design.modules.back());
+        ASSERT_TRUE(sv.find("localparam int e = 2;") != std::string::npos);
+        ASSERT_TRUE(sv.find("prefixLevel #(.n(n), .k(e))") != std::string::npos);
+    }
 }

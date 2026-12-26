@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace {
     // 1 MiB reservation of 256 KiB blocks (4 blocks), as in the static-memory
@@ -324,6 +325,197 @@ TEST(ram_budget, run_pool_idle_blocks_stay_charged_until_trimmed) {
     ASSERT_EQ(budget.usedBytes(), directory + kBlock);
     runs.releaseRun(t, 1, purpose);
     ASSERT_EQ(runs.trimIdleBlocks(), kBlock);
+}
+
+// relieveBeforeReserve returns true when headroom exists or relief frees memory,
+// and false when neither trimmers nor the pressure valve release anything.
+TEST(ram_budget, relieve_before_reserve_reports_progress_and_exhaustion) {
+    gl::RamBudget budget(4 * kBlock);
+    ASSERT_TRUE(budget.relieveBeforeReserve(kBlock, nullptr));
+
+    ASSERT_TRUE(budget.tryReserve(3 * kBlock, gl::RamBudgetPool::Mail));
+    int64_t idleOther = kBlock;
+    int otherOwner = 0;
+    int otherOwnerB = 0;
+    budget.attachIdleTrimmer(&otherOwner, [&] {
+        const int64_t released = idleOther;
+        if (released > 0) budget.release(released, gl::RamBudgetPool::Mail);
+        idleOther = 0;
+        return released;
+    }, [&] { return idleOther; });
+    budget.attachIdleTrimmer(&otherOwnerB, [] { return int64_t(0); }, [] { return int64_t(0); });
+    ASSERT_TRUE(budget.tryReserve(kBlock, gl::RamBudgetPool::Main));
+    ASSERT_EQ(budget.freeBytes(), int64_t(0));
+    ASSERT_TRUE(budget.relieveBeforeReserve(kBlock, &otherOwnerB));
+    ASSERT_EQ(budget.freeBytes(), kBlock);
+
+    ASSERT_TRUE(budget.tryReserve(kBlock, gl::RamBudgetPool::Main));
+    ASSERT_EQ(budget.freeBytes(), int64_t(0));
+    ASSERT_FALSE(budget.relieveBeforeReserve(kBlock, &otherOwnerB));
+
+    int valveCalls = 0;
+    budget.setPressureValve([&] { ++valveCalls; return false; }, kBlock);
+    ASSERT_FALSE(budget.relieveBeforeReserve(kBlock, &otherOwnerB));
+    ASSERT_EQ(valveCalls, 2);
+
+    budget.setPressureValve([&] {
+        ++valveCalls;
+        budget.release(kBlock, gl::RamBudgetPool::Main);
+        return true;
+    }, kBlock);
+    ASSERT_TRUE(budget.relieveBeforeReserve(kBlock, &otherOwnerB));
+    ASSERT_EQ(valveCalls, 3);
+
+    budget.setPressureValve(nullptr, 0);
+    budget.release(2 * kBlock, gl::RamBudgetPool::Mail);
+    budget.release(kBlock, gl::RamBudgetPool::Main);
+    ASSERT_EQ(budget.usedBytes(), int64_t(0));
+}
+
+// A main-pool grant retries cleanly when a sibling thread steals the blocks
+// evicted on the first relief wave before the second wave covers the request.
+TEST(ram_budget, acquire_blocks_retries_when_relieved_blocks_are_stolen) {
+    gl::RamBudget budget(4 * kBlock);
+    gl::StaticMemoryConfig mainCfg = kBudgetTestCfg;
+    mainCfg.budget = &budget;
+    gl::GlobalMemoryManager mainPool;
+    mainPool.init(mainCfg);
+    char* held[4]{};
+    mainPool.acquireBlocks(4, held);
+    int heldCount = 4;
+    int calls = 0;
+    char* stolen = nullptr;
+    budget.setPressureValve([&] {
+        ++calls;
+        if (heldCount == 0) return false;
+        mainPool.releaseBlock(held[--heldCount]);
+        if (calls == 1) {
+            std::thread thief([&] { stolen = mainPool.acquireBlock(); });
+            thief.join();
+        }
+        return true;
+    }, kBlock);
+    char* pair[2]{};
+    mainPool.acquireBlocks(2, pair);
+    ASSERT_GE(calls, 3);
+    ASSERT_TRUE(pair[0] != nullptr && pair[1] != nullptr);
+    ASSERT_TRUE(stolen != nullptr);
+    budget.setPressureValve(nullptr, 0);
+    mainPool.releaseBlock(stolen);
+    mainPool.releaseBlocks(pair, 2);
+    mainPool.releaseBlock(held[0]);
+    ASSERT_EQ(mainPool.trimIdleBlocks(), 4 * kBlock);
+    ASSERT_EQ(budget.usedBytes(), int64_t(0));
+}
+
+// emergencyFallback never runs when room() >= bytes (floor-only deficit), runs
+// until room() >= bytes when valve returns false under true exhaustion, and
+// returns false from relieveBeforeReserve if both exhaust without progress.
+TEST(ram_budget, emergency_fallback_runs_only_when_charge_cannot_fit) {
+    gl::RamBudget budget(4 * kBlock);
+    ASSERT_TRUE(budget.tryReserve(2 * kBlock, gl::RamBudgetPool::Main));
+    int valveCalls = 0;
+    int emergencyCalls = 0;
+    bool allowEmergencyRelease = true;
+    budget.setPressureValve(
+        [&] {
+            ++valveCalls;
+            return false;
+        },
+        2 * kBlock,
+        [&] {
+            ++emergencyCalls;
+            if (!allowEmergencyRelease) return false;
+            budget.release(kBlock, gl::RamBudgetPool::Main);
+            return true;
+        });
+
+    // (a) Floor-only deficit: used=2, free=2 >= bytes=1, free < wanted=3.
+    ASSERT_FALSE(budget.relieveBeforeReserve(kBlock, nullptr));
+    ASSERT_EQ(valveCalls, 1);
+    ASSERT_EQ(emergencyCalls, 0);
+
+    // (b) True exhaustion: fill remaining 2 blocks so free=0 < bytes=1.
+    ASSERT_TRUE(budget.tryReserve(2 * kBlock, gl::RamBudgetPool::Main));
+    ASSERT_TRUE(budget.relieveBeforeReserve(kBlock, nullptr));
+    ASSERT_EQ(valveCalls, 3);
+    ASSERT_EQ(emergencyCalls, 1);
+    ASSERT_EQ(budget.freeBytes(), kBlock);
+
+    // (c) Both valves exhausted with free=0: returns false.
+    ASSERT_TRUE(budget.tryReserve(kBlock, gl::RamBudgetPool::Main));
+    allowEmergencyRelease = false;
+    ASSERT_FALSE(budget.relieveBeforeReserve(kBlock, nullptr));
+    ASSERT_EQ(valveCalls, 5);
+    ASSERT_EQ(emergencyCalls, 2);
+
+    budget.setPressureValve(nullptr, 0);
+    budget.release(4 * kBlock, gl::RamBudgetPool::Main);
+    ASSERT_EQ(budget.usedBytes(), int64_t(0));
+}
+
+TEST(ram_budget, suppress_emergency_fallback_scope_blocks_emergency_only) {
+    gl::RamBudget budget(2 * kBlock);
+    ASSERT_TRUE(budget.tryReserve(2 * kBlock, gl::RamBudgetPool::Main));
+    int valveCalls = 0;
+    int emergencyCalls = 0;
+    budget.setPressureValve(
+        [&] {
+            ++valveCalls;
+            return false;
+        },
+        kBlock,
+        [&] {
+            ++emergencyCalls;
+            budget.release(kBlock, gl::RamBudgetPool::Main);
+            return true;
+        });
+
+    ASSERT_FALSE(gl::RamBudget::isEmergencyFallbackSuppressed());
+    {
+        gl::RamBudget::SuppressEmergencyFallbackScope outer;
+        ASSERT_TRUE(gl::RamBudget::isEmergencyFallbackSuppressed());
+        {
+            gl::RamBudget::SuppressEmergencyFallbackScope inner;
+            ASSERT_TRUE(gl::RamBudget::isEmergencyFallbackSuppressed());
+        }
+        ASSERT_TRUE(gl::RamBudget::isEmergencyFallbackSuppressed());
+        ASSERT_FALSE(budget.relieveBeforeReserve(kBlock, nullptr));
+        ASSERT_TRUE(valveCalls > 0);
+        ASSERT_EQ(emergencyCalls, 0);
+    }
+    ASSERT_FALSE(gl::RamBudget::isEmergencyFallbackSuppressed());
+    ASSERT_TRUE(budget.relieveBeforeReserve(kBlock, nullptr));
+    ASSERT_EQ(emergencyCalls, 1);
+
+    budget.setPressureValve(nullptr, 0);
+    budget.release(kBlock, gl::RamBudgetPool::Main);
+    ASSERT_EQ(budget.usedBytes(), int64_t(0));
+}
+
+TEST(ram_budget, in_relief_tracks_valve_callback) {
+    gl::RamBudget budget(2 * kBlock);
+    ASSERT_TRUE(budget.tryReserve(2 * kBlock, gl::RamBudgetPool::Main));
+    bool sawInRelief = false;
+    int valveCalls = 0;
+    budget.setPressureValve(
+        [&] {
+            ++valveCalls;
+            sawInRelief = gl::RamBudget::inRelief();
+            budget.release(kBlock, gl::RamBudgetPool::Main);
+            return true;
+        },
+        kBlock);
+
+    ASSERT_FALSE(gl::RamBudget::inRelief());
+    ASSERT_TRUE(budget.relieveBeforeReserve(kBlock, nullptr));
+    ASSERT_FALSE(gl::RamBudget::inRelief());
+    ASSERT_EQ(valveCalls, 1);
+    ASSERT_TRUE(sawInRelief);
+
+    budget.setPressureValve(nullptr, 0);
+    budget.release(kBlock, gl::RamBudgetPool::Main);
+    ASSERT_EQ(budget.usedBytes(), int64_t(0));
 }
 
 // Memory-limit text: positive whole MiB in bytes, at most 2^46, digits only.

@@ -18,5 +18,9 @@ template<class Owner, class... Args> static decltype(auto) parkImplicationSubpro
 template<class Owner, class... Args> static decltype(auto) rekeySubproofPark(Owner& target, Args&&... args) { return target.rekeySubproofPark(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) revisitRejectedSubproof(Owner& target, Args&&... args) { return target.revisitRejectedSubproof(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) scopeSubtreeStatementCount(Owner& target, Args&&... args) { return target.scopeSubtreeStatementCount(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) mintContradictionScope(Owner& target, Args&&... args) { return target.mintContradictionScope(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) candidateTieOf(Owner& target, Args&&... args) { return target.candidateTieOf(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) candidateSupersededAtOpening(Owner& target, Args&&... args) { return target.candidateSupersededAtOpening(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) findSupersededCandidates(Owner& target, Args&&... args) { return target.findSupersededCandidates(std::forward<Args>(args)...); }
 };
 }

@@ -15,8 +15,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +30,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +38,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -135,10 +130,11 @@ private:
         /// @param original Original OR expression identifier.
         /// @param canonical Current canonical processing identifier.
         /// @param scope Exact marker scope.
-        /// @param arena Caller-owned page-tier scratch.
+        /// @param arena     Caller-owned page-tier scratch.
+        /// @param skipErase True when caller knows no prior edge exists for (@p original, @p scope).
         /// @return Nothing.
 inline void indexCanonicalOrMarker(Memory& mb, NameId original,
-                NameId canonical, NameId scope, ScratchArena& arena);
+                NameId canonical, NameId scope, ScratchArena& arena, bool skipErase = false);
 
 private:
 /// @brief Initialize OR-marker dependencies once from authoritative runs.
@@ -208,11 +204,12 @@ public:
         ///
         /// @param mb     Owning LB.
         /// @param origId The or statement's NameMap id (door-canonical text).
-        /// @param valId  The scope's NameMap id.
+        /// @param valId                    The scope's NameMap id.
+        /// @param alreadyEqualityCanonical True when @p origId is already normalized under @p valId's classes.
         /// @return (void)
         /// @see orEquiRepresentativeRecorded; clearProcessedOr;
         ///      recanonicalizeProcessedOrLedger.
-void recordProcessedOr(Memory& mb, NameId origId, NameId valId);
+void recordProcessedOr(Memory& mb, NameId origId, NameId valId, bool alreadyEqualityCanonical = false);
 
 public:
 /// @brief Drop one or statement's row from the processed-or ledger
@@ -260,8 +257,9 @@ public:
         /// scope, both reclaimed on return; the scope name is copied into
         /// the arena before the first mint (I-3).
         ///
-        /// @param mb    Owning LB.
-        /// @param valId The scope whose class bucket just changed.
+        /// @param mb      Owning LB.
+        /// @param valId   The scope whose class bucket just changed.
+        /// @param members Optional sorted/unsorted list of members whose representatives changed; null rebuilds all rows.
         /// @return (void)
         /// @invariant After the call every row's canonical half equals
         ///            `canonicalOrIdAtScope(originalHalf)` under the
@@ -317,15 +315,18 @@ inline NameId CaseLedger::ledgerOriginalId(int64_t row) {
         /// @param original Original OR expression identifier.
         /// @param canonical Current canonical processing identifier.
         /// @param scope Exact marker scope.
-        /// @param arena Caller-owned page-tier scratch.
+        /// @param arena     Caller-owned page-tier scratch.
+        /// @param skipErase True when caller knows no prior edge exists for (@p original, @p scope).
         /// @return Nothing.
 inline void CaseLedger::indexCanonicalOrMarker(Memory& mb, NameId original,
-                NameId canonical, NameId scope, ScratchArena& arena) {
+                NameId canonical, NameId scope, ScratchArena& arena, bool skipErase) {
             auto& index = mb.lbMemory.canonicalUses.processedOr;
             const int64_t key = packStatementKey(original, scope);
-            index.erase(key, arena);
+            if (!skipErase) index.erase(key, arena);
             canonicalTemplates.indexCanonicalText(index, key, scope, mb.nameMap.decodeView(original));
-            canonicalTemplates.indexCanonicalText(index, key, scope, mb.nameMap.decodeView(canonical));
+            if (canonical != original) {
+                canonicalTemplates.indexCanonicalText(index, key, scope, mb.nameMap.decodeView(canonical));
+            }
         }
 
 /// @brief Initialize OR-marker dependencies once from authoritative runs.

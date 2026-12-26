@@ -129,6 +129,7 @@ namespace {
         gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["and9101"] = gl::LogicalEntity("and",
             { "(in2[u_1,u_2,u_3])", "(implication90[u_1,u_2])", "(in[1,u_3])" },
             "(and9101[u_1,u_2,u_3])", 3);
+        gl::CompiledDefinitionFixture::sync(ea.definitions);
     }
 
     /// @brief The facts the index files under @p key, sorted.
@@ -329,9 +330,26 @@ TEST(contradiction_demand, compressor_mode_prepares_no_reductio_and_no_integrati
     ea.integrationProcessor.prepareIntegration(sp("(in[b,N])"), run, 1, m, sp("main"), gl::StrSpan());
     ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 0);
     ASSERT_EQ(m.integrationPreparedMarker.count(), 0);
-    ASSERT_EQ(m.integrationStartIntMap.count(), 0);
     ASSERT_EQ(m.nameMap.stackSize(), names);
     ea.parameters.compressor_mode = false;
+    ea.integrationProcessor.prepareIntegration(sp("!(and0[1,2,3,4,5,6,7,8])"), run, 1, m, sp("main"), gl::StrSpan());
+    ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 1);
+}
+
+// A marked negated compound is a demand text, not a statement: its reductio
+// would assume the marker as a name, so nothing is prepared for it
+// (D-1115).
+// The same compound with a name at that place opens its reductio.
+TEST(contradiction_demand, a_marked_negated_compound_opens_no_reductio) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& m = ea.body;
+    const std::string unchangeable = "N";
+    const gl::StrSpan run[1] = { gl::StrSpan(unchangeable) };
+    const int32_t names = m.nameMap.stackSize();
+    for (const char* marked : { "!(and0[1,2,3,4,5,6,7,marker])", "!(and0[marker1,2,3,4,5,6,7,marker2])" })
+        ea.integrationProcessor.prepareIntegration(sp(marked), run, 1, m, sp("main"), gl::StrSpan());
+    ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 0);
+    ASSERT_EQ(m.nameMap.stackSize(), names);
     ea.integrationProcessor.prepareIntegration(sp("!(and0[1,2,3,4,5,6,7,8])"), run, 1, m, sp("main"), gl::StrSpan());
     ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 1);
 }
@@ -531,4 +549,74 @@ TEST(contradiction_demand, owner_less_sweep_remaps_the_chain_floor) {
     ASSERT_EQ(hm.contradictionChainMark, 1);
     hm.clear();
     ASSERT_EQ(hm.contradictionChainMark, 0);
+}
+
+TEST(contradiction_demand, positive_contradiction_ignores_sibling_if_facts_in_drain) {
+    gl::tests::ProverFixture ea("FTA");
+    gl::Memory& m = ea.body;
+    m.level = 1;
+    m.startInt = 0;
+    m.startIntPi = 0;
+
+    install(ea, "(>[1](minimum[u_1,u_4,u_10,1])!(in[1,u_1]))");
+    const gl::NameId ifScope = m.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[8,1])"));
+    ea.canonicalizer.initializeCanonicalScope(m, ifScope);
+    makeKnown(m, "(in[9,1])", ifScope);
+
+    const gl::NameId posContra = openScope(ea, "contradiction_(preorder[1,4,11,9])");
+    makeKnown(m, "(in[9,10])", posContra);
+    const gl::NameId negContra = openScope(ea, "contradiction_!(preorder[1,4,11,9])");
+    makeKnown(m, "(in[9,10])", negContra);
+
+    const gl::NameId posUnderIf = m.nameMap.encodePush(ifScope, std::string("contradiction_(preorder[1,4,12,9])"));
+    ea.canonicalizer.initializeCanonicalScope(m, posUnderIf);
+    m.lbMemory.contradictionScopes.insert(static_cast<int64_t>(posUnderIf), 0);
+    makeKnown(m, "(in[9,10])", posUnderIf);
+
+    ea.contradictionDemand.drainContradictionDemands(m);
+
+    ASSERT_FALSE(m.integrationPreparedMarker.contains(gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        std::string("(minimum[1,4,10,9])"), scopeText(m, posContra))));
+    ASSERT_TRUE(m.integrationPreparedMarker.contains(gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        std::string("(minimum[1,4,10,9])"), scopeText(m, negContra))));
+    ASSERT_TRUE(m.integrationPreparedMarker.contains(gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        std::string("(minimum[1,4,10,9])"), scopeText(m, posUnderIf))));
+}
+
+// Companion D-532 reductio scopes (`contradiction_!(implication<digits>...)`)
+// and their descendants do not participate in contradiction demand drains,
+// while genuine negated-compound reductio scopes still do
+// (D-1161).
+TEST(contradiction_demand, numbered_implication_reductio_does_not_participate_in_demand_drain) {
+    gl::tests::ProverFixture ea("FTA");
+    gl::Memory& m = ea.body;
+    m.level = 1;
+    m.startInt = 0;
+    m.startIntPi = 0;
+
+    install(ea, "(>[1](minimum[u_1,u_4,u_10,1])!(in[1,u_1]))");
+    makeKnown(m, "(in[9,1])", gl::NameMap::MAIN_ID);
+
+    const gl::NameId implReductio = openScope(ea, "contradiction_!(implication6141[1,5,2,6])");
+    makeKnown(m, "(in[9,10])", implReductio);
+    const gl::NameId nestedGenuine = m.nameMap.encodePush(implReductio, sp("contradiction_!(preorder[1,4,12,9])"));
+    ea.canonicalizer.initializeCanonicalScope(m, nestedGenuine);
+    m.lbMemory.contradictionScopes.insert(static_cast<int64_t>(nestedGenuine), 0);
+    makeKnown(m, "(in[9,10])", nestedGenuine);
+
+    const gl::NameId genuineContra = openScope(ea, "contradiction_!(preorder[1,4,11,9])");
+    makeKnown(m, "(in[9,10])", genuineContra);
+
+    ASSERT_FALSE(Fixture::participates(ea.contradictionDemand, m, implReductio));
+    ASSERT_FALSE(Fixture::participates(ea.contradictionDemand, m, nestedGenuine));
+    ASSERT_TRUE(Fixture::participates(ea.contradictionDemand, m, genuineContra));
+
+    ea.contradictionDemand.drainContradictionDemands(m);
+
+    ASSERT_FALSE(m.integrationPreparedMarker.contains(gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        std::string("(minimum[1,4,10,9])"), scopeText(m, implReductio))));
+    ASSERT_FALSE(m.integrationPreparedMarker.contains(gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        std::string("(minimum[1,4,10,9])"), scopeText(m, nestedGenuine))));
+    ASSERT_TRUE(m.integrationPreparedMarker.contains(gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        std::string("(minimum[1,4,10,9])"), scopeText(m, genuineContra))));
 }

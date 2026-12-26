@@ -1,0 +1,4 @@
+(in[x,N])	main	implication	(>[x̃](in[x̃,X])(in[x̃,N]))	main	(in[x,X])	main
+(>[x̃](in[x̃,X])(in[x̃,N]))	main	expansion	(subset[X,N])	main
+(in[x,X])	main	task formulation
+(subset[X,N])	main	task formulation

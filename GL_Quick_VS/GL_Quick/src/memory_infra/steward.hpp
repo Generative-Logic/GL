@@ -96,15 +96,80 @@ namespace gl {
         constexpr int64_t kStopNum = 2;
         constexpr int64_t kStopDen = 5;
 
-        // The three marks must be strictly ordered: stop < wake <
-        // synchronous hard bound (the kernel's kReleaseHighWater path),
+        /// @brief Compression maintenance wake watermark: per-burst batch
+        ///        byte sharing, origin prefix packing, shared-pool garbage
+        ///        collection, and arena compaction activate when consumption
+        ///        crosses `kCompressionWakeNum / kCompressionWakeDen` (37.5%).
+        ///
+        /// @details
+        /// Strictly below `kStopNum / kStopDen` (40%) so memory compaction and
+        /// string deduplication engage before background eviction wakes under
+        /// pool pressure, while low-pressure batches avoid repeating
+        /// content-invisible compression passes on every burst.
+        constexpr int64_t kCompressionWakeNum = 3;
+        constexpr int64_t kCompressionWakeDen = 8;
+
+        /// @brief Compression maintenance stop watermark: once active,
+        ///        per-burst compression maintenance continues until pool
+        ///        consumption drops to or below `kCompressionStopNum /
+        ///        kCompressionStopDen` (31.25%).
+        ///
+        /// @details
+        /// The wake/stop hysteresis gap prevents oscillation right on the wake
+        /// threshold after compaction or discharge returns blocks to the pool.
+        constexpr int64_t kCompressionStopNum = 5;
+        constexpr int64_t kCompressionStopDen = 16;
+
+        // The watermarks must be strictly ordered:
+        // compressionStop < compressionWake < stop < wake < synchronous hard bound,
         // or the band logic degenerates.
+        static_assert(kCompressionStopNum * kCompressionWakeDen
+                          < kCompressionWakeNum * kCompressionStopDen,
+            "compression stop watermark must lie below compression wake watermark");
+        static_assert(kCompressionWakeNum * kStopDen
+                          < kStopNum * kCompressionWakeDen,
+            "compression wake watermark must lie below steward stop watermark");
         static_assert(kStopNum * kWakeDen < kWakeNum * kStopDen,
             "steward stop watermark must lie below the wake watermark");
         static_assert(kWakeNum * lbdeload::kReleaseHighWaterDen
                           < lbdeload::kReleaseHighWaterNum * kWakeDen,
             "steward wake watermark must lie below the kernel's "
             "synchronous high-water bound");
+
+        /// @brief Evaluate the pressure-adaptive hysteresis predicate governing
+        ///        per-burst content-invisible memory compression maintenance.
+        ///
+        /// @details
+        /// Determines at a quiesced barrier seam whether the next burst runs
+        /// per-block batch-byte sharing, origin prefix packing, shared native
+        /// key garbage collection, and fragmented-arena reshuffle. Activates at
+        /// `kCompressionWakeNum / kCompressionWakeDen` (37.5%) and stays active
+        /// until consumption falls to or below `kCompressionStopNum /
+        /// kCompressionStopDen` (31.25%). Because every gated maintenance pass
+        /// is content-invisible, delaying or skipping it below the watermark
+        /// never changes any proof output or canonical deload image.
+        ///
+        /// @param usedBlocks  Quiesced pool blocks currently in use.
+        /// @param totalBlocks Total pool block capacity; must be strictly
+        ///                    positive with `0 <= usedBlocks <= totalBlocks`.
+        /// @param wasActive   Whether compression maintenance was active in the
+        ///                    just-finished burst.
+        /// @return `true` when per-burst compression maintenance should run.
+        /// @invariant Pure deterministic predicate over quiesced logical pool
+        ///            block counts and previous hysteresis state (I-106).
+        /// @see arenaNeedsCompaction, compactIfFragmented.
+        inline bool compressionMaintenanceActive(int64_t usedBlocks,
+                                                 int64_t totalBlocks,
+                                                 bool wasActive) {
+            assert(totalBlocks > 0 && usedBlocks >= 0 && usedBlocks <= totalBlocks
+                && "compressionMaintenanceActive: invalid pool block counts");
+            if (!wasActive) {
+                return usedBlocks * kCompressionWakeDen
+                    >= totalBlocks * kCompressionWakeNum;
+            }
+            return usedBlocks * kCompressionStopDen
+                > totalBlocks * kCompressionStopNum;
+        }
 
         /// @brief Reshuffle gate, fraction part: an LB qualifies only when
         ///        its reclaimable hole bytes are at least `kReshuffleFreeNum /
@@ -221,6 +286,56 @@ namespace gl {
         ///         `start`, else `false`.
         bool stuckDeadlineExceeded(std::chrono::steady_clock::time_point start);
 
+        /// @brief Upper-bound the `lbMemory()` blocks required by
+        ///        `Memory::trimDerivedCaches` (`LbArena::compactPages`) on
+        ///        `victim`.
+        ///
+        /// @details
+        /// `LbArena::compactPages` performs an in-place page permutation using
+        /// only the page tier of its scratch arena (`lbMemory()`). Computes the
+        /// peak simultaneous scratch pages across `liveVids(live)`,
+        /// `rankOfVid(hw)`, `vidAtSlot(totalSlots)`, `rotVid(1)`, and
+        /// `path(live + 1)` (which also covers `cyc(live)` and the earlier
+        /// `freeSlots(hw)` pass), including multi-level directory pages and
+        /// `PtrDirectory` spill blocks beyond `kArenaPageTableInline` /
+        /// `kArenaBlockTableInline`, then converts to whole `lbMemory()` blocks.
+        /// Returns `0` when `victim` holds no blocks (`compactPages` exits
+        /// immediately).
+        ///
+        /// @param victim Resident logic block being considered for derived-cache
+        ///               trimming (residency asserted).
+        /// @return Whole `lbMemory()` blocks upper-bounding scratch demand.
+        /// @invariant Read-only; never acquires `steward::mutex_` or allocates.
+        /// @see hasDerivedCacheTrimHeadroom, LbArena::compactPages.
+        int64_t derivedCacheTrimScratchBlocks(const Memory& victim);
+
+        /// @brief Check whether `lbMemory()` has enough headroom to run
+        ///        `Memory::trimDerivedCaches` on `victim` without re-entering
+        ///        budget relief.
+        ///
+        /// @details
+        /// First computes `derivedCacheTrimScratchBlocks(victim)` (enforcing
+        /// the residency assert even when already inside relief). Returns
+        /// `false` immediately whenever `RamBudget::inRelief()` is `true` on
+        /// the current thread, closing the TOCTOU window where concurrent
+        /// grants or trims could drain `lbMemory()` headroom before
+        /// `trimScratch` allocates and trigger a nested-relief abort. Otherwise
+        /// compares the whole `lbMemory()` blocks needed against whole
+        /// `lbMemory()` blocks available strictly from
+        /// `(budget->freeBytes() / lbBlockBytes) + (budget->idleBytesOf(&lbMemory()) / lbBlockBytes)`
+        /// (or `lbMemory().freeBlocks()` when unbudgeted), ignoring sub-block
+        /// remainders and other pools' idle committed bytes.
+        ///
+        /// @param victim Resident logic block being considered for derived-cache
+        ///               trimming before raw SSD eviction (residency asserted).
+        /// @return `true` when `lbMemory()` has sufficient whole-block headroom
+        ///         outside relief to attempt `trimDerivedCaches`; `false` to
+        ///         dump raw directly.
+        /// @invariant Read-only; never acquires `steward::mutex_` or allocates.
+        /// @see derivedCacheTrimScratchBlocks, RamBudget::inRelief,
+        ///      RamBudget::idleBytesOf.
+        bool hasDerivedCacheTrimHeadroom(const Memory& victim);
+
         /// @brief Prefetch / keep-window depth as a multiple of the worker
         ///        count.
         ///
@@ -279,6 +394,44 @@ namespace gl {
         /// (hygiene, never the eviction mechanism). Tuned in the dod
         /// subsession.
         constexpr int64_t kMinEvictBlocks = 4;
+
+        /// @brief Evict one eligible resident `Idle` block from a parked grid
+        ///        in reverse order using two-tier size-floor selection.
+        ///
+        /// @details
+        /// Supports grant-pressure relief while the main prover steward is
+        /// stopped and the grid's logic blocks sit parked and idle (for example
+        /// during `compressor_mode` setup, extraction, scoring, or auxiliary
+        /// bursts). Scans `parked` from back to front with `minEvictBlocks`
+        /// first and falls back to a floorless scan (`1`) when nothing at or
+        /// above the floor qualifies, skipping `dischargedForever` and non-`Idle`
+        /// blocks while keeping split parked blocks (`numberOfParts > 1`)
+        /// eligible (frozen across compression; reloaded by
+        /// `claimAndLoadForWork` before helper parts open). Serializes only
+        /// victim selection under a leaf `pickMutex` (released before disk
+        /// I/O), atomically claims `Idle -> Busy` before reading `resident()`
+        /// or `blocksHeld()`, and raw-evicts directly via
+        /// `Memory::deloadStaticContainersRaw` without calling
+        /// `trimDerivedCaches`, so zero `lbMemory()` scratch is allocated while
+        /// `RamBudget::relieveBeforeReserve` is active. Records pressure deload
+        /// disk accounting before publishing `StewardClaim::Dumped`.
+        ///
+        /// @param parked         Frozen view of parked grid blocks (validity
+        ///                       asserted; elements must be non-null, asserted).
+        /// @param directory      Deload directory for the raw eviction dump
+        ///                       (non-empty, asserted).
+        /// @param minEvictBlocks Preferred minimum `blocksHeld()` for tier 1
+        ///                       (positive, asserted; defaults to
+        ///                       `kMinEvictBlocks`).
+        /// @return `true` if a parked block was evicted, `false` if `parked` is
+        ///         empty or no eligible victim remained.
+        /// @invariant Never acquires `steward::mutex_` or allocates from
+        ///            `lbMemory()`.
+        /// @see Memory::deloadStaticContainersRaw,
+        ///      DeloadDiskBudget::notePressureDeload.
+        bool evictOneParkedBlock(MemoryOrderView parked,
+                                 const std::string& directory,
+                                 int64_t minEvictBlocks = kMinEvictBlocks);
 
         /// @brief Reserve target, in blocks: the pager keeps at least this many
         ///        free blocks by evicting behind-cursor victims each pass.
@@ -490,6 +643,16 @@ namespace gl {
         /// (the planner re-plans); a task carrying this sentinel executes
         /// whenever an executor reaches it.
         constexpr uint64_t kAnyWindowGeneration = ~static_cast<uint64_t>(0);
+
+        /// @brief Index sentinel tagging an `Evict` task targeting a
+        ///        quiescent-skipped logic block rather than a slot in
+        ///        `windowOrder_`.
+        ///
+        /// @details
+        /// Skipped logic blocks sit outside the active sweep vector
+        /// (`windowOrder_`), so `executeIoTask(Evict)` must not compare their
+        /// sentinel index against the active keep-window `[keepLo, keepHi)`.
+        constexpr std::size_t kSkippedVictimIndex = ~static_cast<std::size_t>(0);
 
     }
 
@@ -711,25 +874,25 @@ namespace gl {
         /// @param workers   Worker count — the in-flight margin between
         ///                  the cursor and the window start.
         /// @param directory The deload directory for prefetch reloads.
-        /// @brief Preserve the processor vector registration interface.
-        /// @details Borrows a frozen range and delegates to the storage-neutral door.
-        /// @param phase Phase identifier.
-        /// @param cursor Stable dispatch cursor.
-        /// @param order Caller-owned frozen vector.
-        /// @param workers In-flight worker margin.
-        /// @param directory Deload directory.
+        /// @param skipped   Optional caller-owned vector of quiescent-skipped
+        ///                  active logic blocks (never prefetched; eligible for
+        ///                  eviction while idle during this window).
         /// @return Nothing.
         void beginPhaseWindow(int phase, const std::atomic<std::size_t>* cursor,
             const std::vector<Memory*>* order, unsigned workers,
-            const std::string& directory) {
-            beginPhaseWindow(phase, cursor, MemoryOrderView(order), workers, directory);
+            const std::string& directory,
+            const std::vector<Memory*>* skipped = nullptr) {
+            beginPhaseWindow(phase, cursor, MemoryOrderView(order), workers,
+                             directory,
+                             skipped ? MemoryOrderView(skipped) : MemoryOrderView{});
         }
 
         void beginPhaseWindow(int phase,
                               const std::atomic<std::size_t>* cursor,
                               MemoryOrderView order,
                               unsigned workers,
-                              const std::string& directory);
+                              const std::string& directory,
+                              MemoryOrderView skipped = {});
 
         /// @brief Close the working-set window (right after a phase join).
         ///
@@ -830,9 +993,13 @@ namespace gl {
         /// eviction pressure on the LBs whose reload is furthest away, so the
         /// valve never competes with the prefetch window it protects.
         ///
-        /// @param directory The deload directory for the eviction dump.
+        /// @param directory     The deload directory for the eviction dump.
+        /// @param allowInWindow If `true`, fall back to `pickVictimInsideWindow`
+        ///                      when skipped and out-of-window scans find no
+        ///                      victim (strictly reserved for OOM fallback).
         /// @return `true` if an LB was deloaded, `false` if none qualified.
-        bool evictOneForReload(const std::string& directory);
+        bool evictOneForReload(const std::string& directory,
+                               bool allowInWindow = false);
 
         /// @brief Select the farthest-next-use eviction victim BEHIND the
         ///        cursor — the Belady choice for the reserve-target drain.
@@ -850,9 +1017,10 @@ namespace gl {
         /// LBs — exactly the LBs whose reload is furthest away, so eviction
         /// pressure lands where it costs the working set least.
         ///
-        /// Eligibility: active, unsplit, resident, claim `Idle`, and
-        /// `blocksHeld() >= minBlocks` (tiny LBs stay implicit residents —
-        /// per-eviction fixed cost makes evicting them net-negative). A pure
+        /// Eligibility: undischarged (`!dischargedForever`), unsplit, resident,
+        /// claim `Idle`, and `blocksHeld() >= minBlocks` (tiny LBs stay implicit
+        /// residents — per-eviction fixed cost makes evicting them
+        /// net-negative). A pure
         /// SELECTOR, no side effects: the caller re-establishes the claim with
         /// an `Idle → Busy` CAS before deloading, so a worker that grabs the
         /// chosen LB first just makes that CAS fail. The choice is
@@ -909,6 +1077,55 @@ namespace gl {
                                   std::size_t keepLo,
                                   std::size_t keepHi) const;
 
+        /// @brief Select an eligible eviction victim from the burst's
+        ///        quiescent-skipped logic blocks.
+        ///
+        /// @details
+        /// Scans `skipped` in order and returns the first logic block that is
+        /// undischarged (`!dischargedForever`), unsplit (`numberOfParts == 1`),
+        /// resident, `Idle`, and holds at least `minBlocks` blocks. Skipped
+        /// blocks will not run during the open burst, so evicting them ahead of
+        /// any behind-cursor active block avoids unnecessary reload traffic. A
+        /// `nullptr` return is the defined result when `skipped` is invalid or
+        /// holds no eligible resident block.
+        ///
+        /// @param skipped   Frozen view of quiescent-skipped logic blocks.
+        /// @param minBlocks Minimum `blocksHeld()` required to qualify.
+        /// @return First qualifying skipped logic block, or `nullptr`.
+        Memory* pickVictimFromSkipped(MemoryOrderView skipped,
+                                      int64_t minBlocks) const;
+
+        /// @brief Select an emergency eviction victim from inside the kept
+        ///        working set `[keepLo, keepHi)` when no outside victim
+        ///        exists.
+        ///
+        /// @details
+        /// Tier 3 emergency fallback used only by `evictOneForReload` under a
+        /// breached floor when `pickVictimFromSkipped` and `pickVictimTwoTier`
+        /// both return `nullptr`. Scans `[keepLo, cur)` ascending first
+        /// (already-finished behind-cursor logic blocks inside the worker
+        /// margin), then `[cur, keepHi)` descending (farthest-ahead
+        /// prefetched logic blocks), applying the standard eligibility filter
+        /// (`!dischargedForever`, unsplit, resident, claim `Idle`, holding at
+        /// least `minBlocks`). Because execution claims via CAS and reloads on
+        /// demand, evicting an in-window `Idle` logic block under genuine RAM
+        /// pressure is content-invisible ([I-107]) and prevents false
+        /// `[RAM-EXHAUSTED]` failures when the entire resident working set sits
+        /// inside `[keepLo, keepHi)`.
+        ///
+        /// @param order     The kernel's active vector (the processing order).
+        /// @param cur       The dispatch cursor (the next-use origin).
+        /// @param keepLo    Inclusive lower bound of the kept working set.
+        /// @param keepHi    Exclusive upper bound of the kept working set.
+        /// @param minBlocks Minimum `blocksHeld()` required to qualify.
+        /// @return First qualifying in-window victim, or `nullptr` if none
+        ///         qualifies.
+        Memory* pickVictimInsideWindow(MemoryOrderView order,
+                                       std::size_t cur,
+                                       std::size_t keepLo,
+                                       std::size_t keepHi,
+                                       int64_t minBlocks) const;
+
         /// @brief Override the reserve target (`kReserveBlocks`) for a unit
         ///        test; production uses the named constant.
         ///
@@ -948,10 +1165,14 @@ namespace gl {
         /// a defined end of relief: the grant proceeds if it fits, and a grant
         /// that does not fit the RAM limit asserts as "RAM exhausted".
         ///
-        /// @param directory The deload directory the eviction writes to.
+        /// @param directory     The deload directory the eviction writes to.
+        /// @param allowInWindow If `true`, permits `pickVictimInsideWindow`
+        ///                      when no out-of-window victim qualifies (OOM
+        ///                      emergency fallback only).
         /// @return `true` when a logic block was evicted, `false` when no
         ///         victim qualified.
-        bool relieveGrantPressure(const std::string& directory);
+        bool relieveGrantPressure(const std::string& directory,
+                                  bool allowInWindow = false);
 
         /// @brief Run a callback between the valve's victim pick and its
         ///        claim (test seam).
@@ -1077,9 +1298,41 @@ namespace gl {
         ///                directory is no longer a parameter — the planner
         ///                does no I/O; executing tasks read the window's
         ///                registered directory.)
+        /// @brief Test-compatible single-thread wrapper for `maintainWorkingSet`
+        ///        reading the active window's `windowSkipped_` and
+        ///        `windowGeneration_` under `mutex_`.
+        ///
+        /// @details Captures the currently open window's skipped-block view and
+        ///          generation under the steward mutex (asserting a window is
+        ///          open) and forwards to the atomic-snapshot 5-argument
+        ///          `maintainWorkingSet`.
+        ///
+        /// @param cursor  The current phase's dispatch cursor.
+        /// @param order   The kernel's active vector.
+        /// @param workers The in-flight margin (worker count).
         void maintainWorkingSet(const std::atomic<std::size_t>* cursor,
                                 MemoryOrderView order,
                                 unsigned workers);
+
+        /// @brief Plan one working-set step from an atomic window snapshot:
+        ///        enqueue HIGH prefetch loads inside `[cursor, keepHi)` capped by
+        ///        both the prefetch budget and live RAM headroom above the
+        ///        emergency floor, and LOW evictions / reshuffles.
+        ///
+        /// @details Keeps `cursor`, `order`, `skipped`, and `gen` synchronized to
+        ///          one lock acquisition so `threadMain` cannot pair an older
+        ///          window's `order` with a newer window's `skipped` or `gen`.
+        ///
+        /// @param cursor  The current phase's dispatch cursor.
+        /// @param order   The kernel's active vector.
+        /// @param skipped Quiescent-skipped LBs tracked for priority eviction.
+        /// @param workers The in-flight margin (worker count).
+        /// @param gen     Window generation matching the snapshot.
+        void maintainWorkingSet(const std::atomic<std::size_t>* cursor,
+                                MemoryOrderView order,
+                                MemoryOrderView skipped,
+                                unsigned workers,
+                                uint64_t gen);
 
         /// @brief Blocks currently held by in-flight eviction dumps —
         ///        freed-but-unavailable in the reserve accounting.
@@ -1301,6 +1554,7 @@ namespace gl {
         LbArena stewardScratch_{ &lbMemory() };
         const std::atomic<std::size_t>* windowCursor_ = nullptr;
         MemoryOrderView windowOrder_{};
+        MemoryOrderView windowSkipped_{};
         unsigned windowWorkers_ = 0;
         // Monotone window identity: bumped at every beginPhaseWindow AND
         // endPhaseWindow, so a task can tell whether the window that planned
@@ -1358,7 +1612,7 @@ namespace gl {
     /// `WorkerOwned` + scratch + `UNATTRIBUTED` lines — the concurrent
     /// demand alone exceeds the pool). Census lines, all `[EXHAUSTION]`-
     /// prefixed for grep: per-claim-state LB counts + summed `blocksHeld`;
-    /// the Idle+resident ELIGIBLE-VICTIM bucket (active, unsplit,
+    /// the Idle+resident ELIGIBLE-VICTIM bucket (undischarged, unsplit,
     /// `blocksHeld >= 1`); the steward's in-flight dump blocks/bytes; the
     /// two scratch registries' per-slot block sums (string tier + request-
     /// generation tier); the reserve / emergency-floor constants; the
@@ -1372,7 +1626,7 @@ namespace gl {
     /// MUTEX CONTRACT: runs under the POOL MUTEX (the exhaustion-reporter
     /// contract, `GlobalMemoryManager::setExhaustionReporter`). Every read
     /// is manager-mutex-free by construction: claim words and telemetry are
-    /// atomics; `blocksHeld()` / `resident()` / `isActive` /
+    /// atomics; `blocksHeld()` / `resident()` / `dischargedForever` /
     /// `numberOfParts` are plain per-object bookkeeping; the pool counters
     /// arrive as parameters. Reads of other threads' live arenas are racy —
     /// the process is about to abort, the census is approximate by design

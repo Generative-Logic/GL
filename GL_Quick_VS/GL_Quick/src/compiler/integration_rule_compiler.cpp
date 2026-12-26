@@ -9,7 +9,7 @@
 #include "implication_builder.hpp"
 #include "definition_expansion.hpp"
 #include "../compiler.hpp"
-#include "../proof/worker_context.hpp"
+#include "../logical_block/canonical_template_matcher.hpp"
 #include "../logical_block/integration_instruction_builder.hpp"
 #include "../logical_block/flat_integration_walk.hpp"
 #include "../logical_block/or_introduction_rules.hpp"
@@ -18,16 +18,6 @@
 #include <set>
 
 namespace gl {
-/// @brief Bind the cooperating compilation components.
-/// @details Construction stores references only; all bound objects outlive this component.
-/// @param definitions Borrowed definitions component.
-/// @param structuralCompiler Borrowed structuralCompiler component (compacts are compiled through it).
-/// @param integrationBuilder Borrowed integration instruction builder (builds the definition table).
-/// @return Constructed compilation component.
-IntegrationRuleCompiler::IntegrationRuleCompiler(CompiledDefinitionRegistry& definitions,
-    StructuralCompiler& structuralCompiler, IntegrationInstructionBuilder& integrationBuilder)
-    : definitions(definitions), structuralCompiler(structuralCompiler), integrationBuilder(integrationBuilder) {}
-
 /// @brief Compile the integration set of a registry entity at its creation
 ///        and store it on the entity.
 ///
@@ -58,6 +48,7 @@ void IntegrationRuleCompiler::compileIntegrationImplications(const std::string& 
     assert(!family.empty() && family.front().kind == IntegrationRuleKind::OneLevel
         && "compileIntegrationImplications: the set must start with the one-level rule");
     definitions.compiledExpressions.find(name)->second.integrationImplications = std::move(family);
+    definitions.markEntityDirty(name);
 }
 
 /// @brief The integration set of an `and` or `existence` entity, in the
@@ -95,22 +86,36 @@ std::vector<IntegrationImplication> IntegrationRuleCompiler::compileIntegrationF
     const LogicalEntity& entity, bool registryEntity) {
     assert((entity.category == "and" || entity.category == "existence")
         && "compileIntegrationFamily: entity must be an and or an existence");
-    const unsigned genSlot = (gl::WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : genScratchArenas().slotCount() - 1;
-    const unsigned strSlot = (gl::WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : scratchArenas().slotCount() - 1;
-    ScratchArena& genArena = genScratchArenas().forSlot(genSlot);
-    ScratchArena& strArena = scratchArenas().forSlot(strSlot);
+    ScratchArena& genArena = workerGenScratch();
+    ScratchArena& strArena = workerStringScratch();
     ScratchScope genScope(genArena);
     ScratchScope strScope(strArena);
 
     WorkInstruction table(&genArena);
     const std::string goal = gl::DefinitionExpansion::removeUPrefixFromArguments(entity.signature);
     int nameCounter = 0;
+    StaticLogicalEntity localRoot;
+    StrSpan localRootElems[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    const StaticLogicalEntity* rootOverride = nullptr;
+    if (!registryEntity) {
+        assert(entity.elements.size()
+                <= static_cast<std::size_t>(ExecutionParameters::MAX_INSTRUCTION_ELEMENTS)
+            && "compileIntegrationFamily: local root entity element count exceeds cap");
+        const int32_t elemN = static_cast<int32_t>(entity.elements.size());
+        for (int32_t i = 0; i < elemN; ++i) {
+            localRootElems[i] = StrSpan(entity.elements[static_cast<std::size_t>(i)]);
+        }
+        localRoot.categoryText = StrSpan(entity.category);
+        localRoot.category = entityCategoryFromSpan(localRoot.categoryText);
+        localRoot.elements = StaticSpan<StrSpan>{ localRootElems, elemN };
+        localRoot.signature = StrSpan(entity.signature);
+        localRoot.arity = static_cast<int32_t>(entity.arity);
+        localRoot.definedSet = StrSpan(entity.definedSet);
+        rootOverride = &localRoot;
+    }
+    definitions.syncStaticImageNow();
     integrationBuilder.prepareIntegrationCore(StrSpan(entity.signature), table, 0, nameCounter,
-        StrSpan(goal), false, registryEntity ? nullptr : &entity);
+        StrSpan(goal), false, rootOverride);
     assert(table.entityCount() > 0 && equalSpans(table.signature(0), StrSpan(entity.signature))
         && "compileIntegrationFamily: the definition table must start with the entity");
     const int32_t tokenCount = static_cast<int32_t>(ce::getArgs(entity.signature).size());
@@ -135,9 +140,16 @@ std::vector<IntegrationImplication> IntegrationRuleCompiler::compileIntegrationF
         return int32_t(-1);
     };
 
-    std::vector<IntegrationImplication> family;
+    struct PendingRule {
+        std::vector<std::string> premises;
+        std::string head;
+        int32_t tokCount;
+        IntegrationRuleKind kind;
+        int32_t cited;
+    };
+    std::vector<PendingRule> pending;
     const std::vector<std::string> oneLevel = elementsOf(0);
-    family.push_back({ compactOf(oneLevel, entity.signature, tokenCount), IntegrationRuleKind::OneLevel, -1 });
+    pending.push_back({ oneLevel, entity.signature, tokenCount, IntegrationRuleKind::OneLevel, -1 });
 
     if (entity.category == "existence") {
         // The witness is the one argument of the elements that is not an
@@ -157,12 +169,22 @@ std::vector<IntegrationImplication> IntegrationRuleCompiler::compileIntegrationF
             { witness, "u_" + std::to_string(tokenCount + 1) } };
         std::vector<std::string> occupied;
         for (const std::string& element : oneLevel) occupied.push_back(ce::replaceKeysInString(element, occupy));
-        family.push_back({ compactOf(occupied, entity.signature, tokenCount + 1),
+        pending.push_back({ std::move(occupied), entity.signature, tokenCount + 1,
             IntegrationRuleKind::Occupied, -1 });
     }
 
-    // The root family: introductions and disjunct rules of every OR premise,
-    // each OR premise once, then the flat variants.
+    const auto collectFlatVariants = [&](int32_t rootEntity) {
+        std::vector<std::vector<std::string>> out;
+        forEachFlatIntegrationVariant(table, rootEntity, definitions.configuredNames(),
+            [&](const StrSpan* variantPremises, int32_t variantPremiseN) {
+                out.push_back(spansToStrings(variantPremises, variantPremiseN));
+            });
+        return out;
+    };
+
+    // Hoist all static-image reads (`forEachOrIntroductionRule`) before any
+    // `compactOf` call mutates the registry, avoiding per-OR sync churn while
+    // preserving exact `compactOf` call order and `implication<N>` numbering.
     std::set<std::string> orPremisesSeen;
     const auto prepareOrPremises = [&](const std::vector<std::string>& premises, int32_t cited) {
         for (const std::string& orPremise : premises) {
@@ -173,8 +195,8 @@ std::vector<IntegrationImplication> IntegrationRuleCompiler::compileIntegrationF
                     introductions.push_back(spansToStrings(introPremises, introPremiseN));
                 });
             if (disjunctCount == 0) continue;
-            for (const std::vector<std::string>& introPremises : introductions) {
-                family.push_back({ compactOf(introPremises, orPremise, tokenCount),
+            for (std::vector<std::string>& introPremises : introductions) {
+                pending.push_back({ std::move(introPremises), orPremise, tokenCount,
                     IntegrationRuleKind::OrIntroduction, cited });
             }
             const int32_t orEntity = entityWithSignature(orPremise);
@@ -184,13 +206,8 @@ std::vector<IntegrationImplication> IntegrationRuleCompiler::compileIntegrationF
                 const int32_t disjunctEntity = entityWithSignature(disjunct);
                 if (disjunctEntity < 0 || !equalSpans(table.category(disjunctEntity), StrSpan("existence", 9)))
                     continue;
-                std::vector<std::vector<std::string>> disjunctVariants;
-                forEachFlatIntegrationVariant(table, disjunctEntity, definitions.configuredNames(),
-                    [&](const StrSpan* variantPremises, int32_t variantPremiseN) {
-                        disjunctVariants.push_back(spansToStrings(variantPremises, variantPremiseN));
-                    });
-                for (const std::vector<std::string>& variant : disjunctVariants) {
-                    family.push_back({ compactOf(variant, disjunct, tokenCount),
+                for (std::vector<std::string>& variant : collectFlatVariants(disjunctEntity)) {
+                    pending.push_back({ std::move(variant), disjunct, tokenCount,
                         IntegrationRuleKind::DisjunctFlat, -1 });
                 }
             }
@@ -198,15 +215,17 @@ std::vector<IntegrationImplication> IntegrationRuleCompiler::compileIntegrationF
     };
     prepareOrPremises(oneLevel, 0);
 
-    std::vector<std::vector<std::string>> variants;
-    forEachFlatIntegrationVariant(table, 0, definitions.configuredNames(),
-        [&](const StrSpan* variantPremises, int32_t variantPremiseN) {
-            variants.push_back(spansToStrings(variantPremises, variantPremiseN));
-        });
-    for (const std::vector<std::string>& variant : variants) {
-        const int32_t index = static_cast<int32_t>(family.size());
-        family.push_back({ compactOf(variant, entity.signature, tokenCount), IntegrationRuleKind::Flat, -1 });
-        prepareOrPremises(variant, index);
+    for (std::vector<std::string>& variant : collectFlatVariants(0)) {
+        const int32_t index = static_cast<int32_t>(pending.size());
+        const std::vector<std::string> variantCopy = variant;
+        pending.push_back({ std::move(variant), entity.signature, tokenCount, IntegrationRuleKind::Flat, -1 });
+        prepareOrPremises(variantCopy, index);
+    }
+
+    std::vector<IntegrationImplication> family;
+    family.reserve(pending.size());
+    for (const PendingRule& r : pending) {
+        family.push_back({ compactOf(r.premises, r.head, r.tokCount), r.kind, r.cited });
     }
 
     table.strings.release();

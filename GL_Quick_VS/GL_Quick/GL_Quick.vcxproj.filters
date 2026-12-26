@@ -90,10 +90,19 @@
     <ClCompile Include="src\tests\test_ram_budget.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="src\tests\test_goal_backtrack.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="src\tests\test_derived_negation_demand.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="src\tests\test_large_runs.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="src\tests\test_system_load.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="src\tests\test_known_core_index.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="src\memory_infra\steward.cpp">
@@ -204,6 +213,9 @@
     <ClCompile Include="src\tests\test_vacuous_premise_suppression.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="src\tests\test_watch_twin_pair.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="src\tests\test_cleanup_levels_retention.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
@@ -307,6 +319,9 @@
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="src\tests\test_twin_induction.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="src\tests\test_weak_hypothesis.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="src\tests\test_int_scope.cpp">
@@ -440,6 +455,9 @@
     <ClInclude Include="src\memory_infra\cold_string_table.hpp">
       <Filter>Memory_Infra</Filter>
     </ClInclude>
+    <ClInclude Include="src\memory_infra\staged_mail_out.hpp">
+      <Filter>Memory_Infra</Filter>
+    </ClInclude>
     <ClInclude Include="src\memory_infra\lb_deload.hpp">
       <Filter>Memory_Infra</Filter>
     </ClInclude>
@@ -542,6 +560,7 @@
   <ItemGroup>
     <ClCompile Include="src\compiler\definition_expansion.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\compiler\compiled_definition_registry.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\compiler\static_definition_image.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\compiler\structural_compiler.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\compiler\analysis_node.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\compiler\argument_analyzer.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -578,6 +597,7 @@
     <ClCompile Include="src\logical_block\logic_block_operations.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\scope_lifecycle.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\goal_processor.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\logical_block\goal_backtrack.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\unary_integration_processor.cpp"><Filter>Source Files</Filter></ClCompile>
 
     <ClCompile Include="src\logical_block\or_implication_processor.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -592,6 +612,7 @@
 
     <ClCompile Include="src\inference\hash_rule_installer.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\rejected_source_replay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\logical_block\known_core_index.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\implication_subproofs.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\integration_processor.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\logical_block\contradiction_demand.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -600,8 +621,6 @@
     <ClCompile Include="src\inference\hash_rule_evaluator.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\inference\hash_request_generator.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\inference\hash_rule_classifier.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\inference\implication_multiplier.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\inference\binding_partitions.cpp"><Filter>Source Files</Filter></ClCompile>
 
     <ClCompile Include="src\logical_block\admission_policy.cpp"><Filter>Source Files</Filter></ClCompile>
 
@@ -609,6 +628,7 @@
     <ClCompile Include="src\logical_block\admission_marker_builder.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="src\compiler\definition_expansion.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\compiled_definition_registry.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\compiler\static_definition_image.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\structural_compiler.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\analysis_node.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\argument_analyzer.hpp"><Filter>Header Files</Filter></ClInclude>
@@ -618,6 +638,7 @@
     <ClInclude Include="src\compiler\supporting_rule_compiler.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\integration_rule_compiler.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\flat_integration_walk.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\phase3_rule_scan_helpers.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\disintegration_shots.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\compilation_persistence.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\compiler\implication_builder.hpp"><Filter>Header Files</Filter></ClInclude>
@@ -658,6 +679,7 @@
     <ClInclude Include="src\tests\compact_rule_processor_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\tests\hash_rule_installer_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\tests\rejected_source_replay_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\tests\goal_backtrack_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\tests\implication_subproofs_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\tests\integration_processor_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\tests\admission_memory_fixture.hpp"><Filter>Header Files</Filter></ClInclude>
@@ -673,6 +695,7 @@
     <ClInclude Include="src\logical_block\logic_block_operations.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\scope_lifecycle.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\goal_processor.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\goal_backtrack.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\unary_integration_processor.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\proof_history.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\or_implication_processor.hpp"><Filter>Header Files</Filter></ClInclude>
@@ -687,25 +710,26 @@
     <ClInclude Include="src\logical_block\equivalence_admission_rewriter.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\equality_propagation.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\equivalence_processor.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\pending_int_group_queue.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\logical_block_work_queue.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\statement_memory.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\compact_rule_processor.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\inference\hash_rule_installer.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\rejected_source_replay.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\known_core_index.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\implication_subproofs.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\integration_processor.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\contradiction_demand.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\admission_memory.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\logical_block\equivalence_rewrite.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\logical_block\equivalence_span_pair.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\scanned_token_runs.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\rejection_store.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\rejection_record.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\witness_meta_store.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\new_variable_store.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\collected_arena.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\discovery_templates.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\collected_record.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\implication_subproof_outcome.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\logical_block\hypo_scope_parse.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\numeric_less.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\compact_canon_pair.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\canonical_form_cache.hpp"><Filter>Header Files</Filter></ClInclude>
@@ -718,9 +742,6 @@
     <ClInclude Include="src\inference\hash_rule_evaluator.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\inference\hash_request_generator.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\inference\hash_rule_classifier.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\inference\copy_ref.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\inference\implication_multiplier.hpp"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\inference\binding_partitions.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\inference\staged_sorted_unique.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\inference\hash_rule_index.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\admission_policy.hpp"><Filter>Header Files</Filter></ClInclude>
@@ -734,10 +755,15 @@
     <ClInclude Include="src\logical_block\canonical_form.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\canonical_template_matcher.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\canonical_member_change.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\unknown_value.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\canonical_run_overlay.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\canonicalizer.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\unary_rule_memory.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\logical_block\admission_marker_builder.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\logical_block\replay_visit_cache.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\memory_infra\own_join_rule_index.hpp"><Filter>Memory_Infra</Filter></ClInclude>
+    <ClInclude Include="src\memory_infra\static_stage_vector.hpp"><Filter>Memory_Infra</Filter></ClInclude>
+    <ClInclude Include="src\memory_infra\static_mappings_table.hpp"><Filter>Memory_Infra</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\compiler\compact_expression_syntax.hpp"><Filter>Header Files</Filter></ClInclude>

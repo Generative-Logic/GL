@@ -1,0 +1,69 @@
+(=[14,15])	main	implication	(>[](implication75[u_14,u_15])(>[](implication75[u_15,u_14])(=[u_14,u_15])))	main	(implication75[14,15])	main	(implication75[15,14])	main
+(>[](implication75[u_14,u_15])(>[](implication75[u_15,u_14])(=[u_14,u_15])))	main	expansion	(implication6809[14,15])	main
+(implication6809[14,15])	main	reformulation for integration and	(&(implication75[14,15])(implication75[15,14]))_integration_goal	main
+(&(implication75[14,15])(implication75[15,14]))_integration_goal	main	expansion for integration	(=[14,15])_integration_goal	main
+(implication75[14,15])	main	validity name	(in2[repl_lev_4_0,repl_lev_4_1,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(in2[repl_lev_4_0,repl_lev_4_1,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	equality1	(in2[repl_lev_4_0,it_0_lev_4_1,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	(=[it_0_lev_4_1,repl_lev_4_1])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(in2[repl_lev_4_0,it_0_lev_4_1,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	disintegration	!(>[it_0_lev_4_1](in[it_0_lev_4_1,1])!(in2[repl_lev_4_0,it_0_lev_4_1,15]))	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+!(>[it_0_lev_4_1](in[it_0_lev_4_1,1])!(in2[repl_lev_4_0,it_0_lev_4_1,15]))	main_boundary_(=[14,15])_subproof_(implication75[14,15])	expansion	(existence0[1,repl_lev_4_0,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(existence0[1,repl_lev_4_0,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	implication	(>[1](in[1,u_force_lev_3_0])(existence0[u_1,1,u_15]))	main	(in[repl_lev_4_0,force_lev_3_0])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(>[1](in[1,u_force_lev_3_0])(existence0[u_1,1,u_15]))	main	expansion	(implication6[force_lev_3_0,1,15])	main
+(implication6[force_lev_3_0,1,15])	main	equality1	(implication6[force_lev_4_0,1,15])	main	(=[force_lev_4_0,force_lev_3_0])	main
+(implication6[force_lev_4_0,1,15])	main	disintegration	(&(&(&(implication0[15,force_lev_4_0])(implication1[15,1]))(implication6[force_lev_4_0,1,15]))(implication7[force_lev_4_0,15]))	main
+(&(&(&(implication0[15,force_lev_4_0])(implication1[15,1]))(implication6[force_lev_4_0,1,15]))(implication7[force_lev_4_0,15]))	main	expansion	(fXY[15,force_lev_4_0,1])	main
+(fXY[15,force_lev_4_0,1])	main	disintegration	!(>[force_lev_4_0](interval[1,4,2,13,force_lev_4_0])!(fXY[15,force_lev_4_0,1]))	main
+!(>[force_lev_4_0](interval[1,4,2,13,force_lev_4_0])!(fXY[15,force_lev_4_0,1]))	main	expansion	(sequence[1,4,2,13,15])	main
+(sequence[1,4,2,13,15])	main	disintegration	(&(sequence[1,4,2,13,15])(implication7081[15,5,12,10]))	main
+(&(sequence[1,4,2,13,15])(implication7081[15,5,12,10]))	main	expansion	(termSeq[1,4,5,2,13,12,10,15])	main
+(termSeq[1,4,5,2,13,12,10,15])	main	task formulation
+(=[force_lev_4_0,force_lev_3_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,9,11])(=[10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,13,force_lev_3_0])	main	(interval[1,4,2,13,force_lev_4_0])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(interval[1,4,2,13,force_lev_3_0])	main	disintegration	!(>[force_lev_3_0](interval[1,4,2,13,force_lev_3_0])!(fXY[14,force_lev_3_0,1]))	main
+!(>[force_lev_3_0](interval[1,4,2,13,force_lev_3_0])!(fXY[14,force_lev_3_0,1]))	main	expansion	(sequence[1,4,2,13,14])	main
+(sequence[1,4,2,13,14])	main	disintegration	(&(sequence[1,4,2,13,14])(implication7081[14,5,12,10]))	main
+(&(sequence[1,4,2,13,14])(implication7081[14,5,12,10]))	main	expansion	(termSeq[1,4,5,2,13,12,10,14])	main
+(termSeq[1,4,5,2,13,12,10,14])	main	task formulation
+(interval[1,4,2,13,force_lev_4_0])	main	disintegration	!(>[force_lev_4_0](interval[1,4,2,13,force_lev_4_0])!(fXY[15,force_lev_4_0,1]))	main
+(in[repl_lev_4_0,force_lev_3_0])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	implication	(>[1,2](in2[1,2,u_14])(in[1,u_force_lev_3_0]))	main	(in2[repl_lev_4_0,repl_lev_4_1,14])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(>[1,2](in2[1,2,u_14])(in[1,u_force_lev_3_0]))	main	expansion	(implication0[14,force_lev_3_0])	main
+(implication0[14,force_lev_3_0])	main	disintegration	(&(&(&(implication0[14,force_lev_3_0])(implication1[14,1]))(implication6[force_lev_3_0,1,14]))(implication7[force_lev_3_0,14]))	main
+(&(&(&(implication0[14,force_lev_3_0])(implication1[14,1]))(implication6[force_lev_3_0,1,14]))(implication7[force_lev_3_0,14]))	main	expansion	(fXY[14,force_lev_3_0,1])	main
+(fXY[14,force_lev_3_0,1])	main	disintegration	!(>[force_lev_3_0](interval[1,4,2,13,force_lev_3_0])!(fXY[14,force_lev_3_0,1]))	main
+(in2[repl_lev_4_0,repl_lev_4_1,14])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	premise element	(>[repl_lev_4_0,repl_lev_4_1](in2[repl_lev_4_0,repl_lev_4_1,14])(in2[repl_lev_4_0,repl_lev_4_1,15]))_integration_goal	main
+(>[repl_lev_4_0,repl_lev_4_1](in2[repl_lev_4_0,repl_lev_4_1,14])(in2[repl_lev_4_0,repl_lev_4_1,15]))_integration_goal	main	expansion for integration	(implication75[14,15])_integration_goal	main
+(=[it_0_lev_4_1,repl_lev_4_1])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termAt[5,13,12,10,14])(>[15](termAt[5,13,12,10,15])(=[14,15]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sequence[1,4,2,11,12])	main	(sequence[1,4,2,9,10])	main	(termAt[5,repl_lev_4_0,12,10,it_0_lev_4_1])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	(termAt[5,repl_lev_4_0,12,10,repl_lev_4_1])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termAt[5,13,12,10,14])(>[15](termAt[5,13,12,10,15])(=[14,15]))))))	main	theorem
+(sequence[1,4,2,11,12])	main	task formulation
+(sequence[1,4,2,9,10])	main	task formulation
+(termAt[5,repl_lev_4_0,12,10,it_0_lev_4_1])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	implication	(>[1,2](in2[1,2,u_15])(termAt[u_5,1,u_12,u_10,2]))	main	(in2[repl_lev_4_0,it_0_lev_4_1,15])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(>[1,2](in2[1,2,u_15])(termAt[u_5,1,u_12,u_10,2]))	main	expansion	(implication7081[15,5,12,10])	main
+(implication7081[15,5,12,10])	main	disintegration	(&(sequence[1,4,2,13,15])(implication7081[15,5,12,10]))	main
+(termAt[5,repl_lev_4_0,12,10,repl_lev_4_1])	main_boundary_(=[14,15])_subproof_(implication75[14,15])	implication	(>[1,2](in2[1,2,u_14])(termAt[u_5,1,u_12,u_10,2]))	main	(in2[repl_lev_4_0,repl_lev_4_1,14])	main_boundary_(=[14,15])_subproof_(implication75[14,15])
+(>[1,2](in2[1,2,u_14])(termAt[u_5,1,u_12,u_10,2]))	main	expansion	(implication7081[14,5,12,10])	main
+(implication7081[14,5,12,10])	main	disintegration	(&(sequence[1,4,2,13,14])(implication7081[14,5,12,10]))	main
+(implication75[15,14])	main	validity name	(in2[repl_lev_4_2,repl_lev_4_3,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(in2[repl_lev_4_2,repl_lev_4_3,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	equality1	(in2[repl_lev_4_2,it_0_lev_4_2,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	(=[it_0_lev_4_2,repl_lev_4_3])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(in2[repl_lev_4_2,it_0_lev_4_2,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	disintegration	!(>[it_0_lev_4_2](in[it_0_lev_4_2,1])!(in2[repl_lev_4_2,it_0_lev_4_2,14]))	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+!(>[it_0_lev_4_2](in[it_0_lev_4_2,1])!(in2[repl_lev_4_2,it_0_lev_4_2,14]))	main_boundary_(=[14,15])_subproof_(implication75[15,14])	expansion	(existence0[1,repl_lev_4_2,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(existence0[1,repl_lev_4_2,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1](in[1,u_force_lev_3_0])(existence0[u_1,1,u_14]))	main	(in[repl_lev_4_2,force_lev_3_0])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(>[1](in[1,u_force_lev_3_0])(existence0[u_1,1,u_14]))	main	expansion	(implication6[force_lev_3_0,1,14])	main
+(implication6[force_lev_3_0,1,14])	main	disintegration	(&(&(&(implication0[14,force_lev_3_0])(implication1[14,1]))(implication6[force_lev_3_0,1,14]))(implication7[force_lev_3_0,14]))	main
+(in[repl_lev_4_2,force_lev_3_0])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_13])(in[1,u_force_lev_3_0])))	main	(preorder[1,4,2,repl_lev_4_2])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	(preorder[1,4,repl_lev_4_2,13])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_13])(in[1,u_force_lev_3_0])))	main	expansion	(implication43[1,4,2,13,force_lev_3_0])	main
+(implication43[1,4,2,13,force_lev_3_0])	main	disintegration	(&(&(&(&(implication41[force_lev_3_0,1,4,2])(implication42[force_lev_3_0,1,4,13]))(implication43[1,4,2,13,force_lev_3_0]))(in[2,1]))(in[13,1]))	main
+(&(&(&(&(implication41[force_lev_3_0,1,4,2])(implication42[force_lev_3_0,1,4,13]))(implication43[1,4,2,13,force_lev_3_0]))(in[2,1]))(in[13,1]))	main	expansion	(interval[1,4,2,13,force_lev_3_0])	main
+(preorder[1,4,2,repl_lev_4_2])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1](in[1,u_force_lev_4_0])(preorder[u_1,u_4,u_2,1]))	main	(in[repl_lev_4_2,force_lev_4_0])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(>[1](in[1,u_force_lev_4_0])(preorder[u_1,u_4,u_2,1]))	main	expansion	(implication41[force_lev_4_0,1,4,2])	main
+(implication41[force_lev_4_0,1,4,2])	main	disintegration	(&(&(&(&(implication41[force_lev_4_0,1,4,2])(implication42[force_lev_4_0,1,4,13]))(implication43[1,4,2,13,force_lev_4_0]))(in[2,1]))(in[13,1]))	main
+(&(&(&(&(implication41[force_lev_4_0,1,4,2])(implication42[force_lev_4_0,1,4,13]))(implication43[1,4,2,13,force_lev_4_0]))(in[2,1]))(in[13,1]))	main	expansion	(interval[1,4,2,13,force_lev_4_0])	main
+(in[repl_lev_4_2,force_lev_4_0])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1,2](in2[1,2,u_15])(in[1,u_force_lev_4_0]))	main	(in2[repl_lev_4_2,repl_lev_4_3,15])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(>[1,2](in2[1,2,u_15])(in[1,u_force_lev_4_0]))	main	expansion	(implication0[15,force_lev_4_0])	main
+(implication0[15,force_lev_4_0])	main	disintegration	(&(&(&(implication0[15,force_lev_4_0])(implication1[15,1]))(implication6[force_lev_4_0,1,15]))(implication7[force_lev_4_0,15]))	main
+(in2[repl_lev_4_2,repl_lev_4_3,15])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	premise element	(>[repl_lev_4_2,repl_lev_4_3](in2[repl_lev_4_2,repl_lev_4_3,15])(in2[repl_lev_4_2,repl_lev_4_3,14]))_integration_goal	main
+(>[repl_lev_4_2,repl_lev_4_3](in2[repl_lev_4_2,repl_lev_4_3,15])(in2[repl_lev_4_2,repl_lev_4_3,14]))_integration_goal	main	expansion for integration	(implication75[15,14])_integration_goal	main
+(preorder[1,4,repl_lev_4_2,13])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1](in[1,u_force_lev_4_0])(preorder[u_1,u_4,1,u_13]))	main	(in[repl_lev_4_2,force_lev_4_0])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(>[1](in[1,u_force_lev_4_0])(preorder[u_1,u_4,1,u_13]))	main	expansion	(implication42[force_lev_4_0,1,4,13])	main
+(implication42[force_lev_4_0,1,4,13])	main	disintegration	(&(&(&(&(implication41[force_lev_4_0,1,4,2])(implication42[force_lev_4_0,1,4,13]))(implication43[1,4,2,13,force_lev_4_0]))(in[2,1]))(in[13,1]))	main
+(=[it_0_lev_4_2,repl_lev_4_3])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termAt[5,13,12,10,14])(>[15](termAt[5,13,12,10,15])(=[14,15]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sequence[1,4,2,11,12])	main	(sequence[1,4,2,9,10])	main	(termAt[5,repl_lev_4_2,12,10,it_0_lev_4_2])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	(termAt[5,repl_lev_4_2,12,10,repl_lev_4_3])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(termAt[5,repl_lev_4_2,12,10,it_0_lev_4_2])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1,2](in2[1,2,u_14])(termAt[u_5,1,u_12,u_10,2]))	main	(in2[repl_lev_4_2,it_0_lev_4_2,14])	main_boundary_(=[14,15])_subproof_(implication75[15,14])
+(termAt[5,repl_lev_4_2,12,10,repl_lev_4_3])	main_boundary_(=[14,15])_subproof_(implication75[15,14])	implication	(>[1,2](in2[1,2,u_15])(termAt[u_5,1,u_12,u_10,2]))	main	(in2[repl_lev_4_2,repl_lev_4_3,15])	main_boundary_(=[14,15])_subproof_(implication75[15,14])

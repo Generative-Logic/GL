@@ -13,30 +13,27 @@ struct RejectedSourceReplayFixture {
 ///        (`RejectedSourceReplay::ReplayVisit`), for direct calls of
 ///        `queueParkedExistence`.
 using ReplayVisit = RejectedSourceReplay::ReplayVisit;
-static void emitIntegrationRevivalToInternalMailIn(RejectedSourceReplay& target,
- const std::string& primaryConstituentPre, const std::string& primaryConstituentPost,
- const std::vector<std::string>& siblingsPre, const std::vector<std::string>& siblingsPost,
- const std::set<int>& levels, const std::string& validityName,
- const std::set<std::string>& equalitiesForOrigin, Memory& mb) {
- target.emitIntegrationRevivalToInternalMailIn(primaryConstituentPre, primaryConstituentPost,
-  siblingsPre, siblingsPost, levels, validityName, equalitiesForOrigin, mb);
-}
-static void emitIntegrationRevivalToInternalMailIn(RejectedSourceReplay& target,
- StrSpan primaryPre, StrSpan primaryPost, const StrSpan* siblingsPre, int32_t siblingsPreN,
- const StrSpan* siblingsPost, int32_t siblingsPostN, const int* levels, int32_t levelCount,
- StrSpan validityName, const StrSpan* equalitiesForOrigin, int32_t equalityN, Memory& mb) {
- target.emitIntegrationRevivalToInternalMailIn(primaryPre, primaryPost, siblingsPre,
-  siblingsPreN, siblingsPost, siblingsPostN, levels, levelCount, validityName,
-  equalitiesForOrigin, equalityN, mb);
-}
 template<class Owner, class... Args> static decltype(auto) hasPotentialParkedDemand(Owner& target, Args&&... args) { return target.hasPotentialParkedDemand(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) queueCanonicalWake(Owner& target, Args&&... args) { return target.queueCanonicalWake(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) queueParkedExistence(Owner& target, Args&&... args) { return target.queueParkedExistence(std::forward<Args>(args)...); }
-template<class Owner, class... Args> static decltype(auto) recordZoomInOrigin(Owner& target, Args&&... args) { return target.recordZoomInOrigin(std::forward<Args>(args)...); }
-template<class Owner, class... Args> static decltype(auto) releaseAncestorRejected2(Owner& target, Args&&... args) { return target.releaseAncestorRejected2(std::forward<Args>(args)...); }
-template<class Owner, class... Args> static decltype(auto) releaseAncestorRejectedIntegration2(Owner& target, Args&&... args) { return target.releaseAncestorRejectedIntegration2(std::forward<Args>(args)...); }
-template<class Owner, class... Args> static decltype(auto) releaseParkedProductIntoScope(Owner& target, Args&&... args) { return target.releaseParkedProductIntoScope(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) releaseAncestorRejected2(Owner& target, Args&&... args) { return target.template releaseAncestorRejectedImpl<false>(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) releaseAncestorRejectedIntegration2(Owner& target, Args&&... args) { return target.template releaseAncestorRejectedImpl<true>(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) resetParkedOrStatementRegistries(Owner& target, Args&&... args) { return target.resetParkedOrStatementRegistries(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) populateRoute3Matches(Owner& target, Args&&... args) { return target.populateRoute3Matches(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) wakeIntegrationParksByPredicate(Owner& target, Args&&... args) { return target.wakeIntegrationParksByPredicate(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) activeReplayMail(Args&&... args) { return RejectedSourceReplay::activeReplayMail(std::forward<Args>(args)...); }
+static int maxOriginsCap(const RejectedSourceReplay& target) { return target.maxOriginsCap(); }
+template<bool Integration> static const auto& selectRejectedMap(const Memory& mb) { return RejectedSourceReplay::selectRejectedMap<Integration>(mb); }
+template<class... Args> static decltype(auto) forEachSortedWake(Args&&... args) { return RejectedSourceReplay::forEachSortedWake(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) forEachConjunctionRefuter(Args&&... args) { return RejectedSourceReplay::forEachConjunctionRefuter(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) parseCaseDemandLeaf(Args&&... args) { return RejectedSourceReplay::parseCaseDemandLeaf(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) disjunctLeafRefutedOnChain(Args&&... args) { return RejectedSourceReplay::disjunctLeafRefutedOnChain(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) upsertInt64ToInt32(Args&&... args) { return RejectedSourceReplay::upsertInt64ToInt32(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) scopeClosedOrIgnoredOrHypo(Args&&... args) { return RejectedSourceReplay::scopeClosedOrIgnoredOrHypo(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) classifyDeferredOrEvent(Args&&... args) { return RejectedSourceReplay::classifyDeferredOrEvent(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) collectScopeAndAncestors(Args&&... args) { return RejectedSourceReplay::collectScopeAndAncestors(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) recordLocalDemandBuiltLevels(Args&&... args) { return RejectedSourceReplay::recordLocalDemandBuiltLevels(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) collectSortedHeldGatedRules(Args&&... args) { return RejectedSourceReplay::collectSortedHeldGatedRules(std::forward<Args>(args)...); }
 /// @brief Keep equality introductions eager in @p target: the unit tests'
 ///        eager reference world.
 static void keepEqualityIntroductionsEager(RejectedSourceReplay& target) { target.equalityIntroductionsEager = true; }

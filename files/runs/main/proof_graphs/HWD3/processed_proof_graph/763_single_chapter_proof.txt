@@ -1,0 +1,12 @@
+(preorder[N,*,c,m])	main	implication	(>[]!(lowerInClass[N,+,*,a,c,m])(preorder[N,*,c,m]))	main	!(lowerInClass[N,+,*,a,c,m])	main
+(>[]!(lowerInClass[N,+,*,a,c,m])(preorder[N,*,c,m]))	main	expansion	(implication20559[N,+,*,a,c,m])	main
+(implication20559[N,+,*,a,c,m])	main	disintegration	!(&!(preorder[N,*,c,m])!(lowerInClass[N,+,*,a,c,m]))	main
+!(&!(preorder[N,*,c,m])!(lowerInClass[N,+,*,a,c,m]))	main	expansion	(or295[N,*,c,m,+,a])	main
+(or295[N,*,c,m,+,a])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,c̃](in3[ã,ã,c̃,+])(>[b̃,d̃](in3[ã,b̃,d̃,*])(or295[N,*,c̃,d̃,+,ã]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,a,c,+])	main	(in3[a,b,m,*])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[b,d](in3[a,b,d,*])(or295[N,*,c,d,+,a]))))	main	theorem
+(in3[a,b,m,*])	main	disintegration	!(>[b](in[b,N])!(in3[a,b,m,*]))	main
+!(>[b](in[b,N])!(in3[a,b,m,*]))	main	expansion	(preorder[N,*,a,m])	main
+!(lowerInClass[N,+,*,a,c,m])	main	task formulation
+(preorder[N,*,a,m])	main	task formulation
+(in3[a,a,c,+])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

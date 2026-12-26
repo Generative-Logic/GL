@@ -41,6 +41,12 @@ USAGE_FIELDS = [
     ("negation", "allow_negation", False),
     ("negated_conclusion", "allow_negated_conclusion", False),
     ("positive_premise", "allow_positive_premise", True),
+    ("special_shapes", "allow_special_shapes", False),
+    ("domain", "allow_as_domain", False),
+    ("incubator_equality_head", "incubator_equality_head", True),
+    ("incubator_back_reformulation", "incubator_back_reformulation", True),
+    ("incubator_broadcast", "incubator_broadcast", True),
+    ("incubator_negated_head_contradiction", "incubator_negated_head_contradiction", False),
 ]
 
 # Batch settings outside the MPL entries: GUI name -> config key.
@@ -62,7 +68,7 @@ RUN_KEYS = ("format", "name", "description", "mpl_folder", "compiled_configs", "
             *model.MEMORY_LIMITS)
 CONFIG_KEYS = ("name", "anchor", "mpls", "filters", "conjecturer", "prover") + tuple(f for f, _ in BATCH_SETTINGS)
 BATCH_KEYS = ("tag",) + CONFIG_KEYS[1:]
-TREE_KEYS = ("name", "config", "parent", model.SHORTCUT_KEY)
+TREE_KEYS = ("name", "config", "parent", model.SHORTCUT_KEY, model.BOOK_TITLE_KEY)
 USAGE_KEYS = ("name", "combinable") + tuple(f for f, _, _ in USAGE_FIELDS)
 # A config's name: letters, digits and _, like a batch's.
 NAME = re.compile(r"[A-Za-z0-9_]+")
@@ -121,7 +127,9 @@ def check_usage(batch_tag, name, field, value):
 
     @details
     Counts and sizes are whole numbers from 0 (the minimum size likewise),
-    negation and negated conclusion yes or no.
+    negation, negated conclusion, positive premise, special shapes, domain,
+    incubator equality head, incubator broadcast, and incubator negated-head
+    contradiction are yes or no.
 
     @param batch_tag The batch, for the message.
     @param name The MPL, for the message.
@@ -130,7 +138,9 @@ def check_usage(batch_tag, name, field, value):
     @return None.
     """
     where = f"{batch_tag}: {name}"
-    if field in ("negation", "negated_conclusion", "positive_premise"):
+    if field in ("negation", "negated_conclusion", "positive_premise", "special_shapes", "domain",
+                 "incubator_equality_head", "incubator_back_reformulation", "incubator_broadcast",
+                 "incubator_negated_head_contradiction"):
         assert isinstance(value, bool), f"{where}: {field} must be yes or no, found {value!r}"
     else:
         assert type(value) is int and value >= 0, \
@@ -138,10 +148,16 @@ def check_usage(batch_tag, name, field, value):
 
 
 def check_parameter(batch_tag, entry, value):
-    """@brief Assert that a parameter value has the kind its catalog entry declares.
+    """@brief Assert that a parameter value has the kind its catalog entry declares, within the entry's range.
+
+    @details
+    A whole number whose entry states a range (`range`, `catalog._p`) lies
+    within it, both ends included: the native loader stops on a value outside
+    (for `maxNumberFilteredStatements`, `ProverInitialization::initialize`),
+    so the compile refuses it first, naming the setting as the page shows it.
 
     @param batch_tag The batch, for the message.
-    @param entry The parameter's catalog entry (`key`, `kind`).
+    @param entry The parameter's catalog entry (`key`, `kind`, `label`, `range`).
     @param value The value the run states.
     @return None.
     """
@@ -150,8 +166,10 @@ def check_parameter(batch_tag, entry, value):
         assert isinstance(value, bool), f"{where} must be on or off, found {value!r}"
     elif kind == catalog.INT:
         assert type(value) is int, f"{where} must be a whole number, found {value!r}"
-        maximum = catalog.INT_MAXIMUM.get(entry["key"])
-        assert maximum is None or value <= maximum, f"{where} must be at most {maximum}, found {value}"
+        if entry["range"] is not None:
+            low, high = entry["range"]
+            assert low <= value <= high, (f"{batch_tag}: {entry['label']} ({entry['key']}) must be from {low} to {high}, "
+                                          f"found {value}")
     elif kind == catalog.INT_LIST:
         assert isinstance(value, list) and all(type(v) is int for v in value), f"{where} must list whole numbers, found {value!r}"
     elif kind == catalog.STR_LIST:
@@ -174,7 +192,7 @@ def interface_by_name(interfaces):
     return {i["name"]: i for i in interfaces["interfaces"]}
 
 
-def expression_entry(interface, usage, definitions):
+def expression_entry(interface, usage, definitions, incubator_mode=False):
     """@brief Build one batch-config expression entry from an interface and a batch's usage of it.
 
     @details
@@ -187,11 +205,13 @@ def expression_entry(interface, usage, definitions):
     and `symmetric`.  The usage gives the conjecture
     generation fields; a usage field absent from the batch is left out of the
     entry, so the conjecturer applies its own default, except the count, which
-    every entry states.
+    every entry states. When `allow_special_shapes` is enabled, incubator mode
+    additionally restricts the single output slot to `(1)`.
 
-    @param interface The MPL's interface (from the run's interface file).
-    @param usage The batch's usage record of this MPL (dict with `name`).
-    @param definitions Dict MPL name -> library record from `mpl_check.library`.
+    @param interface      The MPL's interface (from the run's interface file).
+    @param usage          The batch's usage record of this MPL (dict with `name`).
+    @param definitions    Dict MPL name -> library record from `mpl_check.library`.
+    @param incubator_mode Whether the owning batch runs in incubator mode.
     @return The entry as a dict in the key order of the hand-written configs.
     """
     name = interface["name"]
@@ -228,6 +248,30 @@ def expression_entry(interface, usage, definitions):
     for field, key, _default in USAGE_FIELDS[1:]:
         if field in usage:
             entry[key] = usage[field]
+    if entry.get("allow_special_shapes"):
+        output_slots = [a for a in args if a["role"] == "output"]
+        assert len(output_slots) == 1 and len(entry["input_args"]) >= 1, (
+            f"{name}: special_shapes requires an operator with at least one input and one output"
+        )
+        if incubator_mode:
+            assert output_slots[0]["type"] == "(1)", (
+                f"{name}: incubator special_shapes requires a (1)-typed output"
+            )
+    if entry.get("allow_as_domain"):
+        assert len(entry["output_args"]) == 0 and len(entry["input_args"]) in (1, 2), (
+            f"{name}: domain requires a one- or two-input relation with no output"
+        )
+    if "incubator_equality_head" in entry:
+        assert len(entry["output_args"]) == 1 and len(entry["input_args"]) >= 1, (
+            f"{name}: incubator_equality_head requires an operator with at least one input and one output"
+        )
+    if "incubator_back_reformulation" in entry:
+        assert len(entry["output_args"]) == 1 and len(entry["input_args"]) >= 1, (
+            f"{name}: incubator_back_reformulation requires an operator with at least one input and one output"
+        )
+        assert not (entry["incubator_back_reformulation"] and entry.get("incubator_equality_head") is False), (
+            f"{name}: incubator_back_reformulation cannot be yes when incubator_equality_head is no"
+        )
     return entry
 
 
@@ -362,10 +406,13 @@ def compile_batch(batch, interfaces, definitions, mpl_folder, supplied=None, com
     used = [u["name"] for u in batch["mpls"]]
     assert len(set(used)) == len(used), f"{batch['tag']}: an MPL is listed twice"
     assert anchor in used, f"{batch['tag']}: the anchor {anchor} is not among the batch's MPLs"
+    incubator_mode = bool(batch.get("prover", {}).get("incubator_mode", False))
     for usage in batch["mpls"]:
         model.check_known_keys(f"{tag}: {usage['name']}", usage, USAGE_KEYS)
         assert usage["name"] in by_name, f"{batch['tag']}: {usage['name']!r} has no interface in the run's MPL folder"
-        config[usage["name"]] = expression_entry(by_name[usage["name"]], dict(usage, batch=tag), definitions)
+        config[usage["name"]] = expression_entry(
+            by_name[usage["name"]], dict(usage, batch=tag), definitions, incubator_mode=incubator_mode
+        )
     # The native compiler compiles a batch's definitions from the batch's own entries: an MPL whose body names an MPL
     # the batch does not use stops it ("Definition argument count mismatch"), so the batch must use that MPL too.
     for name in used:
@@ -373,9 +420,10 @@ def compile_batch(batch, interfaces, definitions, mpl_folder, supplied=None, com
         assert not missing, (f"{tag}: {name} uses {', '.join(missing)}, which the batch does not use; "
                              f"use {'it' if len(missing) == 1 else 'them'} in the batch too")
     anchor_args = [a["name"] for a in by_name[anchor]["args"]]
-    # The conjecturer runs only when the batch generates conjectures; a filter rule acts only on what it generates.
+    # The conjecturer runs only when the batch generates conjectures; a filter rule acts on MPLs active via count, special shapes, or domain.
     generated = ([] if batch.get("generate_conjectures") is False
-                 else [u["name"] for u in batch["mpls"] if (u.get("count") or 0) > 0])
+                 else [u["name"] for u in batch["mpls"]
+                       if (u.get("count") or 0) > 0 or u.get("special_shapes") or u.get("domain")])
     compiled_filters, report = filters.compile_filters(batch.get("filters", {}), by_name, used, anchor_args, generated)
     config.update(compiled_filters)
     parameters = {k: v for k, v in batch.get("conjecturer", {}).items()}
@@ -383,6 +431,9 @@ def compile_batch(batch, interfaces, definitions, mpl_folder, supplied=None, com
         f"{batch['tag']}: unknown conjecturer parameter {sorted(set(parameters) - set(catalog.CONJECTURER_BY_KEY))}"
     for key, value in parameters.items():
         check_parameter(tag, catalog.CONJECTURER_BY_KEY[key], value)
+    if "max_operator_output_uses" in parameters:
+        assert parameters["max_operator_output_uses"] >= 1, \
+            f"{tag}: max_operator_output_uses must be at least 1, found {parameters['max_operator_output_uses']!r}"
     config["parameters"] = parameters
     check_cancellative_operators(batch, interfaces)
     check_operator_constants(batch, interfaces)
@@ -776,9 +827,13 @@ def check_tree(run):
         if model.SHORTCUT_KEY in batch:
             assert batch["name"] in ends, (f"batch {batch['name']} holds a shortcut choice, but only a branch's tip "
                                            f"does; its branch continues below it")
+        if model.BOOK_TITLE_KEY in batch:
+            assert batch["name"] in ends, (f"batch {batch['name']} holds a book title, but only a branch's tip does; "
+                                           f"its branch continues below it")
     from run_modes import batch_schedule
     for tip in ends:
         run_tree.shortcut_count(run["batches"], tip)
+        run_tree.book_title(run["batches"], tip)
         batch_schedule(run_tree.root_path(run["batches"], tip))
     return order
 

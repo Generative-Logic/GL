@@ -33,6 +33,15 @@ struct CompilationReuseState {
     /// stay definitions; only the reuse keys of definition bodies read the
     /// alias as its winner.
     CompilationReplacements compilationAliases;
+    /// The existence entities whose elements `finalizeCompilationReplacements`
+    /// rewrote and that are still registered, over all its calls since the
+    /// last `takeRenamedExistences`: the load's call and the compile's call
+    /// of one process both add to it. A recorded existence the replacement
+    /// retires later is removed with it. The compile consumes the record
+    /// right after its replacement (`takeRenamedExistences`,
+    /// `ExistenceRuleCompiler::compileRenamedExistenceImplications`), so a
+    /// state recorded after a compile holds none.
+    std::set<std::string> renamedExistences;
     bool compilationNamesFrozen = false;
 };
 
@@ -58,6 +67,29 @@ CompilationReuse(CompiledDefinitionRegistry& definitions);
 /// @param defaultSignature Public signature retained for forced registration.
 /// @return Retained compact expression.
 std::string excludeRepetitions(const std::vector<EncodedExpression>& encodedTail, const std::vector<EncodedExpression>& encodedHead, const std::string& newCoreExpressionName, const std::string& category, const bool force, const std::string defaultSignature);
+
+/// @brief Look up a structurally equivalent compiled definition without registering or mutating state.
+///
+/// @details
+/// Computes the canonical reuse key (`registryReuseKey`) for `@p encodedTail`,
+/// `@p encodedHead`, and `@p category`, and queries `repetitionExclusionMap`.
+/// When a matching compiled definition already exists, reconstructs its
+/// instantiated compact expression with `combineUnchangeablePaths` and
+/// `createArgList` without mutating any reuse map, definition table, or name
+/// counter. When `@p encodedTail` is empty or no entry matches, leaves
+/// `@p outCompact` unmodified and returns `false`.
+///
+/// @param encodedTail Ordered premise expressions.
+/// @param encodedHead Ordered head expressions.
+/// @param category Logical definition category (`"existence"`, `"and"`, etc.).
+/// @param outCompact Output compact expression `(name[args])` on hit.
+/// @return True iff an existing compiled definition matched in the registry.
+/// @invariant Pure and read-only; mutates no registry, counter, or reuse map.
+/// @see excludeRepetitions, registryReuseKey.
+bool tryLookupRepetition(const std::vector<EncodedExpression>& encodedTail,
+                         const std::vector<EncodedExpression>& encodedHead,
+                         const std::string& category,
+                         std::string& outCompact) const;
 
 /// @brief Find a compiled OR by its ordered defining elements.
 ///
@@ -249,9 +281,41 @@ void registerLoadedNamedCompilations(const std::vector<std::string>& names);
 
 /// @brief Rewrite and retire numbered definitions before proof consumers start.
 ///
-/// @details Preserves category separation, registration order and argument mappings.
+/// @details Preserves category separation, registration order and argument
+/// mappings. Every existence entity one of whose elements the rewrite renames
+/// is added to the record of renamed existences (`renamedExistences`): the
+/// rename can give an existence over a numbered element two public elements,
+/// and with them the existence-implication list its mint did not compile
+/// (I-209). A recorded existence the replacement retires is erased from the
+/// record with its entity. The record grows over every call until
+/// `takeRenamedExistences` consumes it.
 /// @return None.
+/// @invariant Afterwards every recorded name is a registered existence entity.
+/// @see takeRenamedExistences,
+///      ExistenceRuleCompiler::compileRenamedExistenceImplications.
 void finalizeCompilationReplacements();
+
+/// @brief Hand over the record of the existences the replacement renamed,
+///        and empty it.
+///
+/// @details
+/// The record holds every existence entity one of whose elements
+/// `finalizeCompilationReplacements` rewrote since the last call, over all
+/// its calls in this process: the call after a GL binary is loaded
+/// (`CompilationPersistence::loadGlBinary`) and the call after the configured
+/// definitions are compiled (`StructuralCompiler::compileCoreExpressionMap`).
+/// That compile passes it on at once to
+/// `ExistenceRuleCompiler::compileRenamedExistenceImplications`, which
+/// compiles the existence-implication lists the renames made due. A second
+/// call without a replacement in between returns an empty set.
+///
+/// @return The recorded names, in name order.
+/// @invariant Every returned name is a registered existence entity
+///            (`finalizeCompilationReplacements` erases a retired one from
+///            the record); the record is empty afterwards.
+/// @see finalizeCompilationReplacements,
+///      ExistenceRuleCompiler::compileRenamedExistenceImplications.
+std::set<std::string> takeRenamedExistences();
 
     /// @brief Register the normalized identities of an already stored definition.
     /// @details Preserves the identity enumeration and public-name precedence order.
@@ -303,15 +367,17 @@ void finalizeCompilationReplacements();
     /// @return None.
     void restoreReplacement(const std::string& name, const CompilationReplacement& replacement);
     /// @brief Clear reuse indexes and replacement metadata for a fresh compiler input.
-    /// @details Definition stores and the public-name phase state are unchanged.
+    /// @details The record of renamed existences is cleared with them.
+    /// Definition stores and the public-name phase state are unchanged.
     /// @return None.
     void clear();
     /// @brief Read the complete value state of this reuse component.
     ///
     /// @details
-    /// The view covers every reuse index, the replacement metadata and the
-    /// public-name phase flag; the bound definition stores are not part of
-    /// it. A copy of the view is what `restoreState` accepts, so a compiled
+    /// The view covers every reuse index, the replacement metadata, the
+    /// record of renamed existences and the public-name phase flag; the
+    /// bound definition stores are not part of it. A copy of the view is
+    /// what `restoreState` accepts, so a compiled
     /// configuration can be recorded once and installed into another
     /// component bound to an equal registry.
     ///
@@ -321,10 +387,11 @@ void finalizeCompilationReplacements();
     /// @brief Replace the complete value state with a recorded one.
     ///
     /// @details
-    /// Every reuse index, the replacement metadata and the public-name phase
-    /// flag become copies of @p recorded; the bound definition stores are not
-    /// touched. The caller installs the matching registry, so the restored
-    /// indexes name the entities they were recorded with.
+    /// Every reuse index, the replacement metadata, the record of renamed
+    /// existences and the public-name phase flag become copies of
+    /// @p recorded; the bound definition stores are not touched. The caller
+    /// installs the matching registry, so the restored indexes name the
+    /// entities they were recorded with.
     ///
     /// @param recorded State read through `state` from a component whose
     ///        registry equals this component's registry.
@@ -360,6 +427,7 @@ void retireNumberedCompilation(const CompilationReuseValue& numbered, const Comp
 /// @return Ordered expression strings.
 std::vector<std::string> splitNormalizedKey(const std::vector<std::string> normalizedKey);
 
+    CompiledDefinitionRegistry& definitions;
     CompiledExpressionMap& compiledExpressions;
     ce::CoreExpressionMap& coreExpressionMap;
 };

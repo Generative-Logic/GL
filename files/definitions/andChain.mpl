@@ -1,0 +1,23 @@
+(andChain[N,s,+,i0,i1,n,X,E]) :=
+(&
+	(sequence[N,+,i0,n,X])
+	(&
+		!(>[m]
+			(in2[n,m,s])
+			!(sequence[N,+,i0,m,E])
+		)
+		(>[i,x]
+			(in2[i,x,X])
+			(>[e]
+				(in2[i,e,E])
+				(>[j]
+					(in2[i,j,s])
+					(>[f]
+						(in2[j,f,E])
+						(andGate[i0,i1,e,x,f])
+					)
+				)
+			)
+		)
+	)
+)

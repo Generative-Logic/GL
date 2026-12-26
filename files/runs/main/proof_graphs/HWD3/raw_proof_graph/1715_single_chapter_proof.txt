@@ -1,0 +1,15 @@
+(agree[1,4,9,13,15])	main	validity name	(in2[repl_lev_3_4,repl_lev_3_5,15])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])
+(in2[repl_lev_3_4,repl_lev_3_5,15])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](sumWord[1,4,2,6,9,10,11,12,13])(>[14,15](sumCell[2,6,3,14,10,11,12,15])(in2[14,15,13]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sumCell[2,6,3,repl_lev_3_4,10,11,12,repl_lev_3_5])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])	(sumWord[1,4,2,6,9,10,11,12,15])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](sumWord[1,4,2,6,9,10,11,12,13])(>[14,15](sumCell[2,6,3,14,10,11,12,15])(in2[14,15,13]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(sumCell[2,6,3,repl_lev_3_4,10,11,12,repl_lev_3_5])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](rippleCarry[1,3,4,2,6,9,10,11,12,13])(>[14](in2[9,14,3])(>[](sequence[1,4,2,14,12])(>[15,16](in2[15,16,13])(sumCell[2,6,3,15,10,11,12,16]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[9,14,3])	main	(in2[repl_lev_3_4,repl_lev_3_5,13])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])	(rippleCarry[1,3,4,2,6,9,10,11,12,13])	main	(sequence[1,4,2,14,12])	main
+(in2[9,14,3])	main	task formulation
+(in2[repl_lev_3_4,repl_lev_3_5,13])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])	premise element	(>[repl_lev_3_4](preorder[1,4,repl_lev_3_4,9])(>[repl_lev_3_5](in2[repl_lev_3_4,repl_lev_3_5,13])(in2[repl_lev_3_4,repl_lev_3_5,15])))_integration_goal	main
+(>[repl_lev_3_4](preorder[1,4,repl_lev_3_4,9])(>[repl_lev_3_5](in2[repl_lev_3_4,repl_lev_3_5,13])(in2[repl_lev_3_4,repl_lev_3_5,15])))_integration_goal	main	expansion for integration	(agree[1,4,9,13,15])_integration_goal	main
+(rippleCarry[1,3,4,2,6,9,10,11,12,13])	main	task formulation
+(sequence[1,4,2,14,12])	main	implication	(>[1](in2[u_9,1,u_3])(sequence[u_1,u_4,u_2,1,u_12]))	main	(in2[9,14,3])	main
+(>[1](in2[u_9,1,u_3])(sequence[u_1,u_4,u_2,1,u_12]))	main	expansion	(implication7189[9,3,1,4,2,12])	main
+(implication7189[9,3,1,4,2,12])	main	disintegration	(&(&(&(&(sequence[1,4,2,9,10])(sequence[1,4,2,9,11]))(sequence[1,4,2,9,13]))(implication7189[9,3,1,4,2,12]))(implication7190[10,11,12,13,3,2,6]))	main
+(&(&(&(&(sequence[1,4,2,9,10])(sequence[1,4,2,9,11]))(sequence[1,4,2,9,13]))(implication7189[9,3,1,4,2,12]))(implication7190[10,11,12,13,3,2,6]))	main	expansion	(rippleCarry[1,3,4,2,6,9,10,11,12,13])	main
+(sumWord[1,4,2,6,9,10,11,12,15])	main	task formulation
+(preorder[1,4,repl_lev_3_4,9])	main_boundary_(agree[1,4,9,13,15])_subproof_(agree[1,4,9,13,15])	premise element	(>[repl_lev_3_4](preorder[1,4,repl_lev_3_4,9])(>[repl_lev_3_5](in2[repl_lev_3_4,repl_lev_3_5,13])(in2[repl_lev_3_4,repl_lev_3_5,15])))_integration_goal	main

@@ -1,0 +1,35 @@
+(bitWord[N,+,i0,i2,n,P])	main	implication	(>[](sequence[N,+,i0,n,P])(>[](bitSeq[N,+,i2,P])(bitWord[N,+,i0,i2,n,P])))	main	(bitSeq[N,+,i2,P])	main	(sequence[N,+,i0,n,P])	main
+(bitSeq[N,+,i2,P])	main	validity name	(strictOrder[N,+,m,i2])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+(>[](sequence[N,+,i0,n,P])(>[](bitSeq[N,+,i2,P])(bitWord[N,+,i0,i2,n,P])))	main	expansion	(implication7684[N,+,i0,n,P,i2])	main
+(implication7684[N,+,i0,n,P,i2])	main	reformulation for integration and	(&(sequence[N,+,i0,n,P])(bitSeq[N,+,i2,P]))_integration_goal	main
+(&(sequence[N,+,i0,n,P])(bitSeq[N,+,i2,P]))_integration_goal	main	expansion for integration	(bitWord[N,+,i0,i2,n,P])_integration_goal	main
+(strictOrder[N,+,m,i2])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,c̃](notGate[i0,i1,ã,c̃])(strictOrder[N,+,ã,i2])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(notGate[i0,i1,m,c])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+(notGate[i0,i1,m,c])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(>[z̃](in2[x̃,z̃,Q])(notGate[i0,i1,ỹ,z̃])))	main	(in2[x,c,Q])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	(in2[x,m,P])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+(in2[x,c,Q])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	disintegration	!(>[c](in[c,N])!(in2[x,c,Q]))	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+!(>[c](in[c,N])!(in2[x,c,Q]))	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	expansion	(existence0[N,x,Q])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+(existence0[N,x,Q])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,Q]))	main	(in[x,X])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+(in[x,X])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	(in2[x,m,P])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])
+(in2[x,m,P])	main_boundary_(bitWord[N,+,i0,i2,n,P])_subproof_(bitSeq[N,+,i2,P])	premise element	(>[x,m](in2[x,m,P])(strictOrder[N,+,m,i2]))_integration_goal	main
+(>[x,m](in2[x,m,P])(strictOrder[N,+,m,i2]))_integration_goal	main	expansion for integration	(bitSeq[N,+,i2,P])_integration_goal	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,Q]))	main	expansion	(implication6[X,N,Q])	main
+(implication6[X,N,Q])	main	equality1	(implication6[Y,N,Q])	main	(=[Y,X])	main
+(=[Y,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,n,X])	main	(interval[N,+,i0,n,Y])	main
+(implication6[Y,N,Q])	main	disintegration	(&(&(&(implication0[Q,Y])(implication1[Q,N]))(implication6[Y,N,Q]))(implication7[Y,Q]))	main
+(&(&(&(implication0[Q,Y])(implication1[Q,N]))(implication6[Y,N,Q]))(implication7[Y,Q]))	main	expansion	(fXY[Q,Y,N])	main
+(fXY[Q,Y,N])	main	disintegration	!(>[Y](interval[N,+,i0,n,Y])!(fXY[Q,Y,N]))	main
+(interval[N,+,i0,n,X])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+(interval[N,+,i0,n,Y])	main	disintegration	!(>[Y](interval[N,+,i0,n,Y])!(fXY[Q,Y,N]))	main
+!(>[Y](interval[N,+,i0,n,Y])!(fXY[Q,Y,N]))	main	expansion	(sequence[N,+,i0,n,Q])	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7943[P,Q,i0,i1]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(>[z̃](in2[x̃,z̃,Q])(notGate[i0,i1,ỹ,z̃])))	main	expansion	(implication7943[P,Q,i0,i1])	main
+(implication7943[P,Q,i0,i1])	main	disintegration	(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7943[P,Q,i0,i1]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	expansion	(implication0[P,X])	main
+(implication0[P,X])	main	disintegration	(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main
+(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main	expansion	(fXY[P,X,N])	main
+(fXY[P,X,N])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main	expansion	(sequence[N,+,i0,n,P])	main
+(sequence[N,+,i0,n,P])	main	disintegration	(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7943[P,Q,i0,i1]))	main
+(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7943[P,Q,i0,i1]))	main	expansion	(notWord[N,+,i0,i1,n,P,Q])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](notGate[i0,i1,a,c])(strictOrder[N,+,a,i2])))	main	theorem
+(notWord[N,+,i0,i1,n,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

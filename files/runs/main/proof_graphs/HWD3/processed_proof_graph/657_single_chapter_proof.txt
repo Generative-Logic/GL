@@ -1,0 +1,10 @@
+(in2[a,b,f])	main	equality1	(in2[a_copy,b_copy,f])	main	(=[b_copy,b])	main	(=[a_copy,a])	main
+(in2[a_copy,b_copy,f])	main	implication	(>[x̃](=[x̃,a])(>[ỹ](=[ỹ,b])(in2[x̃,ỹ,f])))	main	(=[b_copy,b])	main	(=[a_copy,a])	main
+(=[b_copy,b])	main	symmetry of equality	(=[b,b_copy])	main
+(=[b,b_copy])	main	variable copy
+(=[a_copy,a])	main	symmetry of equality	(=[a,a_copy])	main
+(=[a,a_copy])	main	variable copy
+(>[x̃](=[x̃,a])(>[ỹ](=[ỹ,b])(in2[x̃,ỹ,f])))	main	expansion	(implication6533[a,b,f])	main
+(implication6533[a,b,f])	main	disintegration	(&(&(implication6531[f,a])(implication6532[f,b]))(implication6533[a,b,f]))	main
+(&(&(implication6531[f,a])(implication6532[f,b]))(implication6533[a,b,f]))	main	expansion	(EnumerationRelationSet1[a,b,f])	main
+(EnumerationRelationSet1[a,b,f])	main	task formulation

@@ -32,6 +32,8 @@ import html as html_lib
 import json
 import re
 from dataclasses import dataclass
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
 import expression_utils
@@ -81,10 +83,13 @@ def _leading_span_end(html: str) -> int:
 
 # Combining accents in literal text; book-variable display uses a hat.
 _MARKED = re.compile("([A-Za-z0-9])([\u0302\u0303]+)")
+_COPY_MARKS = re.compile("ᶜ+")
+_MULTI_SPACE = re.compile(r" {2,}")
 # The spacing forms of the combining marks, drawn above a digit.
 _SPACING_MARKS = {"\u0302": "\u02c6", "\u0303": "\u02dc"}
 # A word whose hyphens each stand between two letters or digits (`ripple-carry`), kept as one group by `split`.
 _HYPHENATED = re.compile(r"([^\W_]+(?:-[^\W_]+)+)")
+_EXPANDED_DEFINITION = None
 
 
 def _html_marks(text: str) -> str:
@@ -103,14 +108,22 @@ def _html_marks(text: str) -> str:
     @param text Escaped HTML text.
     @return The text with every marked letter or digit wrapped.
     """
-    def wrap(match):
-        base, marks = match.group(1), match.group(2)
-        if base.isdigit():
-            spacing = "".join(_SPACING_MARKS[mark] for mark in marks)
-            return f'<span class="rf-acc-digit" data-acc="{spacing}">{base}</span>'
-        return f'<span class="rf-acc">{base}{marks}</span>'
-    accented = _MARKED.sub(wrap, text)
-    return re.sub("ᶜ+", lambda match: '<sup class="rf-copy">' + "c" * len(match.group()) + "</sup>", accented)
+    if "\u0302" not in text and "\u0303" not in text and _COPY_MARK not in text:
+        return text
+    if "\u0302" in text or "\u0303" in text:
+        def wrap(match):
+            base, marks = match.group(1), match.group(2)
+            if base.isdigit():
+                spacing = "".join(_SPACING_MARKS[mark] for mark in marks)
+                return f'<span class="rf-acc-digit" data-acc="{spacing}">{base}</span>'
+            return f'<span class="rf-acc">{base}{marks}</span>'
+        text = _MARKED.sub(wrap, text)
+    if _COPY_MARK in text:
+        text = _COPY_MARKS.sub(
+            lambda match: '<sup class="rf-copy">' + "c" * len(match.group()) + "</sup>",
+            text,
+        )
+    return text
 
 
 class _Spelling:
@@ -140,7 +153,12 @@ class _Spelling:
         @param value Literal text.
         @return The spelled text.
         """
-        return _html_marks(html_lib.escape(value, quote=False)) if self.as_html else value
+        if not self.as_html:
+            return value
+        if ("&" not in value and "<" not in value and ">" not in value
+                and "\u0302" not in value and "\u0303" not in value and _COPY_MARK not in value):
+            return value
+        return _html_marks(html_lib.escape(value, quote=False))
 
     def words(self, value: str) -> str:
         """
@@ -437,23 +455,18 @@ def _copy_marked(text: str, copies: int) -> str:
     return text + _COPY_MARK * copies
 
 
-def display_token(token: str, spelling: _Spelling) -> str:
+@lru_cache(maxsize=16384)
+def _display_token_cached(token: str, as_html: bool) -> str:
     """
-    @brief Spell one MPL argument token for a readable caption.
-
-    @details Anchor numerals `i<k>` become the digit string, indexed variables
-    (`v`, `V`, `w`, `W`, `y`, `Y` with digits) get subscripts, the carrier `N`
-    becomes ℕ, the multiplication slot `*` becomes `·`, and every `_copy`
-    suffix adds a superscript c (`_copy_marked`). A name of the books keeps
-    its letter and index (HTML `sub`); its stored bound mark is displayed as
-    a hat and a copy suffix follows the indexed symbol. The formal token is
-    never rewritten. Any other token is spelled literally apart from copies.
-
+    @brief Cached worker for `display_token` keyed by `(token, as_html)`.
+    @details Maps anchor numerals, indexed variables, carrier `N`, `*`,
+    book names with optional bound marks, and trailing `_copy` suffixes,
+    preserving invalid copy-on-bound-variable assertions.
     @param token MPL argument token.
-    @param spelling Output form.
+    @param as_html True for HTML spelling, False for plain text spelling.
     @return The spelled token.
-    @invariant A variable bound inside an implication cannot carry a copy suffix.
     """
+    spelling = _HTML if as_html else _TEXT
     match = _ANCHOR_NUMERAL.fullmatch(token)
     if match:
         return spelling.text(_copy_marked(match.group(1), len(match.group(2)) // 5))
@@ -480,6 +493,26 @@ def display_token(token: str, spelling: _Spelling) -> str:
         base = base[:-5]
         copies += 1
     return spelling.text(_copy_marked(base, copies))
+
+
+def display_token(token: str, spelling: _Spelling) -> str:
+    """
+    @brief Spell one MPL argument token for a readable caption.
+
+    @details Anchor numerals `i<k>` become the digit string, indexed variables
+    (`v`, `V`, `w`, `W`, `y`, `Y` with digits) get subscripts, the carrier `N`
+    becomes ℕ, the multiplication slot `*` becomes `·`, and every `_copy`
+    suffix adds a superscript c (`_copy_marked`). A name of the books keeps
+    its letter and index (HTML `sub`); its stored bound mark is displayed as
+    a hat and a copy suffix follows the indexed symbol. The formal token is
+    never rewritten. Any other token is spelled literally apart from copies.
+
+    @param token MPL argument token.
+    @param spelling Output form.
+    @return The spelled token.
+    @invariant A variable bound inside an implication cannot carry a copy suffix.
+    """
+    return _display_token_cached(token, spelling.as_html)
 
 
 def text_token(token: str) -> str:
@@ -803,6 +836,34 @@ def _conjunction_parts(node: Conjunction) -> list[object]:
     return parts
 
 
+@lru_cache(maxsize=16384)
+def _names_in_one(expression: object) -> frozenset[str]:
+    """
+    @brief Collect all atom arguments and implication binders in one immutable expression.
+    @details Performs one non-recursive depth-first traversal over `Atom`,
+    `Implication`, `Conjunction`, and `Negation` nodes.
+    @param expression Parsed MPL expression tree.
+    @return Frozenset of argument and binder tokens.
+    """
+    names: set[str] = set()
+    stack = [expression]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Atom):
+            names.update(node.arguments)
+        elif isinstance(node, Implication):
+            names.update(node.bound_variables)
+            stack.append(node.premise)
+            stack.append(node.conclusion)
+        elif isinstance(node, Conjunction):
+            stack.extend(node.parts)
+        elif isinstance(node, Negation):
+            stack.append(node.inner)
+        else:
+            assert False, f"unknown MPL node {node!r}"
+    return frozenset(names)
+
+
 def _names_in(*expressions) -> set[str]:
     """
     @brief The argument and binder tokens of parsed MPL expressions.
@@ -813,20 +874,11 @@ def _names_in(*expressions) -> set[str]:
     @param expressions Parsed MPL expressions.
     @return Every atom argument and every bound variable of an implication.
     """
+    if len(expressions) == 1:
+        return set(_names_in_one(expressions[0]))
     names: set[str] = set()
     for expression in expressions:
-        for found in _atoms_of(expression):
-            names.update(found.arguments)
-        stack = [expression]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, Implication):
-                names.update(node.bound_variables)
-                stack += [node.premise, node.conclusion]
-            elif isinstance(node, Conjunction):
-                stack += list(node.parts)
-            elif isinstance(node, Negation):
-                stack.append(node.inner)
+        names.update(_names_in_one(expression))
     return names
 
 
@@ -877,7 +929,7 @@ def read_shared_definition_registry(gl_binaries_dir) -> dict[str, dict]:
         return json.load(handle)
 
 
-def load_compiled_definitions(gl_binaries_dir) -> dict[str, dict]:
+def load_compiled_definitions(gl_binaries_dir, registry: dict[str, dict] | None = None) -> dict[str, dict]:
     """
     @brief Read the compiled-name and user definitions from the GL binaries.
 
@@ -889,11 +941,14 @@ def load_compiled_definitions(gl_binaries_dir) -> dict[str, dict]:
     directory is a graph without compiled names and yields an empty registry.
 
     @param gl_binaries_dir Directory holding the GL binary JSON files.
+    @param registry Optional preloaded shared definition registry.
     @return Mapping from definition name to its definition entry.
     @see read_shared_definition_registry
     """
+    if registry is None:
+        registry = read_shared_definition_registry(gl_binaries_dir)
     definitions: dict[str, dict] = {}
-    for name, entry in read_shared_definition_registry(gl_binaries_dir).items():
+    for name, entry in registry.items():
         if entry["category"] != "atomic":
             definitions[name] = {
                 "category": entry["category"],
@@ -901,6 +956,62 @@ def load_compiled_definitions(gl_binaries_dir) -> dict[str, dict]:
                 "elements": list(entry["elements"]),
             }
     return definitions
+
+
+@lru_cache(maxsize=8192)
+def _parsed_compiled_entry(
+    category: str,
+    signature_str: str,
+    elements_strs: tuple[str, ...],
+) -> tuple[bool, tuple[str, ...], tuple[object, ...], tuple[str, ...], tuple[str, ...], str | None, int, tuple[tuple[int, str], ...]]:
+    """
+    @brief Parse and pre-analyze a compiled definition's signature, elements, digits, and anchor layout.
+    @details Parses the signature and element expressions once per compiled entry,
+    collects ordered bound digits and any `u_` parameters missing from the
+    signature, and extracts leading anchor metadata for `implication` theorems.
+    @param category Definition category (`and`, `or`, `existence`, `implication`).
+    @param signature_str Canonical MPL signature string.
+    @param elements_strs Tuple of canonical MPL element strings.
+    @return Tuple `(sig_is_atom, sig_args, elements, digits, bad_u_params, anchor_head, anchor_len, anchor_digit_positions)`.
+    """
+    signature = parse_mpl(signature_str)
+    if not isinstance(signature, Atom):
+        return False, (), (), (), (), None, 0, ()
+    sig_args = signature.arguments
+    sig_set = set(sig_args)
+    elements = tuple(parse_mpl(element) for element in elements_strs)
+    digits: list[str] = []
+    seen_digits: set[str] = set()
+    bad_u_params: list[str] = []
+    for element in elements:
+        for found in _atoms_of(element):
+            for token in found.arguments:
+                if token.isdigit():
+                    if token not in seen_digits:
+                        seen_digits.add(token)
+                        digits.append(token)
+                elif token.startswith("u_") and token not in sig_set:
+                    bad_u_params.append(token)
+    anchor_head: str | None = None
+    anchor_len = 0
+    anchor_digit_positions: tuple[tuple[int, str], ...] = ()
+    if category == "implication" and elements and _is_anchor(elements[0]):
+        anchor = elements[0]
+        anchor_head = anchor.head
+        anchor_len = len(anchor.arguments)
+        anchor_digit_positions = tuple(
+            (position, token) for position, token in enumerate(anchor.arguments) if token.isdigit()
+        )
+    return (
+        True,
+        sig_args,
+        elements,
+        tuple(digits),
+        tuple(bad_u_params),
+        anchor_head,
+        anchor_len,
+        anchor_digit_positions,
+    )
 
 
 def _instantiate(entry: dict, atom: Atom, rename,
@@ -923,39 +1034,40 @@ def _instantiate(entry: dict, atom: Atom, rename,
     @invariant Every parameter of the elements belongs to the signature, and
     every anchor of a compiled theorem has its canonical slot names.
     """
-    signature = parse_mpl(entry["signature"])
-    assert isinstance(signature, Atom) and len(signature.arguments) == len(atom.arguments), (
-        f"compiled name {atom.head} used with the wrong arity: {atom.arguments!r}")
-    mapping = dict(zip(signature.arguments, atom.arguments))
-    elements = [parse_mpl(element) for element in entry["elements"]]
-    digits: list[str] = []
-    for element in elements:
-        for found in _atoms_of(element):
-            for token in found.arguments:
-                if token.isdigit():
-                    if token not in digits:
-                        digits.append(token)
-                else:
-                    assert not token.startswith("u_") or token in mapping, (
-                        f"compiled name {atom.head}: parameter {token} not in its signature")
     category = entry["category"]
+    (
+        sig_is_atom,
+        sig_args,
+        elements,
+        digits,
+        bad_u_params,
+        anchor_head,
+        anchor_len,
+        anchor_digit_positions,
+    ) = _parsed_compiled_entry(category, entry["signature"], tuple(entry["elements"]))
+    assert sig_is_atom and len(sig_args) == len(atom.arguments), (
+        f"compiled name {atom.head} used with the wrong arity: {atom.arguments!r}")
+    assert not bad_u_params, (
+        f"compiled name {atom.head}: parameter {bad_u_params[0]} not in its signature")
     names: dict[str, str] = {}
     anchor_names: list[str] = []
-    if category == "implication" and _is_anchor(elements[0]):
-        anchor = elements[0]
-        assert anchor.head in anchor_signatures, f"anchor without canonical slot names: {anchor.head}"
-        canonical = anchor_signatures[anchor.head]
-        assert len(canonical) == len(anchor.arguments), f"anchor arity mismatch: {anchor!r}"
-        for position, token in enumerate(anchor.arguments):
-            if token.isdigit():
-                names[token] = canonical[position]
-                anchor_names.append(canonical[position])
+    if anchor_head is not None:
+        assert anchor_head in anchor_signatures, f"anchor without canonical slot names: {anchor_head}"
+        canonical = anchor_signatures[anchor_head]
+        assert len(canonical) == anchor_len, f"anchor arity mismatch: {elements[0]!r}"
+        for position, token in anchor_digit_positions:
+            slot_name = canonical[position]
+            names[token] = slot_name
+            anchor_names.append(slot_name)
     for digit in digits:
         if digit not in names:
             names[digit] = rename(digit)
-    parts = [map_arguments(element, lambda token: mapping.get(token, names.get(token, token)))
+    subst = dict(names)
+    subst.update(zip(sig_args, atom.arguments))
+    parts = [map_arguments(element, lambda token: subst.get(token, token))
              for element in elements]
-    others = [names[digit] for digit in digits if names[digit] not in anchor_names]
+    anchor_set = set(anchor_names)
+    others = [names[digit] for digit in digits if names[digit] not in anchor_set]
     return category, parts, anchor_names, others
 
 
@@ -1292,6 +1404,21 @@ def _defining_premises(chain: _Chain, own: dict[str, object]) -> set[int]:
 from proof_export.rule_matching import _binders_of, _unify_token, _unify, _rule_binding, _match_rule
 
 
+@lru_cache(maxsize=16384)
+def _rule_binding_cached(rule: str, premises: tuple[str, ...], derived: str) -> tuple[tuple[str, str], ...] | None:
+    """
+    @brief Cached pure structural binding from rule variables to row tokens.
+    @details Parses the canonical MPL rule, premises, and derived strings via
+    `parse_mpl` and returns immutable `(rule_var, actual_token)` pairs from `_rule_binding`.
+    @param rule Cited rule MPL string.
+    @param premises Row premise MPL strings in row order.
+    @param derived Derived expression MPL string.
+    @return Immutable item pairs of the matched variable binding, or None.
+    """
+    match = _rule_binding(parse_mpl(rule), [parse_mpl(p) for p in premises], parse_mpl(derived))
+    return None if match is None else tuple(match[1].items())
+
+
 # ---------------------------------------------------------------------------
 # The renderer
 # ---------------------------------------------------------------------------
@@ -1333,6 +1460,8 @@ class _Caption:
         self.collapse_copies = collapse_copies
         self.protected = set()
         self.emphasized_tokens = frozenset(emphasized_tokens)
+        self.used_template_letters = False
+        self.used_popup = False
 
     def fresh(self) -> str:
         """
@@ -1595,6 +1724,8 @@ class ReadableForm:
         self.structured_implications = structured_implications
         self.slot_letters = slot_letters or {}
         self.cache: dict[tuple, str] = {}
+        self._definitions_cache: dict[tuple, dict[str, object]] = {}
+        self._presentation_caches: dict[tuple, dict[tuple, str]] = {}
         self.copy_aliases = {}
         self.collapse_copies = False
         self.annotate_compacts = False
@@ -1602,15 +1733,51 @@ class ReadableForm:
         self.common_popups = {}
         self.presentation_base = self
         self.emphasized_tokens = frozenset()
+        self._presentation_caches[self._presentation_key()] = self.cache
+
+    def _presentation_key(self) -> tuple:
+        """
+        @brief Immutable cache key identifying this renderer's presentation settings.
+        @details Used by `presentation()` to share per-setting caption caches
+        within a `ReadableForm` tree without cross-setting aliasing.
+        @return Hashable key over `(copy_aliases, annotate_compacts, collapse_copies, emphasized_tokens)`.
+        """
+        return (
+            tuple(sorted(self.copy_aliases.items())),
+            self.annotate_compacts,
+            self.collapse_copies,
+            self.emphasized_tokens,
+        )
+
+    def _chain_definitions(self, chain: _Chain, outer: dict[str, object],
+                           keep_head_result: bool = False) -> dict[str, object]:
+        """
+        @brief Return resolved chain substitutions, memoized when there are no outer bindings.
+        @details Caches pure top-level chains by `(chain, keep_head_result)` and
+        falls back to uncached `_definitions` when enclosing `outer` values apply.
+        @param chain Flattened implication.
+        @param outer Enclosing algebraic substitutions.
+        @param keep_head_result Keep the algebraic head's own result slot explicit.
+        @return Mapping from substituted variable to resolved term.
+        """
+        if not outer:
+            key = (chain, keep_head_result)
+            cached = self._definitions_cache.get(key)
+            if cached is None:
+                cached = _definitions(chain, self.definitions, self.anchor_signatures, outer, keep_head_result)
+                self._definitions_cache[key] = cached
+            return cached
+        return _definitions(chain, self.definitions, self.anchor_signatures, outer, keep_head_result)
 
     def presentation(self, copy_aliases=None, annotate_compacts=None, collapse_copies=None, emphasized_tokens=None):
         """
-        @brief Make a presentation renderer sharing definitions but not cached captions.
+        @brief Make a presentation renderer sharing definitions and per-setting caption cache.
 
         @details The original renderer remains the comparison basis for mixed
         repeat identities. Scope-specific copies affect spelling only; matching
         a rule still uses the complete formal expressions. Popup payloads are
-        shared across the book and selected separately for each generated page.
+        shared across the book and selected separately for each generated page;
+        scopes with identical presentation settings safely reuse one cache.
 
         @param copy_aliases Effective copy names for this proof scope, or current mapping.
         @param annotate_compacts Whether common compact formulas receive right-click definitions.
@@ -1620,11 +1787,11 @@ class ReadableForm:
         """
         from copy import copy
         renderer = copy(self)
-        renderer.cache = {}
-        renderer.copy_aliases = self.copy_aliases if copy_aliases is None else copy_aliases
+        renderer.copy_aliases = dict(self.copy_aliases) if copy_aliases is None else dict(copy_aliases)
         renderer.annotate_compacts = self.annotate_compacts if annotate_compacts is None else annotate_compacts
         renderer.collapse_copies = self.collapse_copies if collapse_copies is None else collapse_copies
         renderer.emphasized_tokens = self.emphasized_tokens if emphasized_tokens is None else frozenset(emphasized_tokens)
+        renderer.cache = self._presentation_caches.setdefault(renderer._presentation_key(), {})
         return renderer
 
     def _caption(self, spelling, taken=frozenset(), binding=None):
@@ -1662,12 +1829,29 @@ class ReadableForm:
         if atom.head not in self.notations or atom.head in ('in', '=', 'in2', 'in3'):
             return text, strength
         assert atom.head in self.definitions, f"Compact expression has no popup definition: {atom.head}"
-        from hashlib import sha256
-        from common_definition_expansion import expanded_definition
+        caption.used_popup = True
         taken = caption.taken | set(caption.display_names.values()) | set(caption.binding.values())
         for value in values.values():
             taken |= _term_tokens(value)
-        expanded = expanded_definition(atom, self, taken)
+        pure_popup = (
+            not values
+            and not caption.binding
+            and caption.minted == 0
+            and not caption.protected
+        )
+        if pure_popup:
+            popup_key = ("popup", atom, negated, text, frozenset(taken))
+            cached_key = self.cache.get(popup_key)
+            if cached_key is not None and cached_key in self.common_popups:
+                return (
+                    f'<span class="common-compact" data-common-definition="{cached_key}" '
+                    f'data-mpl-name="{html_lib.escape(atom.head, quote=True)}">{text}</span>'
+                ), strength
+        global _EXPANDED_DEFINITION
+        if _EXPANDED_DEFINITION is None:
+            from common_definition_expansion import expanded_definition
+            _EXPANDED_DEFINITION = expanded_definition
+        expanded = _EXPANDED_DEFINITION(atom, self, taken)
         if negated:
             expanded = expanded.inner if isinstance(expanded, Negation) else Negation(expanded)
         state = _Caption(caption.definitions, caption.spelling, caption.taken | _names_in(expanded),
@@ -1686,6 +1870,8 @@ class ReadableForm:
         payload = {'title': text, 'body': body}
         assert key not in self.common_popups or self.common_popups[key] == payload
         self.common_popups[key] = payload
+        if pure_popup:
+            self.cache[popup_key] = key
         return f'<span class="common-compact" data-common-definition="{key}" data-mpl-name="{html_lib.escape(atom.head, quote=True)}">{text}</span>', strength
 
     def _chain(self, chain, caption, substitute, nested, outer=None,
@@ -1791,27 +1977,46 @@ class ReadableForm:
         assert citation_urls is None or (as_html and len(citation_urls) == len(premises) + 1), (
             "Rule citations must provide one HTML destination per cited source")
         assert common_citation_urls is None or (citation_urls is not None and len(common_citation_urls) == len(citation_urls)), "Common citation destinations must match their sources"
-        key = ("rule", derived, rule, tuple(premises), as_html, citation_urls, include_result, result_only, common_citation_urls)
+        premises_tuple = tuple(premises)
+        key = ("rule", derived, rule, premises_tuple, as_html, citation_urls, include_result, result_only, common_citation_urls)
         if key in self.cache:
             return self.cache[key]
         spelling = _HTML if as_html else _TEXT
-        rule_expression = parse_mpl(rule)
-        derived_expression = parse_mpl(derived)
-        premise_expressions = [parse_mpl(premise) for premise in premises]
-        match = _rule_binding(rule_expression, premise_expressions, derived_expression)
-        assert match is not None, (
+        binding_items = _rule_binding_cached(rule, premises_tuple, derived)
+        assert binding_items is not None, (
             f"implication row does not instantiate its rule: derived {derived!r}, "
             f"rule {rule!r}, premises {premises!r}")
-        binding = match[1]
+        binding = dict(binding_items)
+        rule_expression = parse_mpl(rule)
         chain = _flatten_chain(rule_expression)
-        caption_state = self._caption(spelling,
-                                 _names_in(rule_expression, derived_expression, *premise_expressions))
-        rule_text = self._chain(chain, caption_state, substitute=True, nested=False,
-                                abbreviate_inclusion=False)[0]
-        substituted = _definitions(chain, self.definitions, self.anchor_signatures, {})
+        rule_tpl_key = ("rule_tpl", rule, as_html)
+        cached_tpl = self.cache.get(rule_tpl_key)
+        if cached_tpl is not None:
+            rule_text, used_tokens = cached_tpl
+            token_state = self._caption(spelling)
+        else:
+            derived_expression = parse_mpl(derived)
+            premise_expressions = [parse_mpl(premise) for premise in premises]
+            taken = _names_in(rule_expression, derived_expression, *premise_expressions)
+            taken_key = ("rule_tpl_taken", rule, as_html, frozenset(taken))
+            cached_taken = self.cache.get(taken_key)
+            if cached_taken is not None:
+                rule_text, used_tokens = cached_taken
+                token_state = self._caption(spelling)
+            else:
+                caption_state = self._caption(spelling, taken)
+                rule_text = self._chain(chain, caption_state, substitute=True, nested=False,
+                                        abbreviate_inclusion=False)[0]
+                used_tokens = frozenset(caption_state.used_tokens)
+                token_state = caption_state
+                if caption_state.minted == 0 and not caption_state.used_template_letters and not caption_state.used_popup:
+                    self.cache[rule_tpl_key] = (rule_text, used_tokens)
+                else:
+                    self.cache[taken_key] = (rule_text, used_tokens)
+        substituted = self._chain_definitions(chain, {})
         shown = [
             variable for variable in chain.bound
-            if variable in caption_state.used_tokens and variable not in chain.anchor_slots
+            if variable in used_tokens and variable not in chain.anchor_slots
             and variable not in substituted and binding.get(variable, variable) != variable]
         if citation_urls is not None and citation_urls[0] is not None:
             attributes = mode_link_attributes(citation_urls[0], common_citation_urls[0]) if common_citation_urls is not None else ""
@@ -1819,8 +2024,8 @@ class ReadableForm:
                          f"{rule_text}</a>")
         caption = f"{spelling.label('RULE:', True)}{rule_text}"
         if shown:
-            pairs = ", ".join(spelling.unit(f"{caption_state.token(variable, bound=True)} = "
-                                            f"{caption_state.token(binding[variable])}")
+            pairs = ", ".join(spelling.unit(f"{token_state.token(variable, bound=True)} = "
+                                            f"{token_state.token(binding[variable])}")
                               for variable in shown)
             caption += f"{spelling.line_break()}{spelling.label('APPLIED WITH:', True)}{pairs}"
         if citation_urls is not None and premises:
@@ -1837,7 +2042,7 @@ class ReadableForm:
                         + "; ".join(applied) + "</span>")
         if include_result or result_only:
             result_state = self._caption(spelling,
-                                    _names_in(derived_expression, *premise_expressions), binding=binding)
+                                    _names_in(parse_mpl(derived), *(parse_mpl(p) for p in premises)), binding=binding)
             result_text = self._head(chain.head, substituted, substituted, result_state)
             if result_only:
                 self.cache[key] = result_text
@@ -1962,8 +2167,7 @@ class ReadableForm:
         if inclusion is not None and abbreviate_inclusion:
             first, second = (caption.term(_substitute_term(_Leaf(name), outer)) for name in inclusion)
             return spelling.nowrap(f"{first} ⊆ {second}"), _RELATION
-        own = _definitions(chain, self.definitions, self.anchor_signatures, outer, keep_head_result) \
-            if substitute else {}
+        own = self._chain_definitions(chain, outer, keep_head_result) if substitute else {}
         values = dict(outer)
         values.update(own)
         defining = _defining_premises(chain, own)
@@ -2351,25 +2555,27 @@ class ReadableForm:
         @return `(text, strength)`.
         """
         spelling = caption.spelling
-        # A letter the reading writes itself (∃ m, n …) that a variable of the caption carries is
-        # numbered (m₁), so it never reads as that variable.
-        mapping = _reading_letter_map(nodes, caption.avoided_letters(), caption.taken)
-        if mapping:
-            nodes = _renamed_template(nodes, mapping)
-        lines = _template_split(nodes, notation_template.Break())
+        if _template_letters_frozen(tuple(nodes)):
+            caption.used_template_letters = True
+            # A letter the reading writes itself (∃ m, n …) that a variable of the caption carries is
+            # numbered (m₁), so it never reads as that variable.
+            mapping = _reading_letter_map(nodes, caption.avoided_letters(), caption.taken)
+            if mapping:
+                nodes = _renamed_template(nodes, mapping)
+        lines = _analyze_template(tuple(nodes))
         texts, quantified = [], False
-        for number, line in enumerate(lines):
-            binder, body = _template_binder(line)
-            parts = [self._piece(part, arguments, values, caption)
-                     for part in _template_split(body, notation_template.Glyph("∧"))]
-            if len(lines) == 1 and binder is None and len(parts) == 1:
+        single_line = len(lines) == 1
+        for number, (binder_code, part_codes, is_type) in enumerate(lines):
+            parts = [self._eval_compiled_piece(code, arguments, values, caption) for code in part_codes]
+            if single_line and binder_code is None and len(parts) == 1:
                 if negate:
                     return spelling.nowrap(spelling.negation(parts[0])), _RELATION
-                return spelling.nowrap(parts[0]), _TYPE if _template_type(body) else _RELATION
+                return spelling.nowrap(parts[0]), _TYPE if is_type else _RELATION
             text = self._conjunction([spelling.nowrap(part) for part in parts], spelling)
-            if binder is not None:
+            if binder_code is not None:
                 quantified = quantified or number == 0
-                text = f"{spelling.nowrap(self._piece(binder, arguments, values, caption))} {text}"
+                binder_text = self._eval_compiled_piece(binder_code, arguments, values, caption)
+                text = f"{spelling.nowrap(binder_text)} {text}"
             texts.append(text)
         if len(texts) == 1:
             text = texts[0]
@@ -2402,52 +2608,104 @@ class ReadableForm:
         @param caption Per-caption state.
         @return The spelled text.
         """
+        return self._eval_compiled_piece(_compile_piece(tuple(nodes)), arguments, values, caption)
+
+    def _eval_operand_spec(self, spec: tuple, arguments: dict[str, str],
+                           values: dict[str, object]) -> object:
+        """
+        @brief Instantiate a pre-compiled operand instruction into a term tree.
+        @details Applies algebraic substitutions from `values` at slot and power
+        positions and constructs nested `_Apply` and `_Power` nodes.
+        @param spec Tuple `(is_slot, name_or_text, inner_spec_or_None, exp_slot_or_None)`.
+        @param arguments Slot name → the atom's argument.
+        @param values Substitutions in force.
+        @return Instantiated term tree.
+        """
+        is_slot, name_or_text, inner_spec, exp_slot = spec
+        if is_slot:
+            tok = arguments[name_or_text]
+            term = values.get(tok, _Leaf(tok))
+        else:
+            term = _Leaf(name_or_text)
+        if inner_spec is not None:
+            term = _Apply(term, self._eval_operand_spec(inner_spec, arguments, values))
+        if exp_slot is not None:
+            exp_tok = arguments[exp_slot]
+            term = _Power(term, values.get(exp_tok, _Leaf(exp_tok)))
+        return term
+
+    def _eval_compiled_piece(self, ops: tuple, arguments: dict[str, str],
+                             values: dict[str, object], caption: _Caption) -> str:
+        """
+        @brief Execute pre-compiled template instructions for one reading piece.
+        @details Replays literal fragments, operand terms, dynamic slot operators,
+        large operators (including `id(index)` contraction), boxes, and
+        restrictions, preserving multi-space collapse and edge stripping.
+        @param ops Pre-compiled instruction tuple from `_compile_piece`.
+        @param arguments Slot name → the atom's argument.
+        @param values Substitutions in force.
+        @param caption Per-caption state.
+        @return The spelled text with runs of spaces collapsed and stripped.
+        """
         spelling = caption.spelling
-        nodes = list(nodes)
+        as_html = spelling.as_html
         out: list[str] = []
-        index = 0
-        while index < len(nodes):
-            node = nodes[index]
-            if _starts_operand(node):
-                start = index
-                term, index = self._side(nodes, index, arguments, values)
-                beside_words = _beside_words(nodes, start, -1) or _beside_words(nodes, index - 1, 1)
-                out.append(self._word(term, caption) if beside_words else caption.term(term))
-                continue
-            if isinstance(node, notation_template.Big):
-                body, index = self._big_body(nodes, index + 1, node, arguments, values, caption)
-                if node.index is None:
-                    out.append(f"{spelling.text(node.symbol)} {body}")
+        for op in ops:
+            tag = op[0]
+            if tag == _OP_LIT:
+                out.append(op[1] if as_html else op[2])
+            elif tag == _OP_SIDE:
+                _, operand_specs, operator_specs, beside_words = op
+                if not operator_specs:
+                    term = self._eval_operand_spec(operand_specs[0], arguments, values)
                 else:
-                    out.append(spelling.big_operator(
-                        node.symbol, self._piece(node.lower, arguments, values, caption),
-                        self._piece(node.upper, arguments, values, caption), body, node.index))
-                continue
-            if isinstance(node, notation_template.Space):
-                out.append(" ")
-            elif isinstance(node, notation_template.Words):
-                out.append(spelling.words(node.text))
-            elif isinstance(node, (notation_template.Glyph, notation_template.Name)):
-                out.append(spelling.text(node.text))
-            elif isinstance(node, notation_template.DoubleStruck):
-                out.append(spelling.naturals() if node.letter == "N"
-                           else spelling.text(notation_template.DOUBLE_STRUCK[node.letter]))
-            elif isinstance(node, notation_template.Script):
-                out.append(spelling.script(node.text, node.superscript))
-            elif isinstance(node, notation_template.SlotScript):
-                spelled = caption.term(_substitute_term(_Leaf(arguments[node.slot]), values))
-                if node.superscript:
+                    operands = [self._eval_operand_spec(s, arguments, values) for s in operand_specs]
+                    operators = [arguments[val] if is_s else val for is_s, val in operator_specs]
+                    term = _operation_tree(operands, operators)
+                out.append(self._word(term, caption) if beside_words else caption.term(term))
+            elif tag == _OP_BIG_PLAIN:
+                _, html_sym, text_sym, body_spec, scripts = op
+                sym_text = html_sym if as_html else text_sym
+                body = caption.term(self._eval_operand_spec(body_spec, arguments, values))
+                for s_text, s_sup in scripts:
+                    body += spelling.script(s_text, s_sup)
+                out.append(f"{sym_text} {body}")
+            elif tag == _OP_BIG_INDEXED:
+                _, symbol, big_index, lower_ops, upper_ops, body_spec, scripts = op
+                term = self._eval_operand_spec(body_spec, arguments, values)
+                identity = (isinstance(term, _Apply) and term.function == _Leaf("id")
+                            and term.argument == _Leaf(big_index))
+                body = caption.term(term.argument if identity else term)
+                for s_text, s_sup in scripts:
+                    body += spelling.script(s_text, s_sup)
+                out.append(spelling.big_operator(
+                    symbol,
+                    self._eval_compiled_piece(lower_ops, arguments, values, caption),
+                    self._eval_compiled_piece(upper_ops, arguments, values, caption),
+                    body,
+                    big_index,
+                ))
+            elif tag == _OP_SCRIPT:
+                _, s_text, s_sup = op
+                out.append(spelling.script(s_text, s_sup))
+            elif tag == _OP_SLOTSCRIPT:
+                _, slot_name, is_sup = op
+                tok = arguments[slot_name]
+                spelled = caption.term(values.get(tok, _Leaf(tok)))
+                if is_sup:
                     out.append(spelling.power("", spelled))
                 else:
-                    out.append(f"<sub>{spelled}</sub>" if spelling.as_html else f"_{spelled}")
-            elif isinstance(node, notation_template.Box):
-                out.append(spelling.unit(self._piece(node.content, arguments, values, caption)))
+                    out.append(f"<sub>{spelled}</sub>" if as_html else f"_{spelled}")
+            elif tag == _OP_BOX:
+                out.append(spelling.unit(self._eval_compiled_piece(op[1], arguments, values, caption)))
             else:
-                assert isinstance(node, notation_template.Restriction), f"no layout for {node!r} inside a line"
+                assert tag == _OP_RESTRICTION
                 assert out, "a restriction follows the term it restricts"
-                out.append(spelling.restriction(out.pop(), self._piece(node.content, arguments, values, caption)))
-            index += 1
-        return re.sub(r" {2,}", " ", "".join(out)).strip()
+                out.append(spelling.restriction(out.pop(), self._eval_compiled_piece(op[1], arguments, values, caption)))
+        joined = "".join(out)
+        if "  " in joined:
+            joined = _MULTI_SPACE.sub(" ", joined)
+        return joined.strip()
 
     def _side(self, nodes: list, index: int, arguments: dict[str, str],
               values: dict[str, object]) -> tuple[object, int]:
@@ -2659,6 +2917,183 @@ def reading_notations(entries) -> dict[str, tuple[tuple[str, ...], dict]]:
         assert not problems, f"{name}: the notation does not read: {problems}"
         parsed_notations[name] = (tuple(slots), parsed)
     return parsed_notations
+
+
+_OP_LIT = 0
+_OP_SIDE = 1
+_OP_BIG_PLAIN = 2
+_OP_BIG_INDEXED = 3
+_OP_SCRIPT = 4
+_OP_SLOTSCRIPT = 5
+_OP_BOX = 6
+_OP_RESTRICTION = 7
+
+
+def _compile_operand(nodes: tuple, index: int) -> tuple[tuple, int]:
+    """
+    @brief Pre-compile an operand span from template nodes starting at `index`.
+    @details Captures a slot or literal base, optional parenthesized inner
+    operand application, and optional trailing slot superscript power.
+    @param nodes Tuple of template nodes.
+    @param index Position of a `Slot` or `Letters` node.
+    @return `(operand_spec, next_index)` matching `_operand` parse structure.
+    """
+    node = nodes[index]
+    if isinstance(node, notation_template.Slot):
+        base_spec = (True, node.name)
+    else:
+        assert isinstance(node, notation_template.Letters), f"{node!r} is no operand"
+        base_spec = (False, node.text)
+    index += 1
+    inner_spec = None
+    if (index + 1 < len(nodes) and nodes[index] == notation_template.Glyph("(")
+            and _starts_operand(nodes[index + 1])):
+        cand_inner, after = _compile_operand(nodes, index + 1)
+        if after < len(nodes) and nodes[after] == notation_template.Glyph(")"):
+            inner_spec = cand_inner
+            index = after + 1
+    exp_slot = None
+    if (index < len(nodes) and isinstance(nodes[index], notation_template.SlotScript)
+            and nodes[index].superscript):
+        exp_slot = nodes[index].slot
+        index += 1
+    return (base_spec[0], base_spec[1], inner_spec, exp_slot), index
+
+
+def _compile_side(nodes: tuple, index: int) -> tuple[tuple, tuple, int]:
+    """
+    @brief Pre-compile a sequence of operands joined by template operators starting at `index`.
+    @details Records operand spans and binary operators (`+`, `*`, `div`, `mod`,
+    or dynamic `Slot` operator names) so `_operation_tree` runs over resolved terms.
+    @param nodes Tuple of template nodes.
+    @param index Position of the first operand.
+    @return `(operand_specs, operator_specs, next_index)`.
+    """
+    operand_specs = []
+    operator_specs = []
+    op_spec, index = _compile_operand(nodes, index)
+    operand_specs.append(op_spec)
+    while True:
+        at = _skip_spaces(nodes, index)
+        op_node = nodes[at] if at < len(nodes) else None
+        if op_node == notation_template.Glyph("+"):
+            parsed_op = (False, "+")
+        elif op_node == notation_template.Glyph("·"):
+            parsed_op = (False, "*")
+        elif isinstance(op_node, notation_template.Name) and op_node.text in ("div", "mod"):
+            parsed_op = (False, op_node.text)
+        elif isinstance(op_node, notation_template.Slot):
+            parsed_op = (True, op_node.name)
+        else:
+            parsed_op = None
+        after = _skip_spaces(nodes, at + 1)
+        if parsed_op is None or after >= len(nodes) or not _starts_operand(nodes[after]):
+            break
+        next_op, index = _compile_operand(nodes, after)
+        operator_specs.append(parsed_op)
+        operand_specs.append(next_op)
+    return tuple(operand_specs), tuple(operator_specs), index
+
+
+@lru_cache(maxsize=4096)
+def _compile_piece(nodes: tuple) -> tuple:
+    """
+    @brief Compile a template piece into an instruction tuple for fast repeated evaluation.
+    @details Precomputes literal HTML/text fragments, operand spans, big operators,
+    boxes, and restrictions once per distinct template node sequence.
+    @param nodes Tuple of template nodes for one piece.
+    @return Immutable tuple of instructions interpreted by `ReadableForm._eval_compiled_piece`.
+    """
+    ops: list[tuple] = []
+    index = 0
+    n = len(nodes)
+    while index < n:
+        node = nodes[index]
+        if _starts_operand(node):
+            start = index
+            operand_specs, operator_specs, index = _compile_side(nodes, index)
+            beside_words = _beside_words(nodes, start, -1) or _beside_words(nodes, index - 1, 1)
+            ops.append((_OP_SIDE, operand_specs, operator_specs, beside_words))
+            continue
+        if isinstance(node, notation_template.Big):
+            cursor = _skip_spaces(nodes, index + 1)
+            assert cursor < n and _starts_operand(nodes[cursor]), "a product or sum is followed by its term"
+            body_spec, cursor = _compile_operand(nodes, cursor)
+            scripts: list[tuple[str, bool]] = []
+            while cursor < n and isinstance(nodes[cursor], notation_template.Script):
+                scripts.append((nodes[cursor].text, nodes[cursor].superscript))
+                cursor += 1
+            if node.index is None:
+                ops.append((_OP_BIG_PLAIN, _HTML.text(node.symbol), _TEXT.text(node.symbol), body_spec, tuple(scripts)))
+            else:
+                ops.append((
+                    _OP_BIG_INDEXED,
+                    node.symbol,
+                    node.index,
+                    _compile_piece(tuple(node.lower)),
+                    _compile_piece(tuple(node.upper)),
+                    body_spec,
+                    tuple(scripts),
+                ))
+            index = cursor
+            continue
+        if isinstance(node, notation_template.Space):
+            ops.append((_OP_LIT, " ", " "))
+        elif isinstance(node, notation_template.Words):
+            ops.append((_OP_LIT, _HTML.words(node.text), node.text))
+        elif isinstance(node, (notation_template.Glyph, notation_template.Name)):
+            ops.append((_OP_LIT, _HTML.text(node.text), node.text))
+        elif isinstance(node, notation_template.DoubleStruck):
+            if node.letter == "N":
+                ops.append((_OP_LIT, _HTML.naturals(), "ℕ"))
+            else:
+                glyph = notation_template.DOUBLE_STRUCK[node.letter]
+                ops.append((_OP_LIT, _HTML.text(glyph), glyph))
+        elif isinstance(node, notation_template.Script):
+            ops.append((_OP_SCRIPT, node.text, node.superscript))
+        elif isinstance(node, notation_template.SlotScript):
+            ops.append((_OP_SLOTSCRIPT, node.slot, node.superscript))
+        elif isinstance(node, notation_template.Box):
+            ops.append((_OP_BOX, _compile_piece(tuple(node.content))))
+        else:
+            assert isinstance(node, notation_template.Restriction), f"no layout for {node!r} inside a line"
+            ops.append((_OP_RESTRICTION, _compile_piece(tuple(node.content))))
+        index += 1
+    return tuple(ops)
+
+
+@lru_cache(maxsize=4096)
+def _template_letters_frozen(nodes: tuple) -> frozenset[str]:
+    """
+    @brief Cached frozenset of self-written letters in `nodes`.
+    @details Allows `ReadableForm._read` to skip `avoided_letters` when a
+    template writes no operand, script, or big-operator index letters of its own.
+    @param nodes Tuple of template nodes.
+    @return Frozenset of letters introduced by the template itself.
+    """
+    return frozenset(_template_letters(nodes))
+
+
+@lru_cache(maxsize=4096)
+def _analyze_template(nodes: tuple) -> tuple[tuple[tuple | None, tuple[tuple, ...], bool], ...]:
+    """
+    @brief Pre-split and compile a template's lines, binders, conjunction parts, and type flag.
+    @details Splits at line breaks and conjunctions outside brackets, separates
+    leading quantifier binders up to `:`, and records single-line type statements.
+    @param nodes Tuple of template nodes.
+    @return Tuple of `(compiled_binder_or_None, compiled_parts_tuple, is_type)` per line.
+    """
+    raw_lines = _template_split(nodes, notation_template.Break())
+    single_line = len(raw_lines) == 1
+    analyzed = []
+    for line in raw_lines:
+        binder, body = _template_binder(line)
+        raw_parts = _template_split(body, notation_template.Glyph("∧"))
+        is_type = single_line and binder is None and len(raw_parts) == 1 and _template_type(body)
+        compiled_binder = _compile_piece(tuple(binder)) if binder is not None else None
+        compiled_parts = tuple(_compile_piece(tuple(part)) for part in raw_parts)
+        analyzed.append((compiled_binder, compiled_parts, is_type))
+    return tuple(analyzed)
 
 
 def _template_letters(nodes) -> dict[str, set[str]]:

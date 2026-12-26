@@ -1,0 +1,8 @@
+(strictOrder[N,+,a,c])	main	vacuous truth	(=[b,i0])	main	!(=[b,i0])	main	(=[b,i0])	main
+!(=[b,i0])	main	symmetry of inequality	!(=[i0,b])	main
+!(=[i0,b])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i1,m̃])!(=[i0,m̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,i1,b])	main
+(preorder[N,+,i1,b])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i2,m̃])(preorder[N,+,i1,m̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,i2,b])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i2,m])(preorder[N,+,i1,m])))	main	theorem
+(=[b,i0])	main	recursion
+(preorder[N,+,i2,b])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

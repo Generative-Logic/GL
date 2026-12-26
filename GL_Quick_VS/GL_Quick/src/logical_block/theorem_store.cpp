@@ -7,21 +7,229 @@
 #include "theorem_store.hpp"
 #include "statement_memory.hpp"
 #include "integration_processor.hpp"
+#include "demand_built_rules.hpp"
 #include "scope_syntax.hpp"
 #include "../memory_infra/lb_store.hpp"
 #include "../compiler/compact_expression_syntax.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_installer.hpp"
+#include "../inference/join_firing.hpp"
+#include "../proof/worker_context.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace gl {
 
+namespace {
+    /// @brief Thread/process single-threaded capture pointer active only inside `TheoremStore::install`.
+    StoreArrivalCapture*& activeArrivalCaptureSlot() {
+        static StoreArrivalCapture* slot = nullptr;
+        return slot;
+    }
+
+    /// @brief RAII scope binding `activeArrivalCaptureSlot()` for one `TheoremStore::install` call.
+    struct ActiveArrivalCaptureGuard {
+        explicit ActiveArrivalCaptureGuard(StoreArrivalCapture* capture) {
+            assert(gl::WorkerContext::coreId() < 0
+                && "ActiveArrivalCaptureGuard: TheoremStore::install must run single-threaded");
+            assert(activeArrivalCaptureSlot() == nullptr
+                && "ActiveArrivalCaptureGuard: arrival capture does not nest");
+            activeArrivalCaptureSlot() = capture;
+        }
+        ~ActiveArrivalCaptureGuard() {
+            activeArrivalCaptureSlot() = nullptr;
+        }
+    };
+} // namespace
+
+/// @brief Return the active single-threaded arrival capture context inside `TheoremStore::install`.
+/// @return Active `StoreArrivalCapture*`, or `nullptr` outside `TheoremStore::install`.
+StoreArrivalCapture* TheoremStore::activeArrivalCapture() {
+    return activeArrivalCaptureSlot();
+}
+
+/// @brief Capture one disintegration origin row for `ArrivalCatalog`.
+/// @details Marks `usable = false` if `validity` or any dependency validity is non-`main`
+/// or `depN` is out of range; otherwise records into `catalog->origins`.
+/// @param expr      Expression text.
+/// @param validity  Target scope span.
+/// @param tag       Origin tag.
+/// @param deps      Dependency array.
+/// @param depN      Number of dependencies.
+/// @param toMailOut Whether an identical row was staged into `mailOut`.
+/// @return Nothing.
+void StoreArrivalCapture::recordDisintOrigin(StrSpan expr, StrSpan validity, OriginTag tag,
+    const OriginDep* deps, int32_t depN, bool toMailOut) {
+    assert(catalog != nullptr && "StoreArrivalCapture::recordDisintOrigin: missing catalog");
+    if (!usable) return;
+    if (!equalSpans(validity, StrSpan("main", 4)) || depN < 0
+        || depN > ExecutionParameters::kMaxOriginDeps) {
+        usable = false;
+        return;
+    }
+    for (int32_t d = 0; d < depN; ++d) {
+        if (!equalSpans(deps[d].validity, StrSpan("main", 4))) {
+            usable = false;
+            return;
+        }
+    }
+    PreOrigin po;
+    po.exprId = catalog->textTable.intern(expr);
+    po.tag = static_cast<uint8_t>(tag);
+    po.toMailOut = toMailOut ? 1 : 0;
+    po.depBegin = catalog->originDepExprIds.size();
+    po.depCount = depN;
+    for (int32_t d = 0; d < depN; ++d)
+        catalog->originDepExprIds.push_back(catalog->textTable.intern(deps[d].original));
+    catalog->origins.push_back(po);
+}
+
+/// @brief Open arrival capture for one expanded implication rule.
+/// @param ruleText     Expanded rule text.
+/// @param impValidity  Validity scope of the expanded rule.
+/// @param carrier      Owning compact expression text.
+/// @param demandBuilt  Whether claimed as demand-built.
+/// @param orHeadGated  Whether claimed as an OR-headed gated rule.
+/// @param bracketLemma Whether claimed as a bracket lemma.
+/// @return Nothing.
+void StoreArrivalCapture::beginRule(StrSpan ruleText, StrSpan impValidity, StrSpan carrier,
+    bool demandBuilt, bool orHeadGated, bool bracketLemma) {
+    assert(catalog != nullptr && "StoreArrivalCapture::beginRule: missing catalog");
+    if (!equalSpans(impValidity, StrSpan("main", 4)) || !equalSpans(carrier, compact)) {
+        usable = false;
+    }
+    currentRule = PreRule{};
+    currentRule.ruleTextId = catalog->textTable.intern(ruleText);
+    currentRule.copyBegin = catalog->copies.size();
+    currentRule.coreBegin = catalog->premiseCoreIds.size();
+    currentRule.gatedCopyBegin = catalog->gatedCopyIds.size();
+    currentRule.demandBuilt = demandBuilt ? 1 : 0;
+    currentRule.orHeadGated = orHeadGated ? 1 : 0;
+    currentRule.bracketLemma = bracketLemma ? 1 : 0;
+    ruleOpen = true;
+    capturingNormalRule = usable && !demandBuilt && !orHeadGated && !bracketLemma;
+}
+
+/// @brief Append a prebuilt gated OR copy text to the open `PreRule`.
+/// @param gatedCopy Gated copy expression text.
+/// @return Nothing.
+void StoreArrivalCapture::addGatedCopy(StrSpan gatedCopy) {
+    assert(catalog != nullptr && ruleOpen
+        && "StoreArrivalCapture::addGatedCopy: requires active open rule");
+    catalog->gatedCopyIds.push_back(catalog->textTable.intern(gatedCopy));
+    ++currentRule.gatedCopyCount;
+}
+
+/// @brief Record one multiplied copy of an active normal rule into `ArrivalCatalog`.
+/// @param copyText           Multiplied copy implication text.
+/// @param premises           Ordered premise spans.
+/// @param premN              Premise count.
+/// @param head               Head atom span.
+/// @param remN               Remaining argument count (`!= 0` marks plan unusable).
+/// @param hasAdmissionDemand Whether `updateAdmissionMap` may file a single-marker demand.
+/// @param normPremise        Pre-normalized composition premise (or empty).
+/// @param normHead           Pre-normalized composition head (or empty).
+/// @param headSigCore        Normalized head universal core (or empty).
+/// @param headSigArityNeg    `2 * arity + neg` of normalized head.
+/// @param premSigCore        Normalized unary premise universal core (or empty).
+/// @return Nothing.
+void StoreArrivalCapture::recordCopy(StrSpan copyText, const StrSpan* premises, int32_t premN, StrSpan head,
+    int32_t remN, bool hasAdmissionDemand,
+    StrSpan normPremise, StrSpan normHead,
+    StrSpan headSigCore, int32_t headSigArityNeg,
+    StrSpan premSigCore) {
+    assert(catalog != nullptr && "StoreArrivalCapture::recordCopy: missing catalog");
+    if (!usable || !capturingNormalRule) return;
+    if (remN != 0 || premN < 0) {
+        usable = false;
+        capturingNormalRule = false;
+        return;
+    }
+    PreCopy pc;
+    pc.copyTextId = catalog->textTable.intern(copyText);
+    pc.premBegin = catalog->premiseAtomIds.size();
+    pc.premCount = premN;
+    pc.headId = catalog->textTable.intern(head);
+    for (int32_t i = 0; i < premN; ++i) {
+        catalog->premiseAtomIds.push_back(catalog->textTable.intern(premises[i]));
+        const StrSpan coreSpan = extractExpressionSpan(premises[i]);
+        const int32_t coreId = catalog->textTable.intern(coreSpan);
+        bool seen = false;
+        for (int32_t k = 0; k < currentRule.coreCount; ++k) {
+            if (catalog->premiseCoreIds[currentRule.coreBegin + k] == coreId) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            catalog->premiseCoreIds.push_back(coreId);
+            ++currentRule.coreCount;
+        }
+    }
+    if (normPremise.len > 0) pc.normPremId = catalog->textTable.intern(normPremise);
+    if (normHead.len > 0) pc.normHeadId = catalog->textTable.intern(normHead);
+    if (headSigCore.len > 0) pc.headSigCoreId = catalog->textTable.intern(headSigCore);
+    pc.headSigArityNeg = headSigArityNeg;
+    if (premSigCore.len > 0) pc.premSigCoreId = catalog->textTable.intern(premSigCore);
+    pc.hasAdmissionDemand = hasAdmissionDemand ? 1 : 0;
+    catalog->copies.push_back(pc);
+    ++currentRule.copyCount;
+}
+
+/// @brief Close and append the active `PreRule` to `catalog->rules`.
+/// @return Nothing.
+void StoreArrivalCapture::endRule() {
+    assert(catalog != nullptr && ruleOpen
+        && "StoreArrivalCapture::endRule: requires active open rule");
+    catalog->rules.push_back(currentRule);
+    capturingNormalRule = false;
+    ruleOpen = false;
+}
+
+/// @brief Record a new or re-touched unary rule/source ordinal during `TheoremStore::install`.
+/// @details Appends `installSegment` to both first-arrival and latest-touch segment columns for
+///          newly minted ordinals, updates the latest-touch column when an existing ordinal is
+///          re-touched (catching exact-same-proof reactivation after withdrawal), and advances
+///          `maxPositiveEqMultiPremiseSegment` when @p isPositiveEqMultiPremise is true.
+/// @param ruleId                   Positive ordinal in `storeBlock->lbMemory.unaryComposition.ruleInfo`.
+/// @param sourceId                 Positive ordinal in `sourceInfo`, or `0` during rebuild publishing.
+/// @param isPositiveEqMultiPremise True iff the touched rule has `premiseCount > 1` and `kHasPositiveEqPremise`.
+/// @return Nothing.
+/// @invariant `installSegment > 0`, all column pointers non-null, and `ruleId > 0` (asserted); zero heap allocation.
+/// @see TheoremStore::install, TheoremStore::storeUnaryRuleActiveInSegmentRange, UnaryRuleMemory::rememberUnaryImplicationPrecomputed.
+void StoreArrivalCapture::noteUnaryTouch(int32_t ruleId, int32_t sourceId,
+                                         bool isPositiveEqMultiPremise) {
+    assert(installSegment > 0 && unaryRuleSegments != nullptr && unaryRuleLatestSegments != nullptr
+        && unarySourceSegments != nullptr && unarySourceLatestSegments != nullptr
+        && maxPositiveEqMultiPremiseSegment != nullptr && ruleId > 0
+        && "StoreArrivalCapture::noteUnaryTouch: invalid capture state or rule ordinal");
+    if (sourceId > 0) {
+        if (sourceId == unarySourceSegments->size() + 1) {
+            unarySourceSegments->push_back(installSegment);
+            unarySourceLatestSegments->push_back(installSegment);
+        } else {
+            assert(sourceId <= unarySourceSegments->size()
+                && "StoreArrivalCapture::noteUnaryTouch: source ordinal skipped a slot");
+            unarySourceLatestSegments->setAt(sourceId - 1, installSegment);
+        }
+    }
+    if (ruleId == unaryRuleSegments->size() + 1) {
+        unaryRuleSegments->push_back(installSegment);
+        unaryRuleLatestSegments->push_back(installSegment);
+    } else {
+        assert(ruleId <= unaryRuleSegments->size()
+            && "StoreArrivalCapture::noteUnaryTouch: rule ordinal skipped a slot");
+        unaryRuleLatestSegments->setAt(ruleId - 1, installSegment);
+    }
+    if (isPositiveEqMultiPremise) *maxPositiveEqMultiPremiseSegment = installSegment;
+}
+
 /// @brief Identify a shared copy's sole supplying original theorem.
 /// @details The copy's owning originals are the rules its join records in the
-/// pool of all rules still name (`JoinRuleStore::copyRuleOwners`), the
-/// owner-only record of a copy without a head record included. Multiple
+/// pool of all rules still name (`JoinRuleStore::copyRuleOwners`). Multiple
 /// original owners return zero; no single exclusion removes that copy. Every
 /// closed-source owner uses main scope and a positive rule id.
 /// @param source The source block's join records.
@@ -107,6 +315,76 @@ void addStoreCores(const Memory& body, ColdHashSet<PodKeyStore<int64_t>>& premis
             if (core == 0) return;   // no row of the block carries it yet
             premises.mint(packInt32Pair(core, polarity));
         });
+}
+
+/// @brief Query cache-validation metadata for a reading block's store-derived premise cores.
+///
+/// @details
+/// Captures the active theorem-store mode, block cursor, store seminaive identity, and
+/// stream premise-core count so `refreshUsedAsPremise` can skip rebuilding
+/// `usedAsPremiseCorePairs` when neither own join rules, store state, nor relevant block
+/// names changed. Returns false (marking the state non-cacheable) when withdrawals are
+/// active on the store.
+///
+/// @param body         Reading block bound to a `TheoremStore`.
+/// @param outIdentity  Out: store block `seminaiveIdentity` (0 if unset or mode != 1).
+/// @param outCoreCount Out: recorded stream core count (0 if unset or mode != 1).
+/// @param outCursor    Out: `body.theoremStoreCursor`.
+/// @param outMode      Out: `theoremStoreMode()`.
+/// @return True when cache validation applies; false when withdrawals prevent memoization.
+/// @invariant Read-only; mints and allocates nothing.
+/// @see refreshUsedAsPremise, TheoremStore::coreCount.
+bool storeCoresCacheState(const Memory& body, uint64_t& outIdentity,
+                          int32_t& outCoreCount, int32_t& outCursor, int& outMode) {
+    assert(body.theoremStore != nullptr && body.theoremStoreStream != nullptr
+        && "storeCoresCacheState: the block reads no store");
+    outMode = theoremStoreMode();
+    outCursor = body.theoremStoreCursor;
+    outIdentity = 0;
+    outCoreCount = 0;
+    if (outMode != 1) return true;
+    const TheoremStore& store = *body.theoremStore;
+    if (store.hasWithdrawals()) return false;
+    const Memory* sb = store.storeBlock(*body.theoremStoreStream);
+    if (sb == nullptr) return true;
+    outIdentity = sb->seminaiveIdentity;
+    outCoreCount = store.coreCount(*body.theoremStoreStream);
+    return true;
+}
+
+/// @brief Add exact per-core spelling-capability stamps from a reading block's
+///        bound theorem store.
+///
+/// @details
+/// Forwards directly to `TheoremStore::addPatternStamps` using the reading
+/// block's store binding. Reads only permanent stream pattern stamp columns (in
+/// shared mode 1 outside compression exclusion) or mixes `theoremStoreCursor`
+/// into @p shared otherwise.
+/// @param body   Reading block bound to a `TheoremStore`.
+/// @param cores  Out: signed-core set (`packInt32Pair(core, polarity)`) extended in place.
+/// @param sums   Out: parallel capability sum column indexed by `cores` slot minus one.
+/// @param shared In/out: shared capability sum applied to every core.
+/// @return Nothing.
+/// @see storePatternStampVersion, premisePatternStampsInto, TheoremStore::addPatternStamps.
+void addStorePatternStamps(const Memory& body, ColdHashSet<PodKeyStore<int64_t>>& cores,
+                           PagedVector<int64_t>& sums, uint64_t& shared) {
+    assert(body.theoremStore != nullptr && body.theoremStoreStream != nullptr
+        && "addStorePatternStamps: the block reads no store");
+    body.theoremStore->addPatternStamps(body, cores, sums, shared);
+}
+
+/// @brief Return an O(1) change token for the theorem store's spelling capabilities visible
+///        to a reading block.
+///
+/// @details
+/// Forwards to `TheoremStore::patternStampVersion`.
+/// @param body Reading block whose store version is queried.
+/// @return Version token; unchanged implies store pattern capabilities did not change.
+/// @see addStorePatternStamps, TheoremStore::patternStampVersion.
+uint64_t storePatternStampVersion(const Memory& body) {
+    assert(body.theoremStore != nullptr && body.theoremStoreStream != nullptr
+        && "storePatternStampVersion: the block reads no store");
+    return body.theoremStore->patternStampVersion(body);
 }
 
 /// @brief Bind the store to the components it installs through.
@@ -271,6 +549,68 @@ const TheoremStore::Stream* TheoremStore::findStream(const Memory& streamLb) con
     return nullptr;
 }
 
+/// @brief Recompute per-core spelling-capability stamps for stream @p s and bump
+///        `patternStampVersion` when any core or sum changes.
+///
+/// @details
+/// Evaluates `accumulatePremisePatternMapStamps` on the store block's cumulative
+/// `premisePatterns` with `storeMode = true`, sorts the resulting `(corePair, sum)`
+/// entries deterministically by packed `corePair`, and compares against the prior
+/// cached columns. Only an actual change replaces the stored columns and increments
+/// `StreamColumns::patternStampVersion`.
+///
+/// @param s The stream whose pattern stamps are refreshed.
+/// @return Nothing.
+/// @invariant The stream's store never closes scopes (`shared == 0`, asserted).
+/// @see accumulatePremisePatternMapStamps, closeInstallWindowNoRetire.
+void TheoremStore::rebuildStorePatternStamps(Stream& s) {
+    assert(s.block != nullptr && s.columns != nullptr);
+    LbArena tempArena(&lbMemory());
+    DirtyState tempDirty = DirtyState::Clean;
+    ColdHashSet<PodKeyStore<int64_t>> cores(&tempArena, &tempDirty);
+    PagedVector<int64_t> sums(&tempArena, &tempDirty);
+    uint64_t shared = 0;
+    accumulatePremisePatternMapStamps(s.block->overallHashMemory.premisePatterns,
+        /*storeMode=*/true, cores, sums, shared);
+    assert(shared == 0 && "TheoremStore::rebuildStorePatternStamps: store block must not close scopes");
+    assert(sums.size() == cores.count());
+
+    struct CoreStamp {
+        int64_t corePair;
+        uint64_t sum;
+    };
+    std::vector<CoreStamp> sorted;
+    sorted.reserve(static_cast<size_t>(cores.count()));
+    for (int32_t id = 1; id <= cores.count(); ++id) {
+        sorted.push_back({cores.keyAt(id), static_cast<uint64_t>(sums[id - 1])});
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const CoreStamp& a, const CoreStamp& b) {
+        return a.corePair < b.corePair;
+    });
+
+    StreamColumns& cols = *s.columns;
+    assert(cols.patternCores.size() == cols.patternSums.size());
+    bool changed = static_cast<size_t>(cols.patternCores.size()) != sorted.size();
+    if (!changed) {
+        for (size_t i = 0; i < sorted.size(); ++i) {
+            const int32_t idx = static_cast<int32_t>(i);
+            if (cols.patternCores[idx] != sorted[i].corePair || cols.patternSums[idx] != sorted[i].sum) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) {
+        cols.patternCores.truncate(0);
+        cols.patternSums.truncate(0);
+        for (const CoreStamp& entry : sorted) {
+            cols.patternCores.push_back(entry.corePair);
+            cols.patternSums.push_back(entry.sum);
+        }
+        ++cols.patternStampVersion;
+    }
+}
+
 /// @brief Record the premise cores of the rules a stream's store gained since
 ///        the last walk as premise cores of the current segment.
 ///
@@ -278,9 +618,7 @@ const TheoremStore::Stream* TheoremStore::findStream(const Memory& streamLb) con
 /// The cores `forEachPremiseCore` reads in a block: every premise atom of a
 /// store rule record carries its signed predicate. Records are append-only,
 /// so indexes from the last walk on are new rules; a new record in the pool of
-/// all rules yields the predicate and polarity of each of its premises. An
-/// owner-only record (`JoinRuleStore::appendOwnerOnly`) is in no pool and has
-/// no premise, so it yields no core. Refill
+/// all rules yields the predicate and polarity of each of its premises. Refill
 /// restarts the walk at the records it appends; a recorded core keeps its
 /// first surviving segment.
 /// @param s The stream.
@@ -357,6 +695,7 @@ void TheoremStore::install(const Memory& streamLb, StrSpan compact, StrSpan orig
         s->block->theoremStoreBlock = true;
         s->catalog = std::make_unique<SourceCatalog>(*s->block);
         s->columns = std::make_unique<StreamColumns>(*s->block);
+        s->arrivalCatalog = std::make_unique<ArrivalCatalog>(*s->block);
         s->block->level = 0;
         s->block->isActive = true;
         s->block->setExprKey("TheoremStore_" + std::to_string(streamCount_));
@@ -377,21 +716,95 @@ void TheoremStore::install(const Memory& streamLb, StrSpan compact, StrSpan orig
         ++s->block->ruleStagingArmDepth;
         s->stagingOpen = true;
     }
+    assert(s->arrivalCatalog && "TheoremStore::install: stream missing arrivalCatalog");
+    ArrivalCatalog& arrivalCat = *s->arrivalCatalog;
     // The door re-offers the deposited compact as a statement and, with
     // history on, reads its first history line there; a block holds the
     // mail's rows by then. The store block's history is never read or
     // exported, so one zero-dependency `broadcast` line serves.
-    statementMemory_.addExprToMemoryBlock(compact, *s->block,
-        /*iteration=*/-1, /*status=*/3, /*involvedLevels=*/nullptr, /*count=*/0,
-        TransientOrigin{ true, OriginTag::broadcast, nullptr, 0 },
-        /*coreId=*/-1, /*auxyIndex=*/-1,
-        StrSpan("main", 4), /*doNotDisintegrate=*/false);
-    assert(holds(streamLb, compact)
+    {
+        StoreArrivalCapture capture;
+        capture.catalog = &arrivalCat;
+        capture.compact = compact;
+        capture.originBegin = arrivalCat.origins.size();
+        capture.ruleBegin = arrivalCat.rules.size();
+        capture.installSegment = s->segment;
+        capture.unaryRuleSegments = &s->columns->unaryRuleSegments;
+        capture.unaryRuleLatestSegments = &s->columns->unaryRuleLatestSegments;
+        capture.unarySourceSegments = &s->columns->unarySourceSegments;
+        capture.unarySourceLatestSegments = &s->columns->unarySourceLatestSegments;
+        capture.maxPositiveEqMultiPremiseSegment = &s->maxPositiveEqMultiPremiseSegment;
+        ActiveArrivalCaptureGuard captureGuard(&capture);
+        statementMemory_.addExprToMemoryBlock(compact, *s->block,
+            /*iteration=*/-1, /*status=*/3, /*involvedLevels=*/nullptr, /*count=*/0,
+            TransientOrigin{ true, OriginTag::broadcast, nullptr, 0 },
+            /*coreId=*/-1, /*auxyIndex=*/-1,
+            StrSpan("main", 4), /*doNotDisintegrate=*/false);
+        assert(!capture.ruleOpen && !capture.capturingNormalRule
+            && "TheoremStore::install: unclosed rule capture after compact install");
+        CompactArrivalPlan plan;
+        const StrSpan compactCoreSpan = extractExpressionSpan(compact);
+        const StaticLogicalEntity* compactEntity =
+            statementMemory_.definitions.staticImage().compiledEntity(compactCoreSpan);
+        assert(compactEntity != nullptr
+            && "TheoremStore::install: a closed compact must have a compiled entity");
+        plan.compactCoreId = arrivalCat.textTable.intern(compactCoreSpan);
+        plan.segment = s->segment;
+        plan.usable = capture.usable ? 1 : 0;
+        plan.hasAnchorContext = s->block->anchorContext != nullptr ? 1 : 0;
+        plan.hasDisintOrigins = parameters_.trackHistory ? 1 : 0;
+        plan.capturedSupportingCount = static_cast<int32_t>(compactEntity->supportingImplications.size());
+        plan.capturedComposedSupportingCount = static_cast<int32_t>(compactEntity->composedSupportingImplications.size());
+        plan.capturedContrapositiveCount = static_cast<int32_t>(compactEntity->contrapositives.size());
+        plan.originBegin = capture.originBegin;
+        plan.originCount = arrivalCat.origins.size() - capture.originBegin;
+        plan.ruleBegin = capture.ruleBegin;
+        plan.ruleCount = arrivalCat.rules.size() - capture.ruleBegin;
+        bool pureOnly = (plan.usable != 0 && plan.ruleCount > 0);
+        for (int32_t ri = 0; ri < plan.ruleCount && pureOnly; ++ri) {
+            const PreRule& pr = arrivalCat.rules[plan.ruleBegin + ri];
+            if (pr.demandBuilt != 0 || pr.orHeadGated != 0 || pr.bracketLemma != 0) {
+                pureOnly = false;
+                break;
+            }
+            for (int32_t c = 0; c < pr.copyCount; ++c) {
+                const PreCopy& cp = arrivalCat.copies[pr.copyBegin + c];
+                if (cp.premCount < 2 || cp.hasAdmissionDemand != 0) {
+                    pureOnly = false;
+                    break;
+                }
+                if (c == 0) {
+                    for (int32_t p = 0; p < cp.premCount; ++p) {
+                        assert(!DemandBuiltRuleRegistry::instance().citesHead(
+                            arrivalCat.text(arrivalCat.premiseAtomIds[cp.premBegin + p]))
+                            && "TheoremStore::install: a rule cites a demand-built rule's head as a premise");
+                    }
+                }
+            }
+        }
+        plan.pureStoreOnly = pureOnly ? 1 : 0;
+        const int32_t planIdx = arrivalCat.plans.size();
+        arrivalCat.plans.push_back(plan);
+        const NameId installedCompactId = s->block->nameMap.lookup(compact);
+        assert(installedCompactId != 0
+            && "TheoremStore::install: a registered compact without a name id");
+        arrivalCat.compactToPlan.insert(installedCompactId, planIdx);
+    }
+    assert(lookupStatementFlags(s->block->intKnownStatements, s->block->nameMap,
+                                compact, StrSpan("main", 4)) != nullptr
         && "TheoremStore::install: the door registered no carrier for the compact");
     // The compact's segment, kept sorted by the compact's store name id.
     const NameId compactId = s->block->nameMap.lookup(compact);
     assert(compactId != 0 && "TheoremStore::install: a registered compact without a name id");
     StreamColumns& columns = *s->columns;
+    {
+        const auto& su = s->block->lbMemory.unaryComposition;
+        assert(columns.unaryRuleSegments.size() == su.ruleInfo.size()
+            && columns.unaryRuleLatestSegments.size() == su.ruleInfo.size()
+            && columns.unarySourceSegments.size() == su.sourceInfo.size()
+            && columns.unarySourceLatestSegments.size() == su.sourceInfo.size()
+            && "TheoremStore::install: unary segment columns out of sync with store unaryComposition");
+    }
     assert(columns.compactIds.size() == s->theorems);
     int32_t at = s->theorems;
     while (at > 0 && columns.compactIds[at - 1] > compactId) --at;
@@ -416,12 +829,13 @@ void TheoremStore::beginInstallWindow() {
     installWindowBurst_ = proofBurstNumber_;
 }
 
-/// @brief Publish every touched stream's staged indexes and derived readers.
-/// @details Each stream closes its sole outer staging window before segment and
-/// head-index metadata is observed. Untouched streams retain all existing state.
+/// @brief Flush every touched stream without applying input retirements.
+/// @details Closes ordinary rule-index staging, records segment chain ends,
+/// new premise cores, and head-index metadata, and closes the open
+/// installation window without calling `applyInputRetirements`.
 /// @return Nothing.
 /// @invariant One matching begin precedes this close, before mail publication.
-void TheoremStore::endInstallWindow() {
+void TheoremStore::closeInstallWindowNoRetire() {
     assert(installWindowOpen_ && "TheoremStore: closing an installation window requires an open window");
     assert(installWindowBurst_ == proofBurstNumber_
         && "TheoremStore: a proof burst cannot cross an installation window");
@@ -432,8 +846,7 @@ void TheoremStore::endInstallWindow() {
         --s.block->ruleStagingArmDepth;
         // The copy catalog gains the copies of this window's join records
         // (appended since the last walk) that a rule owns in the pool of all
-        // rules, a copy above the install key bound through its owner-only
-        // record.
+        // rules.
         const JoinRuleStore& windowRules = s.block->joinRules;
         for (int32_t r = s.walkedRecords; r < windowRules.rules.size(); ++r) {
             const JoinRuleRecord& record = windowRules.rules[r];
@@ -446,6 +859,7 @@ void TheoremStore::endInstallWindow() {
         s.stagingOpen = false;
         s.columns->setChainEnd(s.segment, s.block->overallHashMemory.originals.count());
         recordNewCores(s);
+        if (!refilling_) rebuildStorePatternStamps(s);
         // A store rule is closed: no premise of its records holds a fixed
         // (`u_`) argument.
         const JoinRuleStore& storeRules = s.block->joinRules;
@@ -456,6 +870,15 @@ void TheoremStore::endInstallWindow() {
         if (theoremStoreMode() != 0) integrationProcessor_.ensureOriginalsHeadIndexBuilt(*s.block);
     }
     installWindowOpen_ = false;
+}
+
+/// @brief Publish every touched stream's staged indexes and derived readers.
+/// @details Closes the install window via `closeInstallWindowNoRetire()` and
+/// triggers any pending input retirements when not inside a refill.
+/// @return Nothing.
+/// @invariant One matching begin precedes this close, before mail publication.
+void TheoremStore::endInstallWindow() {
+    closeInstallWindowNoRetire();
     if (!refilling_ && publications_ && publications_->retiredCount != 0) {
         assert(retirementInstaller_ != nullptr);
         applyInputRetirements(*retirementInstaller_);
@@ -500,9 +923,12 @@ void TheoremStore::noteStreamReader(const Memory& streamLb, const Memory& reader
 /// @brief Whether the stream's store holds a compact.
 ///
 /// @details
-/// A non-minting probe of the store block's statement registry
-/// (`lookupStatementFlags`), safe while blocks run in parallel: the store is
-/// written only at single-threaded seams.
+/// A non-minting probe of the stream's sorted compact table
+/// (`columns->compactIds`), safe while blocks run in parallel: the store is
+/// written only at single-threaded seams. Auxiliary disintegration products
+/// (supporting implications, contrapositives) are never inserted into
+/// `compactIds`, so `holds`, `segmentOf`, `notePublicationTag`, and
+/// `publicationTag` agree on the exact set of installed top-level compacts.
 /// @param streamLb The stream block.
 /// @param compact  The compact text.
 /// @return True exactly when the compact was installed into this stream's
@@ -510,8 +936,16 @@ void TheoremStore::noteStreamReader(const Memory& streamLb, const Memory& reader
 bool TheoremStore::holds(const Memory& streamLb, StrSpan compact) const {
     const Stream* s = findStream(streamLb);
     if (s == nullptr) return false;
-    return lookupStatementFlags(s->block->intKnownStatements, s->block->nameMap,
-                                compact, StrSpan("main", 4)) != nullptr;
+    const NameId compactId = s->block->nameMap.lookup(compact);
+    if (compactId == 0) return false;
+    int32_t lo = 0;
+    int32_t hi = s->theorems;
+    while (lo < hi) {
+        const int32_t mid = lo + (hi - lo) / 2;
+        if (s->columns->compactIds[mid] < compactId) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < s->theorems && s->columns->compactIds[lo] == compactId;
 }
 
 /// @brief Whether the stream's store holds a rule text as one of its
@@ -530,6 +964,34 @@ bool TheoremStore::holdsRule(const Memory& streamLb, StrSpan ruleText) const {
     const int32_t ruleId = s->block->ruleInterner.lookup(ruleText);
     if (ruleId == 0) return false;
     return s->catalog->copies.lookup(ruleId) != 0;
+}
+
+/// @brief Whether a compact's installed store expansion includes a given rule text.
+///
+/// @details
+/// A non-minting lookup of @p compact and @p ruleText inside the stream
+/// store's permanent `compactExpansions` table (keyed by `compactId` at `main`).
+/// Safe while blocks run in parallel: reads only immutable store tables built at
+/// single-threaded publication seams.
+/// @param streamLb The stream block.
+/// @param compact  The owning compact expression text.
+/// @param ruleText The expanded implication rule text.
+/// @return True when the stream's store recorded @p ruleText under @p compact.
+bool TheoremStore::hasExpansionFor(const Memory& streamLb, StrSpan compact, StrSpan ruleText) const {
+    const Stream* s = findStream(streamLb);
+    if (s == nullptr) return false;
+    const NameId compactId = s->block->nameMap.lookup(compact);
+    if (compactId == 0) return false;
+    const int32_t carrier = s->block->compactExpansions.lookup(
+        packStatementKey(compactId, NameMap::MAIN_ID));
+    if (carrier == 0) return false;
+    const int32_t ruleId = s->block->lbStateInterner.lookup(ruleText);
+    if (ruleId == 0) return false;
+    for (int32_t row = 0; row < s->block->compactExpansions.runLen(carrier); ++row) {
+        if (readCompactExpansionAt(s->block->compactExpansions, carrier, row).implTextId == ruleId)
+            return true;
+    }
+    return false;
 }
 
 /// @brief Probe current shared-copy eligibility after compression.
@@ -611,8 +1073,19 @@ void TheoremStore::notePublicationTag(const Memory& streamLb, StrSpan compact, O
     }
     assert(lo < s->theorems && s->columns->compactIds[lo] == compactId
         && "TheoremStore::notePublicationTag: a compact the store does not hold");
-    if (s->columns->compactTags[lo] == 0)
-        s->columns->compactTags.setAt(lo, static_cast<uint8_t>(static_cast<uint8_t>(tag) + 1));
+    if (s->columns->compactTags[lo] == 0) {
+        const uint8_t code = static_cast<uint8_t>(static_cast<uint8_t>(tag) + 1);
+        s->columns->compactTags.setAt(lo, code);
+        if (s->arrivalCatalog) {
+            if (const int32_t* pidx = s->arrivalCatalog->compactToPlan.find(compactId)) {
+                CompactArrivalPlan plan = s->arrivalCatalog->plans[*pidx];
+                if (plan.pubTagCode == 0) {
+                    plan.pubTagCode = code;
+                    s->arrivalCatalog->plans.setAt(*pidx, plan);
+                }
+            }
+        }
+    }
 }
 
 /// @brief The history tag a held compact was first published with.
@@ -700,12 +1173,26 @@ int32_t TheoremStore::theoremCount(const Memory& streamLb) const {
     return s == nullptr ? 0 : s->theorems;
 }
 
+/// @brief Return the number of distinct signed premise cores recorded for @p streamLb.
+/// @details Reads `Stream::coreCount` (maintained monotonically as new cores enter the store
+///          unless a withdrawal rebuild occurs); returns `0` when @p streamLb has no stream.
+/// @param streamLb The publishing stream block.
+/// @return Count of recorded `(storeCore, polarity)` pairs for @p streamLb.
+/// @invariant Read-only; allocates and mints nothing.
+/// @see forEachCoreUpTo, storeCoresCacheState.
+int32_t TheoremStore::coreCount(const Memory& streamLb) const {
+    const Stream* s = findStream(streamLb);
+    return s == nullptr ? 0 : s->coreCount;
+}
+
 /// @brief The store side batch 1 of a block reads.
 ///
 /// @details
 /// An empty window is an inactive side. A window of exactly the latest
-/// segment reads the store's mailed pool; a window from 0 (the block's
-/// first pull) reads the cumulative store. Any other window asserts.
+/// segment reads the store's mailed pool; any wider catch-up window
+/// (`0 <= before < cursor - 1`, from a block's first pull or from a block
+/// waking after being parked across multiple segments) reads the cumulative
+/// store. A negative `before` asserts.
 /// @param block A block that reads a store.
 /// @return The side.
 StoreSide TheoremStore::windowSide(const Memory& block) const {
@@ -726,8 +1213,8 @@ StoreSide TheoremStore::windowSide(const Memory& block) const {
     if (before == cursor - 1) {
         side.pool = JoinRuleStore::kPoolMailed;
     } else {
-        assert(before == 0
-            && "TheoremStore::windowSide: a window neither the latest segment nor the first pull");
+        assert(before >= 0
+            && "TheoremStore::windowSide: negative cursor before");
         side.pool = JoinRuleStore::kPoolAll;
     }
     return side;
@@ -780,6 +1267,78 @@ StoreSide TheoremStore::cumulativeSide(const Memory& block) const {
             && "a compressor-source reader requires its own theorem exclusion or the whole pool");
     }
     return side;
+}
+
+/// @brief Accumulate per-core spelling-capability stamps from the reading block's
+///        shared `TheoremStore` stream.
+///
+/// @details
+/// Translates each stored `(storeCore, polarity)` entry from the stream's cached
+/// `StreamColumns::patternCores` into the reading block's `NameMap` (non-minting;
+/// uninterned cores contribute nothing) and adds its capability sum to @p sums.
+/// In shadow mode or compression exclusion, mixes the reader's `theoremStoreCursor`
+/// into @p shared instead.
+///
+/// @param block  Reading block bound to this `TheoremStore`.
+/// @param cores  In/out: signed-core set (`packInt32Pair(core, polarity)`).
+/// @param sums   In/out: parallel capability sum column indexed by `cores` slot minus one.
+/// @param shared In/out: shared capability sum applied to every core.
+/// @return Nothing.
+/// @see addStorePatternStamps, patternStampVersion.
+void TheoremStore::addPatternStamps(const Memory& block, ColdHashSet<PodKeyStore<int64_t>>& cores,
+                                    PagedVector<int64_t>& sums, uint64_t& shared) const {
+    assert(!installWindowOpen_ && "TheoremStore: shared readers require a closed installation window");
+    assert(block.theoremStore == this && block.theoremStoreStream != nullptr
+        && "TheoremStore::addPatternStamps: the block reads no store");
+    if (block.theoremStoreCursor == 0) return;
+    if (theoremStoreMode() != 1 || (compressionExclusion_ && !block.theoremStoreWholePool)) {
+        shared += mixPremisePatternBits(
+            0x73746f7265ull ^ static_cast<uint64_t>(block.theoremStoreCursor));
+        return;
+    }
+    const Stream* s = findStream(*block.theoremStoreStream);
+    assert(s != nullptr && block.theoremStoreCursor <= s->segment
+        && "TheoremStore::addPatternStamps: a cursor beyond the stream's latest segment");
+    assert(s->block != nullptr && s->columns != nullptr);
+    const StreamColumns& cols = *s->columns;
+    assert(cols.patternCores.size() == cols.patternSums.size());
+    for (int32_t i = 0; i < cols.patternCores.size(); ++i) {
+        const int64_t packedCore = cols.patternCores[i];
+        const NameId storeCore = static_cast<NameId>(static_cast<uint64_t>(packedCore) >> 32);
+        const int32_t polarity = static_cast<int32_t>(static_cast<uint32_t>(packedCore & 0xffffffffull));
+        const NameId core = block.nameMap.lookup(s->block->nameMap.decodeView(storeCore));
+        if (core == 0) continue; // block never interned this predicate
+        const int32_t slot = cores.mint(packInt32Pair(core, polarity));
+        while (sums.size() < slot) sums.push_back(0);
+        sums.setAt(slot - 1, static_cast<int64_t>(
+            static_cast<uint64_t>(sums[slot - 1]) + cols.patternSums[i]));
+    }
+}
+
+/// @brief Return an O(1) version token for the store pattern capabilities visible
+///        to @p block.
+///
+/// @details
+/// Returns `0` when `block.theoremStoreCursor == 0`, `StreamColumns::patternStampVersion`
+/// in mode 1 outside compression exclusion, and a high-bit-tagged cursor value
+/// otherwise.
+///
+/// @param block Reading block bound to this `TheoremStore`.
+/// @return Pattern-capability version token.
+/// @see storePatternStampVersion, addPatternStamps.
+uint64_t TheoremStore::patternStampVersion(const Memory& block) const {
+    assert(!installWindowOpen_ && "TheoremStore: shared readers require a closed installation window");
+    assert(block.theoremStore == this && block.theoremStoreStream != nullptr
+        && "TheoremStore::patternStampVersion: the block reads no store");
+    if (block.theoremStoreCursor == 0) return 0;
+    if (theoremStoreMode() != 1 || (compressionExclusion_ && !block.theoremStoreWholePool)) {
+        return (1ull << 63) | static_cast<uint64_t>(block.theoremStoreCursor);
+    }
+    const Stream* s = findStream(*block.theoremStoreStream);
+    assert(s != nullptr && block.theoremStoreCursor <= s->segment
+        && "TheoremStore::patternStampVersion: a cursor beyond the stream's latest segment");
+    assert(s->columns != nullptr);
+    return s->columns->patternStampVersion;
 }
 
 
@@ -1025,6 +1584,144 @@ bool TheoremStore::isWithdrawn(const Memory& streamLb, StrSpan compact) const {
     return s.catalog->withdrawn.lookup(s.block->nameMap.lookup(compact)) != 0;
 }
 
+/// @brief Look up the precompiled arrival plan for a closed theorem compact.
+/// @details Asserts a closed installation window so parallel readers never race installs.
+/// @param streamLb Publishing stream block.
+/// @param compact  Compact expression span `(implication<N>[])`.
+/// @return Lookup handle containing the catalog pointer, plan index, and withdrawal bit.
+CompactArrivalLookup TheoremStore::lookupArrivalPlan(const Memory& streamLb, StrSpan compact) const {
+    assert(!installWindowOpen_ && "TheoremStore::lookupArrivalPlan: shared readers require a closed window");
+    const Stream* s = findStream(streamLb);
+    if (s == nullptr || !s->arrivalCatalog) return CompactArrivalLookup{};
+    const NameId compactId = s->block->nameMap.lookup(compact);
+    if (compactId == 0) return CompactArrivalLookup{};
+    const int32_t* pidx = s->arrivalCatalog->compactToPlan.find(compactId);
+    if (pidx == nullptr) return CompactArrivalLookup{};
+    const bool withdrawn = withdrawals_ && s->catalog->withdrawn.lookup(compactId) != 0;
+    return CompactArrivalLookup{ s->arrivalCatalog.get(), *pidx, withdrawn };
+}
+
+/// @brief Read the 1-based arrival segment of a shared unary composition rule.
+/// @details Asserts stream residency and `storeRuleId` bounds.
+/// @param streamLb    Publishing stream block.
+/// @param storeRuleId Positive rule ordinal in `unaryComposition.ruleInfo`.
+/// @return 1-based arrival segment of the primary rule.
+int32_t TheoremStore::storeUnaryRuleSegment(const Memory& streamLb, int32_t storeRuleId) const {
+    const Stream* s = findStream(streamLb);
+    assert(s != nullptr && "storeUnaryRuleSegment: missing stream");
+    assert(storeRuleId > 0 && storeRuleId <= s->columns->unaryRuleSegments.size()
+        && "storeUnaryRuleSegment: rule ordinal out of range");
+    return s->columns->unaryRuleSegments[storeRuleId - 1];
+}
+
+/// @brief Check whether a shared unary rule is visible by `maxSegment` and has an active source.
+/// @details Fast O(1) when `!hasWithdrawals()`; with withdrawals, falls back to scanning equivalent
+/// active sources up to @p maxSegment and optionally reports the surviving source proof id.
+/// @param streamLb       Publishing stream block.
+/// @param storeRuleId    Positive rule ordinal in `unaryComposition.ruleInfo`.
+/// @param maxSegment     Inclusive segment cap (`mb.theoremStoreCursor`).
+/// @param activeProofOut Optional out-parameter receiving an active surviving source proof id.
+/// @return True iff visible and backed by at least one active surviving source.
+bool TheoremStore::storeUnaryRuleAvailable(const Memory& streamLb, int32_t storeRuleId,
+                                           int32_t maxSegment, int32_t* activeProofOut) const {
+    assert(!installWindowOpen_ && "storeUnaryRuleAvailable: shared readers require a closed window");
+    const Stream* s = findStream(streamLb);
+    assert(s != nullptr && "storeUnaryRuleAvailable: missing stream");
+    const auto& su = s->block->lbMemory.unaryComposition;
+    assert(storeRuleId > 0 && storeRuleId <= su.ruleInfo.size()
+        && storeRuleId <= s->columns->unaryRuleSegments.size()
+        && "storeUnaryRuleAvailable: shared unary rule ordinal out of range");
+    const UnaryRuleInfo rule = su.ruleInfo[storeRuleId - 1];
+    if (s->columns->unaryRuleSegments[storeRuleId - 1] > maxSegment) return false;
+    if (!withdrawals_ || hasActiveRule(streamLb, s->block->ruleInterner.decodeView(rule.proof))) {
+        if (activeProofOut != nullptr) *activeProofOut = rule.proof;
+        return true;
+    }
+    const StrSpan normalizedKey = su.rules.keyAt(storeRuleId);
+    assert(normalizedKey.len >= 16);
+    for (int32_t id = 1; id <= su.sources.count(); ++id) {
+        if (!su.sourceActive[id - 1]) continue;
+        if (s->columns->unarySourceSegments[id - 1] > maxSegment) continue;
+        const UnaryRuleInfo other = su.sourceInfo[id - 1];
+        if (other.premise != rule.premise || other.head != rule.head
+            || other.scope != rule.scope || other.premiseCount != rule.premiseCount) continue;
+        const StrSpan sourceKey = su.sources.keyAt(id);
+        if (sourceKey.len != normalizedKey.len
+            || std::memcmp(sourceKey.ptr + 12, normalizedKey.ptr + 12,
+                           static_cast<std::size_t>(sourceKey.len - 12)) != 0) continue;
+        if (hasActiveRule(streamLb, s->block->ruleInterner.decodeView(other.proof))) {
+            if (activeProofOut != nullptr) *activeProofOut = other.proof;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief Check whether any active source for a shared unary rule arrived in `(afterSegment, maxSegment]`.
+/// @details Detects both newly created shared rules and later equivalent reactivations of rules
+/// whose original source was withdrawn in an earlier compression round.
+/// @param streamLb     Publishing stream block.
+/// @param storeRuleId  Positive rule ordinal in `unaryComposition.ruleInfo`.
+/// @param afterSegment Exclusive lower bound (`store.walkedStoreSegment`).
+/// @param maxSegment   Inclusive upper bound (`mb.theoremStoreCursor`).
+/// @return True iff an active source for @p storeRuleId arrived in `(afterSegment, maxSegment]`.
+bool TheoremStore::storeUnaryRuleActiveInSegmentRange(const Memory& streamLb, int32_t storeRuleId,
+                                                        int32_t afterSegment, int32_t maxSegment) const {
+    assert(!installWindowOpen_ && "storeUnaryRuleActiveInSegmentRange: shared readers require a closed window");
+    const Stream* s = findStream(streamLb);
+    assert(s != nullptr && "storeUnaryRuleActiveInSegmentRange: missing stream");
+    const auto& su = s->block->lbMemory.unaryComposition;
+    assert(storeRuleId > 0 && storeRuleId <= su.ruleInfo.size()
+        && storeRuleId <= s->columns->unaryRuleSegments.size()
+        && "storeUnaryRuleActiveInSegmentRange: shared unary rule ordinal out of range");
+    const int32_t primarySeg = s->columns->unaryRuleSegments[storeRuleId - 1];
+    if (!withdrawals_) return primarySeg > afterSegment && primarySeg <= maxSegment;
+    const UnaryRuleInfo rule = su.ruleInfo[storeRuleId - 1];
+    const int32_t primaryLatest = s->columns->unaryRuleLatestSegments[storeRuleId - 1];
+    if (((primarySeg > afterSegment && primarySeg <= maxSegment)
+            || (primaryLatest > afterSegment && primaryLatest <= maxSegment))
+        && hasActiveRule(streamLb, s->block->ruleInterner.decodeView(rule.proof))) {
+        return true;
+    }
+    const StrSpan normalizedKey = su.rules.keyAt(storeRuleId);
+    assert(normalizedKey.len >= 16);
+    for (int32_t id = 1; id <= su.sources.count(); ++id) {
+        if (!su.sourceActive[id - 1]) continue;
+        const int32_t seg = s->columns->unarySourceSegments[id - 1];
+        const int32_t latestSeg = s->columns->unarySourceLatestSegments[id - 1];
+        if (!((seg > afterSegment && seg <= maxSegment)
+                || (latestSeg > afterSegment && latestSeg <= maxSegment))) continue;
+        const UnaryRuleInfo other = su.sourceInfo[id - 1];
+        if (other.premise != rule.premise || other.head != rule.head
+            || other.scope != rule.scope || other.premiseCount != rule.premiseCount) continue;
+        const StrSpan sourceKey = su.sources.keyAt(id);
+        if (sourceKey.len != normalizedKey.len
+            || std::memcmp(sourceKey.ptr + 12, normalizedKey.ptr + 12,
+                           static_cast<std::size_t>(sourceKey.len - 12)) != 0) continue;
+        if (hasActiveRule(streamLb, s->block->ruleInterner.decodeView(other.proof))) return true;
+    }
+    return false;
+}
+
+/// @brief Whether the stream store gained any multi-premise rule carrying a positive equality premise after @p afterSegment.
+/// @details Compares the stream's high-water segment recorded during `TheoremStore::install` against @p afterSegment and ensures @p afterSegment lies strictly below @p maxSegment. Conservatively returns `true` when the high-water segment exceeds @p maxSegment; callers filter individual rules via `storeUnaryRuleAvailable`.
+/// @param streamLb     Publishing stream block.
+/// @param afterSegment Exclusive lower segment bound (`store.transferStoreSegment`).
+/// @param maxSegment   Inclusive upper segment bound (`mb.theoremStoreCursor`).
+/// @return `true` iff a multi-premise positive-equality rule may have arrived or reactivated in `(afterSegment, maxSegment]`.
+/// @invariant Closed installation window and non-negative segment bounds (asserted); pure read, 0% heap.
+/// @see UnaryRuleInfo::kHasPositiveEqPremise, UnaryIntegrationProcessor::transferUnaryIntegrationDemands.
+bool TheoremStore::hasPositiveEqMultiPremiseAfter(const Memory& streamLb,
+                                                  int32_t afterSegment,
+                                                  int32_t maxSegment) const {
+    assert(!installWindowOpen_
+        && "TheoremStore::hasPositiveEqMultiPremiseAfter: shared readers require a closed window");
+    assert(afterSegment >= 0 && maxSegment >= 0
+        && "TheoremStore::hasPositiveEqMultiPremiseAfter: segment bounds must be non-negative");
+    const Stream* s = findStream(streamLb);
+    return s != nullptr && s->maxPositiveEqMultiPremiseSegment > afterSegment && afterSegment < maxSegment;
+}
+
 /// @brief Rebuild the shared index after withdrawing known theorem compacts.
 /// @details Kept carriers replay their stored installation records in original
 /// publication order. Only indexes change: histories, identifier tables, arrival
@@ -1093,7 +1790,7 @@ void TheoremStore::withdraw(const std::vector<std::string>& compacts,
                 if (carrier == 0) continue;
                 for (int32_t row = 0; row < block.compactExpansions.runLen(carrier); ++row) {
                     ScratchScope frame(strings);
-                    const CompactExpansionRec record = block.compactExpansions.recordAt(carrier, row);
+                    const CompactExpansionRec record = readCompactExpansionAt(block.compactExpansions, carrier, row);
                     // The store deposits every theorem at status 3: every rule
                     // it installed is an external rule.
                     assert(record.kind == RuleInstallKind::External);
@@ -1115,15 +1812,39 @@ void TheoremStore::withdraw(const std::vector<std::string>& compacts,
                         parameters_.maxIterationNumberVariable, parameters_.standardMaxSecondaryNumber,
                         false, parameters_.minNumOperatorsKey, StrSpan("implication", 11),
                         false, rule, scope, op,
-                        false, false, installKindMultiplies(record.kind));
+                        false, false);
                 }
             }
-            endInstallWindow();
+            closeInstallWindowNoRetire();
         }
         assert(arrival == s.catalog->arrivalOrder.size());
         s.segment = latest;
+        rebuildStorePatternStamps(s);
     }
     refilling_ = false;
+}
+
+/// @brief Synchronize derived join-rule indices and cached static metadata across
+///        every active stream's theorem-store block at a single-threaded seam.
+///
+/// @details
+/// Asserts that no installation window is open and invokes
+/// `JoinFiring::syncRuleIndexMeta` with `buildBitsets = true` on every stream
+/// that holds a resident store block so parallel Phase 2 readers read updated
+/// postings, `JoinRuleStaticMeta`, and exact per-`(pred, neg, arity)` rule
+/// bitsets without locks.
+///
+/// @return Nothing.
+/// @see JoinFiring::syncRuleIndexMeta, OwnJoinRuleIndex.
+void TheoremStore::syncJoinRuleIndexes() {
+    assert(!installWindowOpen_ && "TheoremStore::syncJoinRuleIndexes: window must be closed");
+    for (int32_t i = 0; i < streamCount_; ++i) {
+        Memory* block = streams_[i].block;
+        assert(block != nullptr && block->lbMemory.manager.resident()
+            && "TheoremStore::syncJoinRuleIndexes: a store block is never deloaded");
+        JoinFiring::syncRuleIndexMeta(block->lbMemory.ownJoinRuleIndex, block->joinRules,
+                                      block->nameMap, block->ruleInterner, /*buildBitsets=*/true);
+    }
 }
 
 /// @brief Release every store block (batch teardown).
@@ -1141,10 +1862,15 @@ void TheoremStore::clear() {
         Memory* block = streams_[i].block;
         assert(block != nullptr && block->lbMemory.manager.resident()
             && "TheoremStore::clear: a store block is never deloaded");
+        if (streams_[i].arrivalCatalog) streams_[i].arrivalCatalog->release();
+        streams_[i].arrivalCatalog.reset();
         streams_[i].catalog.reset();
         streams_[i].columns.reset();
         block->lbMemory.existenceLookups.clear();
         block->lbMemory.contradictionFacts.clear();
+        block->lbMemory.ownJoinRuleIndex.clear();
+        block->lbMemory.processedOrLookup.clear();
+        block->lbMemory.clearDerivedIntakeAndContraCaches();
         block->overallHashMemory.releaseAllCold();
         block->lbMemory.localPremisePatterns.release();
         block->lbMemory.localDeltaPremisePatterns.release();

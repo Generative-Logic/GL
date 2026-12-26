@@ -486,3 +486,36 @@ TEST(sealed_pages, shared_slice_assertion_probe) {
     }
     manager.releaseSealedSlice(first); manager.releaseSealedSlice(peer);
 }
+
+TEST(sealed_pages, append_record_mutable_updates_in_place) {
+    gl::GlobalMemoryManager manager;
+    manager.init(kSealedTestCfg);
+    gl::SealedPageSet set;
+    set.bind(&manager);
+    set.appendRecordMutable(ChainP{ 1, 10 });
+    ChainP& middle = set.appendRecordMutable(ChainP{ 2, 20 });
+    ChainP* middleAddr = &middle;
+    set.appendRecord(ChainP{ 3, 30 });
+    middle.a = 22;
+    middle.b = 220;
+    ASSERT_EQ(set.recordCount(), 3);
+    set.seal();
+    int32_t seenA[3]{};
+    int64_t seenB[3]{};
+    const ChainP* seenAddr[3]{};
+    int32_t idx = 0;
+    set.forEachRecord<ChainP>([&](const ChainP& r) {
+        ASSERT_TRUE(idx < 3);
+        seenA[idx] = r.a;
+        seenB[idx] = r.b;
+        seenAddr[idx] = &r;
+        ++idx;
+    });
+    ASSERT_EQ(idx, 3);
+    ASSERT_EQ(seenA[0], 1); ASSERT_EQ(seenB[0], 10);
+    ASSERT_EQ(seenA[1], 22); ASSERT_EQ(seenB[1], 220);
+    ASSERT_EQ(seenAddr[1], middleAddr);
+    ASSERT_EQ(seenA[2], 3); ASSERT_EQ(seenB[2], 30);
+    set.freePages();
+    ASSERT_EQ(manager.blocksInUse(), static_cast<int64_t>(0));
+}

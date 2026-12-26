@@ -1,0 +1,23 @@
+{
+ "schema": 1,
+ "sections": [
+  {
+   "batch": "Peano",
+   "id": "5c9180b7b98d3734f86f6db7a194ebd0ab5db7c69db85938e9395a9567633386",
+   "first": 0,
+   "count": 111
+  },
+  {
+   "batch": "Gauss",
+   "id": "bc71a1db0dd2ad20cd5785b224cd3d4764b9c8ea68ddee5bfefc3b2a8fe918a0",
+   "first": 111,
+   "count": 44
+  },
+  {
+   "batch": "FTAD",
+   "id": "9dece5794150f838590a1bb3ff3fabcad02b3b624912a2f08cf0280bfba22efd",
+   "first": 155,
+   "count": 364
+  }
+ ]
+}

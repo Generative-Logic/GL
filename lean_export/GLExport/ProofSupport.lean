@@ -7,6 +7,7 @@ Contributions require CLA — see CONTRIBUTING.md.
 -/
 
 import Std.Tactic
+import Lean.Meta.Tactic.SolveByElim
 
 namespace GLExport
 

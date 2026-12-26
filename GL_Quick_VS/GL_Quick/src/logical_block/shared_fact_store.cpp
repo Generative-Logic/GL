@@ -9,19 +9,71 @@
 #include "../compiler/compiled_definition_registry.hpp"
 
 #include <cstring>
+#include <limits>
+#include <type_traits>
 
 namespace gl {
+
+namespace {
+
+/// @brief Allocate @p count zero-initialized elements of trivially-copyable @p T
+///        from @p arena with 32-bit byte-size overflow checking.
+/// @details Asserts non-negative element count and 32-bit byte-size bounds,
+///          allocates aligned storage via `LbArena::alloc`, resolves it once,
+///          and zero-fills the slice via `std::memset`. Returns `nullptr` for zero count.
+/// @tparam T Trivially-copyable element type with `alignof(T) <= 16`.
+/// @param arena Destination arena bound to `staticMemory()`.
+/// @param count Number of elements to allocate (`>= 0`).
+/// @return Pointer to zeroed elements, or `nullptr` when `count == 0`.
+template <typename T>
+T* allocArenaArray(LbArena& arena, int32_t count) {
+    static_assert(std::is_trivially_copyable<T>::value,
+        "allocArenaArray elements must be trivially copyable");
+    static_assert(alignof(T) <= 16,
+        "allocArenaArray alignment must fit LbArena::alloc");
+    assert(count >= 0 && "allocArenaArray: negative element count");
+    if (count == 0) return nullptr;
+    const int64_t bytes64 = static_cast<int64_t>(count) * static_cast<int64_t>(sizeof(T));
+    assert(bytes64 <= std::numeric_limits<int32_t>::max()
+        && "allocArenaArray: allocation exceeds int32 bytes");
+    const ArenaOffset off = arena.alloc(
+        static_cast<int32_t>(bytes64), static_cast<int32_t>(alignof(T)));
+    T* const ptr = reinterpret_cast<T*>(arena.resolve(off));
+    std::memset(ptr, 0, static_cast<std::size_t>(bytes64));
+    return ptr;
+}
+
+} // anonymous namespace
 
 /// @brief The process's shared fact store.
 ///
 /// @details
 /// One store per process, like the mail string table: every batch runs in its
-/// own process and resets the store before its grid is built.
+/// own process and resets the store before its grid is built. Touches the
+/// static, LB, and run pools first so C++ reverse-order teardown destroys the
+/// store while every pool is still alive.
 ///
 /// @return The store.
 SharedFactStore& sharedFactStore() {
+    (void)staticMemory();
+    (void)lbMemory();
+    (void)runMemory();
     static SharedFactStore store;
     return store;
+}
+
+/// @brief Total pool blocks currently held by all read-side arenas.
+/// @details Sums the live block counts across `factDataArena_`,
+///          `sortedIndexArena_`, and every cached `SharedStoreRuleIndex::arena`
+///          entry so tests and telemetry can verify complete release on `reset()`.
+/// @return Sum of blocks held by `factDataArena_`, `sortedIndexArena_`,
+///         and every cached `SharedStoreRuleIndex::arena` (0 after `reset()`).
+int64_t SharedFactStore::readSideBlocksHeld() const {
+    int64_t total = factDataArena_.blocksHeld() + sortedIndexArena_.blocksHeld();
+    for (int32_t i = 0; i < storeRuleIndexCount_; ++i) {
+        total += storeRuleIndexes_[i].arena.blocksHeld();
+    }
+    return total;
 }
 
 /// @brief Empty the store and switch it off.
@@ -35,13 +87,34 @@ SharedFactStore& sharedFactStore() {
 void SharedFactStore::reset() {
     active_ = false;
     facts_.clear();
-    sorted_.clear();
-    for (int32_t o = 0; o < kOrderCount; ++o) {
-        orderIndex_[o].clear();
+    factOfTextId_.clear();
+    factDataArena_.releaseAll();
+    factDataDirty_ = DirtyState::Clean;
+
+    sorted_ = nullptr;
+    sortedCount_ = 0;
+    predSliceSlots_ = nullptr;
+    predSlices_ = JoinPredSliceTable{};
+    arg0Slots_ = nullptr;
+    arg0Index_ = JoinArgRangeTable{};
+    factSliceId_ = nullptr;
+    factSliceIdCount_ = 0;
+    sliceRowCount_ = nullptr;
+    sliceRowCountLen_ = 0;
+    orderCount_ = 0;
+    for (int32_t o = 0; o < kMaxOrderCount; ++o) {
+        orderIndex_[o] = nullptr;
+        orderArgSlots_[o] = nullptr;
         orders_[o] = JoinRowOrder{};
     }
-    factOfTextId_.clear();
-    factsOfName_.clear();
+    factsOfNameStart_ = nullptr;
+    factsOfNameCap_ = 0;
+    factsOfNameEntries_ = nullptr;
+    factsOfNameEntriesCount_ = 0;
+    factPredNegPresent_ = nullptr;
+    factPredNegCount_ = 0;
+    sortedIndexArena_.releaseAll();
+
     history_.clear();
     mailed_.clear();
     intakes.store(0, std::memory_order_relaxed);
@@ -51,6 +124,14 @@ void SharedFactStore::reset() {
     wholeForNoRows.store(0, std::memory_order_relaxed);
     wholeForClasses.store(0, std::memory_order_relaxed);
     keptStatements = 0;
+    hasNonFlatPos_ = false;
+    hasNonFlatNeg_ = false;
+    ++rebuildVersion_;
+    for (int32_t i = 0; i < storeRuleIndexCount_; ++i) {
+        storeRuleIndexes_[i].storeBlock = nullptr;
+        storeRuleIndexes_[i].clear();
+    }
+    storeRuleIndexCount_ = 0;
 }
 
 /// @brief The fact with a given text.
@@ -64,8 +145,8 @@ void SharedFactStore::reset() {
 /// @return The fact's index, or -1 when no fact has that text.
 int32_t SharedFactStore::factOfText(const StrSpan& text) const {
     const int32_t textId = mailInterner().lookup(text);
-    if (textId <= 0 || textId >= static_cast<int32_t>(factOfTextId_.size())) return -1;
-    return factOfTextId_[static_cast<std::size_t>(textId)] - 1;
+    if (textId <= 0 || textId >= factOfTextId_.size()) return -1;
+    return factOfTextId_[textId] - 1;
 }
 
 /// @brief The facts that name a given argument.
@@ -76,11 +157,12 @@ int32_t SharedFactStore::factOfText(const StrSpan& text) const {
 ///         naming it twice is listed once.
 const int32_t* SharedFactStore::factsNaming(NameId name, int32_t& count) const {
     count = 0;
-    if (name <= 0 || name >= static_cast<NameId>(factsOfName_.size())) return nullptr;
-    const std::vector<int32_t>& list = factsOfName_[static_cast<std::size_t>(name)];
-    if (list.empty()) return nullptr;
-    count = static_cast<int32_t>(list.size());
-    return list.data();
+    if (name <= 0 || name >= factsOfNameCap_) return nullptr;
+    const int32_t begin = factsOfNameStart_[name];
+    const int32_t end = factsOfNameStart_[name + 1];
+    if (end <= begin) return nullptr;
+    count = end - begin;
+    return factsOfNameEntries_ + begin;
 }
 
 /// @brief Split a text into the parts of a flat atom.
@@ -153,8 +235,7 @@ void SharedFactStore::addFact(const ExpressionWithValidity& key, const std::set<
     const StrSpan text(key.original.data(), static_cast<int32_t>(key.original.size()));
     const int32_t textId = mailInterner().intern(text);
     assert(textId > 0 && "SharedFactStore::addFact: the mail string table mints positive ids");
-    if (textId < static_cast<int32_t>(factOfTextId_.size())
-        && factOfTextId_[static_cast<std::size_t>(textId)] != 0) return;
+    if (textId < factOfTextId_.size() && factOfTextId_[textId] != 0) return;
 
     const int32_t index = count();
     SharedFact fact;
@@ -173,15 +254,6 @@ void SharedFactStore::addFact(const ExpressionWithValidity& key, const std::set<
         fact.row.negation = negation;
         fact.row.arity = argCount;
         for (int32_t k = 0; k < argCount; ++k) fact.row.arg[k] = mailInterner().intern(args[k]);
-        for (int32_t k = 0; k < argCount; ++k) {
-            const NameId argument = fact.row.arg[k];
-            bool repeated = false;
-            for (int32_t j = 0; j < k; ++j) repeated = repeated || fact.row.arg[j] == argument;
-            if (repeated) continue;
-            if (argument >= static_cast<NameId>(factsOfName_.size()))
-                factsOfName_.resize(static_cast<std::size_t>(argument) + 1);
-            factsOfName_[static_cast<std::size_t>(argument)].push_back(index);
-        }
     }
 
     Mail one;
@@ -190,14 +262,14 @@ void SharedFactStore::addFact(const ExpressionWithValidity& key, const std::set<
     std::vector<char> bytes = Codec<Mail>::serialize(one);
     if (flag != nullptr) setMailBlobStatementFlags(bytes, MailStatementFlags{ { key, *flag } });
     const BlobRef blob = log.appendDetachedBlob(bytes);
+    fact.blobChunk = blob.chunk;
     fact.blobStart = blob.start;
     fact.blobLen = blob.len;
 
     // Serializing the blob minted the history's texts, so the text id table
     // is sized afterwards.
-    if (textId >= static_cast<int32_t>(factOfTextId_.size()))
-        factOfTextId_.resize(static_cast<std::size_t>(textId) + 1, 0);
-    factOfTextId_[static_cast<std::size_t>(textId)] = index + 1;
+    while (factOfTextId_.size() <= textId) factOfTextId_.push_back(0);
+    factOfTextId_.setAt(textId, index + 1);
     facts_.push_back(fact);
 }
 
@@ -244,21 +316,436 @@ void SharedFactStore::collectHistory(const ExpressionWithValidity& root, Mail& o
 ///
 /// @return Nothing.
 void SharedFactStore::rebuildSorted() {
-    sorted_.clear();
-    for (const SharedFact& fact : facts_)
-        if (fact.row.nameId != 0) sorted_.push_back(fact.row);
-    std::sort(sorted_.begin(), sorted_.end(), JoinRowTable::rowLess);
-    // One more order per argument position 1 to kOrderCount: predicate,
-    // negation, arity, that argument, then the row number (buildJoinRowOrder).
-    const int32_t rowCount = static_cast<int32_t>(sorted_.size());
-    for (int32_t o = 0; o < kOrderCount; ++o) {
-        const int32_t position = o + 1;
-        std::vector<int32_t>& index = orderIndex_[o];
-        index.resize(static_cast<std::size_t>(rowCount));
-        buildJoinRowOrder(sorted_.data(), rowCount, position, index.data());
-        orders_[o].position = position;
-        orders_[o].index = index.empty() ? nullptr : index.data();
+    sorted_ = nullptr;
+    sortedCount_ = 0;
+    predSliceSlots_ = nullptr;
+    predSlices_ = JoinPredSliceTable{};
+    arg0Slots_ = nullptr;
+    arg0Index_ = JoinArgRangeTable{};
+    factSliceId_ = nullptr;
+    factSliceIdCount_ = 0;
+    sliceRowCount_ = nullptr;
+    sliceRowCountLen_ = 0;
+    orderCount_ = 0;
+    for (int32_t o = 0; o < kMaxOrderCount; ++o) {
+        orderIndex_[o] = nullptr;
+        orderArgSlots_[o] = nullptr;
+        orders_[o] = JoinRowOrder{};
     }
+    factsOfNameStart_ = nullptr;
+    factsOfNameCap_ = 0;
+    factsOfNameEntries_ = nullptr;
+    factsOfNameEntriesCount_ = 0;
+    factPredNegPresent_ = nullptr;
+    factPredNegCount_ = 0;
+    sortedIndexArena_.releaseAll();
+
+    const int32_t factCount = facts_.size();
+    int32_t flatCount = 0;
+    NameId maxArg = 0;
+    for (int32_t fi = 0; fi < factCount; ++fi) {
+        const SharedFact& fact = facts_[fi];
+        if (fact.row.nameId != 0) {
+            ++flatCount;
+            for (int32_t k = 0; k < fact.row.arity; ++k) {
+                if (fact.row.arg[k] > maxArg) maxArg = fact.row.arg[k];
+            }
+        }
+    }
+
+    sorted_ = allocArenaArray<JoinRow>(sortedIndexArena_, flatCount);
+    sortedCount_ = flatCount;
+    int32_t writeRow = 0;
+    for (int32_t fi = 0; fi < factCount; ++fi) {
+        const SharedFact& fact = facts_[fi];
+        if (fact.row.nameId != 0) sorted_[writeRow++] = fact.row;
+    }
+    assert(writeRow == flatCount);
+    if (flatCount > 1) {
+        std::sort(sorted_, sorted_ + flatCount, JoinRowTable::rowLess);
+    }
+
+    // Two-pass flat CSR `factsOfNameStart_` / `factsOfNameEntries_` (ascending
+    // fact index order with within-fact argument deduplication).
+    if (maxArg > 0) {
+        factsOfNameCap_ = maxArg + 1;
+        factsOfNameStart_ = allocArenaArray<int32_t>(sortedIndexArena_, maxArg + 2);
+        for (int32_t fi = 0; fi < factCount; ++fi) {
+            const SharedFact& fact = facts_[fi];
+            if (fact.row.nameId == 0) continue;
+            for (int32_t k = 0; k < fact.row.arity; ++k) {
+                const NameId argument = fact.row.arg[k];
+                bool repeated = false;
+                for (int32_t j = 0; j < k; ++j) repeated = repeated || fact.row.arg[j] == argument;
+                if (!repeated && argument > 0) {
+                    ++factsOfNameStart_[argument + 1];
+                }
+            }
+        }
+        for (int32_t id = 0; id <= maxArg; ++id) {
+            factsOfNameStart_[id + 1] += factsOfNameStart_[id];
+        }
+        const int32_t totalEntries = factsOfNameStart_[maxArg + 1];
+        factsOfNameEntries_ = allocArenaArray<int32_t>(sortedIndexArena_, totalEntries);
+        factsOfNameEntriesCount_ = totalEntries;
+        std::vector<int32_t> writePos(
+            factsOfNameStart_, factsOfNameStart_ + static_cast<std::size_t>(maxArg + 2));
+        for (int32_t fi = 0; fi < factCount; ++fi) {
+            const SharedFact& fact = facts_[fi];
+            if (fact.row.nameId == 0) continue;
+            for (int32_t k = 0; k < fact.row.arity; ++k) {
+                const NameId argument = fact.row.arg[k];
+                bool repeated = false;
+                for (int32_t j = 0; j < k; ++j) repeated = repeated || fact.row.arg[j] == argument;
+                if (!repeated && argument > 0) {
+                    factsOfNameEntries_[writePos[static_cast<std::size_t>(argument)]++] = fi;
+                }
+            }
+        }
+    }
+
+    // Predicate slice table, argument-0 range table, and O(1)-indexed further sort
+    // orders for every argument position 1 .. MAX_ARITY - 1 reached by at least one
+    // multi-row predicate slice (single-row anchor slices skip unnecessary sorting).
+    const int32_t rowCount = sortedCount_;
+    factSliceId_ = allocArenaArray<int32_t>(sortedIndexArena_, factCount);
+    factSliceIdCount_ = factCount;
+    for (int32_t fi = 0; fi < factCount; ++fi) factSliceId_[fi] = -1;
+
+    if (rowCount > 0) {
+        int32_t sliceCount = 0;
+        for (int32_t r = 0; r < rowCount; ) {
+            const JoinRow& rep = sorted_[r];
+            int32_t rEnd = r + 1;
+            while (rEnd < rowCount
+                   && sorted_[rEnd].nameId == rep.nameId
+                   && sorted_[rEnd].negation == rep.negation
+                   && sorted_[rEnd].arity == rep.arity) {
+                ++rEnd;
+            }
+            ++sliceCount;
+            r = rEnd;
+        }
+        int32_t sliceCap = 16;
+        while (sliceCap < sliceCount * 2) sliceCap <<= 1;
+        predSliceSlots_ = allocArenaArray<JoinPredSliceSlot>(sortedIndexArena_, sliceCap);
+        const int32_t sliceMask = sliceCap - 1;
+        sliceRowCount_ = allocArenaArray<int32_t>(sortedIndexArena_, sliceCount);
+        sliceRowCountLen_ = sliceCount;
+
+        int32_t reachingAll[ExecutionParameters::MAX_ARITY] = {};
+        int32_t reachingMultiRow[ExecutionParameters::MAX_ARITY] = {};
+        int32_t arg0RunCount = 0;
+        int32_t sliceId = 0;
+        for (int32_t r = 0; r < rowCount; ) {
+            const JoinRow& rep = sorted_[r];
+            assert(rep.nameId > 0 && "SharedFactStore::rebuildSorted: sorted row predicate id must be positive");
+            int32_t rEnd = r + 1;
+            while (rEnd < rowCount
+                   && sorted_[rEnd].nameId == rep.nameId
+                   && sorted_[rEnd].negation == rep.negation
+                   && sorted_[rEnd].arity == rep.arity) {
+                ++rEnd;
+            }
+            const uint64_t sk = JoinPredSliceTable::packKey(rep.nameId, rep.negation, rep.arity);
+            int32_t sPos = static_cast<int32_t>(JoinPredSliceTable::mixKey(sk) & static_cast<uint64_t>(sliceMask));
+            while (predSliceSlots_[sPos].key != 0) sPos = (sPos + 1) & sliceMask;
+            predSliceSlots_[sPos] = JoinPredSliceSlot{ sk, r, rEnd, sliceId };
+            const int32_t sliceLen = rEnd - r;
+            sliceRowCount_[sliceId] = sliceLen;
+            for (int32_t k = r; k < rEnd; ++k) {
+                const int32_t src = sorted_[k].source;
+                assert(src >= 0 && src < factSliceIdCount_
+                    && "SharedFactStore::rebuildSorted: fact source out of range");
+                factSliceId_[src] = sliceId;
+            }
+            for (int32_t p = 1; p < rep.arity; ++p) {
+                reachingAll[p] += sliceLen;
+                if (sliceLen > 1) reachingMultiRow[p] += sliceLen;
+            }
+            if (rep.arity >= 1) {
+                for (int32_t k = r; k < rEnd; ) {
+                    const NameId val = sorted_[k].arg[0];
+                    assert(val > 0 && "SharedFactStore::rebuildSorted: shared arg[0] must be positive");
+                    int32_t kEnd = k + 1;
+                    while (kEnd < rEnd && sorted_[kEnd].arg[0] == val) ++kEnd;
+                    ++arg0RunCount;
+                    k = kEnd;
+                }
+            }
+            ++sliceId;
+            r = rEnd;
+        }
+        predSlices_.slots = predSliceSlots_;
+        predSlices_.mask = sliceMask;
+        predSlices_.sliceCount = sliceId;
+
+        if (arg0RunCount > 0) {
+            int32_t arg0Cap = 16;
+            while (arg0Cap < arg0RunCount * 2) arg0Cap <<= 1;
+            arg0Slots_ = allocArenaArray<JoinArgRangeSlot>(sortedIndexArena_, arg0Cap);
+            const int32_t arg0Mask = arg0Cap - 1;
+            for (int32_t r = 0, sId = 0; r < rowCount; ++sId) {
+                const JoinRow& rep = sorted_[r];
+                const int32_t rEnd = r + sliceRowCount_[sId];
+                if (rep.arity >= 1) {
+                    for (int32_t k = r; k < rEnd; ) {
+                        const NameId val = sorted_[k].arg[0];
+                        int32_t kEnd = k + 1;
+                        while (kEnd < rEnd && sorted_[kEnd].arg[0] == val) ++kEnd;
+                        const uint64_t ak = JoinArgRangeTable::packKey(sId, val);
+                        int32_t aPos = static_cast<int32_t>(
+                            JoinPredSliceTable::mixKey(ak) & static_cast<uint64_t>(arg0Mask));
+                        while (arg0Slots_[aPos].key != 0) aPos = (aPos + 1) & arg0Mask;
+                        arg0Slots_[aPos] = JoinArgRangeSlot{ ak, k, kEnd };
+                        k = kEnd;
+                    }
+                }
+                r = rEnd;
+            }
+            arg0Index_.slots = arg0Slots_;
+            arg0Index_.mask = arg0Mask;
+        }
+
+        for (int32_t pos = 1; pos < ExecutionParameters::MAX_ARITY; ++pos) {
+            if (reachingMultiRow[pos] == 0) continue;
+            const int32_t o = orderCount_++;
+            orderIndex_[o] = allocArenaArray<int32_t>(sortedIndexArena_, rowCount);
+            int32_t argCap = 16;
+            while (argCap < reachingAll[pos] * 2) argCap <<= 1;
+            orderArgSlots_[o] = allocArenaArray<JoinArgRangeSlot>(sortedIndexArena_, argCap);
+            buildJoinRowOrder(sorted_, rowCount, pos, orderIndex_[o],
+                              &predSlices_, orderArgSlots_[o], argCap - 1);
+            orders_[o] = JoinRowOrder{ pos, orderIndex_[o], true,
+                                       orderArgSlots_[o], argCap - 1 };
+        }
+    }
+    ++rebuildVersion_;
+    const ColdStringTable& sharedNames = mailInterner();
+    const int64_t expectedSlots64 = (static_cast<int64_t>(sharedNames.count()) + 1) * 2;
+    assert(expectedSlots64 <= std::numeric_limits<int32_t>::max()
+        && "SharedFactStore::rebuildSorted: factPredNegPresent size exceeds int32");
+    factPredNegCount_ = static_cast<int32_t>(expectedSlots64);
+    factPredNegPresent_ = allocArenaArray<uint8_t>(sortedIndexArena_, factPredNegCount_);
+    hasNonFlatPos_ = false;
+    hasNonFlatNeg_ = false;
+    for (int32_t fi = 0; fi < factCount; ++fi) {
+        const SharedFact& fact = facts_[fi];
+        if (fact.row.nameId > 0) {
+            const int64_t slot =
+                (static_cast<int64_t>(fact.row.nameId) << 1)
+                | (fact.row.negation != 0 ? 1 : 0);
+            assert(slot < factPredNegCount_
+                && "SharedFactStore::rebuildSorted: fact predicate id exceeds mailInterner count");
+            factPredNegPresent_[slot] = 1;
+        } else {
+            const StrSpan text = sharedNames.view(fact.textId);
+            if (text.len > 0 && text.ptr[0] == '!') hasNonFlatNeg_ = true;
+            else hasNonFlatPos_ = true;
+        }
+    }
+}
+
+/// @brief Build or refresh the frozen store-rule index for @p storeBlock.
+///
+/// @details Scans `storeBlock.joinRules` (`JoinRuleStore::kPoolAll`), caches each
+/// rule store name into `mailInterner()` once, and pre-translates every rule that touches at
+/// least one flat `(predicate, negation)` in `facts_` along with its CSR
+/// predicate-polarity posting lists.
+///
+/// @param storeBlock Resident theorem-store block whose `joinRules` are indexed.
+/// @return Nothing.
+/// @invariant Single-threaded seam only (`reset` clears all cached indexes).
+void SharedFactStore::prepareStoreRuleIndex(const Memory& storeBlock) {
+    const JoinRuleStore& storeRules = storeBlock.joinRules;
+    const NameMap& storeNames = storeBlock.nameMap;
+    const ColdStringTable& sharedNames = mailInterner();
+    const int32_t ruleCount = storeRules.rules.size();
+    const uint64_t ruleVer = storeRules.mutationVersion;
+    const int32_t internerCount = sharedNames.count();
+    const int32_t factCount = count();
+
+    SharedStoreRuleIndex* target = nullptr;
+    for (int32_t i = 0; i < storeRuleIndexCount_; ++i) {
+        SharedStoreRuleIndex& existing = storeRuleIndexes_[i];
+        if (existing.storeBlock == &storeBlock) {
+            if (existing.ruleCount == ruleCount
+                && existing.ruleMutationVersion == ruleVer
+                && existing.mailInternerCount == internerCount
+                && existing.factCount == factCount
+                && existing.factRebuildVersion == rebuildVersion_) {
+                return;
+            }
+            target = &existing;
+            break;
+        }
+    }
+    if (target == nullptr) {
+        assert(storeRuleIndexCount_ < kMaxStoreRuleIndexes
+            && "SharedFactStore::prepareStoreRuleIndex: kMaxStoreRuleIndexes exceeded");
+        target = &storeRuleIndexes_[storeRuleIndexCount_++];
+        target->storeBlock = &storeBlock;
+    }
+
+    SharedStoreRuleIndex& idx = *target;
+    idx.clear();
+    idx.storeBlock = &storeBlock;
+    idx.ruleCount = ruleCount;
+    idx.ruleMutationVersion = ruleVer;
+    idx.mailInternerCount = internerCount;
+    idx.factCount = factCount;
+    idx.factRebuildVersion = rebuildVersion_;
+
+    const std::size_t totalSlots = (static_cast<std::size_t>(internerCount) + 1u) * 2u;
+    std::vector<PretranslatedStoreRule> stageRules;
+    std::vector<JoinAtom> stageAtoms;
+    std::vector<int32_t> stageUnshared;
+
+    const int32_t eqId = sharedNames.lookup(StrSpan("=", 1));
+    const NameId sharedEqId = eqId > 0 ? static_cast<NameId>(eqId) : 0;
+
+    // Cache each store name's translation into `mailInterner()` (`-1` = uncached, `0` = absent).
+    std::vector<NameId> storeToShared(static_cast<std::size_t>(storeNames.nameCount()) + 1u, -1);
+    const auto toShared = [&](NameId sid) -> NameId {
+        if (sid <= 0) return 0;
+        const std::size_t u = static_cast<std::size_t>(sid);
+        assert(u < storeToShared.size()
+            && "SharedFactStore::prepareStoreRuleIndex: store NameId out of range");
+        NameId cached = storeToShared[u];
+        if (cached != -1) return cached;
+        const int32_t looked = sharedNames.lookup(storeNames.decodeView(sid));
+        cached = (looked > 0) ? static_cast<NameId>(looked) : 0;
+        storeToShared[u] = cached;
+        return cached;
+    };
+
+    std::vector<std::pair<std::size_t, int32_t>> rawPostings;
+    JoinAtom localAtoms[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+    std::size_t ruleSlots[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+
+    for (int32_t i = 0; i < ruleCount; ++i) {
+        const JoinRuleRecord& record = storeRules.rules[i];
+        if (!storeRules.inPool(record, JoinRuleStore::kPoolAll)) continue;
+        assert(record.premiseCount >= 1
+            && record.premiseCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+            && "SharedFactStore::prepareStoreRuleIndex: premise count outside bounds");
+
+        storeRules.copyPremises(record, localAtoms);
+        bool hasSharedFactPremise = false;
+        bool hasUnsharedPremise = false;
+        bool hasUnsharedPred = false;
+        uint64_t nonFactMask = 0;
+        int32_t ruleSlotCount = 0;
+
+        for (int32_t p = 0; p < record.premiseCount; ++p) {
+            JoinAtom& atom = localAtoms[p];
+            const NameId origPred = atom.nameId;
+            const NameId sp = toShared(origPred);
+            atom.nameId = sp;
+
+            if (sp == 0) {
+                hasUnsharedPremise = true;
+                hasUnsharedPred = true;
+            } else if (hasFactPredNeg(sp, atom.negation)) {
+                hasSharedFactPremise = true;
+            }
+
+            for (int32_t a = 0; a < atom.arity; ++a) {
+                if (atom.variable[a] >= 0) continue;
+                const NameId sf = toShared(atom.fixedId[a]);
+                atom.fixedId[a] = sf;
+                if (sf == 0) hasUnsharedPremise = true;
+            }
+
+            const bool inFacts = sp > 0 && hasFactPredNeg(sp, atom.negation);
+            const bool isReflEq = atom.negation == 0 && atom.arity == 2
+                && (sharedEqId > 0
+                    ? (sp == sharedEqId)
+                    : (sp == 0 && origPred > 0
+                       && equalSpans(storeNames.decodeView(origPred), StrSpan("=", 1))));
+            if (!inFacts && !isReflEq)
+                nonFactMask |= (uint64_t(1) << p);
+
+            if (sp > 0) {
+                const std::size_t slot =
+                    (static_cast<std::size_t>(sp) << 1) | (atom.negation != 0 ? 1u : 0u);
+                assert(slot < totalSlots
+                    && "SharedFactStore::prepareStoreRuleIndex: posting slot exceeds mailInterner count");
+                bool seen = false;
+                for (int32_t s = 0; s < ruleSlotCount; ++s) {
+                    if (ruleSlots[s] == slot) { seen = true; break; }
+                }
+                if (!seen) ruleSlots[ruleSlotCount++] = slot;
+            }
+        }
+
+        if (!hasSharedFactPremise) continue;
+
+        const int32_t ri = static_cast<int32_t>(stageRules.size());
+        PretranslatedStoreRule entry;
+        entry.originalIndex = i;
+        entry.firstAtom = static_cast<int32_t>(stageAtoms.size());
+        entry.premiseCount = record.premiseCount;
+        entry.hasUnsharedPremise = hasUnsharedPremise ? 1u : 0u;
+        entry.nonFactPremiseMask = nonFactMask;
+        stageRules.push_back(entry);
+        for (int32_t p = 0; p < record.premiseCount; ++p)
+            stageAtoms.push_back(localAtoms[p]);
+        if (hasUnsharedPred) stageUnshared.push_back(ri);
+        for (int32_t s = 0; s < ruleSlotCount; ++s)
+            rawPostings.emplace_back(ruleSlots[s], ri);
+    }
+
+    std::vector<int32_t> stageOffsets(totalSlots + 1u, 0);
+    for (const auto& posting : rawPostings)
+        ++stageOffsets[posting.first + 1u];
+    for (std::size_t s = 0; s < totalSlots; ++s)
+        stageOffsets[s + 1u] += stageOffsets[s];
+    std::vector<int32_t> writePos = stageOffsets;
+    std::vector<int32_t> stagePostingIds(rawPostings.size());
+    for (const auto& posting : rawPostings)
+        stagePostingIds[static_cast<std::size_t>(writePos[posting.first]++)] = posting.second;
+
+    const auto copyToArena = [&](auto*& dst, int32_t& dstCount, const auto& src) {
+        using Elem = typename std::decay_t<decltype(src)>::value_type;
+        assert(src.size() <= static_cast<std::size_t>(std::numeric_limits<int32_t>::max()));
+        dstCount = static_cast<int32_t>(src.size());
+        dst = allocArenaArray<Elem>(idx.arena, dstCount);
+        if (dstCount > 0) {
+            std::memcpy(dst, src.data(), static_cast<std::size_t>(dstCount) * sizeof(Elem));
+        }
+    };
+    copyToArena(idx.rules, idx.rulesCount, stageRules);
+    copyToArena(idx.atoms, idx.atomsCount, stageAtoms);
+    copyToArena(idx.postingOffsets, idx.postingOffsetsCount, stageOffsets);
+    copyToArena(idx.postingRuleIds, idx.postingRuleIdsCount, stagePostingIds);
+    copyToArena(idx.unsharedPredRules, idx.unsharedPredRulesCount, stageUnshared);
+}
+
+/// @brief Look up an up-to-date frozen store-rule index for @p storeBlock.
+///
+/// @param storeBlock Resident theorem-store block.
+/// @return Pointer to fresh index, or `nullptr` if absent or stale.
+/// @invariant Thread-safe read during parallel Phase 1 after `prepareStoreRuleIndex`.
+const SharedStoreRuleIndex* SharedFactStore::findStoreRuleIndex(const Memory& storeBlock) const {
+    const int32_t ruleCount = storeBlock.joinRules.rules.size();
+    const uint64_t ruleVer = storeBlock.joinRules.mutationVersion;
+    const int32_t internerCount = mailInterner().count();
+    const int32_t factCount = count();
+    for (int32_t i = 0; i < storeRuleIndexCount_; ++i) {
+        const SharedStoreRuleIndex& idx = storeRuleIndexes_[i];
+        if (idx.storeBlock == &storeBlock) {
+            if (idx.ruleCount == ruleCount
+                && idx.ruleMutationVersion == ruleVer
+                && idx.mailInternerCount == internerCount
+                && idx.factCount == factCount
+                && idx.factRebuildVersion == rebuildVersion_) {
+                return &idx;
+            }
+            return nullptr;
+        }
+    }
+    return nullptr;
 }
 
 /// @brief Read the relay flags of a serialized mail batch.

@@ -3,39 +3,39 @@
  "sections": [
   {
    "batch": "Peano",
-   "id": "9bd915580301f6e856932e2563fdc204f5548c4ccbe345c6b9d470108061ef0c",
+   "id": "5c9180b7b98d3734f86f6db7a194ebd0ab5db7c69db85938e9395a9567633386",
    "first": 0,
-   "count": 73
+   "count": 111
   },
   {
    "batch": "Gauss",
-   "id": "e2dc0d6783eb332887caa2073b00ad6a5be1100e1b0494b4b64e271423aaa8ce",
-   "first": 73,
-   "count": 39
+   "id": "bc71a1db0dd2ad20cd5785b224cd3d4764b9c8ea68ddee5bfefc3b2a8fe918a0",
+   "first": 111,
+   "count": 44
   },
   {
    "batch": "FTA1",
-   "id": "834d12ab0eb679d0a1a333b45498d6a4437caa1835ee32ba881e5fdfb51ca811",
-   "first": 112,
-   "count": 314
+   "id": "70d9a9d62769a96cb94f28930c02fb65860876377ac2ee917965a08e8164805e",
+   "first": 155,
+   "count": 77
   },
   {
    "batch": "FTA2",
-   "id": "f9efb4131d1a57f1ac374202bd26417eea5888d4b026c55008f152d3f2ef7bfa",
-   "first": 426,
-   "count": 80
+   "id": "d7abd512e88c9d755ef52e95f6e18df77aa60f253798c236fe5276a8bf0aad5c",
+   "first": 232,
+   "count": 77
   },
   {
    "batch": "ENT1",
-   "id": "8d7e07e2f2ea3aae18f913313119a7c3fbada3f5ca1f316238bc8b70cabcef3d",
-   "first": 506,
+   "id": "9027d303c08a5d37af513e2831cfa074ba03591f449d7b5c10bd07a5147bbf0f",
+   "first": 309,
    "count": 37
   },
   {
    "batch": "ENT2",
-   "id": "468c3314547df21e0fbf55419692a88fb3cde07b4d1e1cd6ff0862ae43777b7f",
-   "first": 543,
-   "count": 40
+   "id": "09ece666ae253ce1492fa034c0ed50d79af6e9a4dd4a888e853591a28f78ca53",
+   "first": 346,
+   "count": 81
   }
  ]
 }

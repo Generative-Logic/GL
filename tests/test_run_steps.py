@@ -242,7 +242,7 @@ class UnitTest(unittest.TestCase):
         self.assertEqual(seen["pool"], "(p1)\n")
         self.assertEqual((seen["main"], seen["incubator"], seen["fresh_lean"], seen["shortcut"], seen["main_tags"]),
                          (True, False, False, True, ["Peano"]))
-        self.assertEqual(seen["books"], run_tree.book_dirs(s.run))
+        self.assertEqual(seen["books"], run_tree.book_dirs(s.run, "Peano"))
         # The path's Lean export goes into the main book, in the branch's own folder; no book is written here.
         self.assertEqual((seen["lean_folder"], seen["html"]), ("lean_export", False))
         self.assertEqual(seen["tree"]["tip"], "Peano")
@@ -259,12 +259,27 @@ class StepsTest(unittest.TestCase):
 
     def steps(self, batches, incubator=True, main=True):
         anchors = {"IncubatorPeano1": "AnchorIncubator8", "IncubatorPeano2": "AnchorIncubator3",
-                   "IncubatorFTA1": "AnchorIncubator8"}
+                   "IncubatorFTA1": "AnchorIncubator8", "IncubatorFTA2": "AnchorIncubator8",
+                   "IncubatorFTA3": "AnchorIncubator8",
+                   "Peano": "AnchorPeano", "Peano2": "AnchorPeano", "Gauss": "AnchorGauss",
+                   "FTA1": "AnchorFTA", "FTA2": "AnchorFTA", "FTAD": "AnchorFTA", "ENT1": "AnchorFTA"}
         with patch.object(run_modes, "batch_config_path", side_effect=lambda tag: tag), \
                 patch.object(run_modes, "configuration_reader", side_effect=lambda tag: tag), \
                 patch.object(run_modes.expression_utils, "get_anchor_name", side_effect=anchors.get), \
                 patch.object(run_modes, "RUN_INCUBATOR", incubator), patch.object(run_modes, "RUN_MAIN_PATH", main):
             return run_modes._pipeline_steps(run_modes.batch_schedule(batches))
+
+    def test_new_anchor_standalone_batch_generates_cross_anchor_bridges_and_ftad_joins_fta_group(self):
+        steps = self.steps(["IncubatorPeano1", "Peano", "Gauss", "FTA1", "FTA2", "ENT1"])
+        by_tag = {step["tag"]: step for step in steps if step["kind"] == "batch"}
+        self.assertEqual((by_tag["Gauss"]["add_cross_anchor"], by_tag["Gauss"]["prev_tags"]), (True, ["Peano"]))
+        self.assertEqual((by_tag["FTA1"]["add_cross_anchor"], by_tag["FTA1"]["prev_tags"]), (True, ["Peano", "Gauss"]))
+        self.assertFalse(by_tag["FTA2"]["add_cross_anchor"])
+        self.assertFalse(by_tag["ENT1"]["add_cross_anchor"])
+        ftad_steps = self.steps(["IncubatorPeano1", "Peano", "Gauss", "IncubatorFTA1", "IncubatorFTA2", "FTAD"])
+        ftad = {step["tag"]: step for step in ftad_steps if step["kind"] == "batch"}["FTAD"]
+        self.assertEqual((ftad["facts"], ftad["incubator_facts"], ftad["add_cross_anchor"], ftad["prev_tags"]),
+                         ("FTA", "FTA", True, ["Peano", "Gauss"]))
 
     def test_steps_flatten_the_schedule_in_run_order(self):
         steps = self.steps(["IncubatorPeano1", "IncubatorPeano2", "Peano", "IncubatorFTA1", "FTA1", "FTA2"])
@@ -288,6 +303,40 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(incubator["incubator_externals"], ["Peano", "Peano2", "ENT1"])
         self.assertEqual(incubator["prev_tags"], ["Peano", "ENT1"])
 
+    def test_second_incubator_stage_bridges_only_new_precursors_and_feeds_next_main(self):
+        steps = self.steps(["IncubatorPeano1", "Peano", "IncubatorFTA1", "FTA1", "IncubatorFTA2", "FTAD"])
+        batch = {step["tag"]: step for step in steps}
+        self.assertEqual(batch["IncubatorFTA2"]["incubator_externals"], ["Peano", "FTA1"])
+        self.assertEqual(batch["IncubatorFTA2"]["prev_tags"], ["FTA1"])
+        self.assertTrue(batch["IncubatorFTA2"]["add_cross_anchor"])
+        self.assertFalse(batch["FTAD"]["add_cross_anchor"])
+        self.assertEqual(batch["FTAD"]["incubator_facts"], "FTA")
+
+    def test_new_incubator_anchor_bridges_to_earlier_incubator_anchors_once(self):
+        batches = ["IncubatorPeano1", "IncubatorPeano2", "Peano", "Gauss",
+                   "IncubatorFTA1", "IncubatorFTA2", "IncubatorFTA3", "FTAD"]
+        anchors = {
+            "IncubatorPeano1": "AnchorIncubator15",
+            "IncubatorPeano2": "AnchorIncubator8",
+            "Peano": "AnchorPeano",
+            "Gauss": "AnchorGauss",
+            "IncubatorFTA1": "AnchorIncubator15",
+            "IncubatorFTA2": "AnchorIncubator8M1",
+            "IncubatorFTA3": "AnchorIncubator8M1",
+            "FTAD": "AnchorFTA",
+        }
+        with patch.object(run_modes, "batch_config_path", side_effect=lambda tag: tag), \
+                patch.object(run_modes, "configuration_reader", side_effect=lambda tag: tag), \
+                patch.object(run_modes.expression_utils, "get_anchor_name", side_effect=anchors.get), \
+                patch.object(run_modes, "RUN_INCUBATOR", True), patch.object(run_modes, "RUN_MAIN_PATH", True):
+            steps = run_modes._pipeline_steps(run_modes.batch_schedule(batches))
+        batch = {step["tag"]: step for step in steps if step["kind"] == "batch"}
+        self.assertEqual(batch["IncubatorFTA2"]["prev_tags"],
+                         ["Peano", "Gauss", "IncubatorPeano1", "IncubatorPeano2"])
+        self.assertTrue(batch["IncubatorFTA2"]["add_cross_anchor"])
+        self.assertEqual(batch["IncubatorFTA3"]["prev_tags"], [])
+        self.assertFalse(batch["IncubatorFTA3"]["add_cross_anchor"])
+
     def test_the_switches_leave_out_batches(self):
         steps = self.steps(["IncubatorPeano1", "Peano"], incubator=False)
         self.assertEqual([(step["kind"], step.get("tag")) for step in steps], [("note", None), ("batch", "Peano")])
@@ -299,7 +348,8 @@ class StepsTest(unittest.TestCase):
     def test_the_steps_of_a_tree_follow_the_tree_order_each_batch_once(self):
         fork = chain("IncubatorPeano1", "Peano", "IncubatorFTA1", "FTA1") + [
             {"name": "FTA2", "config": "FTA2", "parent": "FTA1"}, {"name": "ENT1", "config": "ENT1", "parent": "FTA1"}]
-        anchors = {"IncubatorPeano1": "AnchorIncubator8", "IncubatorFTA1": "AnchorIncubator8"}
+        anchors = {"IncubatorPeano1": "AnchorIncubator8", "IncubatorFTA1": "AnchorIncubator8",
+                   "Peano": "AnchorPeano", "FTA1": "AnchorFTA", "FTA2": "AnchorFTA", "ENT1": "AnchorFTA"}
         for incubator in (True, False):
             with self.subTest(incubator=incubator), \
                 patch.object(run_modes, "batch_config_path", side_effect=lambda tag: tag), \
@@ -359,6 +409,7 @@ class FullRunTest(unittest.TestCase):
                     patch.object(run_modes, "_finalize_path",
                                  side_effect=lambda run_dir, path, main, incubator, **options:
                                  calls.append(("finalize", path, options["main_tags"])) or (4, 0)), \
+                    patch.object(run_modes, "verify_run_hardware", return_value=0), \
                     patch.object(run_modes, "batch_tracks_history", return_value=True), \
                     contextlib.redirect_stdout(io.StringIO()):
                 failures = run_modes.full_run(batches=chain("IncubatorPeano1", "Peano"))
@@ -386,6 +437,7 @@ class FullRunTest(unittest.TestCase):
                     patch.object(run_modes, "_finalize_path",
                                  side_effect=lambda run_dir, path, main, incubator, **options:
                                  calls.append(("finalize", path, incubator, options["book_families"])) or (4, 1)), \
+                    patch.object(run_modes, "verify_run_hardware", return_value=0), \
                     patch.object(run_modes, "batch_tracks_history", return_value=True), \
                     contextlib.redirect_stdout(printed):
                 failures = run_modes.full_run(batches=batches, branch=branch)
@@ -491,14 +543,14 @@ class FinalizeTipsTest(unittest.TestCase):
         tree = {"run_dir": "run", "batches": chain("Peano"), "tip": "Peano", "families": ["main"]}
         with patch.object(run_modes.tree_books, "branch_states", return_value=[]), \
                 patch.object(run_modes.tree_books, "books_line", return_value="[books] line"), \
-                patch.object(run_modes.tree_books, "write_book",
-                             return_value={"chapters": 4, "sections": [("Peano", 4)], "left_out": {}}) as book, \
+                patch.object(run_modes.tree_books, "write_books",
+                             return_value={"chapters": 4, "books": {"Peano": {}}, "left_out": {}}) as book, \
                 contextlib.redirect_stdout(printed):
             run_modes._write_main_book("config", tree, True, "main")
         self.assertEqual(book.call_args.args, ("config", Path("run"), chain("Peano"), "main"))
         self.assertEqual(book.call_args.kwargs, {"running": "Peano"})
         self.assertIn("[books] line", printed.getvalue())
-        self.assertIn("main book: 4 chapters in 1 sections", printed.getvalue())
+        self.assertIn("main books: 4 chapters across 1 branch(es)", printed.getvalue())
 
 
 class KeptListsTests(unittest.TestCase):

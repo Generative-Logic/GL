@@ -302,6 +302,26 @@ def test_pos_task_formulation_reductio_seed():
 
 
 @register
+def test_pos_contradiction_scope_positive_product_shape():
+    """Positive-product contradiction scope `contradiction_(P)`:
+    task formulation holds the negated seed `!P` at the child scope, and
+    the parent `contradiction` row concludes `+P`."""
+    state = make_state_with_binaries(("Peano",))
+    set_chapter_context(state,
+                        thm=("(>[v1](in[v1,N])(in[(s[v1]),N]))",
+                             "single chapter proof", "ref"))
+    child = "main_boundary_contradiction_(in[a,N])"
+    seed = make_proof_line("!(in[a,N])", child, "task formulation")
+    contr = make_proof_line(
+        "(in[a,N])", "main", "contradiction",
+        "!(in[a,N])", child,
+        "(in[a,N])", child,
+    )
+    assert_pass(check_task_formulation, seed, [contr, seed], state)
+    assert_pass(check_contradiction, contr, [contr, seed], state)
+
+
+@register
 def test_pos_vacuous_truth_shape():
     state = make_state_with_binaries(("Peano",))
     line = make_proof_line(
@@ -717,6 +737,61 @@ def test_pos_validity_name_well_formed():
     assert_pass(check_validity_name, val, chapter, state)
 
 
+# Two expansions of one compact goal, shaped like the base chapter of an
+# induction: the parent block's expansion (bound names repl_lev_3_*) comes
+# first, the base block's (bound names repl_lev_4_*) second. Their heads
+# differ only in the bound names.
+_TWO_EXPANSIONS_COMPACT = "(shlInv[1,3,4,5])"
+_PARENT_BLOCK_EXPANSION = (
+    "(>[repl_lev_3_0](in3[5,1,repl_lev_3_0,4])"
+    "(>[repl_lev_3_1](in2[1,repl_lev_3_1,3])"
+    "(in3[repl_lev_3_1,repl_lev_3_0,1,5])))_integration_goal")
+_BASE_BLOCK_EXPANSION = (
+    "(>[repl_lev_4_0](in3[5,1,repl_lev_4_0,4])"
+    "(>[repl_lev_4_1](in2[1,repl_lev_4_1,3])"
+    "(in3[repl_lev_4_1,repl_lev_4_0,1,5])))_integration_goal")
+
+
+def _two_expansion_chapter(cited_head: str):
+    """Build a chapter holding both expansions of
+    ``_TWO_EXPANSIONS_COMPACT`` (parent block's first) and a
+    validity-name row citing ``cited_head``; return (row, chapter)."""
+    parent = make_proof_line(
+        _PARENT_BLOCK_EXPANSION, "main", "expansion for integration",
+        _TWO_EXPANSIONS_COMPACT + "_integration_goal", "main",
+    )
+    base = make_proof_line(
+        _BASE_BLOCK_EXPANSION, "main", "expansion for integration",
+        _TWO_EXPANSIONS_COMPACT + "_integration_goal", "main",
+    )
+    val = make_proof_line(
+        _TWO_EXPANSIONS_COMPACT, "main", "validity name",
+        cited_head, "main",
+    )
+    return val, [parent, base, val]
+
+
+@register
+def test_pos_validity_name_cites_head_of_second_expansion():
+    """A chapter holds two expansions of one compact with different bound
+    names; the validity-name row cites the head of the SECOND (the base
+    block's). Some expansion of the compact has that head, so it passes."""
+    state = make_state_with_binaries(("Peano",))
+    val, chapter = _two_expansion_chapter(
+        "(in3[repl_lev_4_1,repl_lev_4_0,1,5])")
+    assert_pass(check_validity_name, val, chapter, state)
+
+
+@register
+def test_pos_validity_name_cites_head_of_first_expansion():
+    """Same chapter; the validity-name row cites the head of the FIRST
+    expansion (the parent block's): passes."""
+    state = make_state_with_binaries(("Peano",))
+    val, chapter = _two_expansion_chapter(
+        "(in3[repl_lev_3_1,repl_lev_3_0,1,5])")
+    assert_pass(check_validity_name, val, chapter, state)
+
+
 @register
 def test_pos_recursion_check_induction_condition_typing_anchor():
     """The simple branch of check_induction_condition: a (in2[*,ind_var,s])
@@ -827,6 +902,179 @@ def test_pos_recursion_twin_partner_in_one_premise_is_bound():
     seed = make_proof_line("(in2[rec,v1,s])", "main", "recursion")
     line = make_proof_line(
         "(>[w1](in3[rec,v2,w1,+])(>[w2](in3[w2,v5,w1,+])(=[v2,v5])))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+# A sequence v2 on [0, v1] that only its own premise holds: v2 is no digit, so
+# the weak hypothesis does not fix it.
+_ONE_PREMISE_NAME_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1,v2](sequence[N,+,i0,v1,v2])(>[v3](in2[v1,v3,s])(preorder[N,+,v1,v3]))))")
+
+
+@register
+def test_pos_recursion_name_in_one_premise_is_bound():
+    """A name that is not fixed and that one premise alone holds (the
+    sequence v2) is bound at that premise in the weak hypothesis: the prover
+    binds every name it does not fix
+    (ImplicationBuilder::reconstructImplicationFullBind)."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_ONE_PREMISE_NAME_PROCESSED, "induction", "v1"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v1,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[w2](sequence[N,+,i0,rec,w2])(>[w3](in2[rec,w3,s])(preorder[N,+,rec,w3])))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+# The fixed arguments of a weak hypothesis never include a value that changes
+# with the induction variable (D-1012).
+# The fixture has no power, so ENT2's rows C1 and E8 appear in the same shape
+# with in3[a,n,p,*] (a*n = p) in its place.
+_C1_SHAPE_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1,v2](in2[v1,v2,s])(>[v3,v4](in3[v2,v3,v4,*])"
+    "(>[v5](in2[v5,v4,s])(preorder[N,*,v1,v5])))))")
+
+_E8_SHAPE_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1](preorder[N,+,i2,v1])(>[v2,v3](in3[v1,v2,v3,*])"
+    "(preorder[N,+,v2,v3]))))")
+
+_NAMED_VALUE_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1](preorder[N,+,i2,v1])(>[v2,v3](in3[v1,v2,v3,*])"
+    "(>[v4](in3[v2,v2,v4,*])(preorder[N,+,v2,v3])))))")
+
+_SHARED_PRODUCT_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1,v2,v3](in3[v1,v2,v3,*])(>[v4,v5](in3[v4,v5,v3,*])"
+    "(preorder[N,+,v4,v5]))))")
+
+_PARTLY_FIXED_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1,v2,v3](in3[v1,v2,v3,*])(>[v4](in3[i2,i2,v4,*])"
+    "(>[v5](in3[v5,v4,v3,*])(preorder[N,+,v1,v5])))))")
+
+_ANCHOR_INPUT_CONFLICT_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1,v2](strictOrder[N,+,v1,v2])(>[v3](in3[v1,v1,v3,*])"
+    "(>[v4](in3[v2,v2,v4,*])(>[v5](in3[v5,i2,v4,+])(preorder[N,*,v3,v5]))))))")
+
+_ALL_ANCHOR_INPUT_CONFLICT_PROCESSED = (
+    "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    "(>[v1,v2](in2[v1,v2,s])(>[](in3[i2,i2,v2,*])"
+    "(>[v3](in[v3,N])(preorder[N,+,v1,v3])))))")
+
+
+@register
+def test_pos_recursion_weak_hypothesis_value_of_induction_variable_varies():
+    """C1 shape, s(b) = a, a*k = p, s(c) = p => b | c, induction on k (v3):
+    p (v4) is computed from k, and s(c) = p would fix it from the fixed c
+    (v5), so c varies too. b and a stay fixed; p and c are bound."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_C1_SHAPE_PROCESSED, "induction", "v3"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v3,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[](in2[v1,v2,s])(>[w1](in3[v2,rec,w1,*])(>[w2](in2[w2,w1,s])"
+        "(preorder[N,*,v1,w2]))))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_pos_recursion_weak_hypothesis_value_computed_once():
+    """E8 shape, 2 <= a, a*n = p => n <= p, induction on n (v2): p varies
+    with n and no other premise computes it, so a stays fixed."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_E8_SHAPE_PROCESSED, "induction", "v2"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v2,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[](preorder[N,+,i2,v1])(>[w1](in3[v1,rec,w1,*])(preorder[N,+,rec,w1])))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_pos_recursion_weak_hypothesis_binds_a_value_named_once():
+    """2 <= a, a*n = p, n*n = e => n <= p, induction on n (v2): e (v4) is
+    named by one premise and used nowhere else. The prover binds every
+    universal name, so the hypothesis binds e at its premise."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_NAMED_VALUE_PROCESSED, "induction", "v2"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v2,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[](preorder[N,+,i2,v1])(>[w1](in3[v1,rec,w1,*])"
+        "(>[w2](in3[rec,rec,w2,*])(preorder[N,+,rec,w1]))))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_pos_recursion_weak_hypothesis_conflict_makes_both_inputs_vary():
+    """a*b = n, c*d = n => c <= d, induction on a (v1): n (v3) varies, and
+    c*d = n would fix it from the fixed c and d (v4, v5), so both vary.
+    Only b (v2) stays fixed."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_SHARED_PRODUCT_PROCESSED, "induction", "v1"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v1,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[w1](in3[rec,v2,w1,*])(>[w2,w3](in3[w2,w3,w1,*])(preorder[N,+,w2,w3])))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_pos_recursion_weak_hypothesis_partly_fixed_inputs_keep_their_digit():
+    """a*b = n, 2*2 = d, c*d = n => a <= c, induction on a (v1): n (v3)
+    varies, but c*d = n has the fixed c (v5) and d (v4), which nothing fixes
+    (its inputs are anchor arguments), so it is no conflict and c stays
+    fixed with b (v2)."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_PARTLY_FIXED_PROCESSED, "induction", "v1"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v1,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[w1](in3[rec,v2,w1,*])(>[w2](in3[i2,i2,w2,*])(>[](in3[v5,w2,w1,*])"
+        "(preorder[N,+,rec,v5]))))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_pos_recursion_weak_hypothesis_conflict_with_anchor_input():
+    """C7 shape, n < m, n*n = f, m*m = g, e + 2 = g => f | e, induction on m
+    (v2): g (v4) varies with m, and e + 2 = g has fixed input e (v5) plus
+    anchor constant i2, so e varies too (D-1145).
+    Only n (v1) and f (v3) stay fixed; g and e are bound."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_ANCHOR_INPUT_CONFLICT_PROCESSED, "induction", "v2"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v2,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[](strictOrder[N,+,v1,rec])(>[](in3[v1,v1,v3,*])"
+        "(>[w1](in3[rec,rec,w1,*])(>[w2](in3[w2,i2,w1,+])(preorder[N,*,v3,w2])))))",
+        "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_pos_recursion_weak_hypothesis_all_anchor_inputs_no_conflict():
+    """s(a) = p, 2*2 = p, b in N => a <= b, induction on a (v1): p (v2) varies
+    and 2*2 = p has only anchor inputs, so no anchor argument varies and b (v3)
+    stays fixed."""
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(_ALL_ANCHOR_INPUT_CONFLICT_PROCESSED, "induction", "v1"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v1,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[w1](in2[rec,w1,s])(>[](in3[i2,i2,w1,*])(>[](in[v3,N])(preorder[N,+,rec,v3]))))",
         "main", "recursion")
     assert_pass(check_recursion, line, [seed, line], state)
 

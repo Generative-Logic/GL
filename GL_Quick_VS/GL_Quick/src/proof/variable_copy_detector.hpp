@@ -43,10 +43,9 @@ public:
     ///                   swapped argument at the earlier mismatch position
     ///                   of the earlier element); untouched otherwise.
     /// @return True iff the antisymmetry shape was detected.
-    /// @see ProofGridBuilder::addTheoremToMemory — the deposit site;
-    ///      IntegrationProcessor::checkNecessityForEquality and
-    ///      LogicBlockOperations::reactToHypo — sibling variable-copy
-    ///      emission sites sharing the `variableCopy` origin contract.
+    /// @see ProofGridBuilder::recordTheoremSeeding — the deposit site;
+    ///      IntegrationProcessor::checkNecessityForEquality — variable-copy
+    ///      emission site using the `variableCopy` origin contract.
 static bool detectAntisymmetryCopyVar(const std::vector<std::string>& chain,
                                    const std::string& head,
                                    std::string& copyVarOut);
@@ -78,7 +77,7 @@ static bool detectAntisymmetryCopyVar(const std::vector<std::string>& chain,
     /// @return True iff the output-collision shape was detected.
     /// @see gl::detectAntisymmetryCopyVar — sibling trigger sharing the
     ///      `variableCopy` deposit contract;
-    ///      ProofGridBuilder::addTheoremToMemory — the deposit site.
+    ///      ProofGridBuilder::recordTheoremSeeding — the deposit site.
 static bool detectOutputCollisionCopyVar(const std::vector<std::string>& chain,
                                       const ce::CoreExpressionMap& coreMap,
                                       std::string& copyVarOut,
@@ -114,7 +113,7 @@ static bool detectOutputCollisionCopyVar(const std::vector<std::string>& chain,
     /// @return True iff the defined-set shape was detected.
     /// @see gl::detectAntisymmetryCopyVar, gl::detectOutputCollisionCopyVar —
     ///      sibling triggers sharing the `variableCopy` deposit contract;
-    ///      ProofGridBuilder::addTheoremToMemory — the deposit site.
+    ///      ProofGridBuilder::recordTheoremSeeding — the deposit site.
 static bool detectDefinedSetCopyVar(const std::vector<std::string>& chain,
                                     const std::string& head,
                                     const ce::CoreExpressionMap& coreMap,
@@ -147,10 +146,63 @@ static bool detectDefinedSetCopyVar(const std::vector<std::string>& chain,
     ///         occurrence (chain first, then the head); empty when no atom
     ///         repeats a variable at number slots.
     /// @see detectDefinedSetCopyVar — the sibling innermost-LB trigger;
-    ///      ProofGridBuilder::addTheoremToMemory — the deposit site.
+    ///      ProofGridBuilder::recordTheoremSeeding — the deposit site.
 static std::vector<std::string> repeatedNumberSlotCopyVariables(const std::vector<std::string>& chain,
                                                                 const std::string& head,
                                                                 const ce::CoreExpressionMap& coreMap);
+
+    /// @brief Fixed-constant copy names split by whether a premise or only the
+    ///        head triggers each name.
+    ///
+    /// @details
+    /// Separates the names returned by `fixedConstantCopyVariables` into two
+    /// disjoint ordered lists: `premise` holds names whose first occurrence
+    /// appears at an element slot of a premise in `chain`, and `headOnly` holds
+    /// names triggered solely by `head`. Callers keep `premise` first names on
+    /// the innermost premise block (shared descendants inherit the triggering
+    /// premise) while scoping `headOnly` first names off shared premise blocks
+    /// so unrelated descendant conjectures do not pull them via mail.
+    ///
+    /// @see fixedConstantCopyVariablesBySource, fixedConstantCopyVariables,
+    ///      ProofGridBuilder::recordTheoremSeeding.
+    struct FixedConstantCopies {
+        /// @brief Names triggered by at least one positive premise in `chain`,
+        ///        in first-occurrence order.
+        std::vector<std::string> premise;
+        /// @brief Names triggered only by `head` (absent from `premise`), in
+        ///        first-occurrence order.
+        std::vector<std::string> headOnly;
+    };
+
+    /// @brief Return fixed-constant copy names grouped into premise-triggered
+    ///        and head-only lists.
+    ///
+    /// @details
+    /// Scans every premise of @p chain first into `premise`, then scans @p head
+    /// into `headOnly`, skipping any name already present in either list. The
+    /// same atom rules, anchor exclusions, slot-type assertions, and per-slot
+    /// `_copy` suffixes of `fixedConstantCopyVariables` apply (D-776, D-877).
+    /// When @p compiled is non-null, positive flat compiled conjunctions
+    /// (`category == "and"`) are iteratively unfolded (zero recursion) so
+    /// fixed-and-combinable `(1)` anchor constants exposed by their positive
+    /// flat conjuncts are detected as well
+    /// (`D-1226`). Concatenating
+    /// `premise` followed by `headOnly` equals the exact output of
+    /// `fixedConstantCopyVariables`.
+    ///
+    /// @param chain    Disintegrated premise chain of the conjecture, the
+    ///                 anchor premise included.
+    /// @param head     The conjecture head, possibly negated.
+    /// @param coreMap  Compiled operator configurations (definition sets).
+    /// @param compiled Optional compiled definitions map used to unfold
+    ///                 positive flat `and` entities iteratively.
+    /// @return Disjoint premise-triggered and head-only copy-name vectors.
+    /// @see FixedConstantCopies, fixedConstantCopyVariables,
+    ///      ProofGridBuilder::recordTheoremSeeding.
+static FixedConstantCopies fixedConstantCopyVariablesBySource(const std::vector<std::string>& chain,
+                                                              const std::string& head,
+                                                              const ce::CoreExpressionMap& coreMap,
+                                                              const CompiledExpressionMap* compiled = nullptr);
 
     /// @brief The anchor constants one atom holds both at a fixed element slot
     ///        and at an element slot — the ninth variable-copy trigger
@@ -178,21 +230,97 @@ static std::vector<std::string> repeatedNumberSlotCopyVariables(const std::vecto
     /// A further element slot of the same atom holding that constant returns
     /// the constant with one `_copy` per earlier such slot, so every
     /// occurrence has a name of its own (E6's 0⁹ = 0: `2` and `2_copy`)
-    /// (D-877).
+    /// (D-877). Delegates to `fixedConstantCopyVariablesBySource` and returns
+    /// `premise` followed by `headOnly`.
     ///
-    /// @param chain   Disintegrated premise chain of the conjecture, the
-    ///                anchor premise included.
-    /// @param head    The conjecture head, possibly negated.
-    /// @param coreMap Compiled operator configurations (definition sets).
+    /// @param chain    Disintegrated premise chain of the conjecture, the
+    ///                 anchor premise included.
+    /// @param head     The conjecture head, possibly negated.
+    /// @param coreMap  Compiled operator configurations (definition sets).
+    /// @param compiled Optional compiled definitions map used to unfold
+    ///                 positive flat `and` entities iteratively.
     /// @return The anchor arguments to copy, in the order of their first
     ///         element-slot occurrence (chain first, then the head); empty
     ///         when no atom holds one at both kinds of slot.
     /// @see repeatedNumberSlotCopyVariables — the eighth trigger, which never
-    ///      returns an anchor argument; ProofGridBuilder::addTheoremToMemory —
-    ///      the deposit site.
+    ///      returns an anchor argument; fixedConstantCopyVariablesBySource;
+    ///      ProofGridBuilder::recordTheoremSeeding — the deposit site.
 static std::vector<std::string> fixedConstantCopyVariables(const std::vector<std::string>& chain,
                                                            const std::string& head,
-                                                           const ce::CoreExpressionMap& coreMap);
+                                                           const ce::CoreExpressionMap& coreMap,
+                                                           const CompiledExpressionMap* compiled = nullptr);
+
+    /// @brief The anchor constants a premise holds as the partner of an
+    ///        instance of the multiplication catcher's bound — the
+    ///        bound-partner variable-copy trigger
+    ///        (D-1017).
+    ///
+    /// @details
+    /// A strong step block on n installs the multiplication catcher, whose
+    /// bound x·m = n (the anchor's multiplication) states the hypothesis below
+    /// n. A premise such as `even[N,*,2,n]`, "there is i with i·2 = n", states
+    /// an instance of that bound itself: its witness at one input place, an
+    /// anchor constant c at the other. Where the hypothesis stands at the
+    /// witness, the bound's partner is c, and the rule fixes c (the catcher's
+    /// `u_` constants, every theorem's anchor premise), while the exact
+    /// normalized-key match binds distinct rule variables only to distinct
+    /// names; the copied anchor cannot serve, because definitions such as
+    /// `power` cite the anchor's constants at fixed slots (D-776). So c needs
+    /// a second name in the strong step block. The caller deposits the
+    /// dead-end axiom `(=[c,c_copy])` there for every returned c.
+    ///
+    /// Only the multiplication form is read; the sum bound m + x = n of the
+    /// hypothesis (an order premise c ≤ n, "some p with c + p = n") gives
+    /// nothing. The anchor's zero and one never qualify: the catcher's bound
+    /// has m ≠ n, and in the step block n is a successor, not 0, so x = 1
+    /// (m = n) and x = 0 (n = 0) cannot be its partner.
+    ///
+    /// The scan reads each premise P of @p chain in order. It skips negated
+    /// premises, the anchor premise and equalities. P's compiled definition
+    /// (@p compiled, by P's core) must be an existence (`category` `existence`)
+    /// over exactly one bound variable: exactly one argument name of its
+    /// elements is no parameter of its signature. An element of that
+    /// definition qualifies when it is a positive instance of the bound's
+    /// relation `in3`, its operator argument is P's argument @p timesName, its
+    /// output argument is P's argument @p inductionVariable, and of its two
+    /// input arguments one is the bound variable and the other a parameter
+    /// that P fills with an argument c of the anchor premise at a slot P's
+    /// configuration types `(1)` (either input place: `even[N,*,2,n]` and
+    /// `preorder[N,*,c,n]`, "c divides n"). The slots of `in3` are read from
+    /// its configuration (two inputs, one output, the remaining slot the
+    /// operator). The anchor's zero and one are left out. Each c is returned
+    /// once, in chain order. A premise without a
+    /// compiled definition gives nothing, as in the sibling triggers; a compiled
+    /// existence always has its configuration (asserted).
+    ///
+    /// @param chain             Disintegrated premise chain of the conjecture,
+    ///                          the anchor premise included (asserted).
+    /// @param inductionVariable The strong triad's variable n (nonempty).
+    /// @param timesName         The anchor's multiplication argument, as
+    ///                          `AnchorScopeQueries::findTimesArgNameFromAnchor`
+    ///                          reads it for the catcher's bound (nonempty).
+    /// @param zeroName          The anchor's zero, as
+    ///                          `AnchorScopeQueries::findZeroArgNameFromAnchor`
+    ///                          reads it for the hypothesis (nonempty).
+    /// @param oneName           The anchor's one, as
+    ///                          `AnchorScopeQueries::findOneArgNameFromAnchor`
+    ///                          reads it (nonempty).
+    /// @param coreMap           Compiled operator configurations (`in3`'s
+    ///                          slots asserted present; definition sets).
+    /// @param compiled          Compiled definitions by core name.
+    /// @return The anchor constants to copy, each once, in chain order; empty
+    ///         when no premise states such a bound instance.
+    /// @see fixedConstantCopyVariables — the D-776 trigger whose further names
+    ///      the same step block receives (D-878);
+    ///      ProofGridBuilder::createStrongAuxyImplication — the catcher's bound;
+    ///      ProofGridBuilder::recordTheoremSeeding — the deposit site.
+static std::vector<std::string> boundPartnerCopyVariables(const std::vector<std::string>& chain,
+                                                          const std::string& inductionVariable,
+                                                          const std::string& timesName,
+                                                          const std::string& zeroName,
+                                                          const std::string& oneName,
+                                                          const ce::CoreExpressionMap& coreMap,
+                                                          const CompiledExpressionMap& compiled);
 
 /// @brief Detect a number-typing premise directly below the anchor and name
     ///        the number to duplicate — the number-typing variable-copy
@@ -219,7 +347,7 @@ static std::vector<std::string> fixedConstantCopyVariables(const std::vector<std
     ///                   otherwise.
     /// @return True iff the chain's second premise types a number v in N.
     /// @see detectDefinedSetCopyVar — a trigger at the innermost premise LB;
-    ///      ProofGridBuilder::addTheoremToMemory — the deposit site, the
+    ///      ProofGridBuilder::recordTheoremSeeding — the deposit site, the
     ///      chain walk at the typing premise.
 static bool detectNumberTypingCopyVar(const std::vector<std::string>& chain,
                                       std::string& copyVarOut);
@@ -248,7 +376,7 @@ static bool detectNumberTypingCopyVar(const std::vector<std::string>& chain,
     /// @return The partners in the order of @p inductionVariables; empty when
     ///         n is untyped or no other variable shares its set.
     /// @see mergePartnerIntoInductionVariable,
-    ///      ProofGridBuilder::addTheoremToMemory.
+    ///      ProofGridBuilder::recordTheoremSeeding.
 static std::vector<std::string> strongPartners(const std::vector<std::string>& chain,
                                                const std::string& inductionVariable,
                                                const std::set<std::string>& inductionVariables);

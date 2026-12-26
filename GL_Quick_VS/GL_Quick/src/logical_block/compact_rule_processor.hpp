@@ -5,6 +5,7 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include "../logical_block/pending_int_group_queue.hpp"
 #include "../compiler/compact_expression_syntax.hpp"
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -16,8 +17,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -34,7 +33,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -43,8 +41,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -72,13 +68,16 @@
 #include "phase13_timing_slot.hpp"
 #include "watch_ledger.hpp"
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -93,10 +92,12 @@ class HashRuleInstaller;
 class RejectedSourceReplay;
 class StatementMemory;
 namespace tests { struct CompactRuleProcessorFixture; }
+
 /// @brief Compact Rule Processor operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
 class CompactRuleProcessor {
 friend struct tests::CompactRuleProcessorFixture;
+friend class StatementMemory;
 public:
 /// @brief Bind inputs for compact rule processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -169,6 +170,31 @@ bool installIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity, St
                                        RuleInstallKind kind = RuleInstallKind::Integration);
 
 public:
+/// @brief Tier-2 inner twin of @ref installIntegrationCompact that runs within the caller's active `LogicalBlockWorkQueue`.
+        /// @details Expands @p compact into @p premises and @p head and delegates to `installExpandedIntegrationCompact` (`addToHashMemoryNoAdmissionUpdate`) without creating a top-level work queue.
+        /// @param mb        The LB.
+        /// @param compact   The filled compact in `u_`-prefixed form.
+        /// @param validity  The install scope.
+        /// @param goal      Original integration goal of the installing instruction.
+        /// @param tag       Compact's history tag.
+        /// @param deps      Compact's history citations.
+        /// @param depN      Length of @p deps.
+        /// @param arena     String-tier scratch arena.
+        /// @param premises  Output array receiving expanded premises (`u_` form).
+        /// @param premiseCap Capacity of @p premises.
+        /// @param premiseN  Output number of expanded premises written.
+        /// @param head      Output expanded head (`u_` form).
+        /// @param kind      `Integration` or `IntegrationFlat`.
+        /// @return `true` when the rule was installed, `false` when already expanded at @p validity.
+        /// @invariant 0% heap; never creates or drains a nested `LogicalBlockWorkQueue`.
+        /// @see installIntegrationCompact, installExpandedIntegrationCompact, StatementMemory::drainWorkQueue.
+bool installIntegrationCompactNoDrain(Memory& mb, StrSpan compact, StrSpan validity, StrSpan goal,
+                                       OriginTag tag, const OriginDep* deps, int32_t depN,
+                                       ScratchArena& arena, StrSpan* premises, int32_t premiseCap,
+                                       int32_t& premiseN, StrSpan& head,
+                                       RuleInstallKind kind = RuleInstallKind::Integration);
+
+public:
 /// @brief The install half of `installIntegrationCompact`: install an
         ///        integration compact already expanded into @p premises /
         ///        @p head (D-503).
@@ -210,15 +236,31 @@ public:
 /// @brief What one carrier's records hold.
         ///
         /// @details `statement`: an expansion installed through the door (install
-        /// kind `Local` / `External`); `integration`: an integration rule (kind
-        /// `Integration` or `IntegrationFlat`, at most one per carrier);
-        /// `integrationFlat`: that rule is a root goal's flat variant. The same
-        /// compact text at one scope can carry both a statement and an
-        /// integration record.
+        /// kind `Local`, `LocalNoDemand`, `External` or a strong-step copy);
+        /// `integration`: an integration rule (kind `Integration` or
+        /// `IntegrationFlat`, at most one per carrier); `integrationFlat`: that
+        /// rule is a root goal's flat variant; `localNoDemand`: a statement
+        /// record of kind `LocalNoDemand`, so a re-form of the carrier installs
+        /// its rules with a negated head without admission demand
+        /// (D-1111). The same compact text at
+        /// one scope can carry both a statement and an integration record.
 struct CarrierKinds {
     bool statement = false;
     bool integration = false;
     bool integrationFlat = false;
+    bool localNoDemand = false;
+};
+
+public:
+/// @brief Pending strict-ancestor statement-role compact rule projection into a descendant scope.
+///
+/// @details Records a statement-role carrier compact expression identifier at its
+///          strict-ancestor scope together with the descendant scope whose complete
+///          equivalence class displaces a witness or weak member named by that compact.
+struct AncestorCompactProjection {
+    NameId origId = 0;
+    NameId carrierScopeId = 0;
+    NameId targetScopeId = 0;
 };
 
 public:
@@ -334,8 +376,9 @@ private:
         /// text and its scope (the pair `expandedImplications` holds) and the
         /// install kind. A new carrier opens an empty run; the record is
         /// appended through the raw run door (nine bytes, no codec heap). A
-        /// repeated `(text, scope)` for one carrier is asserted — the door
-        /// expands a carrier once. Single-threaded seam only.
+        /// repeated record (the same text, scope and kind) for one carrier is
+        /// not appended again; the same text and scope with another kind adds
+        /// a second record. Single-threaded seam only.
         ///
         /// @param mb        The LB.
         /// @param carrier   The carrier statement text.
@@ -393,12 +436,6 @@ static void finishCompactRemovals(Memory& mb,
                                           ScratchArena& gArena);
 
 public:
-
-
-public:
-
-
-private:
 /// @brief The canonical form of a compact at a scope — every argument
         ///        replaced by the canonical representative of the class that
         ///        holds it in the maintained complete view at @p validity.
@@ -414,7 +451,7 @@ private:
         /// the `equality1` citation, and every fired pair's admission levels
         /// (D-280, `forEachLevel(packEqPairKey(from, to))`) are unioned into
         /// @p levelRun. Reads only: non-minting NameMap lookups, class-blob
-        /// peeks, the name-kind memo. Zero heap; the peeks and the rewritten
+        /// peeks, the weak-variable set. Zero heap; the peeks and the rewritten
         /// text ride the two scratch arenas the caller frames.
         ///
         /// @param mb        The LB.
@@ -447,7 +484,7 @@ private:
         /// @return `true` when the carrier has recorded expansions at this LB.
 static bool compactExpandedHere(const Memory& mb, StrSpan text, StrSpan validity);
 
-private:
+public:
 /// @brief Expand the canonical form K* of a non-canonical compact K
         ///        into hash memory and register it — the "only canonical
         ///        enters hash memory" step both sites share.
@@ -457,9 +494,9 @@ private:
         /// strict ancestor (its rules are visible from there). Otherwise K*
         /// is disintegrated (`disintegrateExpr2`, the compact's own
         /// expansion — `trackExpansionHistory` records `rule ← expansion ←
-        /// K*`), every produced implication is installed through
-        /// `installExpandedImplication` (K* is its own canonical carrier, so
-        /// the gate passes), and K* is registered as a statement at @p
+        /// K*`); non-canonical sub-compacts are pushed onto the iterative work
+        /// stack, every canonical implication is installed through
+        /// `installExpandedImplicationDirect`, and K* is registered as a statement at @p
         /// validity with the `equality1` history row `K* ← K + (=[from,to])…`
         /// (each equality cited at the scope where its own origin row lives
         /// — the class scope or the nearest ancestor holding it) and the
@@ -474,16 +511,85 @@ private:
         /// @param validity  The scope (K's, K*'s and the rules').
         /// @param pairs     The fired pairs.
         /// @param pairN     Their number.
-        /// @param levelRun  The level run for K* and its rules.
-        /// @param levelN    Its length.
-        /// @param status    The deposit status (decides local / external).
-        /// @param iteration The deposit iteration.
+        /// @param levelRun        The level run for K* and its rules.
+        /// @param levelN          Its length.
+        /// @param status          The deposit status (decides local / external).
+        /// @param iteration       The deposit iteration.
+        /// @param negatedHeadsAskNothing Whether the rules with a negated head
+        ///                        are installed without admission demand: the
+        ///                        door's decision for a derived negated deposit,
+        ///                        or a carrier record of kind `LocalNoDemand`
+        ///                        (D-1111).
+        /// @param carrierValidity Optional scope of @p carrier when projected from
+        ///                        a strict ancestor; defaults to @p validity.
+        /// @return Void.
         /// @see `canonicalizeCompact`, `installExpandedImplication`.
 void expandCanonicalCompact(Memory& mb, StrSpan kstar, StrSpan carrier,
                                     StrSpan validity,
                                     const CompactCanonPair* pairs, int32_t pairN,
                                     const int* levelRun, int32_t levelN,
-                                    int status, int iteration);
+                                    int status, int iteration,
+                                    bool negatedHeadsAskNothing,
+                                    StrSpan carrierValidity = StrSpan{});
+
+        /// @brief Tier-2 inner twin of @ref expandCanonicalCompact that promotes finished int scopes while sharing the active `LogicalBlockWorkQueue`.
+        /// @details Calls `expandCanonicalCompactNoPromote` and drains finished int-scope groups via `StatementMemory::drainPendingIntScopeGroups` without allocating a top-level work queue.
+        /// @param mb              The LB.
+        /// @param kstar           The canonical form (caller-stable text).
+        /// @param carrier         The non-canonical compact K it came from.
+        /// @param validity        The scope (K's, K*'s and the rules').
+        /// @param pairs           The fired pairs.
+        /// @param pairN           Their number.
+        /// @param levelRun        The level run for K* and its rules.
+        /// @param levelN          Its length.
+        /// @param status          The deposit status (decides local / external).
+        /// @param iteration       The deposit iteration.
+        /// @param negatedHeadsAskNothing Whether the rules with a negated head
+        ///                        are installed without admission demand
+        ///                        (D-1111).
+        /// @param carrierValidity Optional scope of @p carrier when projected from a strict ancestor.
+        /// @return Void.
+        /// @invariant 0% heap; never creates or drains a nested `LogicalBlockWorkQueue`.
+        /// @see expandCanonicalCompact, expandCanonicalCompactNoPromote, StatementMemory::drainWorkQueue.
+void expandCanonicalCompactNoDrain(Memory& mb, StrSpan kstar, StrSpan carrier,
+                                    StrSpan validity,
+                                    const CompactCanonPair* pairs, int32_t pairN,
+                                    const int* levelRun, int32_t levelN,
+                                    int status, int iteration,
+                                    bool negatedHeadsAskNothing,
+                                    StrSpan carrierValidity = StrSpan{});
+
+        /// @brief Non-promoting worker for canonical compact expansion deferring finished int-scope groups into @p pendingGroups.
+        /// @details Executes the full iterative `ExpandFrame` expansion and registration loop of `expandCanonicalCompact`, routing both compact-product and canonical-carrier deposits through `StatementMemory::addStatementNoPromote` so `StatementMemory::promoteIntScopeNoRecurse` can invoke it without closing Component A's recursion cycle.
+        /// @param mb              The LB.
+        /// @param kstar           The canonical form (caller-stable text).
+        /// @param carrier         The non-canonical compact K it came from.
+        /// @param validity        The scope (K's, K*'s and the rules').
+        /// @param pairs           The fired pairs.
+        /// @param pairN           Their number.
+        /// @param levelRun        The level run for K* and its rules.
+        /// @param levelN          Its length.
+        /// @param status          The deposit status (decides local / external).
+        /// @param iteration       The deposit iteration.
+        /// @param negatedHeadsAskNothing Whether the rules with a negated head
+        ///                        are installed without admission demand; every
+        ///                        frame, a nested non-canonical sub-compact's
+        ///                        included, carries it to
+        ///                        `installExpandedImplicationDirect`
+        ///                        (D-1111).
+        /// @param pendingGroups   FIFO queue receiving any finished integration-scope goal groups.
+        /// @param carrierValidity Optional scope of @p carrier when projected from a strict ancestor.
+        /// @return Void.
+        /// @invariant Zero heap allocation; never calls `promoteIntScope*` or `drainPendingIntScopeGroups`.
+        /// @see expandCanonicalCompact, StatementMemory::addStatementNoPromote, StatementMemory::drainPendingIntScopeGroups.
+void expandCanonicalCompactNoPromote(Memory& mb, StrSpan kstar, StrSpan carrier,
+                                    StrSpan validity,
+                                    const CompactCanonPair* pairs, int32_t pairN,
+                                    const int* levelRun, int32_t levelN,
+                                    int status, int iteration,
+                                    bool negatedHeadsAskNothing,
+                                    PendingIntGroupQueue& pendingGroups,
+                                    StrSpan carrierValidity = StrSpan{});
 
 public:
 /// @brief The class-side reconcile of the canonical gate — the
@@ -524,6 +630,12 @@ public:
         /// @param visited         The per-removal visited-entry set.
         /// @param removedCarriers The apply's staged carrier keys.
         /// @param pendingCompacts Logical carrier keys to install after obsolete removals finish.
+        /// @param pendingNoDemandCompacts The keys of @p pendingCompacts whose
+        ///        removed records held a `LocalNoDemand` record
+        ///        (`CarrierKinds::localNoDemand`), read before the removal:
+        ///        their re-form installs the rules with a negated head
+        ///        without admission demand
+        ///        (D-1111).
         /// @param pendingIntegrationCompacts Integration carrier keys, each with
         ///        `packInt32Pair(goal, kind)`: the `valueInterner` id of the
         ///        goal the carrier's rule served (`integrationCarrierGoal`)
@@ -542,6 +654,7 @@ template <class ClassT>
                 ColdHashSet<BytesKeyStore>& visited,
                 ColdHashSet<PodKeyStore<int64_t>>& removedCarriers,
                 TypedColdSet<int64_t>& pendingCompacts,
+                TypedColdSet<int64_t>& pendingNoDemandCompacts,
                 TypedColdMap<int64_t, int64_t>& pendingIntegrationCompacts,
             const TypedColdSet<int64_t>* selected = nullptr);
 
@@ -554,13 +667,108 @@ public:
         /// `expandCanonicalIntegrationCompact` with its recorded install kind.
         /// @param mb Owning block with completed rule removals.
         /// @param pending Coalesced original carrier keys, emptied on completion.
+        /// @param pendingNoDemand The keys of @p pending whose re-form installs
+        ///        the rules with a negated head without admission demand (their
+        ///        removed records held `LocalNoDemand`); emptied on completion
+        ///        (D-1111).
         /// @param pendingIntegration Integration carrier keys with
         ///        `packInt32Pair(goal, kind)`, the goal their rule served and
         ///        their install kind; emptied on completion.
         /// @return Nothing.
         /// @invariant All rule indexes have finished owner-less erasure before entry.
 inline void installCanonicalCompacts(Memory& mb,TypedColdSet<int64_t>& pending,
+                                     TypedColdSet<int64_t>& pendingNoDemand,
                                      TypedColdMap<int64_t, int64_t>& pendingIntegration);
+
+public:
+/// @brief Queue strict-ancestor statement-role compact carriers touched by a
+///        descendant class that displaces a witness or weak member.
+///
+/// @details Walks the members of @p clss at descendant scope @p targetScopeId that
+///          differ from the target canonical representative and are either witness-tier
+///          (`!= NameKind::Normal`) or weak at @p targetScopeId. For every strict
+///          ancestor scope of @p targetScopeId, looks up dependent compact carriers in
+///          @p compactsIndex and queues statement-role carriers into
+///          @p pendingAncestorCompacts so @ref installAncestorCanonicalCompacts can
+///          install their canonicalized descendant rules.
+///
+/// @tparam ClassT `EquivalenceClass` or `EquivalenceClassView`.
+/// @param clss                    Complete equivalence class at @p targetScopeId.
+/// @param memoryBlock             Owning logic block.
+/// @param targetScopeId           Descendant scope identifier (`main` excluded by callers).
+/// @param targetScopeName         Span naming @p targetScopeId.
+/// @param compactsIndex           Synchronized compact carrier dependency index.
+/// @param pendingAncestorCompacts Output vector receiving matching ancestor projections.
+/// @return Nothing.
+/// @invariant Reads only; never mints into `NameMap` or mutates hash memory.
+/// @see `installAncestorCanonicalCompacts`, `applyEquivalenceClassToCompactImplications`.
+template <class ClassT>
+void collectAncestorCompactProjections(
+        const ClassT& clss, Memory& memoryBlock,
+        NameId targetScopeId, StrSpan targetScopeName,
+        const CanonicalUseIndex& compactsIndex,
+        PagedVector<AncestorCompactProjection>& pendingAncestorCompacts);
+
+public:
+/// @brief Materialize queued strict-ancestor compact rule projections at their
+///        descendant target scopes.
+///
+/// @details Sorts, deduplicates, and installs descendant canonical compact
+///          carriers for every queued ancestor projection (D-1058).
+///
+/// @param mb      Owning logic block with finished owner-less erasures.
+/// @param pending Queued ancestor projections; cleared on return.
+/// @return Count of descendant canonical compact carriers newly installed.
+/// @invariant All rule indexes have finished owner-less erasure before entry.
+/// @see `collectAncestorCompactProjections`, `expandCanonicalCompact`.
+inline int32_t installAncestorCanonicalCompacts(
+        Memory& mb, PagedVector<AncestorCompactProjection>& pending);
+
+public:
+/// @brief The stamp of a target scope's state that decides the canonical
+///        text of a projection into it.
+///
+/// @details Reads the scope's complete class view
+///          (`canonicalEquivalenceClassesMap`): its number of classes and the
+///          highest `CanonicalUseIndexes::memberVersions` entry of its members
+///          at the scope (a member without one counts 0), and the block's
+///          number of axed variables. Reads only; class records that straddle
+///          a page are copied to @p arena and released before the return
+///          (D-1058).
+///
+/// @param mb            Resident logic block.
+/// @param targetScopeId The target scope; it has a class view (asserted).
+/// @param arena         Gen-scratch arena for straddling class records.
+/// @return The scope's stamp.
+/// @see AncestorProjectionStamp, Canonicalizer::rebuildCanonicalScope.
+static inline AncestorProjectionStamp ancestorProjectionStamp(
+        const Memory& mb, NameId targetScopeId, ScratchArena& arena);
+
+public:
+/// @brief Whether a memo entry of a projection still describes it, so the
+///        full computation would end at the "already there" test with the
+///        recorded canonical compact.
+///
+/// @details True exactly when the entry holds a canonical id, its stamp
+///          equals @p stamp, no argument of the recorded canonical text is
+///          weak at the target scope (the representatives the projection
+///          used are among them, and the weak variables only grow), the
+///          recorded text passes the iteration and secondary limits at the
+///          target scope (`AdmissionPolicy::extractMaxIterationNumber`,
+///          `AdmissionPolicy::countPatternOccurrences`, tested when it holds
+///          `it_`, as the full computation does), and the canonical compact is
+///          a statement-role carrier at the target scope or known at a strict
+///          ancestor of it. Reads only; nothing is minted
+///          (D-1058).
+///
+/// @param mb            Resident logic block.
+/// @param memo          The triple's entry.
+/// @param stamp         The target scope's current stamp.
+/// @param targetScopeId The target scope.
+/// @return True when the triple can be skipped.
+/// @see installAncestorCanonicalCompacts, ancestorProjectionStamp.
+inline bool ancestorProjectionHolds(Memory& mb, const AncestorProjectionMemo& memo,
+        const AncestorProjectionStamp& stamp, NameId targetScopeId) const;
 
 public:
 /// @brief Install one expanded implication into the rule pools its
@@ -601,6 +809,12 @@ public:
         /// under `RuleIndexOp::Kind::Arrival` (per-block effects, no index
         /// write) and the carrier record is `StoreArrival`; its segment must
         /// lie in the block's arrival window (D-663).
+        /// A rule with a negated head that the door installs while it
+        /// disintegrates a derived negated deposit
+        /// (`depositIsDerivedNegation`) files no admission demand, and its
+        /// carrier record is `LocalNoDemand`; the canonical form expanded in
+        /// its place carries the same decision
+        /// (D-1111).
         ///
         /// @param mb                 The LB.
         /// @param impStr             The expanded implication text (channel span, stable).
@@ -617,7 +831,297 @@ void installExpandedImplication(Memory& mb, StrSpan impStr, StrSpan impValidity,
                                         StrSpan carrier, int status, int iteration,
                                         const int* involvedLevels, int32_t involvedLevelCount,
                                         StrSpan doorExpr, StrSpan doorValidity);
+
+/// @brief Whether the head of an implication rule text is negated.
+///
+/// @details
+/// The head is what `ce::disintegrateImplicationSpans` leaves after peeling
+/// every `(>[bound]premise` layer: for `(>[1](a[1])(>[](b[1])!(c[1])))` it is
+/// `!(c[1])`. The head is negated when it starts with `!`. The rule decides
+/// whether an install from a derived negated deposit files an admission
+/// demand (D-1111). Reads only; zero heap,
+/// every span aliases @p rule.
+///
+/// @param rule An implication rule text (it starts with `(>[`, asserted).
+/// @return `true` when the head starts with `!`.
+/// @invariant Pure; allocates and mints nothing.
+/// @see depositIsDerivedNegation, installExpandedImplicationDirect,
+///      HashRuleInstaller::decomposeImplicationForInstall.
+static bool implicationHeadIsNegated(StrSpan rule);
+
+/// @brief Whether a door deposit is a derived negated statement: the rules
+///        with a negated head installed from its disintegration file no
+///        admission demand.
+///
+/// @details
+/// A derived deposit has a status other than 0 and other than 3. Status 0
+/// is a given of the block: a conjecture premise, the assumption of a
+/// contradiction block or scope, the case of a forced cohort
+/// (D-527). Status 3 is a mailed arrival, whose rules are external and
+/// whose record kind holds no such property. Every other deposit counts as
+/// derived, the case of an ordinary OR cohort included: it rides internal
+/// mail with status 1. Status 2, a goal, leaves the door before it
+/// disintegrates. The deposit is negated when its text starts with `!`.
+/// The construction an admission demand starts for a rule with a negated
+/// head names a new object and derives the negated head for it; with a
+/// given it can refute the given, which is a proof route, and with a
+/// derived statement it only widens the block
+/// (D-1111).
+///
+/// @param status   The deposit status.
+/// @param doorExpr The deposited expression (not empty, asserted).
+/// @return `true` for a negated deposit with status other than 0 and 3.
+/// @invariant Pure; allocates and mints nothing.
+/// @see implicationHeadIsNegated, installExpandedImplicationNoDrain.
+static bool depositIsDerivedNegation(int status, StrSpan doorExpr);
+
+/// @brief Tier-2 inner twin of @ref installExpandedImplication sharing the caller's active `LogicalBlockWorkQueue`.
+/// @details Runs the canonical gate (`canonicalizeCompact` + `expandCanonicalCompactNoDrain`) and falls through to `installExpandedImplicationDirect` without creating a top-level work queue.
+/// The door's decision for a derived negated deposit (`depositIsDerivedNegation`)
+/// is made here and handed to both (D-1111).
+/// @param mb                 The LB.
+/// @param impStr             The expanded implication text (channel span, stable).
+/// @param impValidity        Its scope.
+/// @param carrier            The statement whose disintegration produced it.
+/// @param status             The deposit status.
+/// @param iteration          The deposit iteration.
+/// @param involvedLevels     The deposit's level run.
+/// @param involvedLevelCount Its length.
+/// @param doorExpr           The deposited expression.
+/// @param doorValidity       Its scope.
+/// @return Nothing.
+/// @invariant 0% heap; never creates or drains a nested `LogicalBlockWorkQueue`.
+/// @see installExpandedImplication, expandCanonicalCompactNoDrain, StatementMemory::drainWorkQueue.
+void installExpandedImplicationNoDrain(Memory& mb, StrSpan impStr, StrSpan impValidity,
+                                        StrSpan carrier, int status, int iteration,
+                                        const int* involvedLevels, int32_t involvedLevelCount,
+                                        StrSpan doorExpr, StrSpan doorValidity);
+
+/// @brief Whether a block carries zero batch anchor arguments (`anchorContext` check).
+/// @param mb Resident logic block.
+/// @return True when `ScopeSyntax::anchorArgumentSpans` returns zero for `batchAnchorName()`.
+bool hasNoAnchorArgs(const Memory& mb) const;
+
+/// @brief Install one precompiled closed-theorem rule from `ArrivalCatalog` without
+///        re-running rule disintegration, multiplication, or normalization.
+/// @param mb            Target resident logic block.
+/// @param cat           Stream's `ArrivalCatalog`.
+/// @param plan          Precompiled arrival plan for the closed compact carrier.
+/// @param preRule       Precompiled rule descriptor within `plan`.
+/// @param compact       Closed compact carrier text `(implication<N>[])`.
+/// @param compactOrigId Pre-encoded `mb.nameMap` id of `compact`.
+/// @param withdrawn     True when compression has currently withdrawn `compact`.
+/// @return Nothing.
+void installPrecompiledStoreRule(Memory& mb, const ArrivalCatalog& cat,
+                                         const CompactArrivalPlan& plan, const PreRule& preRule,
+                                         StrSpan compact, NameId compactOrigId, bool withdrawn);
 private:
+/// @brief Record one `(textId, scopeId)` pair in `mb.expandedImplications`, respecting deferred erases.
+static bool holdExpandedImplicationPair(Memory& mb, int32_t textId, int32_t scopeId);
+
+/// @brief Append one `CompactExpansionRec` using pre-encoded `lbStateInterner` / carrier keys.
+static void appendCompactExpansionByIds(Memory& mb, int64_t carrierKey,
+                                        int32_t textId, int32_t scopeId, RuleInstallKind kind);
+
+/// @brief Install a post-canonicalization implication rule without entering the canonicalization gate.
+/// @details Handles deferred demand-built rules, OR-headed gated rules, bracket lemmas, theorem-store
+/// arrivals, direct rule installation, origin rows, and compact expansion index updates.
+/// @param mb                 The LB.
+/// @param impStr             The expanded implication text (channel span, stable).
+/// @param impValidity        Its scope.
+/// @param carrier            The statement whose disintegration produced it.
+/// @param status             The deposit status.
+/// @param iteration          The deposit iteration.
+/// @param involvedLevels     The deposit's level run.
+/// @param involvedLevelCount Its length.
+/// @param doorExpr           The deposited expression; an inherited OR's rules cite their compact carrier instead.
+/// @param doorValidity       Its scope.
+/// @param negatedHeadsAskNothing Whether a rule with a negated head is installed
+///                           without admission demand and recorded `LocalNoDemand`
+///                           (D-1111).
+/// @return Void.
+/// @invariant Non-recursive; never invokes `expandCanonicalCompact`.
+/// @see installExpandedImplication, expandCanonicalCompact.
+void installExpandedImplicationDirect(Memory& mb, StrSpan impStr, StrSpan impValidity,
+                                      StrSpan carrier, int status, int iteration,
+                                      const int* involvedLevels, int32_t involvedLevelCount,
+                                      StrSpan doorExpr, StrSpan doorValidity,
+                                      bool negatedHeadsAskNothing);
+
+/// @brief Decompose and install one implication rule into its target rule pools.
+void installRuleDirect(Memory& mb, StrSpan rule, int status,
+                       const int* involvedLevels, int32_t involvedLevelCount,
+                       StrSpan impValidity, bool arrival, bool isWithdrawnArrival,
+                       bool fileDemand);
+
+/// @brief Decode one `CompactExpansionRec` from `mb.compactExpansions` using transient general scratch.
+///
+/// @details Peeks the raw record bytes at `(runId, recordIndex)`, asserts that the byte length
+///          equals `Codec<CompactExpansionRec>::kBytes`, copies `implTextId`, `scopeId`, and `kind`,
+///          and rewinds @p generalArena to its entry cursor before returning.
+///
+/// @param mb           Resident logic block owning `compactExpansions`.
+/// @param runId        Existing run identifier in `mb.compactExpansions`.
+/// @param recordIndex  Zero-based record index inside @p runId.
+/// @param generalArena General-tier scratch arena used for straddling-page peeks (rewound).
+/// @return Decoded `CompactExpansionRec` value.
+/// @invariant Asserts exact record byte length; leaves @p generalArena cursor unchanged; zero heap.
+static GL_FORCEINLINE CompactExpansionRec readCompactExpansionRecord(const Memory& mb,
+        int32_t runId, int32_t recordIndex, ScratchArena& generalArena);
+
+/// @brief Load a statement's admission level run while normalizing the non-derived sentinel `-1`.
+///
+/// @details Looks up @p statementKey in `mb.intStatementLevelsMap`; when present, decodes its
+///          integer run into @p levelBuffer and maps a singleton `{-1}` run to length zero.
+///
+/// @param mb            Resident logic block owning `intStatementLevelsMap`.
+/// @param statementKey  Packed statement key whose level run is loaded.
+/// @param levelBuffer   Destination integer buffer (non-null, asserted).
+/// @param levelCapacity Capacity of @p levelBuffer in integers (positive, asserted).
+/// @return Number of valid level entries written to @p levelBuffer.
+/// @invariant Asserts valid buffer and positive capacity; allocates and mints nothing.
+static GL_FORCEINLINE int32_t loadStatementLevelRun(const Memory& mb,
+        int64_t statementKey, int* levelBuffer, int32_t levelCapacity);
+
+/// @brief Return whether a compact carrier text contains at least one argument between `[` and `]`.
+///
+/// @details Returns `false` for closed zero-argument carriers ending with `"[])"`, and `true`
+///          for every other carrier span.
+///
+/// @param carrierSpan Compact carrier text span.
+/// @return True when @p carrierSpan does not end with `"[])"`.
+/// @invariant Pure; allocates and mints nothing.
+static GL_FORCEINLINE bool carrierHasArguments(StrSpan carrierSpan);
+
+/// @brief Return the active origin-history entry cap per expression for the current parameters.
+///
+/// @details Selects `compressor_max_origins_per_expr` under compressor mode, otherwise
+///          `max_origin_per_expr`.
+///
+/// @return Active per-expression origin history cap.
+/// @invariant Pure; allocates and mints nothing.
+GL_FORCEINLINE int originHistoryCapacity() const;
+
+/// @brief Copy a decoded `NameMap` entry onto @p stringArena before interner mutation.
+///
+/// @details Resolves @p nameId via `nameMap.decodeView` and copies the bytes into a scratch
+///          string owned by @p stringArena so the span stays valid across subsequent mints.
+///
+/// @param nameMap     Block name map holding @p nameId.
+/// @param nameId      Minted name identifier to decode and copy.
+/// @param stringArena String-tier scratch arena receiving the copied text.
+/// @return Owned `ScratchString` copy on @p stringArena.
+/// @invariant Zero heap; mints nothing.
+static GL_FORCEINLINE ScratchString copyNameToScratch(const NameMap& nameMap,
+        NameId nameId, ScratchArena& stringArena);
+
+/// @brief Assert that no owner-less rule index erasures remain pending on @p mb.
+///
+/// @details Validates `overallHashMemory`, `localPremisePatternsOwnerlessPending`, and
+///          `localDeltaPremisePatternsOwnerlessPending` before canonical compact installation.
+///
+/// @param mb Resident logic block checked.
+/// @return Nothing.
+/// @invariant Asserts all three owner-less pending flags are false; release-safe `(void)mb`.
+static GL_FORCEINLINE void assertNoOwnerlessRuleRemovalsPending(const Memory& mb);
+
+/// @brief Check whether a canonical compact passes iteration and secondary-variable limits at @p targetScopeId.
+///
+/// @details Skips limit checks when @p canonicalSpan does not contain `"it_"`. Otherwise checks
+///          `AdmissionPolicy::extractMaxIterationNumber` (allowing `-1`) and
+///          `AdmissionPolicy::countPatternOccurrences` at @p targetScopeId.
+///
+/// @param mb            Resident logic block providing unknown/pattern counts.
+/// @param canonicalSpan Canonical compact text span.
+/// @param targetScopeId Minted target validity scope identifier.
+/// @return True when @p canonicalSpan satisfies both limits or carries no `"it_"` token.
+/// @invariant Pure read; allocates and mints nothing.
+GL_FORCEINLINE bool canonicalCompactWithinLimits(const Memory& mb,
+        StrSpan canonicalSpan, NameId targetScopeId) const;
+
+/// @brief Check whether @p canonicalId is already installed or ancestor-known as a statement compact at @p targetScopeId.
+///
+/// @details Returns `false` when @p canonicalId is zero; otherwise checks whether
+///          `carrierKinds` reports `statement` at @p targetScopeId or
+///          `StatementKnowledge::ancestorKnown` holds strictly above @p targetScopeId.
+///
+/// @param mb            Resident logic block inspected.
+/// @param canonicalId   Candidate canonical compact `NameId` (`0` returns `false`).
+/// @param targetScopeId Target validity scope identifier.
+/// @return True when @p canonicalId already exists at or strictly above @p targetScopeId.
+/// @invariant Read-only; allocates and mints nothing.
+static GL_FORCEINLINE bool statementCanonicalPresentAtScope(Memory& mb,
+        NameId canonicalId, NameId targetScopeId);
+
+/// @brief Drain pending canonical or integration carriers in decoded `(expression, scope)` order.
+///
+/// @details Asserts no owner-less rule removals are pending, builds deterministic ordinal order
+///          via `ChunkSortedOrdinals` on worker general scratch, skips Phase-3-ignored scopes,
+///          copies carrier and scope spans onto per-row string scratch frames, runs
+///          `canonicalizeCompact`, dispatches directly to `expandCanonicalCompact` or
+///          `expandCanonicalIntegrationCompact`, and resets @p pendingKeys on completion.
+///
+/// @tparam IsIntegration True when draining integration carriers (`TypedColdMap<int64_t, int64_t>`);
+///                       false when draining regular carriers (`TypedColdSet<int64_t>`).
+/// @tparam KeyContainer  Container holding packed `StatementKey` carriers.
+/// @param mb              Resident logic block with finished owner-less erasures.
+/// @param pendingKeys     Pending carrier container drained and reset when non-empty.
+/// @param pendingNoDemand Optional no-demand carrier set (non-null iff `!IsIntegration`).
+/// @return Nothing.
+/// @invariant Asserts no owner-less erasures pending and exact @p pendingNoDemand contract; zero heap.
+template <bool IsIntegration, typename KeyContainer>
+GL_FORCEINLINE void drainPendingCanonicalCarriers(Memory& mb,
+        KeyContainer& pendingKeys, const TypedColdSet<int64_t>* pendingNoDemand);
+
+/// @brief Register levels and replay deferred events when a demand-built rule is newly held.
+///
+/// @details Invokes `recordEqualityIntroductionLevels`, `recordNegatedContrapositiveLevels`,
+///          `stageExistingDeferredOrEvents`, and `requestReflexiveInstance` on
+///          `rejectedSourceReplay` in exact required order.
+///
+/// @param mb                 Resident logic block holding the newly recorded rule.
+/// @param ruleText           Expanded implication rule text span.
+/// @param scopeText          Validity scope text span.
+/// @param involvedLevels     Rule level array (may be null when @p involvedLevelCount is zero).
+/// @param involvedLevelCount Number of levels in @p involvedLevels.
+/// @return Nothing.
+/// @invariant Zero heap; preserves exact callback order.
+GL_FORCEINLINE void recordNewlyHeldDemandBuiltRule(Memory& mb, StrSpan ruleText,
+        StrSpan scopeText, const int* involvedLevels, int32_t involvedLevelCount);
+
+/// @brief Record one strong-step or gated compact copy in `expandedImplications` and `compactExpansions`.
+///
+/// @details Encodes @p copyText into `mb.lbStateInterner`, marks `(copyStateId, scopeStateId)`
+///          via `holdExpandedImplicationPair` (`INSTALL_INDEX_PAIR`), and appends the carrier
+///          index record under `INSTALL_INDEX_COMPACT`.
+///
+/// @param mb           Resident logic block updated.
+/// @param carrierKey   Packed `(carrierOrigId, carrierScopeId)` statement key.
+/// @param copyText     Rule copy text span.
+/// @param scopeStateId Pre-encoded `mb.lbStateInterner` identifier of the rule scope.
+/// @param installKind  Install kind recorded in `compactExpansions`.
+/// @return Nothing.
+/// @invariant Preserves exact `INSTALL_INDEX_PAIR` then `INSTALL_INDEX_COMPACT` runtime scopes; zero heap.
+static GL_FORCEINLINE void holdAndRecordCompactCopy(Memory& mb, int64_t carrierKey,
+        StrSpan copyText, int32_t scopeStateId, RuleInstallKind installKind);
+
+/// @brief Record an origin-history line both in `mb.exprOriginMap` and on the mail-out queue.
+///
+/// @details Calls `addOriginEncoded` and `mb.addMailOutOrigin` with identical arguments and
+///          per-expression origin capacity.
+///
+/// @param mb              Resident logic block updated.
+/// @param expression      Derived expression text span.
+/// @param validity        Expression validity scope span.
+/// @param tag             Origin-history derivation tag.
+/// @param dependencies    Citation array (may be null when @p dependencyCount is zero).
+/// @param dependencyCount Number of entries in @p dependencies.
+/// @param originCapacity  Maximum origins permitted per expression.
+/// @return Nothing.
+/// @invariant Callers gate invocation on `parameters.trackHistory`; zero heap.
+static GL_FORCEINLINE void recordOriginAndMailOut(Memory& mb, StrSpan expression,
+        StrSpan validity, OriginTag tag, const OriginDep* dependencies,
+        int32_t dependencyCount, int originCapacity);
 
 Canonicalizer& canonicalizer;
 const ProverParameters& parameters;
@@ -636,6 +1140,305 @@ BracketOpeningProcessor& bracketOpening;
 #include "../logical_block/rejected_source_replay.hpp"
 namespace gl {
 
+/// @brief Decode one `CompactExpansionRec` from `mb.compactExpansions` using transient general scratch.
+///
+/// @details Peeks the raw record bytes at `(runId, recordIndex)`, asserts that the byte length
+///          equals `Codec<CompactExpansionRec>::kBytes`, copies `implTextId`, `scopeId`, and `kind`,
+///          and rewinds @p generalArena to its entry cursor before returning.
+///
+/// @param mb           Resident logic block owning `compactExpansions`.
+/// @param runId        Existing run identifier in `mb.compactExpansions`.
+/// @param recordIndex  Zero-based record index inside @p runId.
+/// @param generalArena General-tier scratch arena used for straddling-page peeks (rewound).
+/// @return Decoded `CompactExpansionRec` value.
+/// @invariant Asserts exact record byte length; leaves @p generalArena cursor unchanged; zero heap.
+GL_FORCEINLINE CompactExpansionRec CompactRuleProcessor::readCompactExpansionRecord(const Memory& mb,
+        int32_t runId, int32_t recordIndex, ScratchArena& generalArena) {
+    const ArenaOffset arenaMark = generalArena.cursor();
+    int32_t recordLength = 0;
+    const char* recordBytes = mb.compactExpansions.peekRecordBytes(runId, recordIndex, recordLength, generalArena);
+    assert(recordLength == Codec<CompactExpansionRec>::kBytes
+        && "CompactRuleProcessor::readCompactExpansionRecord: compact expansion record has unexpected byte length");
+    CompactExpansionRec record;
+    std::memcpy(&record.implTextId, recordBytes, 4);
+    std::memcpy(&record.scopeId, recordBytes + 4, 4);
+    record.kind = static_cast<RuleInstallKind>(static_cast<uint8_t>(recordBytes[8]));
+    generalArena.popTo(arenaMark);
+    return record;
+}
+
+/// @brief Load a statement's admission level run while normalizing the non-derived sentinel `-1`.
+///
+/// @details Looks up @p statementKey in `mb.intStatementLevelsMap`; when present, decodes its
+///          integer run into @p levelBuffer and maps a singleton `{-1}` run to length zero.
+///
+/// @param mb            Resident logic block owning `intStatementLevelsMap`.
+/// @param statementKey  Packed statement key whose level run is loaded.
+/// @param levelBuffer   Destination integer buffer (non-null, asserted).
+/// @param levelCapacity Capacity of @p levelBuffer in integers (positive, asserted).
+/// @return Number of valid level entries written to @p levelBuffer.
+/// @invariant Asserts valid buffer and positive capacity; allocates and mints nothing.
+GL_FORCEINLINE int32_t CompactRuleProcessor::loadStatementLevelRun(const Memory& mb,
+        int64_t statementKey, int* levelBuffer, int32_t levelCapacity) {
+    assert(levelBuffer != nullptr && levelCapacity > 0
+        && "CompactRuleProcessor::loadStatementLevelRun: level buffer must be valid");
+    const int32_t levelEntryId = mb.intStatementLevelsMap.lookup(statementKey);
+    if (levelEntryId == 0) return 0;
+    const int32_t levelCount = coldIntRunAt(mb.intStatementLevelsMap, levelEntryId, levelBuffer, levelCapacity);
+    return (levelCount == 1 && levelBuffer[0] == -1) ? 0 : levelCount;
+}
+
+/// @brief Return whether a compact carrier text contains at least one argument between `[` and `]`.
+///
+/// @details Returns `false` for closed zero-argument carriers ending with `"[])"`, and `true`
+///          for every other carrier span.
+///
+/// @param carrierSpan Compact carrier text span.
+/// @return True when @p carrierSpan does not end with `"[])"`.
+/// @invariant Pure; allocates and mints nothing.
+GL_FORCEINLINE bool CompactRuleProcessor::carrierHasArguments(StrSpan carrierSpan) {
+    return !(carrierSpan.len >= 3
+        && carrierSpan.ptr[carrierSpan.len - 3] == '['
+        && carrierSpan.ptr[carrierSpan.len - 2] == ']'
+        && carrierSpan.ptr[carrierSpan.len - 1] == ')');
+}
+
+/// @brief Return the active origin-history entry cap per expression for the current parameters.
+///
+/// @details Selects `compressor_max_origins_per_expr` under compressor mode, otherwise
+///          `max_origin_per_expr`.
+///
+/// @return Active per-expression origin history cap.
+/// @invariant Pure; allocates and mints nothing.
+GL_FORCEINLINE int CompactRuleProcessor::originHistoryCapacity() const {
+    return parameters.compressor_mode
+        ? parameters.compressor_max_origins_per_expr
+        : parameters.max_origin_per_expr;
+}
+
+/// @brief Copy a decoded `NameMap` entry onto @p stringArena before interner mutation.
+///
+/// @details Resolves @p nameId via `nameMap.decodeView` and copies the bytes into a scratch
+///          string owned by @p stringArena so the span stays valid across subsequent mints.
+///
+/// @param nameMap     Block name map holding @p nameId.
+/// @param nameId      Minted name identifier to decode and copy.
+/// @param stringArena String-tier scratch arena receiving the copied text.
+/// @return Owned `ScratchString` copy on @p stringArena.
+/// @invariant Zero heap; mints nothing.
+GL_FORCEINLINE ScratchString CompactRuleProcessor::copyNameToScratch(const NameMap& nameMap,
+        NameId nameId, ScratchArena& stringArena) {
+    const StrSpan decodedView = nameMap.decodeView(nameId);
+    return ScratchString::copyFrom(stringArena, decodedView.ptr, decodedView.len);
+}
+
+/// @brief Assert that no owner-less rule index erasures remain pending on @p mb.
+///
+/// @details Validates `overallHashMemory`, `localPremisePatternsOwnerlessPending`, and
+///          `localDeltaPremisePatternsOwnerlessPending` before canonical compact installation.
+///
+/// @param mb Resident logic block checked.
+/// @return Nothing.
+/// @invariant Asserts all three owner-less pending flags are false; release-safe `(void)mb`.
+GL_FORCEINLINE void CompactRuleProcessor::assertNoOwnerlessRuleRemovalsPending(const Memory& mb) {
+    assert(!mb.overallHashMemory.ownerlessPending
+        && !mb.lbMemory.localPremisePatternsOwnerlessPending
+        && !mb.lbMemory.localDeltaPremisePatternsOwnerlessPending);
+    (void)mb;
+}
+
+/// @brief Check whether a canonical compact passes iteration and secondary-variable limits at @p targetScopeId.
+///
+/// @details Skips limit checks when @p canonicalSpan does not contain `"it_"`. Otherwise checks
+///          `AdmissionPolicy::extractMaxIterationNumber` (allowing `-1`) and
+///          `AdmissionPolicy::countPatternOccurrences` at @p targetScopeId.
+///
+/// @param mb            Resident logic block providing unknown/pattern counts.
+/// @param canonicalSpan Canonical compact text span.
+/// @param targetScopeId Minted target validity scope identifier.
+/// @return True when @p canonicalSpan satisfies both limits or carries no `"it_"` token.
+/// @invariant Pure read; allocates and mints nothing.
+GL_FORCEINLINE bool CompactRuleProcessor::canonicalCompactWithinLimits(const Memory& mb,
+        StrSpan canonicalSpan, NameId targetScopeId) const {
+    if (!containsSpan(canonicalSpan, StrSpan("it_", 3))) return true;
+    const int maximumIteration = AdmissionPolicy::extractMaxIterationNumber(canonicalSpan);
+    if (maximumIteration != -1 && maximumIteration > parameters.maxIterationNumberVariable) return false;
+    return AdmissionPolicy::countPatternOccurrences(canonicalSpan, mb, targetScopeId)
+        <= parameters.maxNumberSecondaryVariables;
+}
+
+/// @brief Check whether @p canonicalId is already installed or ancestor-known as a statement compact at @p targetScopeId.
+///
+/// @details Returns `false` when @p canonicalId is zero; otherwise checks whether
+///          `carrierKinds` reports `statement` at @p targetScopeId or
+///          `StatementKnowledge::ancestorKnown` holds strictly above @p targetScopeId.
+///
+/// @param mb            Resident logic block inspected.
+/// @param canonicalId   Candidate canonical compact `NameId` (`0` returns `false`).
+/// @param targetScopeId Target validity scope identifier.
+/// @return True when @p canonicalId already exists at or strictly above @p targetScopeId.
+/// @invariant Read-only; allocates and mints nothing.
+GL_FORCEINLINE bool CompactRuleProcessor::statementCanonicalPresentAtScope(Memory& mb,
+        NameId canonicalId, NameId targetScopeId) {
+    if (canonicalId == 0) return false;
+    return carrierKinds(mb, packStatementKey(canonicalId, targetScopeId)).statement
+        || gl::StatementKnowledge::ancestorKnown(mb, canonicalId, targetScopeId, /*includeSelf=*/false);
+}
+
+/// @brief Drain pending canonical or integration carriers in decoded `(expression, scope)` order.
+///
+/// @details Asserts no owner-less rule removals are pending, builds deterministic ordinal order
+///          via `ChunkSortedOrdinals` on worker general scratch, skips Phase-3-ignored scopes,
+///          copies carrier and scope spans onto per-row string scratch frames, runs
+///          `canonicalizeCompact`, dispatches directly to `expandCanonicalCompact` or
+///          `expandCanonicalIntegrationCompact`, and resets @p pendingKeys on completion.
+///
+/// @tparam IsIntegration True when draining integration carriers (`TypedColdMap<int64_t, int64_t>`);
+///                       false when draining regular carriers (`TypedColdSet<int64_t>`).
+/// @tparam KeyContainer  Container holding packed `StatementKey` carriers.
+/// @param mb              Resident logic block with finished owner-less erasures.
+/// @param pendingKeys     Pending carrier container drained and reset when non-empty.
+/// @param pendingNoDemand Optional no-demand carrier set (non-null iff `!IsIntegration`).
+/// @return Nothing.
+/// @invariant Asserts no owner-less erasures pending and exact @p pendingNoDemand contract; zero heap.
+template <bool IsIntegration, typename KeyContainer>
+GL_FORCEINLINE void CompactRuleProcessor::drainPendingCanonicalCarriers(Memory& mb,
+        KeyContainer& pendingKeys, const TypedColdSet<int64_t>* pendingNoDemand) {
+    assertNoOwnerlessRuleRemovalsPending(mb);
+    if constexpr (!IsIntegration) {
+        assert(pendingNoDemand != nullptr
+            && "CompactRuleProcessor::drainPendingCanonicalCarriers: regular drain requires pendingNoDemand");
+    } else {
+        assert(pendingNoDemand == nullptr
+            && "CompactRuleProcessor::drainPendingCanonicalCarriers: integration drain forbids pendingNoDemand");
+        (void)pendingNoDemand;
+    }
+    if (pendingKeys.empty()) return;
+    ScratchArena& generalArena = workerGenScratch();
+    ScratchArena& stringArena = workerStringScratch();
+    ScratchScope generalFrame(generalArena), textFrame(stringArena);
+    const auto compareCarriers = [&](int32_t leftIndex, int32_t rightIndex) {
+        const StatementKey leftKey = Codec<StatementKey>::decode(pendingKeys.keyAt(leftIndex + 1));
+        const StatementKey rightKey = Codec<StatementKey>::decode(pendingKeys.keyAt(rightIndex + 1));
+        const int expressionOrder = compareSpans(mb.nameMap.decodeView(leftKey.orig),
+            mb.nameMap.decodeView(rightKey.orig));
+        return expressionOrder != 0
+            ? expressionOrder < 0
+            : compareSpans(mb.nameMap.decodeView(leftKey.validity),
+                mb.nameMap.decodeView(rightKey.validity)) < 0;
+    };
+    const int32_t pendingCount = pendingKeys.count();
+    ChunkSortedOrdinals<decltype(compareCarriers)> sortedOrder(generalArena, pendingCount, 0, compareCarriers);
+    for (int32_t iterationIndex = 0; iterationIndex < pendingCount; ++iterationIndex) {
+        ScratchScope rowFrame(stringArena);
+        const int32_t entryId = sortedOrder.next() + 1;
+        const int64_t packedKey = pendingKeys.keyAt(entryId);
+        const StatementKey statementKey = Codec<StatementKey>::decode(packedKey);
+        if (mb.phase3IgnoresScope(statementKey.validity)) continue;
+        const ScratchString carrierCopy = copyNameToScratch(mb.nameMap, statementKey.orig, stringArena);
+        const ScratchString scopeCopy = copyNameToScratch(mb.nameMap, statementKey.validity, stringArena);
+        int levels[256];
+        int32_t levelCount = 0;
+        if constexpr (!IsIntegration) {
+            levelCount = loadStatementLevelRun(mb, packedKey, levels, 256);
+        }
+        CompactCanonPair pairs[ExecutionParameters::MAX_ARITY];
+        int32_t pairCount = 0;
+        ScratchString canonical;
+        const bool changed = canonicalizeCompact(mb, StrSpan(carrierCopy), StrSpan(scopeCopy),
+            stringArena, generalArena, canonical, pairs, pairCount, levels, levelCount, 256);
+        if constexpr (!IsIntegration) {
+            RT_SCOPE_HERE("HOOK_EXPAND_CANONICAL");
+            const bool negatedHeadsAskNothing = pendingNoDemand->contains(packedKey);
+            expandCanonicalCompact(mb, changed ? StrSpan(canonical) : StrSpan(carrierCopy),
+                StrSpan(carrierCopy), StrSpan(scopeCopy), pairs, pairCount, levels, levelCount,
+                1, -1, negatedHeadsAskNothing);
+        } else {
+            assert(changed && "installCanonicalCompacts: an integration carrier queued while canonical");
+            (void)changed;
+            RT_SCOPE_HERE("HOOK_EXPAND_CANONICAL_INTEGRATION");
+            const uint64_t reform = static_cast<uint64_t>(pendingKeys.valueAt(entryId));
+            const RuleInstallKind kind = static_cast<RuleInstallKind>(static_cast<uint32_t>(reform));
+            assert(isIntegrationInstallKind(kind)
+                && "installCanonicalCompacts: an integration carrier queued with another kind");
+            const int32_t goalId = static_cast<int32_t>(reform >> 32);
+            assert(goalId != 0 && "installCanonicalCompacts: an integration carrier queued without its goal");
+            // Owned copy: the install mints the value interner (I-3).
+            const StrSpan goalView = mb.valueInterner.decodeView(goalId);
+            const ScratchString goalCopy = ScratchString::copyFrom(stringArena, goalView.ptr, goalView.len);
+            expandCanonicalIntegrationCompact(mb, StrSpan(canonical), StrSpan(carrierCopy),
+                StrSpan(scopeCopy), pairs, pairCount, kind, StrSpan(goalCopy));
+        }
+    }
+    pendingKeys.resetToFresh();
+}
+
+/// @brief Register levels and replay deferred events when a demand-built rule is newly held.
+///
+/// @details Invokes `recordEqualityIntroductionLevels`, `recordNegatedContrapositiveLevels`,
+///          `stageExistingDeferredOrEvents`, and `requestReflexiveInstance` on
+///          `rejectedSourceReplay` in exact required order.
+///
+/// @param mb                 Resident logic block holding the newly recorded rule.
+/// @param ruleText           Expanded implication rule text span.
+/// @param scopeText          Validity scope text span.
+/// @param involvedLevels     Rule level array (may be null when @p involvedLevelCount is zero).
+/// @param involvedLevelCount Number of levels in @p involvedLevels.
+/// @return Nothing.
+/// @invariant Zero heap; preserves exact callback order.
+GL_FORCEINLINE void CompactRuleProcessor::recordNewlyHeldDemandBuiltRule(Memory& mb,
+        StrSpan ruleText, StrSpan scopeText, const int* involvedLevels, int32_t involvedLevelCount) {
+    rejectedSourceReplay.recordEqualityIntroductionLevels(mb, ruleText, scopeText,
+        involvedLevels, involvedLevelCount);
+    rejectedSourceReplay.recordNegatedContrapositiveLevels(mb, ruleText, scopeText,
+        involvedLevels, involvedLevelCount);
+    rejectedSourceReplay.stageExistingDeferredOrEvents(mb, ruleText, scopeText);
+    rejectedSourceReplay.requestReflexiveInstance(mb, ruleText, scopeText);
+}
+
+/// @brief Record one strong-step or gated compact copy in `expandedImplications` and `compactExpansions`.
+///
+/// @details Encodes @p copyText into `mb.lbStateInterner`, marks `(copyStateId, scopeStateId)`
+///          via `holdExpandedImplicationPair` (`INSTALL_INDEX_PAIR`), and appends the carrier
+///          index record under `INSTALL_INDEX_COMPACT`.
+///
+/// @param mb           Resident logic block updated.
+/// @param carrierKey   Packed `(carrierOrigId, carrierScopeId)` statement key.
+/// @param copyText     Rule copy text span.
+/// @param scopeStateId Pre-encoded `mb.lbStateInterner` identifier of the rule scope.
+/// @param installKind  Install kind recorded in `compactExpansions`.
+/// @return Nothing.
+/// @invariant Preserves exact `INSTALL_INDEX_PAIR` then `INSTALL_INDEX_COMPACT` runtime scopes; zero heap.
+GL_FORCEINLINE void CompactRuleProcessor::holdAndRecordCompactCopy(Memory& mb, int64_t carrierKey,
+        StrSpan copyText, int32_t scopeStateId, RuleInstallKind installKind) {
+    const int32_t copyStateId = mb.lbStateInterner.encode(copyText);
+    holdExpandedImplicationPair(mb, copyStateId, scopeStateId);
+    RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
+    appendCompactExpansionByIds(mb, carrierKey, copyStateId, scopeStateId, installKind);
+}
+
+/// @brief Record an origin-history line both in `mb.exprOriginMap` and on the mail-out queue.
+///
+/// @details Calls `addOriginEncoded` and `mb.addMailOutOrigin` with identical arguments and
+///          per-expression origin capacity.
+///
+/// @param mb              Resident logic block updated.
+/// @param expression      Derived expression text span.
+/// @param validity        Expression validity scope span.
+/// @param tag             Origin-history derivation tag.
+/// @param dependencies    Citation array (may be null when @p dependencyCount is zero).
+/// @param dependencyCount Number of entries in @p dependencies.
+/// @param originCapacity  Maximum origins permitted per expression.
+/// @return Nothing.
+/// @invariant Callers gate invocation on `parameters.trackHistory`; zero heap.
+GL_FORCEINLINE void CompactRuleProcessor::recordOriginAndMailOut(Memory& mb, StrSpan expression,
+        StrSpan validity, OriginTag tag, const OriginDep* dependencies,
+        int32_t dependencyCount, int originCapacity) {
+    addOriginEncoded(mb.exprOriginMap, mb.originInterner, expression, validity,
+        tag, dependencies, dependencyCount, originCapacity);
+    mb.addMailOutOrigin(expression, validity, tag, dependencies, dependencyCount, originCapacity);
+}
+
 /// @brief Record in the carrier index that @p carrier (a statement at
         ///        @p validity) was expanded into the implication @p implText
         ///        installed at @p implScope — the install door's write.
@@ -646,8 +1449,9 @@ namespace gl {
         /// text and its scope (the pair `expandedImplications` holds) and the
         /// install kind. A new carrier opens an empty run; the record is
         /// appended through the raw run door (nine bytes, no codec heap). A
-        /// repeated `(text, scope)` for one carrier is asserted — the door
-        /// expands a carrier once. Single-threaded seam only.
+        /// repeated record (the same text, scope and kind) for one carrier is
+        /// not appended again; the same text and scope with another kind adds
+        /// a second record. Single-threaded seam only.
         ///
         /// @param mb        The LB.
         /// @param carrier   The carrier statement text.
@@ -656,14 +1460,10 @@ namespace gl {
         /// @param implScope The expanded implication's scope.
         /// @param kind      Which rule pools the install reached.
         /// @see `CompactExpansionRec`, `removeCompactExpansion`.
-inline void CompactRuleProcessor::appendCompactExpansion(Memory& mb, StrSpan carrier, StrSpan validity,
-                                           StrSpan implText, StrSpan implScope,
+inline void CompactRuleProcessor::appendCompactExpansionByIds(Memory& mb, int64_t key,
+                                           int32_t textId, int32_t scopeId,
                                            RuleInstallKind kind) {
-            const int64_t key = packStatementKey(mb.nameMap.encode(carrier),
-                                                 mb.nameMap.encode(validity));
             char blob[Codec<CompactExpansionRec>::kBytes];
-            const int32_t textId = mb.lbStateInterner.encode(implText);
-            const int32_t scopeId = mb.lbStateInterner.encode(implScope);
             std::memcpy(blob, &textId, 4);
             std::memcpy(blob + 4, &scopeId, 4);
             blob[8] = static_cast<char>(kind);
@@ -671,33 +1471,34 @@ inline void CompactRuleProcessor::appendCompactExpansion(Memory& mb, StrSpan car
             if (id == 0) {
                 id = mb.compactExpansions.inner().assignRun(key, nullptr, nullptr, 0);
             } else {
-                // A carrier disintegrated again (a re-delivered compact, an
-                // internal-mail re-send) re-installs the same rule: the owner
-                // runs and expandedImplications take that as a no-op, so does
-                // the index — the identical record is not appended twice.
-                const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : genScratchArenas().slotCount() - 1;
-                ScratchArena& gArena = genScratchArenas().forSlot(slot);
-                const ArenaOffset mark = gArena.cursor();
+                ScratchArena& generalArena = workerGenScratch();
+                const ArenaOffset mark = generalArena.cursor();
                 bool present = false;
                 for (int32_t j = 0; j < mb.compactExpansions.runLen(id) && !present; ++j) {
                     int32_t bl = 0;
-                    const char* bp = mb.compactExpansions.peekRecordBytes(id, j, bl, gArena);
+                    const char* bp = mb.compactExpansions.peekRecordBytes(id, j, bl, generalArena);
                     present = (bl == Codec<CompactExpansionRec>::kBytes
                                && std::memcmp(bp, blob, Codec<CompactExpansionRec>::kBytes) == 0);
                 }
-                gArena.popTo(mark);
+                generalArena.popTo(mark);
                 if (present) return;
             }
             mb.compactExpansions.inner().appendBlobToRun(id, blob,
                 Codec<CompactExpansionRec>::kBytes);
-            // One more carrier of this rule (two compacts may expand into one
-            // rule text; the rule leaves only with its last carrier).
             const int64_t ruleKey = packInt32Pair(textId, scopeId);
             const int32_t cid = mb.expansionCarrierCount.lookup(ruleKey);
             if (cid == 0) mb.expansionCarrierCount.insert(ruleKey, 1);
             else mb.expansionCarrierCount.setValueAt(cid, *mb.expansionCarrierCount.find(ruleKey) + 1);
+        }
+
+inline void CompactRuleProcessor::appendCompactExpansion(Memory& mb, StrSpan carrier, StrSpan validity,
+                                           StrSpan implText, StrSpan implScope,
+                                           RuleInstallKind kind) {
+            const int64_t key = packStatementKey(mb.nameMap.encode(carrier),
+                                                 mb.nameMap.encode(validity));
+            const int32_t textId = mb.lbStateInterner.encode(implText);
+            const int32_t scopeId = mb.lbStateInterner.encode(implScope);
+            appendCompactExpansionByIds(mb, key, textId, scopeId, kind);
         }
 
 /// @brief Remove every rule a carrier was expanded into — from every
@@ -731,20 +1532,10 @@ inline void CompactRuleProcessor::removeCompactExpansion(Memory& mb, int64_t car
                                     ColdHashSet<PodKeyStore<int64_t>>& removedCarriers) {
             const int32_t id = mb.compactExpansions.lookup(carrierKey);
             assert(id != 0 && "removeCompactExpansion: the carrier has no expansion");
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& gArena = genScratchArenas().forSlot(slot);
-            const int32_t M = mb.compactExpansions.runLen(id);
-            for (int32_t j = 0; j < M; ++j) {
-                const ArenaOffset mark = gArena.cursor();
-                int32_t bl = 0;
-                const char* bp = mb.compactExpansions.peekRecordBytes(id, j, bl, gArena);
-                CompactExpansionRec rec;
-                std::memcpy(&rec.implTextId, bp, 4);
-                std::memcpy(&rec.scopeId, bp + 4, 4);
-                rec.kind = static_cast<RuleInstallKind>(static_cast<uint8_t>(bp[8]));
-                gArena.popTo(mark);
+            ScratchArena& generalArena = workerGenScratch();
+            const int32_t recordCount = mb.compactExpansions.runLen(id);
+            for (int32_t recordIndex = 0; recordIndex < recordCount; ++recordIndex) {
+                const CompactExpansionRec rec = readCompactExpansionRecord(mb, id, recordIndex, generalArena);
                 // A closed compact has no argument a class can change, so a
                 // store arrival's carrier never leaves (D-663).
                 assert(rec.kind != RuleInstallKind::StoreArrival
@@ -780,22 +1571,17 @@ inline void CompactRuleProcessor::removeCompactExpansion(Memory& mb, int64_t car
                 }
                 {
                     RT_SCOPE_HERE("RCE_REMOVE_RULES");
-                    // A strong-step copy was installed without multiplied
-                    // copies; its removal replays it the same way.
-                    const bool multiply = installKindMultiplies(rec.kind);
                     const RuleJustification route = RuleJustification::implication;
                     hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolAll, text, scope,
-                                             visited, false, route, false, multiply);
+                                             visited, false, route, false);
                     if (installKindIsLocal(rec.kind)) {
                         hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolLocal, text,
-                                                 scope, visited, false, route, false, multiply);
+                                                 scope, visited, false, route, false);
                         hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolNewLocal, text,
-                                                 scope, visited, /*onlyIfPresent=*/true, route, false,
-                                                 multiply);
+                                                 scope, visited, /*onlyIfPresent=*/true, route, false);
                     } else {
                         hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolMailed, text,
-                                                 scope, visited, /*onlyIfPresent=*/true, route, false,
-                                                 multiply);
+                                                 scope, visited, /*onlyIfPresent=*/true, route, false);
                     }
                 }
                 {
@@ -858,7 +1644,9 @@ inline void CompactRuleProcessor::finishCompactRemovals(Memory& mb,
         /// `Integration` or `IntegrationFlat` (asserted): the compact is
         /// expanded as an integration rule once per scope; `integrationFlat`
         /// reports a root goal's flat variant
-        /// (D-574). Reads only: non-minting lookups, record peeks on the per-slot
+        /// (D-574). `localNoDemand` reports a statement record of kind
+        /// `LocalNoDemand` (D-1111). Reads
+        /// only: non-minting lookups, record peeks on the per-slot
         /// gen-scratch arena (rewound).
         ///
         /// @param mb         The LB.
@@ -870,19 +1658,14 @@ inline CompactRuleProcessor::CarrierKinds CompactRuleProcessor::carrierKinds(Mem
             CarrierKinds kinds;
             const int32_t id = mb.compactExpansions.lookup(carrierKey);
             if (id == 0) return kinds;
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& gArena = genScratchArenas().forSlot(slot);
-            for (int32_t j = 0; j < mb.compactExpansions.runLen(id); ++j) {
-                const ArenaOffset mark = gArena.cursor();
-                int32_t bl = 0;
-                const char* bp = mb.compactExpansions.peekRecordBytes(id, j, bl, gArena);
-                assert(bl == Codec<CompactExpansionRec>::kBytes && "carrierKinds: a carrier record of the wrong size");
-                const RuleInstallKind kind = static_cast<RuleInstallKind>(static_cast<uint8_t>(bp[8]));
-                gArena.popTo(mark);
+            ScratchArena& generalArena = workerGenScratch();
+            const int32_t recordCount = mb.compactExpansions.runLen(id);
+            for (int32_t recordIndex = 0; recordIndex < recordCount; ++recordIndex) {
+                const CompactExpansionRec record = readCompactExpansionRecord(mb, id, recordIndex, generalArena);
+                const RuleInstallKind kind = record.kind;
                 if (!isIntegrationInstallKind(kind)) {
                     kinds.statement = true;
+                    if (kind == RuleInstallKind::LocalNoDemand) kinds.localNoDemand = true;
                     continue;
                 }
                 assert(!kinds.integration && "carrierKinds: an integration carrier holds one integration record");
@@ -928,25 +1711,13 @@ inline CompactRuleProcessor::CarrierKinds CompactRuleProcessor::carrierKinds(Mem
 inline int32_t CompactRuleProcessor::integrationCarrierGoal(Memory& mb, int64_t carrierKey) {
             const int32_t id = mb.compactExpansions.lookup(carrierKey);
             assert(id != 0 && "integrationCarrierGoal: the carrier has no expansion");
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& gArena = genScratchArenas().forSlot(slot);
-            for (int32_t j = 0; j < mb.compactExpansions.runLen(id); ++j) {
-                const ArenaOffset mark = gArena.cursor();
-                int32_t bl = 0;
-                const char* bp = mb.compactExpansions.peekRecordBytes(id, j, bl, gArena);
-                assert(bl == Codec<CompactExpansionRec>::kBytes
-                    && "integrationCarrierGoal: a carrier record of the wrong size");
-                int32_t implTextId = 0;
-                int32_t scopeId = 0;
-                std::memcpy(&implTextId, bp, 4);
-                std::memcpy(&scopeId, bp + 4, 4);
-                const RuleInstallKind kind = static_cast<RuleInstallKind>(static_cast<uint8_t>(bp[8]));
-                gArena.popTo(mark);
-                if (!isIntegrationInstallKind(kind)) continue;
-                const int32_t ruleId = mb.ruleInterner.lookup(mb.lbStateInterner.decodeView(implTextId));
-                const NameId vid = mb.nameMap.lookup(mb.lbStateInterner.decodeView(scopeId));
+            ScratchArena& generalArena = workerGenScratch();
+            const int32_t recordCount = mb.compactExpansions.runLen(id);
+            for (int32_t recordIndex = 0; recordIndex < recordCount; ++recordIndex) {
+                const CompactExpansionRec record = readCompactExpansionRecord(mb, id, recordIndex, generalArena);
+                if (!isIntegrationInstallKind(record.kind)) continue;
+                const int32_t ruleId = mb.ruleInterner.lookup(mb.lbStateInterner.decodeView(record.implTextId));
+                const NameId vid = mb.nameMap.lookup(mb.lbStateInterner.decodeView(record.scopeId));
                 assert(ruleId != 0 && vid != 0 && "integrationCarrierGoal: an installed rule has minted names");
                 const int32_t* goal = mb.lbMemory.integrationRuleGoals.find(packRuleOwner(ruleId, vid));
                 assert(goal != nullptr && *goal != 0
@@ -1011,6 +1782,36 @@ inline bool CompactRuleProcessor::installIntegrationCompact(Memory& mb, StrSpan 
                                        OriginTag tag, const OriginDep* deps, int32_t depN,
                                        ScratchArena& arena, StrSpan* premises, int32_t premiseCap,
                                        int32_t& premiseN, StrSpan& head, RuleInstallKind kind) {
+            LogicalBlockWorkQueue workQueue;
+            ActiveWorkQueueGuard workGuard(workQueue);
+            const bool installed = installIntegrationCompactNoDrain(mb, compact, validity, goal, tag, deps, depN,
+                arena, premises, premiseCap, premiseN, head, kind);
+            statementMemory.drainWorkQueue(workQueue);
+            return installed;
+        }
+
+/// @brief Tier-2 inner twin of @ref installIntegrationCompact that runs within the caller's active `LogicalBlockWorkQueue`.
+        /// @details Expands @p compact into @p premises and @p head and delegates to `installExpandedIntegrationCompact` (`addToHashMemoryNoAdmissionUpdate`) without creating a top-level work queue.
+        /// @param mb        The LB.
+        /// @param compact   The filled compact in `u_`-prefixed form.
+        /// @param validity  The install scope.
+        /// @param goal      Original integration goal of the installing instruction.
+        /// @param tag       Compact's history tag.
+        /// @param deps      Compact's history citations.
+        /// @param depN      Length of @p deps.
+        /// @param arena     String-tier scratch arena.
+        /// @param premises  Output array receiving expanded premises (`u_` form).
+        /// @param premiseCap Capacity of @p premises.
+        /// @param premiseN  Output number of expanded premises written.
+        /// @param head      Output expanded head (`u_` form).
+        /// @param kind      `Integration` or `IntegrationFlat`.
+        /// @return `true` when the rule was installed, `false` when already expanded at @p validity.
+        /// @invariant 0% heap; never creates or drains a nested `LogicalBlockWorkQueue`.
+        /// @see installIntegrationCompact, installExpandedIntegrationCompact, StatementMemory::drainWorkQueue.
+inline bool CompactRuleProcessor::installIntegrationCompactNoDrain(Memory& mb, StrSpan compact, StrSpan validity, StrSpan goal,
+                                       OriginTag tag, const OriginDep* deps, int32_t depN,
+                                       ScratchArena& arena, StrSpan* premises, int32_t premiseCap,
+                                       int32_t& premiseN, StrSpan& head, RuleInstallKind kind) {
             premiseN = integrationBuilder.expandIntegrationCompactScratch(arena, compact, mb,
                 premises, premiseCap, head);
             return installExpandedIntegrationCompact(mb, compact, validity, goal, tag, deps, depN, arena,
@@ -1061,37 +1862,29 @@ inline bool CompactRuleProcessor::installExpandedIntegrationCompact(Memory& mb, 
             ScratchString hashS;
             integrationBuilder.buildIntegrationInstructionScratch(arena, premises, premiseN, head, historyS, hashS);
             if (parameters.trackHistory) {
-                const int cap = parameters.compressor_mode
-                    ? parameters.compressor_max_origins_per_expr
-                    : parameters.max_origin_per_expr;
-                addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(clean), validity, tag, deps, depN, cap);
-                mb.addMailOutOrigin(StrSpan(clean), validity, tag, deps, depN, cap);
+                const int originCap = originHistoryCapacity();
+                recordOriginAndMailOut(mb, StrSpan(clean), validity, tag, deps, depN, originCap);
                 const OriginDep ruleDeps[1] = { { StrSpan(clean), validity } };
-                addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(historyS), validity,
-                    OriginTag::expansion, ruleDeps, 1, cap);
-                mb.addMailOutOrigin(StrSpan(historyS), validity, OriginTag::expansion, ruleDeps, 1, cap);
-                addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(hashS), validity,
-                    OriginTag::expansion, ruleDeps, 1, cap);
-                mb.addMailOutOrigin(StrSpan(hashS), validity, OriginTag::expansion, ruleDeps, 1, cap);
+                recordOriginAndMailOut(mb, StrSpan(historyS), validity, OriginTag::expansion, ruleDeps, 1, originCap);
+                recordOriginAndMailOut(mb, StrSpan(hashS), validity, OriginTag::expansion, ruleDeps, 1, originCap);
             }
             StrSpan unchangeables[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
             const int32_t unchangeableN = integrationBuilder.collectUnchangeables(head, premises, premiseN,
                 unchangeables, ExecutionParameters::MAX_ADMISSION_REM_ARGS);
             // One build for the three local pools
             // (D-653).
-            hashRuleInstaller.addToHashMemory(premises, premiseN,
+            hashRuleInstaller.addToHashMemoryNoAdmissionUpdate(premises, premiseN,
                 head,
                 unchangeables, unchangeableN,
                 mb,
                 JoinRuleStore::kPoolAll | JoinRuleStore::kPoolLocal | JoinRuleStore::kPoolNewLocal,
                 nullptr, 0,
                 StrSpan(hashS),
-                0, 0, false, 0,
+                0,
                 StrSpan("integration", 11),
-                false,
                 StrSpan(historyS),
                 validity, RuleIndexOp{},
-                kind == RuleInstallKind::IntegrationFlat, false, true);
+                kind == RuleInstallKind::IntegrationFlat);
             appendCompactExpansion(mb, StrSpan(clean), validity, StrSpan(hashS), validity, kind);
             // The rule serves the original goal of the instruction that
             // installed it; a rule two carriers expand to keeps its first
@@ -1141,9 +1934,7 @@ inline int32_t CompactRuleProcessor::canonicalEqualityDeps(Memory& mb, StrSpan c
                 std::memcpy(eq + at, to.ptr, static_cast<std::size_t>(to.len)); at += to.len;
                 eq[at++] = ']'; eq[at++] = ')';
                 const StrSpan equality(eq, eqLen);
-                const StrSpan classScopeView = mb.nameMap.decodeView(pairs[p].classVid);
-                const ScratchString classScope = ScratchString::copyFrom(
-                    strArena, classScopeView.ptr, classScopeView.len);
+                const ScratchString classScope = copyNameToScratch(mb.nameMap, pairs[p].classVid, strArena);
                 const auto originRowAt = [&](StrSpan scope) {
                     int64_t pk = 0;
                     if (!lookupOriginKey(mb.originInterner, equality, scope, pk)) return false;
@@ -1201,10 +1992,7 @@ inline void CompactRuleProcessor::expandCanonicalIntegrationCompact(Memory& mb, 
                                                const CompactCanonPair* pairs, int32_t pairN,
                                                RuleInstallKind kind, StrSpan goal) {
             if (carrierKinds(mb, kstar, validity).integration) return;
-            const unsigned strSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& strArena = scratchArenas().forSlot(strSlot);
+            ScratchArena& strArena = workerStringScratch();
             ScratchScope strScope(strArena);
             OriginDep deps[1 + ExecutionParameters::MAX_ARITY];
             // The dependencies cite the history rows of the fired pairs; a
@@ -1241,7 +2029,7 @@ inline void CompactRuleProcessor::expandCanonicalIntegrationCompact(Memory& mb, 
         /// the `equality1` citation, and every fired pair's admission levels
         /// (D-280, `forEachLevel(packEqPairKey(from, to))`) are unioned into
         /// @p levelRun. Reads only: non-minting NameMap lookups, class-blob
-        /// peeks, the name-kind memo. Zero heap; the peeks and the rewritten
+        /// peeks, the weak-variable set. Zero heap; the peeks and the rewritten
         /// text ride the two scratch arenas the caller frames.
         ///
         /// @param mb        The LB.
@@ -1267,8 +2055,12 @@ inline bool CompactRuleProcessor::canonicalizeCompact(Memory& mb, StrSpan text, 
             StrSpan args[ExecutionParameters::MAX_ARITY];
             const int32_t argN = getArgsSpans(text, args, ExecutionParameters::MAX_ARITY);
             if (argN == 0) return false;
-            const StrSpan scopes[1] = {validity};
-            const int32_t scopeN = 1;
+            const NameId validityIdentifier = mb.nameMap.lookup(validity);
+            if (validityIdentifier == 0) return false;
+            const int32_t classBucket = mb.canonicalEquivalenceClassesMap.lookup(validityIdentifier);
+            if (classBucket == 0) return false;
+            const int32_t classCount = mb.canonicalEquivalenceClassesMap.runLen(classBucket);
+            if (classCount == 0) return false;
             const ArenaOffset mark = gArena.cursor();
             StrReplacement subst[ExecutionParameters::MAX_ARITY];
             int32_t substN = 0;
@@ -1279,37 +2071,25 @@ inline bool CompactRuleProcessor::canonicalizeCompact(Memory& mb, StrSpan text, 
                 for (int32_t p = 0; p < pairN && !seen; ++p) seen = (pairs[p].fromId == id);
                 if (seen) continue;                          // a repeated argument
                 // The complete target-scope class holding the argument.
-                const char* bestP = nullptr;
-                int32_t bestLen = 0;
-                int32_t bestDepth = -1;
-                int32_t bestScope = -1;
-                NameId bestVid = 0;
-                for (int32_t s = 0; s < scopeN; ++s) {
-                    const NameId vid = mb.nameMap.lookup(scopes[s]);
-                    if (vid == 0) continue;
-                    const int32_t bucket = mb.canonicalEquivalenceClassesMap.lookup(vid);
-                    if (bucket == 0) continue;
-                    const int32_t depth = mb.nameMap.ancLen(vid);
-                    if (depth <= bestDepth) continue;
-                    const int32_t rl = mb.canonicalEquivalenceClassesMap.runLen(bucket);
-                    for (int32_t j = 0; j < rl; ++j) {
-                        int32_t blen = 0;
-                        const char* bp = mb.canonicalEquivalenceClassesMap.peekRecordBytes(
-                            bucket, j, blen, gArena);
-                        const EquivalenceClassView cls{ bp, blen };
-                        if (!classHasMember(cls, id)) continue;
-                        bestP = bp; bestLen = blen; bestDepth = depth;
-                        bestScope = s; bestVid = vid;
-                        break;                               // one class per scope holds it
-                    }
+                const char* bestClassBytes = nullptr;
+                int32_t bestClassLength = 0;
+                for (int32_t classIndex = 0; classIndex < classCount; ++classIndex) {
+                    int32_t recordLength = 0;
+                    const char* recordBytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(
+                        classBucket, classIndex, recordLength, gArena);
+                    const EquivalenceClassView candidateClass{ recordBytes, recordLength };
+                    if (!classHasMember(candidateClass, id)) continue;
+                    bestClassBytes = recordBytes;
+                    bestClassLength = recordLength;
+                    break;                                   // one class per scope holds it
                 }
-                if (bestP == nullptr) continue;
-                const EquivalenceClassView cls{ bestP, bestLen };
-                const NameId canon = canonicalizer.chooseCanonicalId(cls, mb, scopes[bestScope]);
+                if (bestClassBytes == nullptr) continue;
+                const EquivalenceClassView cls{ bestClassBytes, bestClassLength };
+                const NameId canon = canonicalizer.chooseCanonicalId(cls, mb, validity);
                 if (canon == 0 || canon == id) continue;
                 assert(pairN < ExecutionParameters::MAX_ARITY
                     && "canonicalizeCompact: fired pairs exceed MAX_ARITY");
-                pairs[pairN] = CompactCanonPair{ id, canon, bestVid };
+                pairs[pairN] = CompactCanonPair{ id, canon, validityIdentifier };
                 ++pairN;
                 subst[substN].key = args[a];
                 subst[substN].value = mb.nameMap.decodeView(canon);
@@ -1343,6 +2123,262 @@ inline bool CompactRuleProcessor::compactExpandedHere(const Memory& mb, StrSpan 
             return mb.compactExpansions.lookup(packStatementKey(oid, vid)) != 0;
         }
 
+/// @brief Non-promoting worker for canonical compact expansion deferring finished int-scope groups into @p pendingGroups.
+/// @details Executes the full iterative `ExpandFrame` expansion and registration loop of `expandCanonicalCompact`, routing both compact-product and canonical-carrier deposits through `StatementMemory::addStatementNoPromote` so `StatementMemory::promoteIntScopeNoRecurse` can invoke it without closing Component A's recursion cycle.
+/// @param mb              The LB.
+/// @param kstar           The canonical form (caller-stable text).
+/// @param carrier         The non-canonical compact K it came from.
+/// @param validity        The scope (K's, K*'s and the rules').
+/// @param pairs           The fired pairs.
+/// @param pairN           Their number.
+/// @param levelRun        The level run for K* and its rules.
+/// @param levelN          Its length.
+/// @param status          The deposit status (decides local / external).
+/// @param iteration       The deposit iteration.
+/// @param negatedHeadsAskNothing Whether the rules with a negated head are
+///                        installed without admission demand; every frame,
+///                        a nested non-canonical sub-compact's included,
+///                        carries it (D-1111).
+/// @param pendingGroups   FIFO queue receiving any finished integration-scope goal groups.
+/// @param carrierValidity Optional scope of @p carrier when projected from a strict ancestor.
+/// @return Void.
+/// @invariant Zero heap allocation; never calls `promoteIntScope*` or `drainPendingIntScopeGroups`.
+/// @see expandCanonicalCompact, StatementMemory::addStatementNoPromote, StatementMemory::drainPendingIntScopeGroups.
+inline void CompactRuleProcessor::expandCanonicalCompactNoPromote(Memory& mb, StrSpan kstar, StrSpan carrier,
+                                    StrSpan validity,
+                                    const CompactCanonPair* pairs, int32_t pairN,
+                                    const int* levelRun, int32_t levelN,
+                                    int status, int iteration,
+                                    bool negatedHeadsAskNothing,
+                                    PendingIntGroupQueue& pendingGroups,
+                                    StrSpan carrierValidity) {
+            ScratchArena& strArena = workerStringScratch();
+            ScratchArena& gArena = workerGenScratch();
+
+            struct ImpItem {
+                StrSpan impStr;
+                StrSpan impValidity;
+                StrSpan impCarrier;
+            };
+            struct ExpandFrame {
+                StrSpan kstar;
+                StrSpan carrier;
+                StrSpan validity;
+                CompactCanonPair pairs[ExecutionParameters::MAX_ARITY]{};
+                int32_t pairN = 0;
+                int levelRun[256]{};
+                int32_t levelN = 0;
+                int status = 0;
+                int iteration = 0;
+                bool negatedHeadsAskNothing = false;
+                StrSpan carrierValidity;
+
+                LbArena::Mark strMark{};
+                LbArena::Mark gMark{};
+                bool hasMarks = false;
+                bool local = false;
+                OriginDep deps[1 + ExecutionParameters::MAX_ARITY]{};
+                int32_t depN = 0;
+                std::optional<DisintProducts> out;
+                DirtyState impDirty = DirtyState::Clean;
+                std::optional<PagedVector<ImpItem>> impItems;
+                int32_t impIdx = 0;
+                LbArena::Mark itemStrMark{};
+                bool hasItemStrMark = false;
+            };
+            static_assert(alignof(ExpandFrame) <= 16, "ExpandFrame alignment exceeds LbArena::alloc cap");
+
+            constexpr int32_t kMaxExpandDepth = 64;
+            ExpandFrame* frames[kMaxExpandDepth]{};
+            LbArena::Mark frameGenMarks[kMaxExpandDepth]{};
+            int32_t sp = -1;
+
+            struct ExpandStackGuard {
+                ExpandFrame** frames;
+                LbArena::Mark* frameGenMarks;
+                int32_t& sp;
+                ScratchArena& strArena;
+                ScratchArena& gArena;
+                /// @brief Release, destroy, and pop the top canonical-expansion stack frame.
+                ///
+                /// @details Rewinds any active per-item string mark, clears temporary item and
+                ///          output vectors, rewinds frame arena marks, invokes `~ExpandFrame`,
+                ///          restores `frameGenMarks[sp]`, and decrements `sp`.
+                ///
+                /// @return Nothing.
+                /// @invariant Asserts `sp >= 0`; zero heap allocations.
+                GL_FORCEINLINE void popTop() {
+                    assert(sp >= 0);
+                    ExpandFrame* currentFrame = frames[sp];
+                    if (currentFrame->hasItemStrMark) {
+                        strArena.rewind(currentFrame->itemStrMark);
+                        currentFrame->hasItemStrMark = false;
+                    }
+                    currentFrame->impItems.reset();
+                    currentFrame->out.reset();
+                    if (currentFrame->hasMarks) {
+                        strArena.rewind(currentFrame->strMark);
+                        gArena.rewind(currentFrame->gMark);
+                        currentFrame->hasMarks = false;
+                    }
+                    currentFrame->~ExpandFrame();
+                    gArena.rewind(frameGenMarks[sp]);
+                    --sp;
+                }
+                ~ExpandStackGuard() {
+                    while (sp >= 0) popTop();
+                }
+            } guard{ frames, frameGenMarks, sp, strArena, gArena };
+
+            const auto tryPushExpandFrame = [&](StrSpan fKstar, StrSpan fCarrier, StrSpan fValidity,
+                                                const CompactCanonPair* fPairs, int32_t fPairN,
+                                                const int* fLevelRun, int32_t fLevelN,
+                                                int fStatus, int fIteration, bool fNegatedHeadsAskNothing,
+                                                StrSpan fCarrierValidity) -> bool {
+                if (carrierKinds(mb, fKstar, fValidity).statement) return false;
+                const NameId kstarId = mb.nameMap.encode(fKstar);
+                const NameId vid = mb.nameMap.encode(fValidity);
+                if (mb.phase3IgnoresScope(vid)) return false;
+                if (gl::StatementKnowledge::ancestorKnown(mb, kstarId, vid, /*includeSelf=*/false)) return false;
+
+                assert(sp + 1 < kMaxExpandDepth
+                    && "expandCanonicalCompact: canonical expansion nesting exceeds cap");
+                assert(fPairN <= ExecutionParameters::MAX_ARITY);
+                assert(fLevelN <= 256);
+
+                const int32_t nextIdx = sp + 1;
+                frameGenMarks[nextIdx] = gArena.mark();
+                void* raw = gArena.resolve(gArena.alloc(
+                    static_cast<int32_t>(sizeof(ExpandFrame)), static_cast<int32_t>(alignof(ExpandFrame))));
+                ExpandFrame* nf = new (raw) ExpandFrame();
+                nf->kstar = fKstar;
+                nf->carrier = fCarrier;
+                nf->validity = fValidity;
+                for (int32_t p = 0; p < fPairN; ++p) nf->pairs[p] = fPairs[p];
+                nf->pairN = fPairN;
+                for (int32_t l = 0; l < fLevelN; ++l) nf->levelRun[l] = fLevelRun[l];
+                nf->levelN = fLevelN;
+                nf->status = fStatus;
+                nf->iteration = fIteration;
+                nf->negatedHeadsAskNothing = fNegatedHeadsAskNothing;
+                nf->carrierValidity = fCarrierValidity;
+                nf->strMark = strArena.mark();
+                nf->gMark = gArena.mark();
+                nf->hasMarks = true;
+                nf->local = (fStatus == 0 || fStatus == 1 || fStatus == 5);
+                frames[nextIdx] = nf;
+                sp = nextIdx;
+
+                {
+                    RT_SCOPE_HERE("CANON_EXPAND_DEPS");
+                    const StrSpan citeCarrierValidity = fCarrierValidity.empty() ? fValidity : fCarrierValidity;
+                    if (parameters.trackHistory) {
+                        nf->depN = canonicalEqualityDeps(mb, fCarrier, citeCarrierValidity,
+                            nf->pairs, nf->pairN, strArena, nf->deps);
+                    }
+                }
+
+                nf->out.emplace(&gArena);
+                bool full = false;
+                {
+                    RT_SCOPE_HERE("CANON_EXPAND_DISINT");
+                    full = disintegrationProcessor.disintegrateExpr2NoDrain(nf->kstar, mb, nf->iteration, nf->status == 0,
+                        nf->validity, *nf->out, /*trackHistoryLocal=*/true,
+                        /*allowOrDisintegration=*/false, nf->levelRun, nf->levelN,
+                        /*allowOrProbe=*/false);
+                }
+                assert(full && "expandCanonicalCompact: a compact did not fully disintegrate");
+                assert(nf->out->hypothesisDemands.count() == 0
+                    && "expandCanonicalCompact: a compact's disintegration opened an induction scope");
+
+                nf->out->statements.forEachSorted([&](StrSpan product, StrSpan scope) {
+                    if (equalSpans(product, nf->kstar) && equalSpans(scope, nf->validity)) return;
+                    assert(gl::CompactExpressionSyntax::isCompactImplicationSpan(product)
+                        && equalSpans(scope, nf->validity));
+                    DirtyState productDirty = DirtyState::Clean;
+                    PagedVector<IntEncodedExpr> added(&gArena, &productDirty);
+                    statementMemory.addStatementNoPromote(product, mb, nf->local, nf->levelRun, nf->levelN,
+                        TransientOrigin{}, scope, added, pendingGroups);
+                });
+
+                nf->impItems.emplace(&gArena, &nf->impDirty);
+                nf->out->implications.forEachSortedWithSource(
+                    [&](StrSpan impStr, StrSpan impValidity, StrSpan impCarrier) {
+                        nf->impItems->push_back(ImpItem{ impStr, impValidity, impCarrier });
+                    });
+                return true;
+            };
+
+            tryPushExpandFrame(kstar, carrier, validity, pairs, pairN, levelRun, levelN,
+                status, iteration, negatedHeadsAskNothing, carrierValidity);
+
+            while (sp >= 0) {
+                ExpandFrame& f = *frames[sp];
+                if (f.hasItemStrMark) {
+                    strArena.rewind(f.itemStrMark);
+                    f.hasItemStrMark = false;
+                }
+                bool descended = false;
+                while (f.impIdx < f.impItems->size()) {
+                    const ImpItem item = (*f.impItems)[f.impIdx++];
+                    assert(item.impCarrier.len > 0
+                        && "installExpandedImplication: an implication without its carrier statement");
+                    if (!parameters.skip_eq_classes && carrierHasArguments(item.impCarrier)
+                        && gl::CompactExpressionSyntax::isCompactImplicationSpan(item.impCarrier)) {
+                        RT_SCOPE_HERE("INSTALL_CANON_GATE");
+                        f.itemStrMark = strArena.mark();
+                        f.hasItemStrMark = true;
+                        ScratchString childKstar;
+                        CompactCanonPair childPairs[ExecutionParameters::MAX_ARITY];
+                        int32_t childPairN = 0;
+                        int childLevelRun[256];
+                        int32_t childLevelN = 0;
+                        for (int32_t li = 0; li < f.levelN; ++li)
+                            childLevelN = insertLevelSorted(childLevelRun, childLevelN, f.levelRun[li], 256);
+                        if (canonicalizeCompact(mb, item.impCarrier, item.impValidity, strArena, gArena,
+                                                childKstar, childPairs, childPairN, childLevelRun, childLevelN, 256)) {
+                            if (tryPushExpandFrame(StrSpan(childKstar), item.impCarrier, item.impValidity,
+                                    childPairs, childPairN, childLevelRun, childLevelN,
+                                    f.status, f.iteration, f.negatedHeadsAskNothing, StrSpan())) {
+                                descended = true;
+                                break;
+                            }
+                            strArena.rewind(f.itemStrMark);
+                            f.hasItemStrMark = false;
+                            continue;
+                        }
+                        strArena.rewind(f.itemStrMark);
+                        f.hasItemStrMark = false;
+                    }
+                    RT_SCOPE_HERE("CANON_EXPAND_INSTALLS");
+                    this->installExpandedImplicationDirect(mb, item.impStr, item.impValidity, item.impCarrier,
+                        f.status, f.iteration, f.levelRun, f.levelN, f.kstar, f.validity,
+                        f.negatedHeadsAskNothing);
+                }
+                if (descended) continue;
+
+                if (f.pairN == 0) {
+                    assert(f.carrierValidity.empty() || equalSpans(f.carrierValidity, f.validity));
+                    assert(equalSpans(f.kstar, f.carrier)
+                        && "expandCanonicalCompact: no fired pair but a rewritten text");
+                    guard.popTop();
+                    continue;
+                }
+                RT_SCOPE_HERE("CANON_EXPAND_REGISTER");
+                if (lookupStatementFlags(mb.intKnownStatements, mb.nameMap, f.kstar, f.validity) == nullptr) {
+                    const TransientOrigin origin{ true, OriginTag::equality1, f.deps, f.depN };
+                    DirtyState nsDirty = DirtyState::Clean;
+                    PagedVector<IntEncodedExpr> newStatements(&gArena, &nsDirty);
+                    statementMemory.addStatementNoPromote(f.kstar, mb, f.local, f.levelRun, f.levelN, origin, f.validity,
+                                       newStatements, pendingGroups);
+                } else if (parameters.trackHistory) {
+                    addOriginEncoded(mb.exprOriginMap, mb.originInterner, f.kstar, f.validity,
+                        OriginTag::equality1, f.deps, f.depN, originHistoryCapacity());
+                }
+                guard.popTop();
+            }
+        }
+
 /// @brief Expand the canonical form K* of a non-canonical compact K
         ///        into hash memory and register it — the "only canonical
         ///        enters hash memory" step both sites share.
@@ -1352,9 +2388,9 @@ inline bool CompactRuleProcessor::compactExpandedHere(const Memory& mb, StrSpan 
         /// strict ancestor (its rules are visible from there). Otherwise K*
         /// is disintegrated (`disintegrateExpr2`, the compact's own
         /// expansion — `trackExpansionHistory` records `rule ← expansion ←
-        /// K*`), every produced implication is installed through
-        /// `installExpandedImplication` (K* is its own canonical carrier, so
-        /// the gate passes), and K* is registered as a statement at @p
+        /// K*`); non-canonical sub-compacts are pushed onto the iterative work
+        /// stack, every canonical implication is installed through
+        /// `installExpandedImplicationDirect`, and K* is registered as a statement at @p
         /// validity with the `equality1` history row `K* ← K + (=[from,to])…`
         /// (each equality cited at the scope where its own origin row lives
         /// — the class scope or the nearest ancestor holding it) and the
@@ -1369,108 +2405,69 @@ inline bool CompactRuleProcessor::compactExpandedHere(const Memory& mb, StrSpan 
         /// @param validity  The scope (K's, K*'s and the rules').
         /// @param pairs     The fired pairs.
         /// @param pairN     Their number.
-        /// @param levelRun  The level run for K* and its rules.
-        /// @param levelN    Its length.
-        /// @param status    The deposit status (decides local / external).
-        /// @param iteration The deposit iteration.
+        /// @param levelRun        The level run for K* and its rules.
+        /// @param levelN          Its length.
+        /// @param status          The deposit status (decides local / external).
+        /// @param iteration       The deposit iteration.
+        /// @param negatedHeadsAskNothing Whether the rules with a negated head
+        ///                        are installed without admission demand: the
+        ///                        door's decision for a derived negated deposit,
+        ///                        or a carrier record of kind `LocalNoDemand`
+        ///                        (D-1111).
+        /// @param carrierValidity Optional scope of @p carrier when projected from
+        ///                        a strict ancestor; defaults to @p validity.
+        /// @return Void.
         /// @see `canonicalizeCompact`, `installExpandedImplication`.
 inline void CompactRuleProcessor::expandCanonicalCompact(Memory& mb, StrSpan kstar, StrSpan carrier,
                                     StrSpan validity,
                                     const CompactCanonPair* pairs, int32_t pairN,
                                     const int* levelRun, int32_t levelN,
-                                    int status, int iteration) {
-            // Only the statement role counts: an integration record of the
-            // same text leaves the statement's rules to be expanded.
-            if (carrierKinds(mb, kstar, validity).statement) return;
-            const NameId kstarId = mb.nameMap.encode(kstar);
-            const NameId vid = mb.nameMap.encode(validity);
-            if (mb.phase3IgnoresScope(vid)) return;
-            if (gl::StatementKnowledge::ancestorKnown(mb, kstarId, vid, /*includeSelf=*/false)) return;
+                                    int status, int iteration,
+                                    bool negatedHeadsAskNothing,
+                                    StrSpan carrierValidity) {
+            LogicalBlockWorkQueue workQueue;
+            ActiveWorkQueueGuard workGuard(workQueue);
+            expandCanonicalCompactNoDrain(mb, kstar, carrier, validity, pairs, pairN, levelRun, levelN,
+                status, iteration, negatedHeadsAskNothing, carrierValidity);
+            statementMemory.drainWorkQueue(workQueue);
+        }
 
-            const unsigned strSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& strArena = scratchArenas().forSlot(strSlot);
-            ScratchScope strScope(strArena);
-            const unsigned genSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& gArena = genScratchArenas().forSlot(genSlot);
-            const ArenaOffset gMark = gArena.cursor();
-
-            OriginDep deps[1 + ExecutionParameters::MAX_ARITY];
-            int32_t depN = 0;
-            {
-            RT_SCOPE_HERE("CANON_EXPAND_DEPS");
-            // The dependencies cite the history rows of the fired pairs; a
-            // block proving without history has none and writes no row.
-            if (parameters.trackHistory)
-                depN = canonicalEqualityDeps(mb, carrier, validity, pairs, pairN, strArena, deps);
-            } // RT_SCOPE CANON_EXPAND_DEPS
-
-            // K*'s own disintegration: the compact's rule(s).
-            DisintProducts out(&gArena);
-            bool full = false;
-            {
-                RT_SCOPE_HERE("CANON_EXPAND_DISINT");
-                full = disintegrationProcessor.disintegrateExpr2(kstar, mb, iteration, status == 0,
-                    validity, out, /*trackHistoryLocal=*/true,
-                    /*allowOrDisintegration=*/false, levelRun, levelN,
-                    /*allowOrProbe=*/false);
+/// @brief Tier-2 inner twin of @ref expandCanonicalCompact that promotes finished int scopes while sharing the active `LogicalBlockWorkQueue`.
+        /// @details Calls `expandCanonicalCompactNoPromote` and drains finished int-scope groups via `StatementMemory::drainPendingIntScopeGroups` without allocating a top-level work queue.
+        /// @param mb              The LB.
+        /// @param kstar           The canonical form (caller-stable text).
+        /// @param carrier         The non-canonical compact K it came from.
+        /// @param validity        The scope (K's, K*'s and the rules').
+        /// @param pairs           The fired pairs.
+        /// @param pairN           Their number.
+        /// @param levelRun        The level run for K* and its rules.
+        /// @param levelN          Its length.
+        /// @param status          The deposit status (decides local / external).
+        /// @param iteration       The deposit iteration.
+        /// @param negatedHeadsAskNothing Whether the rules with a negated head
+        ///                        are installed without admission demand
+        ///                        (D-1111).
+        /// @param carrierValidity Optional scope of @p carrier when projected from a strict ancestor.
+        /// @return Void.
+        /// @invariant 0% heap; never creates or drains a nested `LogicalBlockWorkQueue`.
+        /// @see expandCanonicalCompact, expandCanonicalCompactNoPromote, StatementMemory::drainWorkQueue.
+inline void CompactRuleProcessor::expandCanonicalCompactNoDrain(Memory& mb, StrSpan kstar, StrSpan carrier,
+                                    StrSpan validity,
+                                    const CompactCanonPair* pairs, int32_t pairN,
+                                    const int* levelRun, int32_t levelN,
+                                    int status, int iteration,
+                                    bool negatedHeadsAskNothing,
+                                    StrSpan carrierValidity) {
+            PendingIntGroupQueue pendingGroups;
+            expandCanonicalCompactNoPromote(mb, kstar, carrier, validity, pairs, pairN, levelRun, levelN,
+                status, iteration, negatedHeadsAskNothing, pendingGroups, carrierValidity);
+            if (!pendingGroups.empty()) {
+                ScratchArena& gArena = workerGenScratch();
+                ScratchScope gScope(gArena);
+                DirtyState dirty = DirtyState::Clean;
+                PagedVector<IntEncodedExpr> promotedStatements(&gArena, &dirty);
+                statementMemory.drainPendingIntScopeGroups(mb, pendingGroups, promotedStatements, nullptr);
             }
-            assert(full && "expandCanonicalCompact: a compact did not fully disintegrate");
-            // A compact implication yields rules and no witness, so no eat of
-            // the induction hypothesis opens a scope here
-            // (D-575).
-            assert(out.hypothesisDemands.count() == 0
-                && "expandCanonicalCompact: a compact's disintegration opened an induction scope");
-            const bool local = (status == 0 || status == 1 || status == 5);
-            // Attached implications are ordinary statement products of K*.
-            // Disintegration already recorded their checked derivations. Keep
-            // every product registered alongside the rule it owns, including
-            // on the pair-free re-expansion path.
-            out.statements.forEachSorted([&](StrSpan product, StrSpan scope) {
-                if (equalSpans(product, kstar) && equalSpans(scope, validity)) return;
-                assert(gl::CompactExpressionSyntax::isCompactImplicationSpan(product) && equalSpans(scope, validity));
-                DirtyState productDirty = DirtyState::Clean;
-                PagedVector<IntEncodedExpr> added(&gArena, &productDirty);
-                statementMemory.addStatement(product, mb, local, levelRun, levelN,
-                    TransientOrigin{}, scope, added);
-            });
-            {
-                RT_SCOPE_HERE("CANON_EXPAND_INSTALLS");
-                out.implications.forEachSortedWithSource(
-                    [&](StrSpan impStr, StrSpan impValidity, StrSpan impCarrier) {
-                        this->installExpandedImplication(mb, impStr, impValidity, impCarrier,
-                            status, iteration, levelRun, levelN, kstar, validity);
-                    });
-            }
-
-            // Register K* (with its equality1 row) unless this scope knows it.
-            // A pair-free call is the as-is expansion of a registered canonical
-            // compact whose rules were missing (a weak-member shift made it
-            // canonical after its registration): K* == K, nothing to register,
-            // no history row to add.
-            if (pairN == 0) {
-                assert(equalSpans(kstar, carrier)
-                    && "expandCanonicalCompact: no fired pair but a rewritten text");
-                gArena.popTo(gMark);
-                return;
-            }
-            RT_SCOPE_HERE("CANON_EXPAND_REGISTER");
-            if (lookupStatementFlags(mb.intKnownStatements, mb.nameMap, kstar, validity) == nullptr) {
-                const TransientOrigin origin{ true, OriginTag::equality1, deps, depN };
-                DirtyState nsDirty = DirtyState::Clean;
-                PagedVector<IntEncodedExpr> newStatements(&gArena, &nsDirty);
-                statementMemory.addStatement(kstar, mb, local, levelRun, levelN, origin, validity,
-                                   newStatements);
-            } else if (parameters.trackHistory) {
-                addOriginEncoded(mb.exprOriginMap, mb.originInterner, kstar, validity,
-                    OriginTag::equality1, deps, depN,
-                    (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr
-                                                : parameters.max_origin_per_expr));
-            }
-            gArena.popTo(gMark);
         }
 
 /// @brief The class-side reconcile of the canonical gate — the
@@ -1511,6 +2508,9 @@ inline void CompactRuleProcessor::expandCanonicalCompact(Memory& mb, StrSpan kst
         /// @param visited         The per-removal visited-entry set.
         /// @param removedCarriers The apply's staged carrier keys.
         /// @param pendingCompacts Logical carrier keys to install after obsolete removals finish.
+        /// @param pendingNoDemandCompacts The keys of @p pendingCompacts whose
+        ///        records held a `LocalNoDemand` record, read before the
+        ///        removal (D-1111).
         /// @param pendingIntegrationCompacts Integration carrier keys, each with
         ///        `packInt32Pair(goal, kind)`: the `valueInterner` id of the
         ///        goal the carrier's rule served (`integrationCarrierGoal`)
@@ -1529,22 +2529,20 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
                 ColdHashSet<BytesKeyStore>& visited,
                 ColdHashSet<PodKeyStore<int64_t>>& removedCarriers,
                 TypedColdSet<int64_t>& pendingCompacts,
+                TypedColdSet<int64_t>& pendingNoDemandCompacts,
                 TypedColdMap<int64_t, int64_t>& pendingIntegrationCompacts,
             const TypedColdSet<int64_t>* selected) {
             if (selected == nullptr && memoryBlock.intEncodedStatements.empty()) return 0;
             const NameId canonId = canonicalizer.chooseCanonicalId(clss, memoryBlock, validityName);
             if (canonId == 0) return 0;
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& gArena = genScratchArenas().forSlot(slot);
-            ScratchArena& strArena = scratchArenas().forSlot(slot);
+            ScratchArena& gArena = workerGenScratch();
+            ScratchArena& strArena = workerStringScratch();
             DirtyState dirty = DirtyState::Clean;
 
             if (selected == nullptr && !buckets.built()) {
-                const std::size_t n = memoryBlock.intEncodedStatements.size();
-                for (std::size_t s = 0; s < n; ++s) {
-                    const IntEncodedExpr& row = memoryBlock.intEncodedStatements[s];
+                const int32_t statementCount = static_cast<int32_t>(memoryBlock.intEncodedStatements.size());
+                for (int32_t statementIndex = 0; statementIndex < statementCount; ++statementIndex) {
+                    const IntEncodedExpr& row = memoryBlock.intEncodedStatements[statementIndex];
                     if (!gl::CompactExpressionSyntax::isCompactImplicationSpan(memoryBlock.nameMap.decodeView(row.originalId)))
                         continue;
                     compactKeys.push_back(packStatementKey(row.originalId, row.validityId));
@@ -1599,10 +2597,8 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
                 const StatementKey sk = Codec<StatementKey>::decode(pk);
                 ScratchScope candScope(strArena);
                 // Owned copies: the reconcile below mints the NameMap (I-3).
-                const StrSpan textView = memoryBlock.nameMap.decodeView(sk.orig);
-                const ScratchString text = ScratchString::copyFrom(strArena, textView.ptr, textView.len);
-                const StrSpan vView = memoryBlock.nameMap.decodeView(sk.validity);
-                const ScratchString vspan = ScratchString::copyFrom(strArena, vView.ptr, vView.len);
+                const ScratchString text = copyNameToScratch(memoryBlock.nameMap, sk.orig, strArena);
+                const ScratchString vspan = copyNameToScratch(memoryBlock.nameMap, sk.validity, strArena);
                 assert(gl::CompactExpressionSyntax::isCompactImplicationSpan(StrSpan(text))
                     && "compact hook: the snapshot holds a non-compact row");
                 const bool changedUnderClass = !equalSpans(
@@ -1622,14 +2618,7 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
 
                 // The statement's own levels, then the fired pairs' levels.
                 int levelRun[256];
-                int32_t levelN = 0;
-                {
-                    const int32_t lvId = memoryBlock.intStatementLevelsMap.lookup(pk);
-                    if (lvId != 0) {
-                        levelN = coldIntRunAt(memoryBlock.intStatementLevelsMap, lvId, levelRun, 256);
-                        if (levelN == 1 && levelRun[0] == -1) levelN = 0;   // the non-derived tier
-                    }
-                }
+                int32_t levelN = loadStatementLevelRun(memoryBlock, pk, levelRun, 256);
                 ScratchString kstar;
                 CompactCanonPair pairs[ExecutionParameters::MAX_ARITY];
                 int32_t pairN = 0;
@@ -1655,7 +2644,13 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
                             static_cast<int32_t>(kinds.integrationFlat
                                 ? RuleInstallKind::IntegrationFlat : RuleInstallKind::Integration)));
                     }
-                    if (statementCompact) pendingCompacts.mint(pk);
+                    if (statementCompact) {
+                        pendingCompacts.mint(pk);
+                        // The re-form repeats the install's decision: the
+                        // records are erased before the re-form reads them
+                        // (D-1111).
+                        if (kinds.localNoDemand) pendingNoDemandCompacts.mint(pk);
+                    }
                     ++hits;
                 } else if (statementCompact && !kinds.statement) {
                     pendingCompacts.mint(pk);
@@ -1674,100 +2669,363 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
         /// `expandCanonicalIntegrationCompact` with its recorded install kind.
         /// @param mb Owning block with completed rule removals.
         /// @param pending Coalesced original carrier keys, emptied on completion.
+        /// @param pendingNoDemand The keys of @p pending whose re-form installs
+        ///        the rules with a negated head without admission demand;
+        ///        emptied on completion
+        ///        (D-1111).
         /// @param pendingIntegration Integration carrier keys with
         ///        `packInt32Pair(goal, kind)`, the goal their rule served and
         ///        their install kind; emptied on completion.
         /// @return Nothing.
         /// @invariant All rule indexes have finished owner-less erasure before entry.
 inline void CompactRuleProcessor::installCanonicalCompacts(Memory& mb,TypedColdSet<int64_t>& pending,
+                                     TypedColdSet<int64_t>& pendingNoDemand,
                                      TypedColdMap<int64_t, int64_t>& pendingIntegration) {
+            for (int32_t i = 1; i <= pendingNoDemand.count(); ++i)
+                assert(pending.contains(pendingNoDemand.keyAt(i))
+                    && "installCanonicalCompacts: a no-demand carrier is one of the pending carriers");
             if (!pending.empty()) {
-                assert(!mb.overallHashMemory.ownerlessPending
-                    && !mb.lbMemory.localPremisePatternsOwnerlessPending
-                    && !mb.lbMemory.localDeltaPremisePatternsOwnerlessPending);
-                const unsigned slot=gl::WorkerContext::coreId()>=0 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount()-1;
-                ScratchArena& arena=genScratchArenas().forSlot(slot);
-                ScratchArena& strings=scratchArenas().forSlot(slot);
-                ScratchScope frame(arena),textFrame(strings);
-                const auto less=[&](int32_t a,int32_t b) {
-                    const auto x=Codec<StatementKey>::decode(pending.keyAt(a+1));
-                    const auto y=Codec<StatementKey>::decode(pending.keyAt(b+1));
-                    const int c=compareSpans(mb.nameMap.decodeView(x.orig),mb.nameMap.decodeView(y.orig));
-                    return c!=0 ? c<0 : compareSpans(mb.nameMap.decodeView(x.validity),mb.nameMap.decodeView(y.validity))<0;
-                };
-                ChunkSortedOrdinals<decltype(less)> order(arena,pending.count(),0,less);
-                for(int32_t i=0;i<pending.count();++i) {
-                    ScratchScope rowFrame(strings);
-                    const int64_t packed=pending.keyAt(order.next()+1);
-                    const auto key=Codec<StatementKey>::decode(packed);
-                    if(mb.phase3IgnoresScope(key.validity)) continue;
-                    const StrSpan original=mb.nameMap.decodeView(key.orig);
-                    const ScratchString carrier=ScratchString::copyFrom(strings,original.ptr,original.len);
-                    const StrSpan scopeView=mb.nameMap.decodeView(key.validity);
-                    const ScratchString scope=ScratchString::copyFrom(strings,scopeView.ptr,scopeView.len);
-                    int levels[256],levelCount=0;
-                    const int32_t levelId=mb.intStatementLevelsMap.lookup(packed);
-                    if(levelId!=0) {
-                        levelCount=coldIntRunAt(mb.intStatementLevelsMap,levelId,levels,256);
-                        if(levelCount==1 && levels[0]==-1) levelCount=0;
-                    }
-                    CompactCanonPair pairs[ExecutionParameters::MAX_ARITY];
-                    int32_t pairCount=0; ScratchString canonical;
-                    const bool changed=canonicalizeCompact(mb,StrSpan(carrier),StrSpan(scope),strings,arena,
-                        canonical,pairs,pairCount,levels,levelCount,256);
-                    RT_SCOPE_HERE("HOOK_EXPAND_CANONICAL");
-                    expandCanonicalCompact(mb,changed ? StrSpan(canonical) : StrSpan(carrier),StrSpan(carrier),StrSpan(scope),
-                        pairs,pairCount,levels,levelCount,1,-1);
+                drainPendingCanonicalCarriers<false>(mb, pending, &pendingNoDemand);
+                pendingNoDemand.resetToFresh();
+            }
+            if (!pendingIntegration.empty()) {
+                drainPendingCanonicalCarriers<true>(mb, pendingIntegration, nullptr);
+            }
+        }
+
+/// @brief Queue strict-ancestor statement-role compact carriers touched by a
+///        descendant class that displaces a witness or weak member.
+///
+/// @details Walks the members of @p clss at descendant scope @p targetScopeId that
+///          differ from the target canonical representative and are either witness-tier
+///          (`!= NameKind::Normal`) or weak at @p targetScopeId. For every strict
+///          ancestor scope of @p targetScopeId, looks up dependent compact carriers in
+///          @p compactsIndex and queues statement-role carriers into
+///          @p pendingAncestorCompacts so @ref installAncestorCanonicalCompacts can
+///          install their canonicalized descendant rules.
+///
+/// @tparam ClassT `EquivalenceClass` or `EquivalenceClassView`.
+/// @param clss                    Complete equivalence class at @p targetScopeId.
+/// @param memoryBlock             Owning logic block.
+/// @param targetScopeId           Descendant scope identifier (`main` excluded by callers).
+/// @param targetScopeName         Span naming @p targetScopeId.
+/// @param compactsIndex           Synchronized compact carrier dependency index.
+/// @param pendingAncestorCompacts Output vector receiving matching ancestor projections.
+/// @return Nothing.
+/// @invariant Reads only; never mints into `NameMap` or mutates hash memory.
+/// @see `installAncestorCanonicalCompacts`, `applyEquivalenceClassToCompactImplications`.
+template <class ClassT>
+inline void CompactRuleProcessor::collectAncestorCompactProjections(
+        const ClassT& clss, Memory& memoryBlock,
+        NameId targetScopeId, StrSpan targetScopeName,
+        const CanonicalUseIndex& compactsIndex,
+        PagedVector<AncestorCompactProjection>& pendingAncestorCompacts) {
+    assert(targetScopeId != 0 && "collectAncestorCompactProjections: targetScopeId must be valid");
+    const int32_t ancN = memoryBlock.nameMap.ancLen(targetScopeId);
+    if (ancN <= 1 || memoryBlock.phase3IgnoresScope(targetScopeId)) return;
+    const NameId canonId = canonicalizer.chooseCanonicalId(clss, memoryBlock, targetScopeName);
+    if (canonId == 0) return;
+    for (int32_t mi = 0; mi < clss.memberCount(); ++mi) {
+        const NameId member = clss.memberId(mi);
+        if (member == canonId) continue;
+        const bool blocked = memoryBlock.eqClassNameCaches.kindOf(member, memoryBlock.nameMap) != NameKind::Normal
+            || memoryBlock.intWeakVariables.contains(packStatementKey(member, targetScopeId));
+        if (!blocked) continue;
+        const StrSpan memberSpan = memoryBlock.nameMap.decodeView(member);
+        for (int32_t ai = 0; ai < ancN - 1; ++ai) {
+            const NameId ancId = memoryBlock.nameMap.ancAt(targetScopeId, ai);
+            compactsIndex.forEach(ancId, memberSpan, [&](int64_t pk) {
+                if (!carrierKinds(memoryBlock, pk).statement) return;
+                const StatementKey sk = Codec<StatementKey>::decode(pk);
+                assert(sk.validity == ancId);
+                pendingAncestorCompacts.push_back(AncestorCompactProjection{ sk.orig, ancId, targetScopeId });
+            });
+        }
+    }
+}
+
+/// @brief The stamp of a target scope's state that decides the canonical
+///        text of a projection into it.
+///
+/// @details Reads the scope's complete class view
+///          (`canonicalEquivalenceClassesMap`): its number of classes and the
+///          highest `CanonicalUseIndexes::memberVersions` entry of its members
+///          at the scope (a member without one counts 0), and the block's
+///          number of axed variables. Reads only; class records that straddle
+///          a page are copied to @p arena and released before the return
+///          (D-1058).
+///
+/// @param mb            Resident logic block.
+/// @param targetScopeId The target scope; it has a class view (asserted).
+/// @param arena         Gen-scratch arena for straddling class records.
+/// @return The scope's stamp.
+/// @see AncestorProjectionStamp, Canonicalizer::rebuildCanonicalScope.
+inline AncestorProjectionStamp CompactRuleProcessor::ancestorProjectionStamp(
+        const Memory& mb, NameId targetScopeId, ScratchArena& arena) {
+    AncestorProjectionStamp stamp;
+    stamp.axedCount = mb.intAxedVariables.count();
+    const int32_t bucket = mb.canonicalEquivalenceClassesMap.lookup(targetScopeId);
+    assert(bucket != 0 && "ancestorProjectionStamp: a target scope of a projection has a class view");
+    stamp.classCount = mb.canonicalEquivalenceClassesMap.runLen(bucket);
+    const auto& versions = mb.lbMemory.canonicalUses.memberVersions;
+    for (int32_t c = 0; c < stamp.classCount; ++c) {
+        const ArenaOffset mark = arena.cursor();
+        int32_t length = 0;
+        const char* bytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(bucket, c, length, arena);
+        const EquivalenceClassView cls{ bytes, length };
+        for (int32_t m = 0; m < cls.memberCount(); ++m) {
+            const int32_t* version = versions.find(packStatementKey(cls.memberId(m), targetScopeId));
+            if (version != nullptr && *version > stamp.classVersion) stamp.classVersion = *version;
+        }
+        arena.popTo(mark);
+    }
+    return stamp;
+}
+
+/// @brief Whether a memo entry of a projection still describes it, so the
+///        full computation would end at the "already there" test with the
+///        recorded canonical compact.
+///
+/// @details True exactly when the entry holds a canonical id, its stamp
+///          equals @p stamp, no argument of the recorded canonical text is
+///          weak at the target scope (the representatives the projection
+///          used are among them, and the weak variables only grow), the
+///          recorded text passes the iteration and secondary limits at the
+///          target scope (`AdmissionPolicy::extractMaxIterationNumber`,
+///          `AdmissionPolicy::countPatternOccurrences`, tested when it holds
+///          `it_`, as the full computation does), and the canonical compact is
+///          a statement-role carrier at the target scope or known at a strict
+///          ancestor of it. Reads only; nothing is minted
+///          (D-1058).
+///
+/// @param mb            Resident logic block.
+/// @param memo          The triple's entry.
+/// @param stamp         The target scope's current stamp.
+/// @param targetScopeId The target scope.
+/// @return True when the triple can be skipped.
+/// @see installAncestorCanonicalCompacts, ancestorProjectionStamp.
+inline bool CompactRuleProcessor::ancestorProjectionHolds(Memory& mb, const AncestorProjectionMemo& memo,
+        const AncestorProjectionStamp& stamp, NameId targetScopeId) const {
+    if (memo.canonicalId == 0 || !(memo.stamp == stamp)) return false;
+    const StrSpan canonical = mb.nameMap.decodeView(memo.canonicalId);
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    const int32_t argN = getArgsSpans(canonical, args, ExecutionParameters::MAX_ARITY);
+    for (int32_t a = 0; a < argN; ++a) {
+        const NameId id = mb.nameMap.lookup(args[a]);
+        if (id != 0 && mb.intWeakVariables.contains(packStatementKey(id, targetScopeId))) return false;
+    }
+    if (!canonicalCompactWithinLimits(mb, canonical, targetScopeId)) return false;
+    return statementCanonicalPresentAtScope(mb, memo.canonicalId, targetScopeId);
+}
+
+/// @brief Materialize queued strict-ancestor compact rule projections at their
+///        descendant target scopes.
+///
+/// @details Sorts, deduplicates, and installs descendant canonical compact
+///          carriers for every queued ancestor projection (D-1058).
+///
+/// @param mb      Owning logic block with finished owner-less erasures.
+/// @param pending Queued ancestor projections; cleared on return.
+/// @return Count of descendant canonical compact carriers newly installed.
+/// @invariant All rule indexes have finished owner-less erasure before entry.
+/// @see `collectAncestorCompactProjections`, `expandCanonicalCompact`.
+inline int32_t CompactRuleProcessor::installAncestorCanonicalCompacts(
+        Memory& mb, PagedVector<AncestorCompactProjection>& pending) {
+    if (pending.empty()) return 0;
+    assertNoOwnerlessRuleRemovalsPending(mb);
+    ScratchArena& arena = workerGenScratch();
+    ScratchArena& strings = workerStringScratch();
+    ScratchScope frame(arena), textFrame(strings);
+    const auto less = [&](int32_t a, int32_t b) {
+        const AncestorCompactProjection& x = pending[a];
+        const AncestorCompactProjection& y = pending[b];
+        int c = compareSpans(mb.nameMap.decodeView(x.origId), mb.nameMap.decodeView(y.origId));
+        if (c != 0) return c < 0;
+        c = compareSpans(mb.nameMap.decodeView(x.carrierScopeId), mb.nameMap.decodeView(y.carrierScopeId));
+        if (c != 0) return c < 0;
+        return compareSpans(mb.nameMap.decodeView(x.targetScopeId), mb.nameMap.decodeView(y.targetScopeId)) < 0;
+    };
+    ChunkSortedOrdinals<decltype(less)> order(arena, pending.size(), 0, less);
+    TypedColdMap<AncestorProjectionKey, AncestorProjectionMemo>& done = mb.lbMemory.canonicalUses.ancestorProjections;
+    // The stamps of the target scopes this call has read, valid until the
+    // next expansion (an expansion can change any scope's classes).
+    DirtyState stampDirty = DirtyState::Clean;
+    TypedColdMap<int32_t, AncestorProjectionStamp> stamps(&arena, &stampDirty);
+    const auto record = [&](const AncestorProjectionKey& key, NameId canonicalId,
+                            const AncestorProjectionStamp& stamp) {
+        done.upsert(key, AncestorProjectionMemo{ canonicalId, stamp });
+    };
+    const auto drop = [&](const AncestorProjectionKey& key) {
+        const AncestorProjectionMemo* entry = done.find(key);
+        if (entry == nullptr || entry->canonicalId == 0) return;
+        done.upsert(key, AncestorProjectionMemo{});
+    };
+    int32_t installed = 0;
+    AncestorCompactProjection prevItem{};
+    for (int32_t i = 0; i < pending.size(); ++i) {
+        const AncestorCompactProjection item = pending[order.next()];
+        if (item.origId == prevItem.origId
+            && item.carrierScopeId == prevItem.carrierScopeId
+            && item.targetScopeId == prevItem.targetScopeId) {
+            continue;
+        }
+        prevItem = item;
+        if (mb.phase3IgnoresScope(item.targetScopeId)) continue;
+        const int64_t carrierPk = packStatementKey(item.origId, item.carrierScopeId);
+        const CarrierKinds carrierRecords = carrierKinds(mb, carrierPk);
+        if (!carrierRecords.statement) continue;
+        const AncestorProjectionKey key{ carrierPk, item.targetScopeId, 0 };
+        AncestorProjectionStamp stamp;
+        {
+            RT_SCOPE_HERE("ANCESTOR_PROJECTION_STAMP");
+            const AncestorProjectionStamp* known = stamps.find(item.targetScopeId);
+            if (known != nullptr) {
+                stamp = *known;
+            } else {
+                stamp = ancestorProjectionStamp(mb, item.targetScopeId, arena);
+                stamps.insert(item.targetScopeId, stamp);
+            }
+        }
+        NameId doneCanonicalId = 0;
+        {
+            RT_SCOPE_HERE("ANCESTOR_PROJECTION_HIT_TEST");
+            const AncestorProjectionMemo* entry = done.find(key);
+            if (entry != nullptr && ancestorProjectionHolds(mb, *entry, stamp, item.targetScopeId))
+                doneCanonicalId = entry->canonicalId;
+        }
+        if (doneCanonicalId != 0) {
+            continue;
+        }
+        ScratchScope rowFrame(strings);
+        const ScratchString carrier = copyNameToScratch(mb.nameMap, item.origId, strings);
+        const ScratchString carrierScope = copyNameToScratch(mb.nameMap, item.carrierScopeId, strings);
+        const ScratchString targetScope = copyNameToScratch(mb.nameMap, item.targetScopeId, strings);
+        int levels[256];
+        int32_t levelCount = loadStatementLevelRun(mb, carrierPk, levels, 256);
+        CompactCanonPair pairs[ExecutionParameters::MAX_ARITY];
+        int32_t pairCount = 0;
+        ScratchString canonical;
+        const bool changed = canonicalizeCompact(mb, StrSpan(carrier), StrSpan(targetScope), strings, arena,
+            canonical, pairs, pairCount, levels, levelCount, 256);
+        if (!changed) {
+            drop(key);
+            continue;
+        }
+        bool hasAxed = false;
+        for (int32_t p = 0; p < pairCount && !hasAxed; ++p)
+            hasAxed = mb.intAxedVariables.contains(pairs[p].toId);
+        if (hasAxed) {
+            drop(key);
+            continue;
+        }
+        if (!canonicalCompactWithinLimits(mb, StrSpan(canonical), item.targetScopeId)) {
+            drop(key);
+            continue;
+        }
+        const NameId existingCanonId = mb.nameMap.lookup(StrSpan(canonical));
+        if (statementCanonicalPresentAtScope(mb, existingCanonId, item.targetScopeId)) {
+            record(key, existingCanonId, stamp);
+            continue;
+        }
+        // The projection repeats the ancestor install's decision
+        // (D-1111).
+        expandCanonicalCompact(mb, StrSpan(canonical), StrSpan(carrier), StrSpan(targetScope),
+            pairs, pairCount, levels, levelCount, /*status=*/1, /*iteration=*/-1,
+            carrierRecords.localNoDemand, StrSpan(carrierScope));
+        stamps.resetToFresh();
+        const NameId installedCanonId = mb.nameMap.lookup(StrSpan(canonical));
+        if (installedCanonId != 0
+            && carrierKinds(mb, packStatementKey(installedCanonId, item.targetScopeId)).statement) {
+            ++installed;
+            record(key, installedCanonId, stamp);
+        } else {
+            drop(key);
+        }
+    }
+    pending.clear();
+    return installed;
+}
+
+/// @brief Check whether the active block has zero batch anchor arguments.
+/// @details Scans anchor argument tokens in @p mb against `rejectedSourceReplay.batchAnchorName()`.
+/// @param mb Resident logic block.
+/// @return True iff @p mb carries zero anchor arguments.
+inline bool CompactRuleProcessor::hasNoAnchorArgs(const Memory& mb) const {
+            StrSpan anchorBuf[ExecutionParameters::MAX_ARITY];
+            return ScopeSyntax::anchorArgumentSpans(mb, rejectedSourceReplay.batchAnchorName(),
+                anchorBuf, ExecutionParameters::MAX_ARITY) == 0;
+        }
+
+/// @brief Ensure `(pairTextId, pairScopeId)` is present in `mb.expandedImplications` and handle deferred erases.
+/// @details Unmarks any pending deferred erase for this pair before checking/minting into `expandedImplications`.
+/// @param mb          Resident logic block.
+/// @param pairTextId  Interned implication text id in `mb.lbStateInterner`.
+/// @param pairScopeId Interned scope id in `mb.lbStateInterner`.
+/// @return True iff the pair was newly inserted into `mb.expandedImplications`.
+inline bool CompactRuleProcessor::holdExpandedImplicationPair(Memory& mb, int32_t pairTextId, int32_t pairScopeId) {
+            RT_SCOPE_HERE("INSTALL_INDEX_PAIR");
+            const LbStatePairKey pairKey{ pairTextId, pairScopeId };
+            DeferredExpandedErase* const deferred = mb.deferredExpandedErase;
+            if (deferred != nullptr) {
+                const int64_t packed = packInt32Pair(pairTextId, pairScopeId);
+                if (deferred->pending.lookup(packed) != 0) {
+                    mb.expandedImplications.erase(pairKey);
+                    deferred->revived.mint(packed);
                 }
-                pending.resetToFresh();
             }
-            if (pendingIntegration.empty()) return;
-            assert(!mb.overallHashMemory.ownerlessPending
-                && !mb.lbMemory.localPremisePatternsOwnerlessPending
-                && !mb.lbMemory.localDeltaPremisePatternsOwnerlessPending);
-            const unsigned slot = gl::WorkerContext::coreId() >= 0
-                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-            ScratchArena& arena = genScratchArenas().forSlot(slot);
-            ScratchArena& strings = scratchArenas().forSlot(slot);
-            ScratchScope frame(arena), textFrame(strings);
-            const auto less = [&](int32_t a, int32_t b) {
-                const auto x = Codec<StatementKey>::decode(pendingIntegration.keyAt(a + 1));
-                const auto y = Codec<StatementKey>::decode(pendingIntegration.keyAt(b + 1));
-                const int c = compareSpans(mb.nameMap.decodeView(x.orig), mb.nameMap.decodeView(y.orig));
-                return c != 0 ? c < 0 : compareSpans(mb.nameMap.decodeView(x.validity), mb.nameMap.decodeView(y.validity)) < 0;
-            };
-            ChunkSortedOrdinals<decltype(less)> order(arena, pendingIntegration.count(), 0, less);
-            for (int32_t i = 0; i < pendingIntegration.count(); ++i) {
-                ScratchScope rowFrame(strings);
-                const int32_t id = order.next() + 1;
-                const int64_t packed = pendingIntegration.keyAt(id);
-                const auto key = Codec<StatementKey>::decode(packed);
-                if (mb.phase3IgnoresScope(key.validity)) continue;
-                const StrSpan original = mb.nameMap.decodeView(key.orig);
-                const ScratchString carrier = ScratchString::copyFrom(strings, original.ptr, original.len);
-                const StrSpan scopeView = mb.nameMap.decodeView(key.validity);
-                const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
-                int levels[256], levelCount = 0;
-                CompactCanonPair pairs[ExecutionParameters::MAX_ARITY];
-                int32_t pairCount = 0; ScratchString canonical;
-                const bool changed = canonicalizeCompact(mb, StrSpan(carrier), StrSpan(scope), strings, arena,
-                    canonical, pairs, pairCount, levels, levelCount, 256);
-                assert(changed && "installCanonicalCompacts: an integration carrier queued while canonical");
-                (void)changed;
-                RT_SCOPE_HERE("HOOK_EXPAND_CANONICAL_INTEGRATION");
-                const uint64_t reform = static_cast<uint64_t>(pendingIntegration.valueAt(id));
-                const RuleInstallKind kind = static_cast<RuleInstallKind>(static_cast<uint32_t>(reform));
-                assert(isIntegrationInstallKind(kind)
-                    && "installCanonicalCompacts: an integration carrier queued with another kind");
-                const int32_t goalId = static_cast<int32_t>(reform >> 32);
-                assert(goalId != 0 && "installCanonicalCompacts: an integration carrier queued without its goal");
-                // Owned copy: the install mints the value interner (I-3).
-                const StrSpan goalView = mb.valueInterner.decodeView(goalId);
-                const ScratchString goal = ScratchString::copyFrom(strings, goalView.ptr, goalView.len);
-                expandCanonicalIntegrationCompact(mb, StrSpan(canonical), StrSpan(carrier), StrSpan(scope),
-                    pairs, pairCount, kind, StrSpan(goal));
+            const bool newlyHeld = mb.expandedImplications.lookup(pairKey) == 0;
+            mb.expandedImplications.mint(pairKey);
+            return newlyHeld;
+        }
+
+/// @brief Decompose and install a single implication rule directly through `HashRuleInstaller::addToHashMemory`.
+/// @details Routes `arrival` / `isWithdrawnArrival` through `RuleIndexOp::Kind::Arrival` or installs locally/mailed.
+/// @param mb                  Resident logic block.
+/// @param rule                Implication text span.
+/// @param status              Deposit status (`3` for mailed arrival, otherwise local/new-local).
+/// @param involvedLevels      Sorted rule level run.
+/// @param involvedLevelCount  Number of levels in @p involvedLevels.
+/// @param impValidity         Target validity scope span.
+/// @param arrival             True for store arrival bookkeeping without writing join index entries.
+/// @param isWithdrawnArrival  True when installing registration-only records for a withdrawn arrival.
+/// @param fileDemand          Whether the install files its premise-completion demand
+///                            (`performAdmissionMapUpdate`); `false` only for a rule with a
+///                            negated head from a derived negated deposit
+///                            (D-1111).
+/// @return Nothing.
+inline void CompactRuleProcessor::installRuleDirect(Memory& mb, StrSpan rule, int status,
+                                       const int* involvedLevels, int32_t involvedLevelCount,
+                                       StrSpan impValidity, bool arrival, bool isWithdrawnArrival,
+                                       bool fileDemand) {
+            ScratchArena& kvArena = workerStringScratch();
+            ScratchScope kvScope(kvArena);
+            StrSpan remKeyRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+            int32_t remKeyRunN = 0;
+            StrSpan chainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            int32_t chainRunN = 0;
+            StrSpan headSpan;
+            {
+                RT_SCOPE_HERE("INSTALL_DECOMPOSE");
+                hashRuleInstaller.decomposeImplicationForInstall(rule, kvArena,
+                    chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
             }
-            pendingIntegration.resetToFresh();
+            {
+                RT_SCOPE_HERE("INSTALL_HASHMEM");
+                RuleIndexOp policy;
+                if (arrival) {
+                    policy.kind = RuleIndexOp::Kind::Arrival;
+                    policy.registrationOnly = isWithdrawnArrival;
+                }
+                hashRuleInstaller.addToHashMemoryNoDrain(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
+                    mb,
+                    JoinRuleStore::kPoolAll | ((status == 3)
+                        ? JoinRuleStore::kPoolMailed
+                        : (JoinRuleStore::kPoolLocal | JoinRuleStore::kPoolNewLocal)),
+                    involvedLevels, involvedLevelCount, rule,
+                    parameters.maxIterationNumberVariable, parameters.standardMaxSecondaryNumber, false,
+                    parameters.minNumOperatorsKey, StrSpan("implication", 11), fileDemand, rule, impValidity,
+                    policy, false, false);
+            }
         }
 
 /// @brief Install one expanded implication into the rule pools its
@@ -1824,19 +3082,98 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
                                         StrSpan carrier, int status, int iteration,
                                         const int* involvedLevels, int32_t involvedLevelCount,
                                         StrSpan doorExpr, StrSpan doorValidity) {
+            LogicalBlockWorkQueue workQueue;
+            ActiveWorkQueueGuard workGuard(workQueue);
+            installExpandedImplicationNoDrain(mb, impStr, impValidity, carrier, status, iteration,
+                involvedLevels, involvedLevelCount, doorExpr, doorValidity);
+            statementMemory.drainWorkQueue(workQueue);
+        }
+
+/// @brief Whether the head of an implication rule text is negated.
+///
+/// @details
+/// The head is what `ce::disintegrateImplicationSpans` leaves after peeling
+/// every `(>[bound]premise` layer: for `(>[1](a[1])(>[](b[1])!(c[1])))` it is
+/// `!(c[1])`. The head is negated when it starts with `!`. The rule decides
+/// whether an install from a derived negated deposit files an admission
+/// demand (D-1111). Reads only; zero heap,
+/// every span aliases @p rule.
+///
+/// @param rule An implication rule text (it starts with `(>[`, asserted).
+/// @return `true` when the head starts with `!`.
+/// @invariant Pure; allocates and mints nothing.
+/// @see depositIsDerivedNegation, installExpandedImplicationDirect,
+///      HashRuleInstaller::decomposeImplicationForInstall.
+inline bool CompactRuleProcessor::implicationHeadIsNegated(StrSpan rule) {
+            assert(rule.len > 3 && rule.ptr[0] == '(' && rule.ptr[1] == '>' && rule.ptr[2] == '['
+                && "implicationHeadIsNegated: an implication rule text");
+            StrSpan head;
+            ce::disintegrateImplicationSpans(rule, head, [](StrSpan, const StrSpan*, int32_t) {});
+            assert(head.len > 0 && "implicationHeadIsNegated: a rule has a head");
+            return head.ptr[0] == '!';
+        }
+
+/// @brief Whether a door deposit is a derived negated statement: the rules
+///        with a negated head installed from its disintegration file no
+///        admission demand.
+///
+/// @details
+/// A derived deposit has a status other than 0 and other than 3. Status 0
+/// is a given of the block: a conjecture premise, the assumption of a
+/// contradiction block or scope, the case of a forced cohort
+/// (D-527). Status 3 is a mailed arrival, whose rules are external and
+/// whose record kind holds no such property. Every other deposit counts as
+/// derived, the case of an ordinary OR cohort included: it rides internal
+/// mail with status 1. Status 2, a goal, leaves the door before it
+/// disintegrates. The deposit is negated when its text starts with `!`.
+/// The construction an admission demand starts for a rule with a negated
+/// head names a new object and derives the negated head for it; with a
+/// given it can refute the given, which is a proof route, and with a
+/// derived statement it only widens the block
+/// (D-1111).
+///
+/// @param status   The deposit status.
+/// @param doorExpr The deposited expression (not empty, asserted).
+/// @return `true` for a negated deposit with status other than 0 and 3.
+/// @invariant Pure; allocates and mints nothing.
+/// @see implicationHeadIsNegated, installExpandedImplicationNoDrain.
+inline bool CompactRuleProcessor::depositIsDerivedNegation(int status, StrSpan doorExpr) {
+            assert(doorExpr.len > 0 && "depositIsDerivedNegation: a door deposit has a text");
+            return status != 0 && status != 3 && doorExpr.ptr[0] == '!';
+        }
+
+/// @brief Tier-2 inner twin of @ref installExpandedImplication sharing the caller's active `LogicalBlockWorkQueue`.
+/// @details Runs the canonical gate (`canonicalizeCompact` + `expandCanonicalCompactNoDrain`) and falls through to `installExpandedImplicationDirect` without creating a top-level work queue.
+/// The door's decision for a derived negated deposit (`depositIsDerivedNegation`)
+/// is made here and handed to both (D-1111).
+/// @param mb                 The LB.
+/// @param impStr             The expanded implication text (channel span, stable).
+/// @param impValidity        Its scope.
+/// @param carrier            The statement whose disintegration produced it.
+/// @param status             The deposit status.
+/// @param iteration          The deposit iteration.
+/// @param involvedLevels     The deposit's level run.
+/// @param involvedLevelCount Its length.
+/// @param doorExpr           The deposited expression.
+/// @param doorValidity       Its scope.
+/// @return Nothing.
+/// @invariant 0% heap; never creates or drains a nested `LogicalBlockWorkQueue`.
+/// @see installExpandedImplication, expandCanonicalCompactNoDrain, StatementMemory::drainWorkQueue.
+inline void CompactRuleProcessor::installExpandedImplicationNoDrain(Memory& mb, StrSpan impStr, StrSpan impValidity,
+                                        StrSpan carrier, int status, int iteration,
+                                        const int* involvedLevels, int32_t involvedLevelCount,
+                                        StrSpan doorExpr, StrSpan doorValidity) {
             assert(carrier.len > 0
                 && "installExpandedImplication: an implication without its carrier statement");
-            if (!parameters.skip_eq_classes && gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)) {
+            // A derived negated deposit's rules with a negated head ask for
+            // nothing, here and in the canonical form expanded in their place
+            // (D-1111).
+            const bool derivedNegation = depositIsDerivedNegation(status, doorExpr);
+            if (!parameters.skip_eq_classes && carrierHasArguments(carrier) && gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)) {
                 RT_SCOPE_HERE("INSTALL_CANON_GATE");
-                const unsigned strSlot = (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : scratchArenas().slotCount() - 1;
-                ScratchArena& strArena = scratchArenas().forSlot(strSlot);
+                ScratchArena& strArena = workerStringScratch();
                 ScratchScope strScope(strArena);
-                const unsigned genSlot = (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : genScratchArenas().slotCount() - 1;
-                ScratchArena& gArena = genScratchArenas().forSlot(genSlot);
+                ScratchArena& gArena = workerGenScratch();
                 ScratchString kstar;
                 CompactCanonPair pairs[ExecutionParameters::MAX_ARITY];
                 int32_t pairN = 0;
@@ -1846,19 +3183,54 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
                     levelN = insertLevelSorted(levelRun, levelN, involvedLevels[i], 256);
                 if (canonicalizeCompact(mb, carrier, impValidity, strArena, gArena,
                                         kstar, pairs, pairN, levelRun, levelN, 256)) {
-                    // K is not canonical: its rule stays out of hash memory;
-                    // K* (the canonical form) gets expanded once. K itself
-                    // stays a registered statement (hash fodder) — the door's
-                    // statement loop registers it.
                     {
                     RT_SCOPE_HERE("INSTALL_CANON_EXPAND");
-                    expandCanonicalCompact(mb, StrSpan(kstar), carrier, impValidity,
-                                           pairs, pairN, levelRun, levelN,
-                                           status, iteration);
+                    expandCanonicalCompactNoDrain(mb, StrSpan(kstar), carrier, impValidity,
+                                                  pairs, pairN, levelRun, levelN,
+                                                  status, iteration, derivedNegation);
                     }
                     return;
                 }
             }
+            installExpandedImplicationDirect(mb, impStr, impValidity, carrier, status, iteration,
+                involvedLevels, involvedLevelCount, doorExpr, doorValidity, derivedNegation);
+        }
+
+/// @brief Install a post-canonicalization implication rule without entering the canonicalization gate.
+/// @details Handles deferred demand-built rules, OR-headed gated rules, bracket lemmas, theorem-store
+/// arrivals, direct rule installation, origin rows, and compact expansion index updates.
+/// @param mb                 The LB.
+/// @param impStr             The expanded implication text (channel span, stable).
+/// @param impValidity        Its scope.
+/// @param carrier            The statement whose disintegration produced it.
+/// @param status             The deposit status.
+/// @param iteration          The deposit iteration.
+/// @param involvedLevels     The deposit's level run.
+/// @param involvedLevelCount Its length.
+/// @param doorExpr           The deposited expression; an inherited OR's rules cite their compact carrier instead.
+/// @param doorValidity       Its scope.
+/// @param negatedHeadsAskNothing Whether a rule with a negated head is installed
+///                           without admission demand and recorded `LocalNoDemand`
+///                           (D-1111).
+/// @return Void.
+/// @invariant Non-recursive; never invokes `expandCanonicalCompact`.
+/// @see installExpandedImplication, expandCanonicalCompact.
+inline void CompactRuleProcessor::installExpandedImplicationDirect(Memory& mb, StrSpan impStr, StrSpan impValidity,
+                                        StrSpan carrier, int status, int iteration,
+                                        const int* involvedLevels, int32_t involvedLevelCount,
+                                        StrSpan doorExpr, StrSpan doorValidity,
+                                        bool negatedHeadsAskNothing) {
+            (void)iteration;
+            assert(carrier.len > 0
+                && "installExpandedImplicationDirect: an implication without its carrier statement");
+            // A rule with a negated head from a derived negated deposit (or
+            // a re-form of its carrier) files no premise-completion demand
+            // (D-1111).
+            // The decision is local: a mailed arrival (status 3) is never
+            // derived here.
+            const bool askNothing = negatedHeadsAskNothing && implicationHeadIsNegated(impStr);
+            assert((!askNothing || status != 3)
+                && "installExpandedImplicationDirect: a rule installed without demand is a local rule");
 
             // A demand-built rule (an operator totality, a typed OR head, a
             // defined-witness existence or an equality introduction) is not
@@ -1890,13 +3262,13 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
             const bool bracketLemma = !demandBuilt && !orHeadGated
                 && bracketOpening.recordBracketLemma(impStr) >= 0;
             const bool bracketOutside = bracketLemma && !BracketOpeningProcessor::directProofChain(mb);
-            char gatedCopies[kGatedOrDisjunctCap][kDemandBuiltTextCap];
+            char gatedCopies[kGatedOrDisjunctCap][kDemandBuiltRuleTextCap];
             int32_t gatedCopyLengths[kGatedOrDisjunctCap];
             const int32_t gatedCopyN = orHeadGated
                 ? rejectedSourceReplay.gatedOrCopies(mb, impStr, carrier, gatedCopies, gatedCopyLengths,
                       kGatedOrDisjunctCap)
                 : 0;
-            char strongCopies[kDemandBuiltBoundCap][kDemandBuiltTextCap];
+            char strongCopies[kDemandBuiltBoundCap][kDemandBuiltRuleTextCap];
             int32_t strongCopyLengths[kDemandBuiltBoundCap];
             const int32_t strongCopyN = (demandBuilt && mb.strongStepBlock)
                 ? rejectedSourceReplay.strongStepCopies(mb, impStr, strongCopies, strongCopyLengths,
@@ -1906,66 +3278,55 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
             // index writes: the store holds its rules once, and the block's
             // readers union the store (D-663). Mode 2
             // (shadow) installs it fully, the readers asserting agreement.
+            // Auxiliary helpers attached to an owner after the store installed
+            // it are absent from the store's expansion of that owner and must
+            // install locally in the reader block.
+            const bool isAuxiliaryOfDoor = !equalSpans(carrier, doorExpr);
+            const bool storeHoldsDoor = mb.theoremStore != nullptr
+                && gl::CompactExpressionSyntax::isCompactImplicationSpan(doorExpr)
+                && mb.theoremStore->holds(*mb.theoremStoreStream, doorExpr);
+            const StrSpan storeCompact = (storeHoldsDoor && isAuxiliaryOfDoor) ? doorExpr : carrier;
+            const bool storeHoldsRule = mb.theoremStore != nullptr
+                && (isAuxiliaryOfDoor
+                    ? (storeHoldsDoor
+                        && mb.theoremStore->hasExpansionFor(*mb.theoremStoreStream, doorExpr, impStr))
+                    : (gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)
+                        && mb.theoremStore->holds(*mb.theoremStoreStream, carrier)));
             const bool storeArrival = theoremStoreMode() == 1 && status == 3
-                && mb.theoremStore != nullptr && !demandBuilt && !bracketLemma
-                && gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)
-                && mb.theoremStore->holds(*mb.theoremStoreStream, carrier);
+                && !demandBuilt && !bracketLemma && storeHoldsRule;
             if (storeArrival) {
                 assert(equalSpans(impValidity, StrSpan("main", 4))
                     && "installExpandedImplication: a store arrival installs at main");
-                const int32_t segment = mb.theoremStore->segmentOf(*mb.theoremStoreStream, carrier);
+                const int32_t segment = mb.theoremStore->segmentOf(*mb.theoremStoreStream, storeCompact);
                 assert(segment > mb.theoremStoreCursorBefore && segment <= mb.theoremStoreCursor
                     && "installExpandedImplication: a store theorem arrived outside the block's window");
                 (void)segment;
             }
-            const auto installRule = [&](StrSpan rule, bool multiply, bool arrival) {
-            const unsigned kvSlot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& kvArena = scratchArenas().forSlot(kvSlot);
-            ScratchScope kvScope(kvArena);
-            StrSpan remKeyRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-            int32_t remKeyRunN = 0;
-            StrSpan chainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-            int32_t chainRunN = 0;
-            StrSpan headSpan;
-            {
-            RT_SCOPE_HERE("INSTALL_DECOMPOSE");
-            hashRuleInstaller.decomposeImplicationForInstall(rule, kvArena,
-                chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
+            StoreArrivalCapture* arrivalCap = mb.theoremStoreBlock ? TheoremStore::activeArrivalCapture() : nullptr;
+            if (arrivalCap != nullptr) {
+                arrivalCap->beginRule(impStr, impValidity, carrier, demandBuilt, orHeadGated, bracketLemma);
+                for (int32_t k = 0; k < gatedCopyN; ++k)
+                    arrivalCap->addGatedCopy(StrSpan(gatedCopies[k], gatedCopyLengths[k]));
             }
-
-            // Distribute the rule by status (ASIC 0.1 reshuffle): the pool
-            // of all rules always; an external-mail absorb (status 3) is not
-            // a local derivation and goes to the per-burst mailed pool
-            // instead of the local pair (D-176). Every pool is fed by the
-            // SAME build (one copy / permutation / key computation, every
-            // record written to each pool): the mailed pool
-            // (D-333), or the local pair
-            // (D-653).
-            {
-            RT_SCOPE_HERE("INSTALL_HASHMEM");
-            RuleIndexOp policy;
-            if (arrival) {
-                policy.kind = RuleIndexOp::Kind::Arrival;
-                policy.registrationOnly = mb.theoremStore->isWithdrawn(*mb.theoremStoreStream, carrier);
-            }
-            hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-                mb,
-                JoinRuleStore::kPoolAll | ((status == 3)
-                    ? JoinRuleStore::kPoolMailed
-                    : (JoinRuleStore::kPoolLocal | JoinRuleStore::kPoolNewLocal)),
-                involvedLevels, involvedLevelCount, rule,
-                parameters.maxIterationNumberVariable, parameters.standardMaxSecondaryNumber, false,
-                parameters.minNumOperatorsKey, StrSpan("implication", 11), true, rule, impValidity,
-                policy, false, false, multiply);
-            }
-            };
-            if (!demandBuilt && !orHeadGated && !bracketOutside) installRule(impStr, true, storeArrival);
+            const bool withdrawnArrival = storeArrival
+                && mb.theoremStore->isWithdrawn(*mb.theoremStoreStream, storeCompact);
+            // A rule with a negated head is no demand-built rule and no
+            // OR-headed rule, so it has no strong-step or gated copies (their
+            // record kinds hold no demand-free property).
+            assert((!askNothing || (strongCopyN == 0 && gatedCopyN == 0 && !storeArrival))
+                && "installExpandedImplicationDirect: a rule installed without demand has no copies");
+            if (!demandBuilt && !orHeadGated && !bracketOutside)
+                installRuleDirect(mb, impStr, status, involvedLevels, involvedLevelCount,
+                    impValidity, storeArrival, withdrawnArrival, /*fileDemand=*/!askNothing);
             for (int32_t k = 0; k < strongCopyN; ++k)
-                installRule(StrSpan(strongCopies[k], strongCopyLengths[k]), false, false);
+                installRuleDirect(mb, StrSpan(strongCopies[k], strongCopyLengths[k]),
+                    status, involvedLevels, involvedLevelCount, impValidity, false, false,
+                    /*fileDemand=*/true);
             for (int32_t k = 0; k < gatedCopyN; ++k)
-                installRule(StrSpan(gatedCopies[k], gatedCopyLengths[k]), true, false);
+                installRuleDirect(mb, StrSpan(gatedCopies[k], gatedCopyLengths[k]),
+                    status, involvedLevels, involvedLevelCount, impValidity, false, false,
+                    /*fileDemand=*/true);
+            if (arrivalCap != nullptr) arrivalCap->endRule();
 
             // Rule-16 origin maintenance at the mailed-carrier install
             // (D-274): a rule recovered from an external-mail carrier
@@ -1981,13 +3342,12 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
                 // without this row the rule's only line here would be the
                 // expansion below, a cycle no chapter walk can settle.
                 if (mb.theoremStore != nullptr
+                    && equalSpans(carrier, doorExpr)
                     && gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)
                     && mb.theoremStore->holds(*mb.theoremStoreStream, carrier)) {
                     addOriginEncoded(mb.exprOriginMap, mb.originInterner, impStr, impValidity,
                         mb.theoremStore->publicationTag(*mb.theoremStoreStream, carrier), nullptr, 0,
-                        (parameters.compressor_mode
-                             ? parameters.compressor_max_origins_per_expr
-                             : parameters.max_origin_per_expr));
+                        originHistoryCapacity());
                 }
                 // Attached implication products expand their own compact,
                 // including those reached through an inherited source family.
@@ -1998,71 +3358,176 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
                     { compactProduct ? carrier : doorExpr,
                       compactProduct ? impValidity : doorValidity } };
                 addOriginEncoded(mb.exprOriginMap, mb.originInterner, impStr, impValidity,
-                    OriginTag::expansion, carrierDep, 1,
-                    (parameters.compressor_mode
-                         ? parameters.compressor_max_origins_per_expr
-                         : parameters.max_origin_per_expr));
+                    OriginTag::expansion, carrierDep, 1, originHistoryCapacity());
             }
 
             // The dump's index of installed implications (Rule 14 section
             // source) and the carrier index the canonicalization removes
             // rules through.
-            const auto holdPair = [&](StrSpan rule) -> bool {
-            RT_SCOPE_HERE("INSTALL_INDEX_PAIR");
-            const int32_t pairTextId = mb.lbStateInterner.encode(rule);
-            const int32_t pairScopeId = mb.lbStateInterner.encode(impValidity);
-            const LbStatePairKey pairKey{ pairTextId, pairScopeId };
-            // A pair the running apply retired but has not erased yet: erase the
-            // stale entry for real before re-minting, so the key lands at the
-            // column's end exactly as an immediate erase + mint would, and mark
-            // it revived so the apply's final pass keeps it.
-            DeferredExpandedErase* const deferred = mb.deferredExpandedErase;
-            if (deferred != nullptr) {
-                const int64_t packed = packInt32Pair(pairTextId, pairScopeId);
-                if (deferred->pending.lookup(packed) != 0) {
-                    mb.expandedImplications.erase(pairKey);
-                    deferred->revived.mint(packed);
-                }
-            }
-            const bool newlyHeld = mb.expandedImplications.lookup(pairKey) == 0;
-            mb.expandedImplications.mint(pairKey);
-            return newlyHeld;
-            };
-            const bool newlyHeld = holdPair(impStr);
+            const int32_t impStateId = mb.lbStateInterner.encode(impStr);
+            const int32_t scopeStateId = mb.lbStateInterner.encode(impValidity);
+            const bool newlyHeld = holdExpandedImplicationPair(mb, impStateId, scopeStateId);
             // A demand-built rule newly held here. An equality introduction
             // records the levels it is installed with, the rule levels of its
             // builds (D-815); the events
             // that arrived before the rule (facts that refuted a disjunct,
             // known negations, goals, variable-copy requests) become events
-            // now (D-597).
+            // now (D-597). In a join batch an equality introduction then
+            // requests its reflexive instance at its scope
+            // (D-920).
             if (demandBuilt && newlyHeld) {
-                rejectedSourceReplay.recordEqualityIntroductionLevels(mb, impStr, impValidity,
-                    involvedLevels, involvedLevelCount);
-                rejectedSourceReplay.stageExistingDeferredOrEvents(mb, impStr);
+                recordNewlyHeldDemandBuiltRule(mb, impStr, impValidity, involvedLevels, involvedLevelCount);
             }
             // The carrier index removes installed rules from hash memory; a
             // demand-built rule has none. A strong-step copy is recorded under
             // the original's carrier: it leaves hash memory with the carrier.
             // A bracket lemma a block holds without installing it has none.
-            if (!demandBuilt && !orHeadGated && !bracketOutside) {
-            RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
-            appendCompactExpansion(mb, carrier, impValidity, impStr, impValidity,
-                storeArrival ? RuleInstallKind::StoreArrival
-                    : (status == 3 ? RuleInstallKind::External : RuleInstallKind::Local));
+            const bool installMainRule = !demandBuilt && !orHeadGated && !bracketOutside;
+            if (installMainRule || strongCopyN > 0 || gatedCopyN > 0) {
+                const StrSpan expansionKey = mb.theoremStoreBlock ? doorExpr : carrier;
+                const int64_t carrierKey = packStatementKey(mb.nameMap.encode(expansionKey),
+                    mb.nameMap.encode(impValidity));
+                if (installMainRule) {
+                    RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
+                    // A rule installed without demand keeps that property in its
+                    // record, for a re-form of its carrier.
+                    appendCompactExpansionByIds(mb, carrierKey, impStateId, scopeStateId,
+                        storeArrival ? RuleInstallKind::StoreArrival
+                            : (status == 3 ? RuleInstallKind::External
+                                : (askNothing ? RuleInstallKind::LocalNoDemand : RuleInstallKind::Local)));
+                }
+                for (int32_t k = 0; k < strongCopyN; ++k) {
+                    holdAndRecordCompactCopy(mb, carrierKey, StrSpan(strongCopies[k], strongCopyLengths[k]),
+                        scopeStateId, status == 3 ? RuleInstallKind::StrongCopyExternal : RuleInstallKind::StrongCopyLocal);
+                }
+                for (int32_t k = 0; k < gatedCopyN; ++k) {
+                    holdAndRecordCompactCopy(mb, carrierKey, StrSpan(gatedCopies[k], gatedCopyLengths[k]),
+                        scopeStateId, status == 3 ? RuleInstallKind::External : RuleInstallKind::Local);
+                }
             }
-            for (int32_t k = 0; k < strongCopyN; ++k) {
-                const StrSpan copy(strongCopies[k], strongCopyLengths[k]);
-                holdPair(copy);
-                RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
-                appendCompactExpansion(mb, carrier, impValidity, copy, impValidity,
-                    status == 3 ? RuleInstallKind::StrongCopyExternal : RuleInstallKind::StrongCopyLocal);
+        }
+
+/// @brief Replay one precompiled expanded implication rule for a shared theorem-store compact.
+/// @details Handles deferred/gated/bracket rules and multiplied normal copies from @p cat / @p plan,
+/// writing origin history, premise encodings, unary composition registrations, triggers, and compact index entries.
+/// @param mb            Receiving reader logic block.
+/// @param cat           Immutable stream `ArrivalCatalog`.
+/// @param plan          Precompiled `CompactArrivalPlan` for @p compact.
+/// @param preRule       Precompiled `PreRule` entry within @p plan.
+/// @param compact       Closed compact carrier expression `(implication<N>[])`.
+/// @param compactOrigId Interned `compact` id in `mb.nameMap`.
+/// @param withdrawn     True iff @p compact has been withdrawn by compression.
+/// @return Nothing.
+inline void CompactRuleProcessor::installPrecompiledStoreRule(Memory& mb, const ArrivalCatalog& cat,
+                                         const CompactArrivalPlan& plan, const PreRule& preRule,
+                                         StrSpan compact, NameId compactOrigId, bool withdrawn) {
+            const StrSpan ruleText = cat.text(preRule.ruleTextId);
+            const StrSpan mainSpan("main", 4);
+            const auto writeOriginRows = [&]() {
+                if (!parameters.trackHistory) return;
+                RT_SCOPE_HERE("INSTALL_ORIGIN_ROW");
+                assert(plan.pubTagCode != 0
+                    && "installPrecompiledStoreRule: held compact without publication tag");
+                const OriginTag pubTag = static_cast<OriginTag>(plan.pubTagCode - 1);
+                const int originCap = originHistoryCapacity();
+                addOriginEncoded(mb.exprOriginMap, mb.originInterner, ruleText, mainSpan,
+                    pubTag, nullptr, 0, originCap);
+                const OriginDep carrierDep[1] = { { compact, mainSpan } };
+                addOriginEncoded(mb.exprOriginMap, mb.originInterner, ruleText, mainSpan,
+                    OriginTag::expansion, carrierDep, 1, originCap);
+            };
+            if (preRule.demandBuilt || preRule.orHeadGated || preRule.bracketLemma) {
+                char strongCopies[kDemandBuiltBoundCap][kDemandBuiltRuleTextCap];
+                int32_t strongCopyLengths[kDemandBuiltBoundCap];
+                const int32_t strongCopyN = (preRule.demandBuilt && mb.strongStepBlock)
+                    ? rejectedSourceReplay.strongStepCopies(mb, ruleText, strongCopies,
+                          strongCopyLengths, kDemandBuiltBoundCap)
+                    : 0;
+                const bool bracketOutside = preRule.bracketLemma && !BracketOpeningProcessor::directProofChain(mb);
+                if (!preRule.demandBuilt && !preRule.orHeadGated && !bracketOutside)
+                    installRuleDirect(mb, ruleText, 3, nullptr, 0, mainSpan, false, false,
+                        /*fileDemand=*/true);
+                for (int32_t k = 0; k < strongCopyN; ++k)
+                    installRuleDirect(mb, StrSpan(strongCopies[k], strongCopyLengths[k]),
+                        3, nullptr, 0, mainSpan, false, false, /*fileDemand=*/true);
+                for (int32_t k = 0; k < preRule.gatedCopyCount; ++k)
+                    installRuleDirect(mb, cat.text(cat.gatedCopyIds[preRule.gatedCopyBegin + k]),
+                        3, nullptr, 0, mainSpan, false, false, /*fileDemand=*/true);
+                writeOriginRows();
+                const int32_t ruleStateId = mb.lbStateInterner.encode(ruleText);
+                const int32_t scopeId = mb.lbStateInterner.encode(mainSpan);
+                const bool newlyHeld = holdExpandedImplicationPair(mb, ruleStateId, scopeId);
+                if (preRule.demandBuilt && newlyHeld) {
+                    recordNewlyHeldDemandBuiltRule(mb, ruleText, mainSpan, nullptr, 0);
+                }
+                const int64_t carrierKey = packStatementKey(compactOrigId, NameMap::MAIN_ID);
+                if (!preRule.demandBuilt && !preRule.orHeadGated && !bracketOutside) {
+                    RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
+                    appendCompactExpansionByIds(mb, carrierKey, ruleStateId, scopeId, RuleInstallKind::External);
+                }
+                for (int32_t k = 0; k < strongCopyN; ++k) {
+                    holdAndRecordCompactCopy(mb, carrierKey, StrSpan(strongCopies[k], strongCopyLengths[k]),
+                        scopeId, RuleInstallKind::StrongCopyExternal);
+                }
+                for (int32_t k = 0; k < preRule.gatedCopyCount; ++k) {
+                    holdAndRecordCompactCopy(mb, carrierKey, cat.text(cat.gatedCopyIds[preRule.gatedCopyBegin + k]),
+                        scopeId, RuleInstallKind::External);
+                }
+                return;
             }
-            for (int32_t k = 0; k < gatedCopyN; ++k) {
-                const StrSpan copy(gatedCopies[k], gatedCopyLengths[k]);
-                holdPair(copy);
+
+            (void)mb.ruleInterner.encode(ruleText);
+            for (int32_t ci = 0; ci < preRule.coreCount; ++ci)
+                (void)mb.nameMap.encode(cat.text(cat.premiseCoreIds[preRule.coreBegin + ci]));
+            const int originCap = originHistoryCapacity();
+            for (int32_t c = 0; c < preRule.copyCount; ++c) {
+                const PreCopy& cp = cat.copies[preRule.copyBegin + c];
+                const StrSpan copyText = cat.text(cp.copyTextId);
+                if (c > 0 && parameters.trackHistory) {
+                    const OriginDep mulDeps[1] = { { ruleText, mainSpan } };
+                    recordOriginAndMailOut(mb, copyText, mainSpan, OriginTag::multipliedFrom, mulDeps, 1, originCap);
+                }
+                if (cp.copyTextId != preRule.ruleTextId) (void)mb.ruleInterner.encode(copyText);
+                if (withdrawn) continue;
+                StrSpan premSpans[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                assert(cp.premCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS);
+                for (int32_t p = 0; p < cp.premCount; ++p)
+                    premSpans[p] = cat.text(cat.premiseAtomIds[cp.premBegin + p]);
+                if (c == 0) {
+                    for (int32_t p = 0; p < cp.premCount; ++p)
+                        assert(!DemandBuiltRuleRegistry::instance().citesHead(premSpans[p])
+                            && "installPrecompiledStoreRule: a rule cites a demand-built rule's head as a premise");
+                }
+                if (cp.premCount == 1) {
+                    hashRuleInstaller.unary().rememberUnaryImplicationPrecomputed(
+                        mb, cat.text(cp.normPremId), cp.premCount, cat.text(cp.normHeadId),
+                        cat.text(cp.headSigCoreId), cp.headSigArityNeg,
+                        cat.text(cp.premSigCoreId),
+                        copyText, ruleText, mainSpan, nullptr, 0,
+                        /*local=*/false, /*sharedArrival=*/true);
+                }
+                if (mb.overallHashMemory.triggersForAdmissionSetIntegration.count() > 0) {
+                    StrSpan implRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1];
+                    for (int32_t p = 0; p < cp.premCount; ++p) implRun[p] = premSpans[p];
+                    implRun[cp.premCount] = cat.text(cp.headId);
+                    hashRuleInstaller.applyAdmissionTriggersForChain(mb, implRun, cp.premCount + 1);
+                }
+                if (cp.hasAdmissionDemand != 0) {
+                    hashRuleInstaller.admission().updateAdmissionMapNoDrain(mb,
+                        premSpans, cp.premCount, nullptr, 0,
+                        parameters.maxIterationNumberVariable,
+                        parameters.standardMaxSecondaryNumber,
+                        0, mainSpan, false, false);
+                }
+            }
+            writeOriginRows();
+            const int32_t textId = mb.lbStateInterner.encode(ruleText);
+            const int32_t scopeId = mb.lbStateInterner.encode(mainSpan);
+            holdExpandedImplicationPair(mb, textId, scopeId);
+            {
                 RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
-                appendCompactExpansion(mb, carrier, impValidity, copy, impValidity,
-                    status == 3 ? RuleInstallKind::External : RuleInstallKind::Local);
+                appendCompactExpansionByIds(mb, packStatementKey(compactOrigId, NameMap::MAIN_ID),
+                    textId, scopeId, RuleInstallKind::StoreArrival);
             }
         }
 }

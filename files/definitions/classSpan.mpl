@@ -1,0 +1,29 @@
+(classSpan[N,+,*,i0,n,k,X,Z,Y]) :=
+(&
+	(sequence[N,+,i0,n,X])
+	(&
+		(sequence[N,+,i0,n,Z])
+		(&
+			(sequence[N,+,i0,n,Y])
+			(>[i,x]
+				(in2[i,x,X])
+				(>[z]
+					(in2[i,z,Z])
+					(>[]
+						(preorder[N,*,k,i])
+						(>[j]
+							(in3[j,k,i,+])
+							(>[d]
+								(in2[j,d,Y])
+								(>[y]
+									(in2[i,y,Y])
+									(mac[+,*,x,z,d,y])
+								)
+							)
+						)
+					)
+				)
+			)
+		)
+	)
+)

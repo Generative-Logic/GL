@@ -115,13 +115,29 @@ class ExpressionTests(unittest.TestCase):
         self.assertIsNotNone(pn.PROCESSING_NAME_IN_TEXT.search("(in[a,v12])"))
         self.assertIsNone(pn.PROCESSING_NAME_IN_TEXT.search("(in[av1,b])"))
         self.assertIsNone(pn.PROCESSING_NAME_IN_TEXT.search("(in[i0,N])"))
+        self.assertEqual(pn.processing_names("main"), [])
+        self.assertEqual(pn._processing_names_cached("(>[w1](in[w1,v2_copy_copy])(in[v2,V3]))", "V"), ("V3",))
 
-    def test_rename(self):
+    def test_rename_and_replace_keys_in_string_helpers(self):
+        import expression_utils
         names = {"v1": "a", "v2": "b₁", "w1": "x" + T}
         self.assertEqual(pn.rename("(>[w1](in[w1,v1])(in3[v1_copy,v2,i1,+]))", names),
                          "(>[x" + T + "](in[x" + T + ",a])(in3[a_copy,b₁,i1,+]))")
+        self.assertEqual(pn.rename("main", names), "main")
+        self.assertEqual(pn.rename("(in[v3,N])", {}), "(in[v3,N])")
         # A processing name without a book name stays: the processing stops on it.
         self.assertEqual(pn.rename("(in[v3,N])", names), "(in[v3,N])")
+        self.assertEqual(expression_utils.replace_keys_in_string("main", {"x": "y"}), "main")
+        self.assertEqual(expression_utils.replace_keys_in_string("(in[1,10])", {"1": "a", "10": "b"}), "(in[a,b])")
+        with self.assertRaises(AssertionError):
+            expression_utils.replace_keys_in_string("(in[a,b])", {"a,b": "x"})
+
+    def test_is_theorem_anchor_implication_fast_path(self):
+        self.assertTrue(ppg.is_theorem_anchor_implication("(>[N](AnchorPeano[N])(in[a,N]))"))
+        self.assertFalse(ppg.is_theorem_anchor_implication("(>[a](in[a,N])(in[a,N]))"))
+        self.assertFalse(ppg.is_theorem_anchor_implication("(>[N](AnchorPeano[N](in[a,N]))"))
+        self.assertFalse(ppg.is_theorem_anchor_implication("(>[N](AnchorPeano[N])"))
+        self.assertFalse(ppg.is_theorem_anchor_implication(""))
 
 
 class NamerTests(unittest.TestCase):
@@ -291,6 +307,34 @@ class ChapterTheoremNamesTests(unittest.TestCase):
                 CONFIG, raw, Path(directory) / "processed_proof_graph", None)
         self.assertEqual(theorems[0][0], f"(>[N,i0,s,+,*,i1]{ANCHOR}(>[v1](and0[v1,N])(and1[v1,i0])))")
         self.assertEqual(stacks["0_single_chapter_proof.txt"][1][0], "(in[v2,v1])")
+
+    def test_chained_copy_variables_keep_base_when_double_copy_appears_first(self):
+        # Regression: Priority 4 in _prepare_processed_graph must resolve shorter _copy
+        # names before longer chained ones so `9_copy_copy` appearing earlier than `9_copy`
+        # still derives `b_copy_copy` rather than `<temp>_copy`.
+        raw_theorem = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(in[7,1])))"
+        with tempfile.TemporaryDirectory() as directory:
+            raw = Path(directory) / "raw_proof_graph"
+            raw.mkdir()
+            (raw / "global_theorem_list.txt").write_text(
+                f"{raw_theorem}\tsingle chapter proof\t-1\n", encoding="utf-8")
+            (raw / "0_single_chapter_proof.txt").write_text(
+                f"{raw_theorem}\tmain\ttheorem\n"
+                "(in[9,1])\tmain\ttask formulation\n"
+                "(in[9_copy_copy,1])\tmain\tequality1\t(in[9,1])\tmain\t(=[9,9_copy_copy])\tmain\n"
+                "(=[9,9_copy_copy])\tmain\tequality2\t(=[9,9_copy])\tmain\t(=[9_copy,9_copy_copy])\tmain\n"
+                "(=[9,9_copy])\tmain\tvariable copy\n"
+                "(=[9_copy,9_copy_copy])\tmain\tvariable copy\n",
+                encoding="utf-8",
+            )
+            theorems, stacks, externals = ppg._prepare_processed_graph(
+                CONFIG, raw, Path(directory) / "processed_proof_graph", None)[:3]
+            names = pn.Namer(CONFIG.data, {})
+            _, named_stacks, _ = ppg.name_book(names, theorems, stacks, externals)
+        rows = named_stacks["0_single_chapter_proof.txt"]
+        copy_rows = [r[0] for r in rows if r and len(r) >= 3 and r[2] == "variable copy"]
+        # Both variable copies must share the same base variable letter: y = y_copy and y_copy = y_copy_copy.
+        self.assertEqual(sorted(copy_rows), ["(=[y,y_copy])", "(=[y_copy,y_copy_copy])"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+(in[p,N])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(in[ỹ,N]))	main	(in2[x,p,P])	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(in[ỹ,N]))	main	expansion	(implication1[P,N])	main
+(implication1[P,N])	main	disintegration	(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main
+(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main	expansion	(fXY[P,X,N])	main
+(fXY[P,X,N])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[P,X,N]))	main
+!(>[X](interval[N,+,i0,m,X])!(fXY[P,X,N]))	main	expansion	(sequence[N,+,i0,m,P])	main
+(in2[x,p,P])	main	disintegration	!(>[x](in[x,N])!(in2[x,p,P]))	main
+!(>[x](in[x,N])!(in2[x,p,P]))	main	expansion	(inSequence[N,p,P])	main
+(sequence[N,+,i0,m,P])	main	task formulation
+(inSequence[N,p,P])	main	task formulation

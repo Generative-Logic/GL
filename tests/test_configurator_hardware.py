@@ -38,7 +38,7 @@ from configurator import hardware, model, server  # noqa: E402
 from proof_export.mpl import parse_mpl  # noqa: E402
 from tests.hardware_folder import (make_array_folder, RECORD_ID, SWAPPED_LINE, THEOREMS, TIP, UNRELATED, make_hardware_folder,  # noqa: E402
                                    make_hardware_run, numbered_theorem, scratch_compiled_dir, view_theorems,
-                                   write_record, write_view)
+                                   write_book, write_record, write_view)
 
 SUITE = Path(os.environ.get("GL_OSS_CAD_SUITE", Path.home() / "tools" / "oss-cad-suite"))
 REAL_WHICH = shutil.which
@@ -322,13 +322,24 @@ class WidthTest(unittest.TestCase):
         self.assertEqual(hardware.array_parameters({"n": 3}, hardware.MOST_CELLS), {"n": hardware.MOST_CELLS - 1})
         self.assertEqual(hardware.array_parameters({}, 6), {}, "a module of bits has no width")
         self.assertEqual(hardware.DEFAULT_CELLS, 4)
+        self.assertEqual(hardware.array_parameters({"n": 3, "k": 1}, 6), {"n": 5, "k": 1},
+                         "a shift amount keeps the value the design is read at")
+        self.assertEqual(hardware.array_parameters({"n": 3, "k": 1, "e": 2}, 6), {"n": 5, "k": 1, "e": 2},
+                         "a shift amount and stride modulus keep the values the design is read at")
 
-    def test_array_parameters_refuse_a_width_outside_the_range_and_two_parameters(self):
+    def test_array_parameters_refuse_a_width_outside_the_range_and_four_parameters(self):
         for width in (0, hardware.MOST_CELLS + 1, "4", 2.5):
             with self.subTest(width=width), self.assertRaisesRegex(AssertionError, "an array is drawn at 1 to "):
                 hardware.array_parameters({"n": 3}, width)
-        with self.assertRaisesRegex(AssertionError, "an array has one parameter"):
-            hardware.array_parameters({"n": 3, "m": 1}, 4)
+        with self.assertRaisesRegex(AssertionError, "a module of words has a top index and at most a shift amount and a modulus"):
+            hardware.array_parameters({"n": 3, "k": 1, "e": 2, "m": 4}, 4)
+
+    def test_the_wiring_check_of_the_hardware_compiler_covers_the_views_widest_drawing(self):
+        header = (Path(hardware.__file__).resolve().parents[2] / "GL_Quick_VS" / "GL_Quick" / "src" / "hardware"
+                  / "hardware_compiler.hpp").read_text(encoding="utf-8", errors="replace")
+        bound = int(re.search(r"constexpr int kWiringCheckTopIndex = (\d+);", header).group(1))
+        self.assertEqual(bound, hardware.MOST_CELLS, "the widest drawing's top index is MOST_CELLS - 1; the check goes one "
+                                                     "beyond")
 
     def test_the_library_gives_the_page_the_widths(self):
         self.assertEqual(server.library_payload()["array_widths"],
@@ -412,6 +423,64 @@ class ArrayCompileTest(HardwareCase):
         self.assertEqual(answer["theorems"], [])
 
 
+class StructureOfArraysCompileTest(HardwareCase):
+    """A structure of arrays (ladder 2's subtractor): compiled, drawn and read back; no check of theorems yet."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = make_array_folder(self.root / "mpls", ("subtractor",))
+        hardware.write_settings({hardware.SUITE_KEY: str(SUITE)})
+
+    def test_compile_view_of_the_subtractor_draws_its_instances_and_reads_back(self):
+        view = hardware.compile_view(self.folder, "subtractor")
+        self.assertTrue(view["compiled"] and view["tools"]["ready"], view["line"])
+        top = view["design"]["modules"][-1]
+        self.assertEqual((top["name"], top["kind"], top["parameter"]), ("subtractor", "array_structure", "n"))
+        self.assertEqual([instance["module"] for instance in top["instances"]], ["notWord", "rippleCarry"])
+        self.assertEqual(view["parameters"], {"n": 3})
+        structure = view["diagrams"]["structure"]["modules"]["subtractor"]
+        self.assertEqual(sorted(cell for cell in structure["cells"]), ["notWord_1", "rippleCarry_1"])
+        self.assertTrue(view["round_trip"]["passed"], view["round_trip"]["lines"])
+        self.assertTrue(view["round_trip"]["lines"][-1].endswith("read from its instances; Yosys's circuit agrees at 1, 2, "
+                                                                 "4 cells"), view["round_trip"]["lines"])
+
+    def test_check_view_of_a_structure_of_arrays_says_the_round_trip_is_its_test(self):
+        make_hardware_run(model.RUNS_DIR, "hwdview", self.folder, book=False)
+        answer = hardware.check_view(self.folder, "subtractor", "hwdview")
+        self.assertEqual(answer["message"], "subtractor is a structure of arrays over words. The check of proved theorems "
+                                            "against the circuit reads modules of bits only; the round trip above is the "
+                                            "test of a module of words.")
+
+
+class ShiftCompileTest(HardwareCase):
+    """A wiring array and a structure over it (ladder 2's shiftLeft and bsStage): compiled at a shift amount, read back."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = make_array_folder(self.root / "mpls", ("bsStage",))
+        hardware.write_settings({hardware.SUITE_KEY: str(SUITE)})
+
+    def test_compile_view_of_the_left_shift_draws_it_at_one_shift_amount(self):
+        view = hardware.compile_view(self.folder, "shiftLeft", 6)
+        self.assertTrue(view["compiled"] and view["tools"]["ready"], view["line"])
+        top = view["design"]["modules"][-1]
+        self.assertEqual((top["name"], top["kind"], top["parameter"], top["shift"]), ("shiftLeft", "wiring", "n", "k"))
+        self.assertEqual(view["parameters"], {"n": 5, "k": 1})
+        self.assertTrue(view["round_trip"]["passed"], view["round_trip"]["lines"])
+        self.assertTrue(view["round_trip"]["lines"][-1].endswith(
+            "read from its clauses; Yosys's circuit agrees at 1, 2, 4 cells, each with the shift amounts 0, 1, 2, 5"),
+            view["round_trip"]["lines"])
+
+    def test_check_view_of_a_barrel_shifter_stage_says_the_round_trip_is_its_test(self):
+        make_hardware_run(model.RUNS_DIR, "hwdview", self.folder, book=False)
+        answer = hardware.check_view(self.folder, "bsStage", "hwdview")
+        self.assertTrue(answer["compiled"]["round_trip"]["passed"], answer["compiled"]["round_trip"]["lines"])
+        self.assertEqual(answer["compiled"]["parameters"], {"n": 3, "k": 1})
+        self.assertEqual(answer["message"], "bsStage is a structure of arrays over words. The check of proved theorems "
+                                            "against the circuit reads modules of bits only; the round trip above is the "
+                                            "test of a module of words.")
+
+
 class TheoremTest(HardwareCase):
     def setUp(self):
         super().setUp()
@@ -477,14 +546,14 @@ class TheoremTest(HardwareCase):
         make_hardware_run(model.RUNS_DIR, "hwdview", self.folder)
         numbered = [numbered_theorem(t) for t in [UNRELATED] + THEOREMS]
         pages = hardware.book_pages("hwdview", [("main", t) for t in numbered + [THEOREMS[1]]])
-        self.assertEqual(pages, [f"/proofs/hwdview/main/chapter{n}.html" for n in range(7)] + ["/proofs/hwdview/main/chapter2.html"])
+        self.assertEqual(pages, [f"/proofs/hwdview/{TIP}/chapter{n}.html" for n in range(7)] + [f"/proofs/hwdview/{TIP}/chapter2.html"])
         self.assertEqual(hardware.book_pages("hwdview", [("incubator", t) for t in numbered[:2]]), [None, None])
         self.assertEqual(hardware.book_pages("hwdview", [("main", numbered_theorem(ZERO))]), [None])
         self.assertEqual(hardware.book_pages("hwdview", []), [])
 
-    def test_book_pages_follow_the_books_one_numbering_across_the_branches(self):
-        # HWD1 -> {HWD2, HWD3, Late}: HWD1's section (chapters 0 to 6) is shared, HWD2 adds chapter 7 and HWD3 chapter
-        # 8, both proving TIMES; Late was built on an earlier HWD1, so it is out of date and in no book.
+    def test_book_pages_follow_each_branch_book_and_resolve_shared_theorems_to_first_branch(self):
+        # HWD1 -> {HWD2, HWD3, Late}: HWD2 and HWD3 each have their own branch book (0..7) sharing HWD1's 0..6 and
+        # adding TIMES at chapter 7; ZERO is only in HWD3 if proved there; Late is out of date and in no book.
         run = make_hardware_run(model.RUNS_DIR, "tree", self.folder)
         fork(run, {"HWD2": "HWD2", "HWD3": "HWD2", "Late": "Late"})
         shared = [UNRELATED] + THEOREMS
@@ -492,9 +561,11 @@ class TheoremTest(HardwareCase):
             write_record(run, tip, f"id-{tip}", [(TIP, built_on)])
             write_view(run, tip, shared + [extra], [(TIP, RECORD_ID, len(shared)), (tip, f"id-{tip}", 1)])
             (run / "configs" / f"Config{tip}.json").write_text(json.dumps({"anchor_name": "AnchorFTA"}), encoding="utf-8")
+            if built_on == RECORD_ID:
+                write_book(run, len(shared) + 1, tip=tip)
         pages = hardware.book_pages("tree", [("main", numbered_theorem(t)) for t in (UNRELATED, THEOREMS[5], TIMES, ZERO)])
-        self.assertEqual(pages, ["/proofs/tree/main/chapter0.html", "/proofs/tree/main/chapter6.html",
-                                 "/proofs/tree/main/chapter7.html", None])
+        self.assertEqual(pages, ["/proofs/tree/HWD2/chapter0.html", "/proofs/tree/HWD2/chapter6.html",
+                                 "/proofs/tree/HWD2/chapter7.html", None])
         # The plan reads the anchors from the run's compiled configs: a run without them cannot be planned.
         (run / "configs" / "ConfigHWD3.json").unlink()
         with self.assertRaises(FileNotFoundError):
@@ -530,7 +601,7 @@ class CheckTest(HardwareCase):
         for k, theorem in enumerate(answer["theorems"]):
             self.assertEqual((theorem["status"], theorem["symbiyosys"]["status"], theorem["icarus"]["status"]),
                              ("checked", "pass", "pass"), theorem)
-            self.assertEqual(theorem["page"], f"/proofs/hwdview/main/chapter{k + 1}.html")
+            self.assertEqual(theorem["page"], f"/proofs/hwdview/{TIP}/chapter{k + 1}.html")
             self.assertTrue(theorem["common"])
         self.assertEqual(answer["equivalence"]["status"], "pass")
         self.assertTrue(answer["round_trip"]["passed"], answer["round_trip"]["lines"])
@@ -639,7 +710,7 @@ class PageFunctionsTest(unittest.TestCase):
         done = subprocess.run([node, str(REPO_ROOT / "tests" / "hardware_view_test.js")], capture_output=True, text=True,
                               encoding="utf-8", errors="replace")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("21 of 21 tests passed", done.stdout)
+        self.assertIn("32 of 32 tests passed", done.stdout)
 
 
 if __name__ == "__main__":

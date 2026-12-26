@@ -229,5 +229,84 @@ class CompilationStateTests(unittest.TestCase):
         self.assertEqual(chapter.read_text(), "!(preorder[1,4,6,2])\tmain\texpansion\n")
         self.assertEqual(unnamed.read_text(), "(existence16[a,b,c,d])\n")
 
+    def test_write_registry_json_matches_json_dump_and_isolates_cache(self):
+        empty_std = self.root / "empty_std.json"
+        empty_fast = self.root / "empty_fast.json"
+        empty_std.write_text(json.dumps({}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        compiler.write_registry_json(empty_fast, {})
+        self.assertEqual(empty_fast.read_bytes(), empty_std.read_bytes())
+
+        sample = {
+            "existence16": {
+                "category": "existence",
+                "elements": ["(implication1[u_1,u_2])"],
+                "note": "café → β",
+                "supporting_implications": {"version": 1, "rules": ["(and1[u_1,u_2])"]},
+            },
+            "a_entry": {"category": "atomic", "signature": "(a_entry[u_1])"},
+        }
+        std_path = self.root / "std.json"
+        fast_path = self.root / "fast.json"
+        std_path.write_text(json.dumps(sample, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        compiler.write_registry_json(fast_path, sample)
+        self.assertEqual(fast_path.read_bytes(), std_path.read_bytes())
+
+        # Caller mutation after caching must not poison cache hits or updated writes.
+        sample["existence16"]["elements"].append("(or1[u_1])")
+        std_path.write_text(json.dumps(sample, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        compiler.write_registry_json(fast_path, sample)
+        self.assertEqual(fast_path.read_bytes(), std_path.read_bytes())
+
+    def test_value_mentions_any_and_collect_auxiliary_references(self):
+        entity = {
+            "supporting_implications": {"version": 2, "rules": ["(a[1])"], "composed_rules": ["(b[2])"]},
+            "conjunction_refutations": {"version": 1, "rules": [["(c[1])", "(d[2])"]]},
+            "contraposition": {"version": 1, "rules": [{"sources": ["(e[1])"], "source": "(f[1])", "reverse": "(g[1])"}]},
+        }
+        self.assertTrue(compiler._value_mentions_any(entity, ("(d[",)))
+        self.assertFalse(compiler._value_mentions_any(entity, ("(existence16[",)))
+        self.assertEqual(
+            compiler._collect_auxiliary_references(entity),
+            ["(a[1])", "(b[2])", "(c[1])", "(d[2])", "(e[1])", "(f[1])", "(g[1])"],
+        )
+
+    def test_collect_entity_atoms_and_auxiliary_schema_invariants(self):
+        entity = {
+            "elements": ["(in[1,2])", "(eq[u_1,u_2])"],
+            "implications": ["(implication1[a,b])"],
+            "integration_implications": [{"compact": "(existence7[x,y])"}],
+            "supporting_implications": {"version": 1, "rules": ["(and3[p,q])"]},
+        }
+        collected = set()
+        compiler._collect_entity_atoms(entity, compiler._collect_auxiliary_references(entity), collected)
+        self.assertEqual(collected, {"in", "eq", "implication1", "existence7", "and3"})
+
+        bad_cases = (
+            {"supporting_implications": {"version": 3, "rules": []}},
+            {"supporting_implications": {"version": 1, "rules": "not_a_list"}},
+            {"supporting_implications": {"version": 2, "rules": ["(a[1])"], "composed_rules": ["(b[1])", "(c[2])"]}},
+            {"conjunction_refutations": {"version": 1, "rules": [["(only_one[1])"]]}},
+            {"contraposition": {"version": 1, "rules": [{"sources": [], "source": "(a[1])", "reverse": "(b[1])"}]}},
+        )
+        for malformed in bad_cases:
+            with self.subTest(malformed=malformed):
+                with self.assertRaises(AssertionError):
+                    compiler._collect_auxiliary_references(malformed)
+
+    def test_same_json_value_distinguishes_bool_int_float_in_registry_cache(self):
+        self.assertFalse(compiler._same_json_value({"flag": True}, {"flag": 1}))
+        self.assertFalse(compiler._same_json_value([False], [0]))
+        self.assertFalse(compiler._same_json_value({"v": 1}, {"v": 1.0}))
+        self.assertTrue(compiler._same_json_value({"flag": True, "xs": [1, 2]}, {"flag": True, "xs": [1, 2]}))
+
+        target = self.root / "typed_cache.json"
+        for val in (True, 1, False, 0, 1.0):
+            payload = {"typed_cache_key": {"category": "atomic", "val": val}}
+            expected = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+            std = self.root / "typed_std.json"
+            std.write_text(expected, encoding="utf-8")
+            compiler.write_registry_json(target, payload)
+            self.assertEqual(target.read_bytes(), std.read_bytes())
+
 if __name__ == "__main__":
     unittest.main()

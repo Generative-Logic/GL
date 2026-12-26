@@ -5,6 +5,7 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include "../memory_infra/static_mappings_table.hpp"
 #include "../proof/phase2_executor.hpp"
 #include "../proof/proof_barrier.hpp"
 #include "../proof/cached_proof_stack.hpp"
@@ -53,8 +54,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -70,7 +69,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -79,8 +77,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -128,7 +124,7 @@ public:
 /// @details Stores explicit references to the owners; construction does not run initialization.
 /// @param parameters Existing batch state or operation used during initialization.
 /// @param body Existing batch state or operation used during initialization.
-/// @param allMappingsAna Existing batch state or operation used during initialization.
+/// @param allMappingsAna Pool-backed mapping table populated during initialization.
 /// @param globalDependencies Existing batch state or operation used during initialization.
 /// @param definitions Existing batch state or operation used during initialization.
 /// @param anchorInfo Existing batch state or operation used during initialization.
@@ -139,8 +135,9 @@ public:
 /// @param supportingRuleCompiler Existing batch state or operation used during initialization.
 /// @param compilationPersistence Existing batch state or operation used during initialization.
 /// @param compilationReuse Reuse component whose state a precompiled configuration replaces.
+/// @param requiredPremises Optional receiver for configured `required_premises` rules.
 /// @return Constructed initialization interface.
-ProverInitialization(ProverParameters& parameters, Memory& body, std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse);
+ProverInitialization(ProverParameters& parameters, Memory& body, StaticMappingsTable& allMappingsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse, std::vector<RequiredPremiseRule>* requiredPremises = nullptr);
 /// @brief Initialize the configuration, compiler and memory services for one batch.
 /// @details Executes the existing configuration loads, phase 2 settings, pool
 /// setup, mapping construction, registry load and rule preparation in their
@@ -171,7 +168,7 @@ private:
 static std::map<int64_t, std::vector<std::vector<int>>> generateAllMappings(int n, int m);
 ProverParameters& parameters;
 Memory& body;
-std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna;
+StaticMappingsTable& allMappingsAna;
 Dependencies& globalDependencies;
 CompiledDefinitionRegistry& definitions;
 ce::AnchorInfo& anchorInfo;
@@ -182,5 +179,6 @@ StructuralCompiler& structuralCompiler;
 SupportingRuleCompiler& supportingRuleCompiler;
 CompilationPersistence& compilationPersistence;
 CompilationReuse& compilationReuse;
+std::vector<RequiredPremiseRule>* requiredPremises = nullptr;
 }; }
 

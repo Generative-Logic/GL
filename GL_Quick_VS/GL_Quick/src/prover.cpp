@@ -9,10 +9,12 @@
 #include "logical_block/theorem_store.hpp"
 #include "project_paths.hpp"
 #include "prover.hpp"
+#include "proof/parked_worker_pool.hpp"
 #include "compressor.hpp"
 #include "infra/peak_heap.hpp"
 #include "infra/phase2_trace.hpp"
 #include "infra/diagnostics_log.hpp"
+#include "infra/history_mode.hpp"
 
 #include "parameters.hpp"
 #include "infra/hashburst_dump.hpp"
@@ -29,6 +31,7 @@
 #include <algorithm>
 #include <utility>
 #include <filesystem>
+#include <exception>
 #include <stdexcept>
 #include <sstream>
 #include <set>
@@ -45,10 +48,6 @@
 #endif
 
 namespace gl {
-    thread_local FtaBlowupAudit* ftaBlowupAudit = nullptr;
-
-
-
     //Declarations
 
 
@@ -109,6 +108,10 @@ Prover::Prover(
     contradictionTable()
 {
     proverInitialization.initialize(anchorID, glBinaryFile, precompiledDefinitions);
+    // One discover template memo per worker slot, the shape of the worker
+    // scratch registries the initialization set up
+    // (D-1110).
+    discoveryTemplateStore.open(genScratchArenas().slotCount());
 }
 
 
@@ -168,12 +171,14 @@ Prover::Prover(
 /// discharge, and cleanup into per-worker rows. These are summed worker
 /// times and remain explicitly separate from the complete barrier wall.
 ///
-/// @param body   The LB being stepped.
-/// @param coreId The worker core id (routes `standardProcessing`).
+/// @param body        The LB being stepped.
+/// @param coreId      The worker core id (routes `standardProcessing`).
+/// @param manageClaim True to acquire and release `stewardClaim`; false when
+///                    the caller holds `WorkerOwned` across fused phases.
 /// @return (void)
 /// @see `performElemPhase2`, `performElemPhase3` — the other phases.
 /// @see `standardProcessing` — the absorb pipeline this phase invokes.
-void Prover::performElemPhase1(Memory& body, unsigned coreId) {
+void Prover::performElemPhase1(Memory& body, unsigned coreId, bool manageClaim) {
     // Publish this worker's slot for the absorb door's per-slot scratch arena
     // (read deep in disintegration by prefixArgumentsWithU).
     gl::WorkerContext::setCoreId(static_cast<int>(coreId));
@@ -209,9 +214,17 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
     // of the body so the steward may reclaim the LB once done.
     {
         RT_SCOPE("PH1_CLAIM_LOAD");
-        if (steward)
-            steward->claimAndLoadForWork(body, /*phase=*/1,
-                                         lbdeload::kDeloadDirectory);
+        if (manageClaim) {
+            if (steward)
+                steward->claimAndLoadForWork(body, /*phase=*/1,
+                                             lbdeload::kDeloadDirectory);
+        } else if (steward) {
+            assert(body.stewardClaim.load(std::memory_order_acquire)
+                       == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+                   && body.claimHolder.load(std::memory_order_acquire)
+                          == std::this_thread::get_id()
+                   && "performElemPhase1: caller must hold WorkerOwned on this thread");
+        }
     }
 #if PHASE13_DEEP_TIMING
     recordPhase1Detail(Phase13TimingSlot::claimLoad, claimLoadStarted);
@@ -328,9 +341,14 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
             body.theoremStore->refreshReaderPremisesAfterRefill(body);
         }
         // Rules the pull made visible may compute a compound operator whose
-        // definition an earlier preparation opened: the instructions filed
-        // inside it leave before the absorb can fill them
-        // (D-893).
+        // definition an earlier preparation opened (D-893), and statements
+        // that became known since the last check may name its value
+        // (D-1044): the instructions
+        // filed inside it leave before the absorb can fill them, and the
+        // open subproofs that match their held implication parts and that no
+        // present request can use are queued for the wipe drain of the
+        // standardProcessing call below
+        // (D-1049).
         integrationProcessor.retireInstructionsInsideComputedCompounds(body);
         this->mailLog.pull(&body, body.mailIn);
         // The anchor facts this block needs arrive like pulled mail: their
@@ -388,26 +406,31 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
 #endif
     } // RT_SCOPE PRE_FIXPOINT_MAIL_ABSORB
 
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH1_SHARED_KEYS_COLLECT");
         body.lbMemory.sharedNativeKeys.collect(compactionScratchArenas().forSlot(coreId));
     }
     // Rows nominated before the last barrier now find their bytes in the batch
     // dictionary.
-    {
+    if (memoryCompressionActive || batchBytesPendingDrain) {
         RT_SCOPE("PH1_SHARE_BATCH_BYTES");
         body.lbMemory.shareBatchBytesAfterPhase1(genScratchArenas().forSlot(coreId));
     }
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH1_PACK_ORIGIN_PREFIXES");
         body.lbMemory.originStrings.keyStore().packPrefixes(genScratchArenas().forSlot(coreId));
+    }
+    if (body.isActive) {
+        RT_SCOPE("PH1_SYNC_JOIN_RULE_INDEX");
+        JoinFiring::syncRuleIndexMeta(body.lbMemory.ownJoinRuleIndex, body.joinRules,
+                                      body.nameMap, body.ruleInterner);
     }
 
     // Return whole blocks of freed pages before phase 2 reads this LB (the
     // per-burst resets above free pages the refill may not reuse). The page
     // pack is content-invisible (I-107) and runs under this worker's
     // exclusive claim.
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH1_COMPACT_IF_FRAGMENTED");
         steward::compactIfFragmented(body.lbMemory,
                                      compactionScratchArenas().forSlot(coreId));
@@ -418,7 +441,7 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
 #if PHASE13_DEEP_TIMING
     const auto releaseClaimStarted = std::chrono::steady_clock::now();
 #endif
-    if (steward) {
+    if (manageClaim && steward) {
         assert(body.stewardClaim.load(std::memory_order_relaxed)
                    == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
                && "phase-1 release of an LB not held WorkerOwned");
@@ -459,32 +482,99 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
 /// excluded branches' wipe check are skipped. The maintenance steps and the
 /// EXIT dump run in every case.
 ///
-/// @param body   The LB being stepped.
-/// @param coreId Worker core id (routes `standardProcessing`).
+/// @param body        The LB being stepped.
+/// @param coreId      Worker core id (routes `standardProcessing`).
+/// @param manageClaim True to acquire and release `stewardClaim`; false when
+///                    the caller holds `WorkerOwned` across fused phases.
 /// @return (void)
 /// @see `performElemPhase1`, `performElemPhase2` — the other phases.
 /// @see `Memory::contradictionRegistered`.
-void Prover::performElemPhase3(Memory& body, unsigned coreId) {
-    FtaBlowupAudit audit;
-    static const bool auditEnabled = [] {
-#ifdef _WIN32
-        size_t required = 0;
-        const errno_t result = getenv_s(&required, nullptr, 0, "GL_FTA_BLOWUP_TRACE");
-        assert(result == 0);
-        return required != 0;
-#else
-        return std::getenv("GL_FTA_BLOWUP_TRACE") != nullptr;
-#endif
-    }();
-    const bool auditTarget = auditEnabled && hashburst_dump::isTargetLB(body);
-    assert(ftaBlowupAudit == nullptr);
-    if (auditTarget) {
-#if RT_MEASUREMENT
-        audit.burst = gl::rt_tracker::g_currentHashburstIndex;
-#endif
-        ftaBlowupAudit = &audit;
+/// @brief Capture the transient input-version stamp for the Phase-3 quiescent sweeps.
+///
+/// @details
+/// Reads the write/mutation epochs of every block container, the canonical
+/// equivalence-class version, the theorem-store cursor/refill/segment state,
+/// an order-independent digest of `body.phase3IgnoredOrRoots`, and the active
+/// mode flags consumed by the eleven quiescent sweeps in `performElemPhase3`.
+/// Performs zero allocations and never mutates @p body.
+///
+/// @param body Resident logical block at the Phase-3 quiescence seam.
+/// @return Populated `Memory::QuiescentPhase3Stamp` with `valid == true`.
+/// @invariant Pure read; zero heap; order-independent over `phase3IgnoredOrRoots`.
+/// @see performElemPhase3, Memory::QuiescentPhase3Stamp.
+Memory::QuiescentPhase3Stamp Prover::captureQuiescentPhase3Stamp(const Memory& body) const {
+    uint64_t storeOriginalsEpoch = 0;
+    int32_t storeEnd = 0;
+    if (theoremStoreMode() == 1 && body.theoremStore != nullptr) {
+        const Memory* storeBlock = body.theoremStore->storeBlock(*body.theoremStoreStream);
+        storeEnd = body.theoremStore->chainEndOfSegment(*body.theoremStoreStream, body.theoremStoreCursor);
+        if (storeBlock != nullptr) {
+            storeOriginalsEpoch = storeBlock->overallHashMemory.originals.inner().writeEpoch();
+        }
     }
+    int32_t ignoredCount = 0;
+    uint64_t ignoredHash = 0;
+    if (body.phase3IgnoredOrRoots != nullptr) {
+        ignoredCount = body.phase3IgnoredOrRoots->count();
+        for (int32_t id = 1; id <= ignoredCount; ++id) {
+            uint64_t x = static_cast<uint64_t>(body.phase3IgnoredOrRoots->decode(id)) + 0x9e3779b97f4a7c15ull;
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+            x = x ^ (x >> 31);
+            ignoredHash ^= x;
+        }
+    }
+    const uint8_t modeFlags = static_cast<uint8_t>(
+        (parameters.ban_disintegration ? 1u : 0u)
+        | (parameters.compressor_mode ? 2u : 0u)
+        | (parameters.skip_eq_classes ? 4u : 0u)
+        | (parameters.inference_engine == InferenceEngine::hash ? 8u : 0u)
+        | (theoremStoreMode() == 1 ? 16u : 0u));
+    return Memory::QuiescentPhase3Stamp{
+        true,
+        body.primedForContradiction,
+        modeFlags,
+        body.intKnownStatements.inner().writeEpoch(),
+        body.intToBeProved.inner().writeEpoch(),
+        body.expandedImplications.inner().writeEpoch(),
+        body.intValidityNamesToFilter.writeEpoch(),
+        body.pendingWipeScopes.writeEpoch(),
+        body.frozenOrBranches.writeEpoch(),
+        body.orLiveBranches.writeEpoch(),
+        body.canonicalEquivalenceClassesMap.inner().writeEpoch(),
+        body.intWeakVariables.writeEpoch(),
+        body.lbMemory.statementLevelsMutEpoch,
+        body.equalityIntroductionRequests.inner().writeEpoch(),
+        body.equalityIntroductionLevels.inner().writeEpoch(),
+        body.existenceReplays.inner().writeEpoch(),
+        body.integrationPrepared.writeEpoch(),
+        body.lbMemory.goalNearMisses.writeEpoch(),
+        body.lbMemory.integrationRuleGoals.inner().writeEpoch(),
+        body.overallHashMemory.originals.inner().writeEpoch(),
+        body.overallHashMemory.admissionMap.inner().writeEpoch(),
+        body.overallHashMemory.admissionMapIntegration.inner().writeEpoch(),
+        body.overallHashMemory.admissionMapOrdis2.inner().writeEpoch(),
+        body.overallHashMemory.admissionSetIntegration.inner().writeEpoch(),
+        body.overallHashMemory.productsOfRecursionIds.inner().writeEpoch(),
+        body.overallHashMemory.rejectedMap.inner().writeEpoch(),
+        body.overallHashMemory.rejectedMapIntegration.inner().writeEpoch(),
+        body.overallHashMemory.rejectedMapOrdis2.inner().writeEpoch(),
+        storeOriginalsEpoch,
+        ignoredHash,
+        body.intEncodedStatements.eraseEpoch(),
+        body.intEncodedStatements.size(),
+        body.lbMemory.canonicalUses.version,
+        storeEnd,
+        body.theoremStoreCursor,
+        body.theoremStoreRefills,
+        body.recursionAuxyImplId,
+        body.stepHeadContradictionScope,
+        ignoredCount,
+        DemandBuiltRuleRegistry::instance().count(),
+    };
+}
 
+void Prover::performElemPhase3(Memory& body, unsigned coreId, bool manageClaim) {
     // Publish this worker's slot for the absorb door's per-slot scratch arena
     // (read deep in disintegration by prefixArgumentsWithU).
     gl::WorkerContext::setCoreId(static_cast<int>(coreId));
@@ -513,9 +603,17 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     // this LB before phase 3 reads it.
     {
         RT_SCOPE("PH3_CLAIM_LOAD");
-        if (steward)
-            steward->claimAndLoadForWork(body, /*phase=*/3,
-                                         lbdeload::kDeloadDirectory);
+        if (manageClaim) {
+            if (steward)
+                steward->claimAndLoadForWork(body, /*phase=*/3,
+                                             lbdeload::kDeloadDirectory);
+        } else if (steward) {
+            assert(body.stewardClaim.load(std::memory_order_acquire)
+                       == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+                   && body.claimHolder.load(std::memory_order_acquire)
+                          == std::this_thread::get_id()
+                   && "performElemPhase3: caller must hold WorkerOwned on this thread");
+        }
     }
 #if PHASE13_DEEP_TIMING
     recordPhase3Detail(Phase13TimingSlot::claimLoad, claimLoadStarted);
@@ -564,6 +662,7 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     // contradiction sweep, before the scope cleanup: its block skips the
     // revivals and the wipe check of the excluded live branches; the barrier
     // discharge removes the block's statements with the rest of its work.
+    bool ranQuiescentPasses = false;
     if (!body.contradictionRegistered()) {
         // Joint-parked premises (D-730,
         // D-731) are revived here, once per burst, in
@@ -578,10 +677,115 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
         { RT_SCOPE_HERE("PH3_REVIVE_OUTPUT_PARKS");
           integrationProcessor.reviveUnprovedOutputParks(body); }
 
+        { RT_SCOPE_HERE("PH3_TYPED_EQ_IF_SCOPE_SUBPROOFS");
+          integrationProcessor.prepareTypedEqualityGoalsInIfScopes(body); }
+
         for (int32_t id = 0; id < ignoredLiveRoots.size(); ++id) {
             assert(body.intValidityNamesToFilter.lookup(ignoredLiveRoots[id]) != 0
                 && "an excluded live OR branch must close and be wiped in this phase");
         }
+
+        // Quiescent existence & OR-demand wakes run only when the block would
+        // otherwise sleep: non-stalling blocks keep advancing forward with zero
+        // overhead, while stalling blocks prepare rule-demanded atomic-bodied
+        // existences (if witnessing atoms already hold) or wake parked ORs
+        // concluding open goals or prepared subgoals.
+        const bool isQuiescent = body.isActive && !body.mutatedThisBurst
+            && body.intEncodedStatementsCount() == body.encodedCountAtBurstStart
+            && body.sameIterationInternalMail.empty()
+            && body.nextIterationInternalMail.empty();
+        if (isQuiescent) {
+            const Memory::QuiescentPhase3Stamp preStamp = captureQuiescentPhase3Stamp(body);
+            if (!(body.quiescentPhase3Stamp == preStamp)) {
+                ranQuiescentPasses = true;
+                {
+                    RT_SCOPE_HERE("PH3_WITNESSED_EXISTENCES");
+                    integrationProcessor.prepareWitnessedAtomicExistences(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_ORDIS2_WAKE");
+                    integrationProcessor.wakeGoalDemandedParkedOrs(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_DECOMPOSED_OPERAND");
+                    integrationProcessor.demandGoalDecomposedOperands(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_BRIDGE_OPERAND");
+                    integrationProcessor.demandGoalBridgeOperands(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_NEAR_MISS_REDUCTIO");
+                    integrationProcessor.prepareGoalNearMissImplicationReductios(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_TARGET_ALGEBRA");
+                    integrationProcessor.demandGoalTargetAlgebraOperands(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_EQUALITY_INTRO");
+                    integrationProcessor.demandGoalEqualityIntroductions(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_GOAL_RULE_IMPLICATION_REDUCTIO");
+                    integrationProcessor.prepareGoalRuleImplicationReductios(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_QUIESCENT_PARKED_ALGEBRA_WITNESS");
+                    integrationProcessor.wakeQuiescentParkedAlgebraWitnesses(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_QUIESCENT_RULE_EQ_REDUCTIO");
+                    integrationProcessor.prepareQuiescentRuleEqualityReductios(body);
+                }
+                if (!body.mutatedThisBurst) {
+                    RT_SCOPE_HERE("PH3_QUIESCENT_DEEP_PREIMAGE_WITNESS");
+                    integrationProcessor.demandQuiescentDeepPreimageWitnesses(body);
+                }
+                if (!body.mutatedThisBurst
+                    && body.intEncodedStatementsCount() == body.encodedCountAtBurstStart
+                    && body.sameIterationInternalMail.empty()
+                    && body.nextIterationInternalMail.empty()) {
+                    body.quiescentPhase3Stamp = captureQuiescentPhase3Stamp(body);
+                }
+            }
+        }
+    }
+
+    // Goal back tracking: a block with open goals looks at the premises its
+    // one-shot catchers left waiting at every end of phase 3; when it would
+    // go to sleep (the fold below would clear hasWork), it seeds its open
+    // goals as wanted statements and searches the rules that conclude them.
+    // Whatever the module changes keeps the block awake. A block whose goals
+    // are all closed retires its open wanted statements: nothing is left to
+    // back track for, so nothing keeps it awake.
+    if (goalBacktrack.enabled(body)) {
+        RT_SCOPE("PH3_GOAL_BACKTRACK");
+        if (goalBacktrack.reviewAtPhase3End(body)) body.mutatedThisBurst = true;
+        const bool wouldSleep = !body.mutatedThisBurst
+            && body.intEncodedStatementsCount() == body.encodedCountAtBurstStart
+            && body.sameIterationInternalMail.empty()
+            && body.nextIterationInternalMail.empty();
+        if (wouldSleep && goalBacktrack.seedAndSearch(body)) body.mutatedThisBurst = true;
+    } else if (body.lbMemory.goalBacktrackWanted.count() != 0) {
+        RT_SCOPE("PH3_GOAL_BACKTRACK_RETIRE");
+        goalBacktrack.retireWithoutGoal(body);
+    }
+
+    if (!body.contradictionRegistered() && body.isActive && !body.mutatedThisBurst
+        && body.intEncodedStatementsCount() == body.encodedCountAtBurstStart
+        && body.sameIterationInternalMail.empty()
+        && body.nextIterationInternalMail.empty()) {
+        RT_SCOPE_HERE("PH3_QUIESCENT_JOIN_COLLISION_COPY");
+        const bool allowMainScope = !simpleMapStore.anyChild(&body, [](Memory*) { return true; });
+        integrationProcessor.depositQuiescentJoinCollisionCopies(body, allowMainScope);
+    }
+    if (ranQuiescentPasses && !body.contradictionRegistered() && body.isActive
+        && !body.mutatedThisBurst
+        && body.intEncodedStatementsCount() == body.encodedCountAtBurstStart
+        && body.sameIterationInternalMail.empty()
+        && body.nextIterationInternalMail.empty()) {
+        body.quiescentPhase3Stamp = captureQuiescentPhase3Stamp(body);
     }
 
 #if PHASE13_DEEP_TIMING
@@ -615,6 +819,7 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     // no-op root burst saw "mailOut non-empty" here and re-armed hasWork.
     const bool sleepMutated = body.mutatedThisBurst;
     const int32_t sleepCountNow = body.intEncodedStatementsCount();
+    body.lastEncodedStatementCount = sleepCountNow;
     const bool sleepSameIterNonEmpty = !body.sameIterationInternalMail.empty();
     const bool sleepNextIterNonEmpty = !body.nextIterationInternalMail.empty();
     body.hasWork =
@@ -623,79 +828,25 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
        || sleepSameIterNonEmpty
        || sleepNextIterNonEmpty;
 
-#ifdef QUIESCE_SHADOW_CHECK
-    // Empirical soundness validator (off by default, in-tree). Under the flag the
-    // skip filter does NOT exclude a would-be-skipped LB — it sweeps it anyway and
-    // records the predicate's verdict in shadowWouldSkip. If that "quiescent"
-    // burst actually produced work, hasWork is now set and this fires at the exact
-    // LB: the predicate is unsound (a missed wake door or a missed mutation choke
-    // point). Rule 19 in spirit — surface it loudly at its origin. The forensic
-    // dump below prints exactly WHICH SLEEP condition re-triggered and the full
-    // parentMemory chain (Rule 12 — full chain, never exprKey alone), so one run
-    // identifies the miss precisely.
-    if (body.shadowWouldSkip && body.hasWork) {
-        std::ostringstream fx;
-        fx << "[QUIESCE-SHADOW] predicate miss at burst="
-           << ::gl::rt_tracker::g_currentHashburstIndex
-           << " phase=3 (performElemPhase3 exit)\n";
-        fx << "[QUIESCE-SHADOW] LB chain (innermost -> root):\n";
-        for (const Memory* cur = &body; cur != nullptr;
-             cur = cur->parentMemory) {
-            fx << "[QUIESCE-SHADOW]   '" << cur->exprKey() << "'"
-               << (cur->parentMemory == nullptr ? "  (root sentinel)" : "")
-               << "\n";
-        }
-        fx << "[QUIESCE-SHADOW] SLEEP conditions re-triggered this burst:\n";
-        fx << "[QUIESCE-SHADOW]   mutatedThisBurst        = "
-           << (sleepMutated ? "TRUE" : "false") << "\n";
-        fx << "[QUIESCE-SHADOW]   encodedStatements count = "
-           << sleepCountNow << " now vs " << body.encodedCountAtBurstStart
-           << " at phase-1 entry"
-           << (sleepCountNow != body.encodedCountAtBurstStart
-                   ? "  <-- CHANGED" : "  (unchanged)") << "\n";
-        fx << "[QUIESCE-SHADOW]   sameIterationInternalMail non-empty = "
-           << (sleepSameIterNonEmpty ? "TRUE" : "false") << "\n";
-        fx << "[QUIESCE-SHADOW]   nextIterationInternalMail non-empty = "
-           << (sleepNextIterNonEmpty ? "TRUE" : "false") << "\n";
-        fx << "[QUIESCE-SHADOW] latch state: shadowWouldSkip=true (so at this "
-              "iteration's active-build hasWork was false AND mailPeek was "
-              "false); hasWork now=true\n";
-        fx << "[QUIESCE-SHADOW] mailPeek(now, frozen logs) = "
-           << (mailLog.mailPeek(&body) ? "TRUE" : "false")
-           << "  (commits happen only at the barrier, so this equals the "
-              "active-build value)\n";
-        fx << "[QUIESCE-SHADOW] isActive=" << (body.isActive ? "true" : "false")
-           << " dischargedForever=" << (body.dischargedForever ? "true" : "false")
-           << " primedForContradiction="
-           << (body.primedForContradiction ? "true" : "false")
-           << " toBeProved count=" << body.intToBeProved.count() << "\n";
-        std::cerr << fx.str() << std::flush;
-        assert(!body.hasWork
-            && "QUIESCE_SHADOW_CHECK: a would-be-skipped LB's burst mutated state "
-               "— the quiescence predicate is unsound (missed wake or missed "
-               "mutation choke point)");
-    }
-#endif
-
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH3_SHARED_KEYS_COLLECT");
         body.lbMemory.sharedNativeKeys.collect(compactionScratchArenas().forSlot(coreId));
     }
     // Rows minted this iteration share bytes the batch dictionary holds; the
     // rest is nominated for the barrier.
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH3_SHARE_BATCH_BYTES");
         body.lbMemory.shareBatchBytesAfterPhase3(batchByteCandidates(),
                                                  genScratchArenas().forSlot(coreId));
     }
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH3_PACK_ORIGIN_PREFIXES");
         body.lbMemory.originStrings.keyStore().packPrefixes(genScratchArenas().forSlot(coreId));
     }
     // Scope cleanup and shared-key collection can leave whole blocks of free
     // pages. Pack them while this worker still owns the block exclusively;
     // virtual page identities and proof content remain unchanged.
-    {
+    if (memoryCompressionActive) {
         RT_SCOPE("PH3_COMPACT_IF_FRAGMENTED");
         steward::compactIfFragmented(body.lbMemory,
                                      compactionScratchArenas().forSlot(coreId));
@@ -730,6 +881,20 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
 #endif
     }
 
+    // Stage outgoing mail off the deloadable arena AFTER dumpExit (Rule 14)
+    // and BEFORE releasing stewardClaim to Idle so ProofBarrier::finish can
+    // commit without reloading evicted logic blocks (D-926).
+    if (stagedMailOut.isOpen()
+        && !parameters.compressor_mode
+        && body.mailOutPending
+        && !stagedMailOut.isExcluded(&body)) {
+        if (mailLog.hasReaders(&body)) {
+            stagedMailOut.stageBlock(body, coreId, genScratchArenas().forSlot(coreId));
+        } else {
+            body.clearMailOut();
+        }
+    }
+
     // Release the claim — phase 3 is done with this LB; deloadable again
     // (the steward may now reclaim it).
 #if PHASE13_DEEP_TIMING
@@ -737,7 +902,7 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
                        quiescenceAndDumpsStarted);
     const auto releaseClaimStarted = std::chrono::steady_clock::now();
 #endif
-    if (steward) {
+    if (manageClaim && steward) {
         assert(body.stewardClaim.load(std::memory_order_relaxed)
                    == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
                && "phase-3 release of an LB not held WorkerOwned");
@@ -749,29 +914,6 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     recordPhase3Detail(Phase13TimingSlot::releaseClaim,
                        releaseClaimStarted);
 #endif
-    ftaBlowupAudit = nullptr;
-    if (auditTarget) {
-        FILE* out = nullptr;
-#ifdef _WIN32
-        const errno_t openResult = fopen_s(&out, ".debug/traps.log", "a");
-        assert(openResult == 0);
-#else
-        out = std::fopen(".debug/traps.log", "a");
-#endif
-        assert(out);
-        std::fprintf(out, "[FTA-CFE-SUM] burst=%d calls=%llu matches=%llu direct=%llu variants=%llu direct_variants=%llu setup_ns=%llu probes_ns=%llu snapshot_members=%llu equality_calls=%llu equality_members=%llu\n",
-            audit.burst, audit.calls, audit.matches, audit.directMatches,
-            audit.variants, audit.directVariants, audit.setupNs, audit.probesNs,
-            audit.snapshotMembers, audit.equalityCalls, audit.equalityMembers);
-        std::fprintf(out, "[FTA-EQ-SUM] burst=%d setup=%llu same=%llu ancestor=%llu closure=%llu writeback=%llu delta=%llu ledger=%llu weak=%llu origins=%llu origin_b_calls=%llu origin_b_comparisons=%llu origin_b_ns=%llu origin_a_calls=%llu origin_a_comparisons=%llu origin_a_ns=%llu\n",
-            audit.burst, audit.classStageNs[0], audit.classStageNs[1], audit.classStageNs[2],
-            audit.classStageNs[3], audit.classStageNs[4], audit.classStageNs[5],
-            audit.classStageNs[6], audit.classStageNs[7], audit.classStageNs[8],
-            audit.originBCalls, audit.originBComparisons, audit.originBNs,
-            audit.originACalls, audit.originAComparisons, audit.originANs);
-        std::fclose(out);
-    }
-
 }
 
 
@@ -797,163 +939,658 @@ static int countOrDisjuncts(const std::string& expr) {
 
 
 
-/// @brief Run one burst of a join batch in two sweeps: phase 1 of every
-///        block, then phase 2 and phase 3 of each block back to back.
+/// @brief Adopt the discover templates the workers finished in this
+///        burst's sweep into the batch store and log the adoption
+///        (D-1110).
 ///
 /// @details
-/// The barriered burst sweeps the active blocks four times (phase 1, the
-/// phase-2 executor, the phase-2 finalize, phase 3), so under a low RAM limit
-/// a block evicted behind one sweep is loaded again for each later one, and
-/// the firing records of all blocks exist at once. A block of a join batch
-/// fires as one unsplit part that reads only its own block, so its phase 2
-/// needs no sweep of its own: the second sweep here fires the block, applies
-/// its records and runs its phase 3 on one worker
-/// (`Phase2Executor::runJoinBlock`, then `performElemPhase3`). A block is
-/// loaded twice per burst and only the records of the blocks in work exist.
+/// The seam of `executeFusedBurst`, right after the sweep's pool returned and the
+/// steward's phase window closed: the main thread is alone, the slot memos
+/// hold what the workers built, and no block's statement drain runs. Calls
+/// `DiscoveryTemplateStore::adopt` (which asserts the seam) and writes one
+/// `[DISCOVERY-TEMPLATES]` line to the run diagnostics: the templates
+/// adopted, the batch store's template count and arena blocks, and the
+/// blocks the slot memos held before they were emptied.
 ///
-/// Phase 1 of every block ends before any block's phase 2, and the demand-built rule
-/// registry is read in phase 2 up to its count after phase 1. Every other
-/// state a phase reads is the block's own or is written only at the barrier
-/// (I-28), so the result equals the barriered burst's.
-///
-/// The two sweeps have one wall time each. The second is split into phase 2
-/// and phase 3 by the worker time each took, so the batch's phase figures
-/// stay comparable with the barriered burst's.
-///
-/// @param active        The burst's active blocks, in burst order; not empty.
-/// @param workers       Number of worker threads; worker `s` uses slot `s`.
-/// @param phase1Seconds Receives the wall time of the first sweep.
-/// @param phase2Seconds Receives phase 2's share of the second sweep's wall
-///                      time.
-/// @param phase3Seconds Receives phase 3's share of the second sweep's wall
-///                      time.
-/// @param tailStarted   Receives the moment the second sweep began.
-/// @param ph1           Per-block phase-1 time (runtime measurement builds).
-/// @param ph2           Per-block firing time (runtime measurement builds).
-/// @param fin           Per-block finalize time (runtime measurement builds).
-/// @param ph3           Per-block phase-3 time (runtime measurement builds).
 /// @return Nothing.
-/// @invariant The batch runs the join engine on the processor and is no
-///            compressor; every worker has joined on return; the phase-2
-///            totals (`phase2CumulativeSeconds`, `phase2MeasuredIterations`)
-///            advanced by one burst.
-/// @see proveKernel, Phase2Executor::runJoinBlock.
-void Prover::executeJoinBurst(const std::vector<Memory*>& active, unsigned workers,
-    double& phase1Seconds, double& phase2Seconds, double& phase3Seconds,
-    std::chrono::steady_clock::time_point& tailStarted
-#if RT_MEASUREMENT
-    , std::vector<int64_t>& ph1, std::vector<int64_t>& ph2,
-    std::vector<int64_t>& fin, std::vector<int64_t>& ph3
-#endif
-) {
-    assert(parameters.inference_engine == InferenceEngine::join
-        && !parameters.compressor_mode
-        && "executeJoinBurst: a join batch outside compression");
-    assert(!active.empty() && workers >= 1 && "executeJoinBurst: blocks and workers");
+/// @see DiscoveryTemplateStore::adopt, executeFusedBurst.
+void Prover::adoptDiscoveryTemplates() {
+    const DiscoveryTemplateAdoption adoption = discoveryTemplateStore.adopt();
+    diagnosticsLog() << "[DISCOVERY-TEMPLATES] adopted=" << adoption.adopted
+        << " batch_templates=" << adoption.batchTemplates
+        << " batch_blocks=" << adoption.batchBlocks
+        << " slot_blocks=" << adoption.slotBlocks
+        << " generation=" << adoption.generation
+        << " drops=" << adoption.drops << '\n';
+}
+
+/// @brief Tie the batch store of discover templates to the registry's
+///        current generation before a burst's sweep
+///        (D-1110).
+///
+/// @details
+/// The seam of both burst executors before their sweep, after the burst's
+/// compile seams (`proveKernel`'s reduced-OR closure, the barrier's drains):
+/// the main thread is alone and the slot memos are empty. Calls
+/// `DiscoveryTemplateStore::alignGeneration` with
+/// `CompiledDefinitionRegistry::discoverWalkGeneration`, which empties the
+/// batch store when a seam moved the generation since its templates were
+/// built.
+///
+/// @return Nothing.
+/// @see DiscoveryTemplateStore::alignGeneration, adoptDiscoveryTemplates,
+///      executeFusedBurst.
+void Prover::alignDiscoveryTemplates() {
+    discoveryTemplateStore.alignGeneration(definitions.discoverWalkGeneration());
+}
+
+/// @brief Run Phases 1, 2 (fire + finalize) and 3 of one unsplit logic block
+///        under a single `stewardClaim` on the calling worker.
+///
+/// @details
+/// Claims and loads @p body once at entry (if `steward` is present), invokes
+/// `performElemPhase1` (`manageClaim = false`), `Phase2Executor::runUnsplitPhase2`
+/// (`manageClaim = false`), and `performElemPhase3` (`manageClaim = false`) back
+/// to back, returning slot scratch arenas after each phase and releasing
+/// `stewardClaim` to `Idle` once at exit.
+///
+/// @param body               The unsplit logic block to step through a full burst.
+/// @param slot               Calling worker slot index.
+/// @param phase1Nanoseconds  Receives Phase 1 duration on this worker.
+/// @param fireNanoseconds    Receives Phase 2 fire duration on this worker.
+/// @param finalizeNanoseconds Receives Phase 2 finalize duration on this worker.
+/// @param phase3Nanoseconds  Receives Phase 3 duration on this worker.
+/// @param workOut            Receives Phase 2 firing work figure (`0` if inactive).
+/// @param doomedOut          Receives whether a burst early-exit doom trigger fired.
+/// @return Nothing.
+/// @invariant Block claim ends `Idle` (when `steward` is live) and slot scratch
+///            blocks are returned before return.
+/// @see performElemPhase1, Phase2Executor::runUnsplitPhase2, performElemPhase3,
+///      executeFusedBurst.
+void Prover::runSingleBlockBurst(Memory& body, unsigned slot,
+                                 int64_t& phase1Nanoseconds,
+                                 int64_t& fireNanoseconds,
+                                 int64_t& finalizeNanoseconds,
+                                 int64_t& phase3Nanoseconds,
+                                 int64_t& workOut, bool& doomedOut) {
     const auto elapsedNs = [](std::chrono::steady_clock::time_point from) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - from).count();
     };
-    // One work-stealing sweep over the active blocks: worker `s` uses slot `s`.
-    const auto sweep = [&active, workers](std::atomic<std::size_t>& next, const auto& job) {
-        const auto worker = [&active, &next, &job](unsigned slot) {
-            for (;;) {
-                const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= active.size()) break;
-                job(i, slot);
-            }
-        };
-        std::vector<std::thread> pool;
-        pool.reserve(workers);
-        for (unsigned t = 0; t < workers; ++t) pool.emplace_back(worker, t);
-        for (std::thread& th : pool) th.join();
+    if (steward) steward->claimAndLoadForWork(body, /*phase=*/1, lbdeload::kDeloadDirectory);
+
+    const auto p1Start = std::chrono::steady_clock::now();
+    gl::WorkerContext::setParallelWorkerPhase(true);
+    this->performElemPhase1(body, slot, /*manageClaim=*/false);
+    gl::WorkerContext::setParallelWorkerPhase(false);
+    releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
+    phase1Nanoseconds = elapsedNs(p1Start);
+
+    phase2Executor.runUnsplitPhase2(body, slot, /*registryLimit=*/-1,
+                                    fireNanoseconds, finalizeNanoseconds,
+                                    workOut, doomedOut, /*manageClaim=*/false);
+
+    const auto p3Start = std::chrono::steady_clock::now();
+    gl::WorkerContext::setParallelWorkerPhase(true);
+    this->performElemPhase3(body, slot, /*manageClaim=*/false);
+    gl::WorkerContext::setParallelWorkerPhase(false);
+    releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
+    phase3Nanoseconds = elapsedNs(p3Start);
+
+    if (steward) {
+        assert(body.stewardClaim.load(std::memory_order_relaxed)
+                   == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+               && "runSingleBlockBurst: release of a block not held WorkerOwned");
+        body.stewardClaim.store(static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                                std::memory_order_release);
+    }
+}
+
+/// @brief Run one burst of any batch in a single fused sweep.
+///
+/// @details
+/// Executes Phase 1 + Phase 2 (fire + finalize) + Phase 3 under a single
+/// `stewardClaim` per active logic block inside one worker pool and one
+/// `MemorySteward` phase window. In deterministic LPT order (split blocks first,
+/// descending previous work and statement count), owners start Phase 1 and Phase 2
+/// (`prepareJoinBlock` -> `firePreparedJoinPart`). Once a block advances past chunk 0,
+/// the owner prebuilds row orders and opens an `InFlightSlot` so idle workers help
+/// steal chunks before waiting for remaining helpers; the block owner runs
+/// `performElemPhase2`, frees part page sets, runs `performElemPhase3`, and releases
+/// the block to `Idle`. Unsplit non-helping execution runs via `runSingleBlockBurst`.
+/// After the pool joins, updates `numberOfParts` via `Phase2Executor::updateStragglerSplits`.
+///
+/// @param active           The burst's active blocks in deterministic grid order.
+/// @param workers          Number of worker threads; worker `s` uses slot `s`.
+/// @param phase1Seconds    Receives Phase 1's attributed share of the sweep wall time.
+/// @param phase2Seconds    Receives Phase 2's attributed share of the sweep wall time.
+/// @param phase3Seconds    Receives Phase 3's attributed share of the sweep wall time.
+/// @param phase2StartedOut Receives `started + phase1Seconds`.
+/// @param trapPh1Ns        Per-block phase-1 worker times (RT measurement builds).
+/// @param trapPh2Ns        Per-block phase-2 fire worker times (RT measurement builds).
+/// @param trapFinNs        Per-block finalize worker times (RT measurement builds).
+/// @param trapPh3Ns        Per-block phase-3 worker times (RT measurement builds).
+/// @param trapWork         Per-block split-invariant work totals (RT measurement builds).
+/// @param skipped          Optional quiescent-skipped blocks for steward eviction.
+/// @return Nothing.
+/// @invariant Every worker joins, every block claim is `Idle`, and slot scratch arenas
+///            are returned before exit.
+/// @see proveKernel, runSingleBlockBurst, Phase2Executor::updateStragglerSplits.
+void Prover::executeFusedBurst(const std::vector<Memory*>& active, unsigned workers,
+    double& phase1Seconds, double& phase2Seconds, double& phase3Seconds,
+    std::chrono::steady_clock::time_point& phase2StartedOut
+#if RT_MEASUREMENT
+    , std::vector<int64_t>& trapPh1Ns, std::vector<int64_t>& trapPh2Ns,
+    std::vector<int64_t>& trapFinNs, std::vector<int64_t>& trapPh3Ns,
+    std::vector<int64_t>& trapWork
+#endif
+    , const std::vector<Memory*>* skipped
+) {
+    assert(workers >= 1 && "executeFusedBurst: requires at least one worker");
+    const auto started = std::chrono::steady_clock::now();
+    const auto elapsedNs = [](std::chrono::steady_clock::time_point from) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - from).count();
+    };
+    if (active.empty()) {
+        phase1Seconds = 0.0;
+        phase2Seconds = 0.0;
+        phase3Seconds = 0.0;
+        phase2StartedOut = started;
+        ++phase2MeasuredIterations;
+        diagnosticsLog() << "[PHASE2-TIMING] iteration_seconds=0"
+            << " cumulative_seconds=" << phase2CumulativeSeconds
+            << " iterations=" << phase2MeasuredIterations
+            << " active_logical_blocks=0" << std::endl;
+        return;
+    }
+
+    const bool joinSplit = parameters.lb_split && !parameters.disable_lb_split
+        && parameters.join_block_split && !parameters.compressor_mode;
+    assert(static_cast<int>(logicalCores) <= gl::HashRequestGenerator::kMaxSplitParts
+        && "logicalCores exceeds kMaxSplitParts - raise the named constant "
+           "deliberately for a machine with more cores than the ceiling");
+
+    ensureCeJoinWorkerPoolStarted();
+    const unsigned poolWorkers =
+        (std::min)(workers, ceJoinWorkerPool().workerCount() + 1);
+    const unsigned helpers = poolWorkers > 1 ? poolWorkers - 1 : 0u;
+    const bool dynamicHelp = joinSplit && poolWorkers > 1;
+
+    const int32_t burstStart = DemandBuiltRuleRegistry::instance().count();
+    const std::size_t M = active.size();
+    std::vector<int> isSplit(M, 0);
+    std::vector<int64_t> prevWork(M, 0);
+    std::vector<int64_t> stmtCount(M, 0);
+    std::vector<std::size_t> dispatchOrder(M);
+    for (std::size_t li = 0; li < M; ++li) {
+        isSplit[li] = (joinSplit && active[li]->numberOfParts > 1) ? 1 : 0;
+        const auto it = lastBurstWorkByBlock.find(active[li]);
+        prevWork[li] = (it != lastBurstWorkByBlock.end()) ? it->second : 0;
+        stmtCount[li] = active[li]->lastEncodedStatementCount;
+        dispatchOrder[li] = li;
+    }
+    std::sort(dispatchOrder.begin(), dispatchOrder.end(),
+        [&](std::size_t a, std::size_t b) {
+            if (isSplit[a] != isSplit[b]) return isSplit[a] > isSplit[b];
+            if (prevWork[a] != prevWork[b]) return prevWork[a] > prevWork[b];
+            if (stmtCount[a] != stmtCount[b]) return stmtCount[a] > stmtCount[b];
+            return a < b;
+        });
+    std::vector<Memory*> dispatchBlocks(M);
+    for (std::size_t u = 0; u < M; ++u) dispatchBlocks[u] = active[dispatchOrder[u]];
+
+    std::vector<int64_t> lbTotalSub(M, 0);
+    std::vector<int64_t> lbMaxSub(M, 0);
+    std::vector<char> lbDoomed(M, 0);
+
+    struct InFlightSlot {
+        std::mutex mu;
+        std::condition_variable doneCv;
+        bool open = false;
+        std::atomic<bool> openHint{ false };
+        int activeHelpers = 0;
+        int usedParts = 0;
+        int maxParts = 0;
+        const Memory* body = nullptr;
+        JoinPreparedBlock* prepared = nullptr;
+        std::atomic<int64_t> doomLine{ kNoDoomLine };
+        std::atomic<int64_t> joinChunkClaims{ 0 };
+        std::deque<std::optional<SealedPageSet>> partPages;
+        std::vector<int64_t> partWork;
+#if RT_MEASUREMENT
+        std::vector<int64_t> partNs;
+#endif
     };
 
-    const auto started = std::chrono::steady_clock::now();
-    {
-        std::atomic<std::size_t> cursor{ 0 };
-        gl::memory_census::markPhase(gl::PoolPhase::Phase1);
-        steward->beginPhaseWindow(/*phase=*/1, &cursor, &active, workers,
-                                  lbdeload::kDeloadDirectory);
-        sweep(cursor, [&](std::size_t i, unsigned slot) {
-            Memory& b = *active[i];
+    std::deque<InFlightSlot> inFlight;
+    if (dynamicHelp) {
+        inFlight.resize(poolWorkers);
+        for (unsigned s = 0; s < poolWorkers; ++s) {
+            inFlight[s].maxParts = static_cast<int>(poolWorkers);
+            for (unsigned p = 0; p < poolWorkers; ++p) inFlight[s].partPages.emplace_back();
+            inFlight[s].partWork.assign(poolWorkers, 0);
 #if RT_MEASUREMENT
-            const auto began = std::chrono::steady_clock::now();
+            inFlight[s].partNs.assign(poolWorkers, 0);
 #endif
-            gl::WorkerContext::setParallelWorkerPhase(true);
-            this->performElemPhase1(b, slot);
-            gl::WorkerContext::setParallelWorkerPhase(false);
-            releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
-#if RT_MEASUREMENT
-            ph1[i] += elapsedNs(began);
-#endif
-        });
-        steward->endPhaseWindow();
+        }
     }
-    // The registry boundary of this burst: phase 2 reads the demand-built
-    // rules registered up to here, whatever another block's phase 3 adds.
-    const int32_t registryLimit = DemandBuiltRuleRegistry::instance().count();
-    tailStarted = std::chrono::steady_clock::now();
-    phase1Seconds = std::chrono::duration<double>(tailStarted - started).count();
 
-    // Worker time of the second sweep's three steps, per slot.
-    std::vector<int64_t> fireNs(workers, 0), finalizeNs(workers, 0), phase3Ns(workers, 0);
+    std::vector<int64_t> phase1Ns(poolWorkers, 0), fireNs(poolWorkers, 0),
+        finalizeNs(poolWorkers, 0), phase3Ns(poolWorkers, 0);
+    alignDiscoveryTemplates();
+    theoremStore.syncJoinRuleIndexes();
     {
-        std::atomic<std::size_t> cursor{ 0 };
-        gl::memory_census::markPhase(gl::PoolPhase::Phase3);
-        steward->beginPhaseWindow(/*phase=*/3, &cursor, &active, workers,
-                                  lbdeload::kDeloadDirectory);
-        sweep(cursor, [&](std::size_t i, unsigned slot) {
-            Memory& b = *active[i];
-            int64_t fire = 0, finalize = 0;
-            phase2Executor.runJoinBlock(b, slot, registryLimit, fire, finalize);
-            gl::WorkerContext::setParallelWorkerPhase(true);
-            const auto phase3Began = std::chrono::steady_clock::now();
-            this->performElemPhase3(b, slot);
-            const int64_t phase3 = elapsedNs(phase3Began);
-            gl::WorkerContext::setParallelWorkerPhase(false);
-            releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
-            fireNs[slot] += fire;
-            finalizeNs[slot] += finalize;
-            phase3Ns[slot] += phase3;
+        std::atomic<std::size_t> dispatchCursor{ 0 };
+        std::atomic<std::size_t> blocksRemaining{ M };
+        std::atomic<int> openInFlightCount{ 0 };
+        std::mutex helpMutex;
+        std::condition_variable helpCv;
+
+        gl::memory_census::markPhase(gl::PoolPhase::Phase1);
+        if (steward)
+            steward->beginPhaseWindow(/*phase=*/1, &dispatchCursor, &dispatchBlocks, poolWorkers,
+                                      lbdeload::kDeloadDirectory, skipped);
+
+        struct FusedBurstCtx {
+            Prover* prover;
+            const std::vector<Memory*>* active;
+            const std::vector<std::size_t>* dispatchOrder;
+            unsigned poolWorkers;
+            bool dynamicHelp;
+            int32_t burstStart;
+            std::atomic<std::size_t>* dispatchCursor;
+            std::atomic<std::size_t>* blocksRemaining;
+            std::atomic<int>* openInFlightCount;
+            std::mutex* helpMutex;
+            std::condition_variable* helpCv;
+            std::deque<InFlightSlot>* inFlight;
+            std::vector<int64_t>* lbTotalSub;
+            std::vector<int64_t>* lbMaxSub;
+            std::vector<char>* lbDoomed;
+            std::vector<int64_t>* phase1Ns;
+            std::vector<int64_t>* fireNs;
+            std::vector<int64_t>* finalizeNs;
+            std::vector<int64_t>* phase3Ns;
 #if RT_MEASUREMENT
-            ph2[i] += fire;
-            fin[i] += finalize;
-            ph3[i] += phase3;
+            std::vector<int64_t>* trapPh1Ns;
+            std::vector<int64_t>* trapPh2Ns;
+            std::vector<int64_t>* trapFinNs;
+            std::vector<int64_t>* trapPh3Ns;
 #endif
-        });
-        steward->endPhaseWindow();
+        };
+
+        FusedBurstCtx ctx{
+            this, &active, &dispatchOrder, poolWorkers, dynamicHelp, burstStart,
+            &dispatchCursor, &blocksRemaining, &openInFlightCount, &helpMutex, &helpCv,
+            &inFlight, &lbTotalSub, &lbMaxSub, &lbDoomed,
+            &phase1Ns, &fireNs, &finalizeNs, &phase3Ns
+#if RT_MEASUREMENT
+            , &trapPh1Ns, &trapPh2Ns, &trapFinNs, &trapPh3Ns
+#endif
+        };
+
+        struct OpenHelperCtx {
+            InFlightSlot* slot;
+            JoinPreparedBlock* prep;
+            FusedBurstCtx* fctx;
+        };
+
+        const ParkedWorkerPool::IndexedJob worker = [](unsigned cid, void* opaque) {
+            FusedBurstCtx& fctx = *static_cast<FusedBurstCtx*>(opaque);
+            const auto elapsedNs = [](std::chrono::steady_clock::time_point from) {
+                return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - from).count();
+            };
+            const auto openSlotForHelpers = [](void* raw) {
+                OpenHelperCtx& octx = *static_cast<OpenHelperCtx*>(raw);
+                JoinFiring::prebuildOrders(*octx.prep);
+                {
+                    std::lock_guard<std::mutex> lk(octx.slot->mu);
+                    octx.slot->open = true;
+                    octx.slot->openHint.store(true, std::memory_order_release);
+                    octx.fctx->openInFlightCount->fetch_add(1, std::memory_order_acq_rel);
+                }
+                {
+                    std::lock_guard<std::mutex> hlk(*octx.fctx->helpMutex);
+                    octx.fctx->helpCv->notify_all();
+                }
+            };
+
+            gl::WorkerContext::setBurstStartDemandBuiltCount(fctx.burstStart);
+            const std::size_t totalBlocks = fctx.dispatchOrder->size();
+
+            for (;;) {
+                // 1. Help any open Phase 2 Join straggler first.
+                if (fctx.dynamicHelp && fctx.openInFlightCount->load(std::memory_order_acquire) > 0) {
+                    bool helped = false;
+                    for (unsigned offset = 1; offset < fctx.poolWorkers; ++offset) {
+                        const unsigned s = (cid + offset) % fctx.poolWorkers;
+                        InFlightSlot& st = (*fctx.inFlight)[s];
+                        if (!st.openHint.load(std::memory_order_relaxed)) continue;
+                        int ordinal = -1;
+                        const Memory* helpBody = nullptr;
+                        const JoinPreparedBlock* helpPrep = nullptr;
+                        {
+                            std::lock_guard<std::mutex> lk(st.mu);
+                            if (st.open && st.usedParts < st.maxParts) {
+                                ordinal = st.usedParts++;
+                                ++st.activeHelpers;
+                                helpBody = st.body;
+                                helpPrep = st.prepared;
+                                if (st.usedParts == st.maxParts) {
+                                    st.open = false;
+                                    st.openHint.store(false, std::memory_order_release);
+                                    fctx.openInFlightCount->fetch_sub(1, std::memory_order_acq_rel);
+                                }
+                            }
+                        }
+                        if (ordinal < 0) continue;
+
+                        SealedPageSet& ps = st.partPages[static_cast<std::size_t>(ordinal)].emplace();
+                        ps.bind(&staticMemory());
+                        const auto fireStart = std::chrono::steady_clock::now();
+                        const int64_t partWork = fctx.prover->phase2Executor.firePreparedJoinPart(
+                            *helpBody, *helpPrep, cid, ps, st.doomLine, &st.joinChunkClaims,
+                            ordinal, /*releaseScratch=*/true);
+                        ps.seal();
+                        const int64_t fire = elapsedNs(fireStart);
+                        (*fctx.fireNs)[cid] += fire;
+                        st.partWork[static_cast<std::size_t>(ordinal)] = partWork;
+#if RT_MEASUREMENT
+                        st.partNs[static_cast<std::size_t>(ordinal)] = fire;
+#endif
+                        {
+                            std::lock_guard<std::mutex> lk(st.mu);
+                            if (st.open) {
+                                st.open = false;
+                                st.openHint.store(false, std::memory_order_release);
+                                fctx.openInFlightCount->fetch_sub(1, std::memory_order_acq_rel);
+                            }
+                            --st.activeHelpers;
+                            if (st.activeHelpers == 0 && !st.open) {
+                                st.doneCv.notify_one();
+                            }
+                        }
+                        helped = true;
+                        break;
+                    }
+                    if (helped) continue;
+                }
+
+                // 2. Claim the next LPT-ordered block.
+                if (fctx.dispatchCursor->load(std::memory_order_relaxed) < totalBlocks) {
+                    const std::size_t u = fctx.dispatchCursor->fetch_add(1, std::memory_order_relaxed);
+                    if (u < totalBlocks) {
+                        const std::size_t li = (*fctx.dispatchOrder)[u];
+                        Memory& b = *(*fctx.active)[li];
+                        if (!fctx.dynamicHelp) {
+                            int64_t p1 = 0, fire = 0, finStep = 0, p3 = 0, work = 0;
+                            bool doomed = false;
+                            fctx.prover->runSingleBlockBurst(b, cid, p1, fire, finStep, p3, work, doomed);
+                            (*fctx.lbTotalSub)[li] = work;
+                            (*fctx.lbMaxSub)[li] = work;
+                            (*fctx.lbDoomed)[li] = doomed ? 1 : 0;
+                            (*fctx.phase1Ns)[cid] += p1;
+                            (*fctx.fireNs)[cid] += fire;
+                            (*fctx.finalizeNs)[cid] += finStep;
+                            (*fctx.phase3Ns)[cid] += p3;
+#if RT_MEASUREMENT
+                            (*fctx.trapPh1Ns)[li] += p1;
+                            (*fctx.trapPh2Ns)[li] += fire;
+                            (*fctx.trapFinNs)[li] += finStep;
+                            (*fctx.trapPh3Ns)[li] += p3;
+#endif
+                        } else {
+                            gl::WorkerContext::setCoreId(static_cast<int>(cid));
+                            if (fctx.prover->steward)
+                                fctx.prover->steward->claimAndLoadForWork(
+                                    b, /*phase=*/1, lbdeload::kDeloadDirectory);
+
+                            const auto p1Start = std::chrono::steady_clock::now();
+                            gl::WorkerContext::setParallelWorkerPhase(true);
+                            fctx.prover->performElemPhase1(b, cid, /*manageClaim=*/false);
+                            gl::WorkerContext::setParallelWorkerPhase(false);
+                            releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), cid);
+                            const int64_t p1 = elapsedNs(p1Start);
+                            (*fctx.phase1Ns)[cid] += p1;
+#if RT_MEASUREMENT
+                            (*fctx.trapPh1Ns)[li] += p1;
+#endif
+
+                            if (!b.isActive) {
+                                const auto finStart = std::chrono::steady_clock::now();
+                                gl::WorkerContext::setCoreId(static_cast<int>(cid));
+                                gl::WorkerContext::setParallelWorkerPhase(true);
+                                gl::WorkerContext::setPhase2Finalize(true);
+#if RT_MEASUREMENT
+                                gl::rt_tracker::setRtFinalizePoolThread(true);
+#endif
+                                fctx.prover->phase2Executor.performElemPhase2(b, nullptr, 0, kNoDoomLine);
+#if RT_MEASUREMENT
+                                gl::rt_tracker::setRtFinalizePoolThread(false);
+#endif
+                                gl::WorkerContext::setPhase2Finalize(false);
+                                gl::WorkerContext::setParallelWorkerPhase(false);
+                                releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), cid);
+                                const int64_t finStep = elapsedNs(finStart);
+                                (*fctx.finalizeNs)[cid] += finStep;
+#if RT_MEASUREMENT
+                                (*fctx.trapFinNs)[li] += finStep;
+#endif
+
+                                const auto p3Start = std::chrono::steady_clock::now();
+                                gl::WorkerContext::setParallelWorkerPhase(true);
+                                fctx.prover->performElemPhase3(b, cid, /*manageClaim=*/false);
+                                gl::WorkerContext::setParallelWorkerPhase(false);
+                                releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), cid);
+                                const int64_t p3 = elapsedNs(p3Start);
+                                (*fctx.phase3Ns)[cid] += p3;
+#if RT_MEASUREMENT
+                                (*fctx.trapPh3Ns)[li] += p3;
+#endif
+                            } else {
+                                ScratchArena& ownerGen = genScratchArenas().forSlot(cid);
+                                const ArenaOffset prepMark = ownerGen.cursor();
+                                JoinPreparedBlock prep;
+                                fctx.prover->phase2Executor.prepareJoinBlock(b, ownerGen, prep);
+
+                                InFlightSlot& my = (*fctx.inFlight)[cid];
+                                my.body = &b;
+                                my.prepared = &prep;
+                                my.doomLine.store(kNoDoomLine, std::memory_order_relaxed);
+                                my.joinChunkClaims.store(0, std::memory_order_relaxed);
+                                my.usedParts = 1;
+                                my.activeHelpers = 0;
+                                my.open = false;
+                                my.openHint.store(false, std::memory_order_relaxed);
+
+                                OpenHelperCtx openCtx{ &my, &prep, &fctx };
+                                void (*onChunkAdvance)(void*) = nullptr;
+                                void* onChunkAdvanceCtx = nullptr;
+                                if (b.numberOfParts > 1) {
+                                    openSlotForHelpers(&openCtx);
+                                } else {
+                                    onChunkAdvance = openSlotForHelpers;
+                                    onChunkAdvanceCtx = &openCtx;
+                                }
+
+                                SealedPageSet& ownPages = my.partPages[0].emplace();
+                                ownPages.bind(&staticMemory());
+                                const auto fireStart = std::chrono::steady_clock::now();
+                                const int64_t ownWork = fctx.prover->phase2Executor.firePreparedJoinPart(
+                                    b, prep, cid, ownPages, my.doomLine, &my.joinChunkClaims,
+                                    /*ordinal=*/0, /*releaseScratch=*/false,
+                                    onChunkAdvance, onChunkAdvanceCtx);
+                                ownPages.seal();
+                                const int64_t ownFire = elapsedNs(fireStart);
+                                (*fctx.fireNs)[cid] += ownFire;
+                                my.partWork[0] = ownWork;
+#if RT_MEASUREMENT
+                                my.partNs[0] = ownFire;
+#endif
+
+                                int partCount = 1;
+                                {
+                                    std::unique_lock<std::mutex> lk(my.mu);
+                                    if (my.open) {
+                                        my.open = false;
+                                        my.openHint.store(false, std::memory_order_release);
+                                        fctx.openInFlightCount->fetch_sub(1, std::memory_order_acq_rel);
+                                    }
+                                    my.doneCv.wait(lk, [&] { return my.activeHelpers == 0; });
+                                    partCount = my.usedParts;
+                                }
+                                my.body = nullptr;
+                                my.prepared = nullptr;
+
+                                int64_t totalWork = 0;
+                                int64_t maxWork = 0;
+                                for (int p = 0; p < partCount; ++p) {
+                                    const int64_t pw = my.partWork[static_cast<std::size_t>(p)];
+                                    totalWork += pw;
+                                    if (pw > maxWork) maxWork = pw;
+#if RT_MEASUREMENT
+                                    (*fctx.trapPh2Ns)[li] += my.partNs[static_cast<std::size_t>(p)];
+#endif
+                                }
+                                const int64_t finalDoom = my.doomLine.load(std::memory_order_relaxed);
+                                (*fctx.lbTotalSub)[li] = totalWork;
+                                (*fctx.lbMaxSub)[li] = maxWork;
+                                (*fctx.lbDoomed)[li] = (finalDoom != kNoDoomLine) ? 1 : 0;
+
+                                ownerGen.popTo(prepMark);
+                                releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), cid);
+
+                                SealedPageSet* ptrs[gl::HashRequestGenerator::kMaxSplitParts];
+                                for (int p = 0; p < partCount; ++p)
+                                    ptrs[p] = &(*my.partPages[static_cast<std::size_t>(p)]);
+
+                                const auto finStart = std::chrono::steady_clock::now();
+                                gl::WorkerContext::setCoreId(static_cast<int>(cid));
+                                gl::WorkerContext::setParallelWorkerPhase(true);
+                                gl::WorkerContext::setPhase2Finalize(true);
+#if RT_MEASUREMENT
+                                gl::rt_tracker::setRtFinalizePoolThread(true);
+#endif
+                                fctx.prover->phase2Executor.performElemPhase2(b, ptrs, partCount, finalDoom);
+#if RT_MEASUREMENT
+                                gl::rt_tracker::setRtFinalizePoolThread(false);
+#endif
+                                gl::WorkerContext::setPhase2Finalize(false);
+                                gl::WorkerContext::setParallelWorkerPhase(false);
+                                for (int p = 0; p < partCount; ++p) {
+                                    ptrs[p]->freePages();
+                                    my.partPages[static_cast<std::size_t>(p)].reset();
+                                }
+                                releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), cid);
+                                const int64_t finStep = elapsedNs(finStart);
+                                (*fctx.finalizeNs)[cid] += finStep;
+#if RT_MEASUREMENT
+                                (*fctx.trapFinNs)[li] += finStep;
+#endif
+
+                                const auto p3Start = std::chrono::steady_clock::now();
+                                gl::WorkerContext::setParallelWorkerPhase(true);
+                                fctx.prover->performElemPhase3(b, cid, /*manageClaim=*/false);
+                                gl::WorkerContext::setParallelWorkerPhase(false);
+                                releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), cid);
+                                const int64_t p3 = elapsedNs(p3Start);
+                                (*fctx.phase3Ns)[cid] += p3;
+#if RT_MEASUREMENT
+                                (*fctx.trapPh3Ns)[li] += p3;
+#endif
+                            }
+
+                            if (fctx.prover->steward) {
+                                assert(b.stewardClaim.load(std::memory_order_relaxed)
+                                           == static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+                                       && "executeFusedBurst: release of a block not held WorkerOwned");
+                                b.stewardClaim.store(static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                                                     std::memory_order_release);
+                            }
+                        }
+
+                        if (fctx.blocksRemaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                            std::lock_guard<std::mutex> hlk(*fctx.helpMutex);
+                            fctx.helpCv->notify_all();
+                        }
+                        continue;
+                    }
+                }
+
+                // 3. No block left to start: sleep until either a block opens for
+                //    helping or all blocks finish.
+                if (fctx.blocksRemaining->load(std::memory_order_acquire) == 0) break;
+                if (!fctx.dynamicHelp) break;
+                if (fctx.openInFlightCount->load(std::memory_order_acquire) > 0) {
+                    std::this_thread::yield();
+                    continue;
+                }
+                std::unique_lock<std::mutex> hlk(*fctx.helpMutex);
+                fctx.helpCv->wait(hlk, [&] {
+                    return fctx.openInFlightCount->load(std::memory_order_acquire) > 0
+                        || fctx.blocksRemaining->load(std::memory_order_acquire) == 0;
+                });
+            }
+
+            gl::WorkerContext::setBurstStartDemandBuiltCount(-1);
+        };
+
+        ceJoinWorkerPool().runIndexed(helpers, worker, &ctx);
+
+        if (steward) steward->endPhaseWindow();
+        adoptDiscoveryTemplates();
         for (gl::GlobalMemoryManager* manager : { &gl::staticMemory(),
                 &gl::persistentMemory(), &gl::mailMemory(), &gl::lbMemory() })
             manager->trimRecycledBlocks(gl::kRecycledWarmBytes);
         gl::memory_census::markPhase(gl::PoolPhase::Barrier);
     }
-    const double tailSeconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - tailStarted).count();
-    int64_t fireTotal = 0, finalizeTotal = 0, phase3Total = 0;
-    for (unsigned s = 0; s < workers; ++s) {
+
+#ifdef USE_MIMALLOC
+    mi_collect(true);
+#endif
+
+    for (std::size_t li = 0; li < M; ++li) {
+        lastBurstWorkByBlock[active[li]] = lbDoomed[li] ? 0 : lbTotalSub[li];
+    }
+    if (joinSplit) {
+        phase2Executor.updateStragglerSplits(active, lbTotalSub, lbMaxSub, lbDoomed);
+    }
+#if RT_MEASUREMENT
+    for (std::size_t li = 0; li < M; ++li) trapWork[li] = lbTotalSub[li];
+#endif
+
+    const double sweepSeconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    int64_t p1Total = 0, fireTotal = 0, finalizeTotal = 0, phase3Total = 0;
+    for (unsigned s = 0; s < poolWorkers; ++s) {
+        p1Total += phase1Ns[s];
         fireTotal += fireNs[s];
         finalizeTotal += finalizeNs[s];
         phase3Total += phase3Ns[s];
     }
-    // Split the sweep's wall time by the worker time of its steps.
-    const int64_t workerTotal = fireTotal + finalizeTotal + phase3Total;
-    assert(workerTotal > 0 && "executeJoinBurst: the second sweep took no time");
-    const double perWorkerNs = tailSeconds / static_cast<double>(workerTotal);
-    const double finalizeSeconds = perWorkerNs * static_cast<double>(finalizeTotal);
-    phase2Seconds = perWorkerNs * static_cast<double>(fireTotal) + finalizeSeconds;
-    phase3Seconds = perWorkerNs * static_cast<double>(phase3Total);
+    const int64_t workerTotal = p1Total + fireTotal + finalizeTotal + phase3Total;
+    double finalizeSeconds = 0.0;
+    if (workerTotal > 0) {
+        const double perWorkerNs = sweepSeconds / static_cast<double>(workerTotal);
+        phase1Seconds = perWorkerNs * static_cast<double>(p1Total);
+        finalizeSeconds = perWorkerNs * static_cast<double>(finalizeTotal);
+        phase2Seconds = perWorkerNs * static_cast<double>(fireTotal) + finalizeSeconds;
+        phase3Seconds = perWorkerNs * static_cast<double>(phase3Total);
+    } else {
+        phase1Seconds = sweepSeconds;
+        phase2Seconds = 0.0;
+        phase3Seconds = 0.0;
+    }
+    phase2StartedOut = started + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(phase1Seconds));
     phase2CumulativeSeconds += phase2Seconds;
     ++phase2MeasuredIterations;
     diagnosticsLog() << "[PHASE2-TIMING] iteration_seconds=" << phase2Seconds
         << " cumulative_seconds=" << phase2CumulativeSeconds
         << " iterations=" << phase2MeasuredIterations
-        << " active_logical_blocks=" << active.size() << '\n';
-    diagnosticsLog() << "[JOIN-BURST] blocks=" << active.size() << " workers=" << workers
-        << " phase1_seconds=" << phase1Seconds << " tail_seconds=" << tailSeconds
-        << " fire_worker_seconds=" << static_cast<double>(fireTotal) / 1e9
-        << " finalize_worker_seconds=" << static_cast<double>(finalizeTotal) / 1e9
-        << " phase3_worker_seconds=" << static_cast<double>(phase3Total) / 1e9 << std::endl;
+        << " active_logical_blocks=" << active.size() << std::endl;
 #if RT_MEASUREMENT
     gl::rt_tracker::addRtPhaseWallSeconds(2, phase2Seconds);
     gl::rt_tracker::addRtFinalizeWallSeconds(finalizeSeconds);
@@ -1044,11 +1681,15 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
             analyzer.lbStore.observeLiveSlots([&](void* slot){observe(*static_cast<Memory*>(slot));});
             { peak_snapshot::Scope owner("MailLog");
               analyzer.mailArena.observeResidentRanges();
-              peak_snapshot::measure("mailBlobPool",analyzer.mailLog.mailBlobPool,[&]{return analyzer.mailLog.mailBlobPool.liveBytes();});
+              peak_snapshot::measure("mailBlobChunks",analyzer.mailLog.mailBlobChunks,[&]{return analyzer.mailLog.blobPoolLiveBytes();});
               peak_snapshot::measure("mailRefs",analyzer.mailLog.mailRefs,[&]{return analyzer.mailLog.mailRefs.liveBytes();});
               peak_snapshot::measure("mailHeads",analyzer.mailLog.mailHeads,[&]{return analyzer.mailLog.mailHeads.liveBytes();});
               peak_snapshot::measure("mailEdges",analyzer.mailLog.mailEdges,[&]{return analyzer.mailLog.mailEdges.liveBytes();});
               peak_snapshot::measure("mailCursor",analyzer.mailLog.mailCursor,[&]{return analyzer.mailLog.mailCursor.liveBytes();});
+              peak_snapshot::measure("mailProducers",analyzer.mailLog.mailProducers,[&]{return analyzer.mailLog.mailProducers.liveBytes();});
+            }
+            { peak_snapshot::Scope owner("StagedMailOut");
+              analyzer.stagedMailOut.observeResidentRanges();
             }
             { peak_snapshot::Scope owner("SimpleMapStore");
               analyzer.simpleMapArena.observeResidentRanges();
@@ -1069,16 +1710,16 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
             { peak_snapshot::Scope owner("ExpressionAnalyzerHeap");
                 peak_snapshot::field("compiledExpressions",analyzer.definitions.entries());
                 peak_snapshot::field("coreExpressionMap",analyzer.definitions.configurations());
-                peak_snapshot::field("updateGlobalTuples",analyzer.updateGlobalTuples);
+                peak_snapshot::measure("updateGlobalTuples",analyzer.updateGlobalTuples,[&]{return analyzer.updateGlobalTuples.bytesAllocated();});
                 peak_snapshot::field("globalTheoremList",analyzer.globalTheoremList);
                 peak_snapshot::field("globalTheoremProducers",analyzer.globalTheoremProducers);
                 peak_snapshot::field("retractedVacuousTheorems",analyzer.retractedVacuousTheorems);
                 peak_snapshot::field("fullTheoremList",analyzer.fullTheoremList);
                 peak_snapshot::field("lastCompressionSurvivors",analyzer.lastCompressionSurvivors);
-                peak_snapshot::field("inductionMemoryBlocks",analyzer.inductionMemoryBlocks);
-                peak_snapshot::field("pendingTwinDeactivations",analyzer.pendingTwinDeactivations);
-                peak_snapshot::field("pendingSubtreeDeactivations",analyzer.pendingSubtreeDeactivations);
-                peak_snapshot::field("allMappingsAna",analyzer.allMappingsAna);
+                peak_snapshot::measure("inductionMemoryBlocks",analyzer.inductionMemoryBlocks,[&]{return analyzer.inductionMemoryBlocks.bytesAllocated();});
+                peak_snapshot::measure("pendingTwinDeactivations",analyzer.pendingTwinDeactivations,[&]{return analyzer.pendingTwinDeactivations.bytesAllocated();});
+                peak_snapshot::measure("pendingSubtreeDeactivations",analyzer.pendingSubtreeDeactivations,[&]{return analyzer.pendingSubtreeDeactivations.bytesAllocated();});
+                peak_snapshot::measure("allMappingsAna",analyzer.allMappingsAna,[&]{return analyzer.allMappingsAna.bytesUsed();});
                 peak_snapshot::field("permanentBodies",analyzer.permanentBodies);
                 peak_snapshot::field("pendingCompactionQueue",analyzer.pendingCompactionQueue);
                 peak_snapshot::field("pendingDischarge",analyzer.pendingDischarge);
@@ -1115,6 +1756,13 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     // here — workers spawn later (I-137); idempotent, so the per-iteration
     // re-run costs one deduping registry scan.
     orRuleCompiler.preMintReducedOrs();
+    // Every entity carries its contraposition records, supporting
+    // implications and disintegration package before the sweep, so a seam
+    // that prepares an entity for the first time prepares one no discover
+    // template has read (D-1110).
+    assert(definitions.walkFieldsPrepared()
+        && "proveKernel: every compiled entity is prepared before the sweep");
+    definitions.syncStaticImage();
 
     const unsigned workers = logicalCores;
 
@@ -1126,6 +1774,8 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     // the old `if(!isActive) continue` admission. See D-114.
     std::vector<Memory*> active;
     active.reserve(bodies.size());
+    std::vector<Memory*> allActive;
+    allActive.reserve(bodies.size());
     // Quiescent-burst skip (D-194): sweep an active LB iff it
     // may produce work this burst. `skipEnabled` gates the whole filter off during
     // warm-up (belt) and when the config disables it. An eligible LB is
@@ -1145,8 +1795,7 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     // A compressor node is a root that receives no mail: it is not registered
     // in the mail log, and only its own hasWork can wake it
     // (D-664).
-    const bool skipEnabled = parameters.enable_quiesce_skip
-        && !warmUpPhase;
+    const bool skipEnabled = !warmUpPhase;
     const auto quiescent = [this](Memory* b) {
         if (parameters.compressor_mode) {
             assert(b->parentMemory == nullptr
@@ -1159,21 +1808,33 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         if (b->readsSharedFacts && gl::sharedFactStore().count() > b->sharedFactsSeen) return false;
         return !b->hasWork && !mailLog.mailPeek(b);
     };
+    std::vector<Memory*> skippedBlocks;
     int skipped = 0;
     for (Memory* b : bodies) {
         if (!(b && b->isActive)) continue;
-#ifdef QUIESCE_SHADOW_CHECK
-        // Shadow: record the predicate's verdict but NEVER actually skip — the LB
-        // is swept and performElemPhase3 asserts its "quiescent" burst was a no-op.
-        b->shadowWouldSkip = skipEnabled && quiescent(b);
+        if (parameters.compressor_mode) {
+            assert(b != &this->body && b->parentMemory == nullptr
+                && "proveKernel: compressor_mode requires root blocks distinct from body");
+        }
+        allActive.push_back(b);
+        if (skipEnabled && quiescent(b)) { ++skipped; skippedBlocks.push_back(b); continue; }
         active.push_back(b);
-#else
-        if (skipEnabled && quiescent(b)) { ++skipped; continue; }
-        active.push_back(b);
-#endif
     }
     lastSweptCount = static_cast<int>(active.size());
     lastSkippedCount = skipped;
+    if (parameters.compressor_mode && steward->allowsSsdDeload()) {
+        for (auto it = permanentBodies.rbegin(); it != permanentBodies.rend(); ++it) {
+            Memory* pb = *it;
+            assert(pb != nullptr
+                && "proveKernel: null block in permanentBodies");
+            if (pb->dischargedForever || pb->numberOfParts > 1) continue;
+            const uint8_t claim = pb->stewardClaim.load(std::memory_order_acquire);
+            assert(claim != static_cast<uint8_t>(Memory::StewardClaim::WorkerOwned)
+                && "proveKernel: parked permanentBodies block is WorkerOwned in compressor mode");
+            if (claim == static_cast<uint8_t>(Memory::StewardClaim::Dumped)) continue;
+            skippedBlocks.push_back(pb);
+        }
+    }
 
 #if RT_MEASUREMENT
     // [RT phase measurement - file-bound, see .rt/burst_phases.log]
@@ -1222,49 +1883,23 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     updateGlobalSingleChapterPages.emplace();
     updateGlobalSingleChapterPages->bind(&staticMemory());
 
-    // Barriered phase model: phase 1 for ALL LBs, join, phase 2 for ALL, join,
-    // phase 3 for ALL, join. Each phase is its own work-stealing sweep over the
-    // active set; the join between phases is the barrier. This is byte-identical
-    // to the per-LB performElem loop (phase 1/2/3 are pure-extraction helpers and
-    // no cross-LB observation happens intra-cycle — all cross-LB mail is delayed
-    // to the next cycle via the MailLog commit barrier + phase-1 pull). Phase 2 is the
-    // hashburst — the phase where a heavy LB's split gives it N executor threads.
-    // `runPhase` is a local generic-lambda helper (Rule 18 exempt).
-    auto runPhase = [&active, workers](std::atomic<std::size_t>& next,
-                                       auto&& body_fn
-#if RT_MEASUREMENT
-                                       , int64_t* perLbNs = nullptr
-#endif
-                                       ) {
-        auto worker = [&active, &next, workers, &body_fn
-#if RT_MEASUREMENT
-                       , perLbNs
-#endif
-                       ](unsigned coreId) {
-            const unsigned cid = workers ? (coreId % workers) : 0U;
-            for (;;) {
-                std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= active.size()) break;
-#if RT_MEASUREMENT
-                // [RT phase measurement] per-LB wall time; each index i
-                // is dispatched to exactly one worker, so the write is race-free.
-                const auto trapT0 = std::chrono::steady_clock::now();
-#endif
-                body_fn(*active[i], cid);
-#if RT_MEASUREMENT
-                if (perLbNs != nullptr)
-                    perLbNs[i] += std::chrono::duration_cast<
-                        std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now() - trapT0).count();
-#endif
-            }
-            };
-        std::vector<std::thread> pool;
-        pool.reserve(workers);
-        for (unsigned t = 0; t < workers; ++t) pool.emplace_back(worker, t);
-        for (auto& th : pool) th.join();
-        };
+    if (!parameters.compressor_mode) {
+        const Memory* const excludedAnchorLb =
+            (parameters.shared_anchor_facts && parameters.incubator_mode)
+                ? blockMailProcessor.incubatorAnchorLb()
+                : nullptr;
+        stagedMailOut.open(workers, excludedAnchorLb);
+    }
 
+    if (gl::sharedFactStore().active() && gl::sharedFactStore().count() > 0) {
+        theoremStore.forEachStoreBlock([](const Memory& sb) {
+            gl::sharedFactStore().prepareStoreRuleIndex(sb);
+        });
+    }
+
+    // Barriered phase model replaced by single-claim fused sweep (Phase 1 ->
+    // Phase 2 execute+finalize -> Phase 3 per LB). All cross-LB mail still
+    // waits for the barrier seam below (I-28).
 #if PHASE13_DEEP_TIMING
     std::vector<int64_t> phase1DetailRows(
         static_cast<std::size_t>(workers) * kPhase13TimingSlotCount, 0);
@@ -1288,7 +1923,6 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         "fill_mail_out",
         "changed_classes_clear",
         "routing_mail_cleanup",
-        "react_to_hypothesis",
         "sanitize_to_be_proved",
         "drain_disproved_goals",
         "drain_dead_or_branches",
@@ -1325,122 +1959,22 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         };
 #endif
 
-    double phase1IterationSeconds = 0.0, phase3IterationSeconds = 0.0;
-    // Phase starts of the kernel record ([KERNEL-SEAMS], D-614), set at the
-    // phase starts.
+    double phase1IterationSeconds = 0.0;
+    double phase2IterationSeconds = 0.0;
+    double phase3IterationSeconds = 0.0;
     auto phase1Started = std::chrono::steady_clock::now();
     auto phase2Started = phase1Started;
     auto phase3Started = phase1Started;
-    if (parameters.inference_engine == InferenceEngine::join
-        && !parameters.compressor_mode && !active.empty()) {
-        // A join batch: phase 1 of every block, then each block's phase 2 and
-        // phase 3 back to back (D-865).
-        double phase2IterationSeconds = 0.0;
-        executeJoinBurst(active, workers, phase1IterationSeconds, phase2IterationSeconds,
-            phase3IterationSeconds, phase2Started
+    executeFusedBurst(active, workers, phase1IterationSeconds, phase2IterationSeconds,
+        phase3IterationSeconds, phase2Started
 #if RT_MEASUREMENT
-            , trapPh1Ns, trapPh2Ns, trapFinNs, trapPh3Ns
+        , trapPh1Ns, trapPh2Ns, trapFinNs, trapPh3Ns, trapWork
 #endif
-        );
-        // The second sweep runs phases 2 and 3 together; the kernel record
-        // takes phase 2's share of its wall time.
-        phase3Started = phase2Started
-            + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                  std::chrono::duration<double>(phase2IterationSeconds));
-#ifdef USE_MIMALLOC
-        mi_collect(true);
-#endif
-    } else {
-    // Phase 1 opens a working-set window over its dispatch cursor
-    // (D-161, I-114): the steward
-    // prefetches the upcoming LBs and, above the watermarks, drains the
-    // deloadable rest. Every LB's handshake (claimAndLoadForWork) makes it
-    // resident before its body and releases the claim after, so the steward
-    // can reclaim it once done.
-    phase1Started = std::chrono::steady_clock::now();
-    {
-        std::atomic<std::size_t> phase1Cursor{ 0 };
-#if PHASE13_DEEP_TIMING
-        phase13TimingRows = phase1DetailRows.data();
-        phase13TimingWorkers = workers;
-#endif
-        gl::memory_census::markPhase(gl::PoolPhase::Phase1);
-        steward->beginPhaseWindow(/*phase=*/1, &phase1Cursor, &active, workers,
-                                  lbdeload::kDeloadDirectory);
-        runPhase(phase1Cursor, [this](Memory& b, unsigned cid) {
-            gl::WorkerContext::setParallelWorkerPhase(true);
-            this->performElemPhase1(b, cid);
-            gl::WorkerContext::setParallelWorkerPhase(false);
-            // The task is over and every scratch-backed local of the body is
-            // destroyed: hand this slot's scratch blocks back to the pool.
-            releaseSlotScratch(scratchArenas(), genScratchArenas(),
-                               ruleStagings(), cid);
-        }
-#if RT_MEASUREMENT
-        , trapPh1Ns.data()
-#endif
-        );
-        steward->endPhaseWindow();
-#if PHASE13_DEEP_TIMING
-        phase13TimingRows = nullptr;
-        phase13TimingWorkers = 0;
-#endif
-    }
-    phase1IterationSeconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - phase1Started).count();
-
-    // The always-on Phase 2 measurement starts after the phase-1 barrier and
-    // stops before phase 3. It includes scheduler setup, the parts' execution,
-    // sealing, finalization, and split stats.
-    phase2Started = std::chrono::steady_clock::now();
-    static std::atomic<uint64_t> phase2TraceSequence{0};
-    const uint64_t phase2TraceCall = gl::phase2TraceEnabled()
-        ? phase2TraceSequence.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
-    gl::Phase2TraceScope phase2Trace("GL.Phase2", phase2TraceCall, gl::phase2TraceEnabled(), true);
-    phase2Executor.execute(active, workers, phase2TraceCall, phase2Started, phase2Trace
-#if RT_MEASUREMENT
-        , trapPh2Ns, trapFinNs, trapWork
-#endif
+        , &skippedBlocks
     );
-
-
-    // Phase 3 opens the same working-set window (all phases equivalent).
-    phase3Started = std::chrono::steady_clock::now();
-    {
-        std::atomic<std::size_t> phase3Cursor{ 0 };
-#if PHASE13_DEEP_TIMING
-        phase13TimingRows = phase3DetailRows.data();
-        phase13TimingWorkers = workers;
-#endif
-        gl::memory_census::markPhase(gl::PoolPhase::Phase3);
-        steward->beginPhaseWindow(/*phase=*/3, &phase3Cursor, &active, workers,
-                                  lbdeload::kDeloadDirectory);
-        runPhase(phase3Cursor, [this](Memory& b, unsigned cid) {
-            gl::WorkerContext::setParallelWorkerPhase(true);
-            this->performElemPhase3(b, cid);
-            gl::WorkerContext::setParallelWorkerPhase(false);
-            // The task is over and every scratch-backed local of the body is
-            // destroyed: hand this slot's scratch blocks back to the pool.
-            releaseSlotScratch(scratchArenas(), genScratchArenas(),
-                               ruleStagings(), cid);
-        }
-#if RT_MEASUREMENT
-        , trapPh3Ns.data()
-#endif
-        );
-        steward->endPhaseWindow();
-        for (gl::GlobalMemoryManager* manager : { &gl::staticMemory(),
-                &gl::persistentMemory(), &gl::mailMemory(), &gl::lbMemory() })
-            manager->trimRecycledBlocks(gl::kRecycledWarmBytes);
-        gl::memory_census::markPhase(gl::PoolPhase::Barrier);
-#if PHASE13_DEEP_TIMING
-        phase13TimingRows = nullptr;
-        phase13TimingWorkers = 0;
-#endif
-    }
-    phase3IterationSeconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - phase3Started).count();
-    }
+    phase3Started = phase2Started
+        + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(phase2IterationSeconds));
     diagnosticsLog() << "[PHASE13-TIMING] phase1_seconds="
               << phase1IterationSeconds
               << " phase3_seconds=" << phase3IterationSeconds
@@ -1509,14 +2043,14 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
                       << "s fin=" << trapSec(trapFinNs[li])
                       << "s ph3=" << trapSec(trapPh3Ns[li])
                       << "s work=" << trapWork[li]
-                      << " statements=" << active[li]->intEncodedStatementsCount()
+                      << " statements=" << active[li]->lastEncodedStatementCount
                       << " chain=" << chain << "\n";
         }
     }
 #endif
 
     const gl::BarrierTiming barrierTiming =
-        proofBarrier.finish(bodies, active, workers, seamScratchSlot);
+        proofBarrier.finish(bodies, allActive, active, workers, seamScratchSlot, &skippedBlocks, proofBurstNumber);
     lastKernelTiming.setup =
         std::chrono::duration<double>(phase1Started - kernelStarted).count();
     lastKernelTiming.phase1 = phase1IterationSeconds;
@@ -1566,14 +2100,21 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
 /// @param bodies Participating logical blocks.
 /// @param compressionReady Optional normal-batch compression readiness predicate.
 /// @param startingIteration Diagnostic index restored when continuing a proof stage.
+/// @param totalStageIterations Total iterations in the enclosing proof stage, or `-1`
+///        when this call is self-contained (`startingIteration + numberIterations`).
 /// @return Completed iteration count and the compression request verdict.
 /// @invariant The batch proof-burst counter counts only actual normal iterations.
 Prover::ProofProgress Prover::prove(int numberIterations,
     const std::vector<Memory*>& bodies, const std::function<bool()>& compressionReady,
-    int startingIteration) {
+    int startingIteration, int totalStageIterations) {
     assert(numberIterations >= 0 && startingIteration >= 0
         && numberIterations <= INT_MAX - startingIteration
         && "prove requires a valid iteration range");
+    const int effectiveTotal = (totalStageIterations >= 0)
+        ? totalStageIterations
+        : (startingIteration + numberIterations);
+    assert(effectiveTotal >= startingIteration + numberIterations
+        && "prove: totalStageIterations must cover this call's iteration range");
     assert((!compressionReady || !parameters.compressor_mode)
         && "compression readiness belongs only to the normal batch");
 
@@ -1587,6 +2128,7 @@ Prover::ProofProgress Prover::prove(int numberIterations,
     // scope's final barrier was never armed and is dropped here (the
     // kernel re-plans from live state at its next pressured barrier).
     stewardEvictionPlan.clear();
+    lastBurstWorkByBlock.clear();
     steward = std::make_unique<MemorySteward>(parameters.allow_ssd_deload);
     // The worker count sizes the I/O executor pool (steward::ioThreadCountFor
     // — 4 executors at 32 workers).
@@ -1607,15 +2149,41 @@ Prover::ProofProgress Prover::prove(int numberIterations,
     // evicts one idle logic block behind the open window's cursor, so growth
     // inside claimed blocks (and of the never-deloaded pools) cannot outrun
     // the SSD evictions. Cleared with the reporter below, while the steward
-    // still lives.
-    if (steward->allowsSsdDeload())
-        ramBudget().setPressureValve(
-            [s = steward.get()] {
-                return s->relieveGrantPressure(lbdeload::kDeloadDirectory);
-            },
-            steward->emergencyFloorBlocks() * staticMemory().blockBytes());
+    // still lives. In compressor mode, chain parked permanentBodies eviction so
+    // the parked main grid can yield RAM before any compressor node is evicted
+    // in-window, and restore the steward-free parked valve on teardown.
+    assert((!parameters.compressor_mode
+            || parkedGridValveInstalled == parameters.allow_ssd_deload)
+        && "prove: parked grid valve state must match allow_ssd_deload in compressor mode");
+    const bool restoreParkedValve =
+        parameters.compressor_mode && parkedGridValveInstalled;
+    if (steward->allowsSsdDeload()) {
+        if (parameters.compressor_mode) {
+            ramBudget().setPressureValve(
+                [this, s = steward.get()] {
+                    return relieveParkedGridPressure(lbdeload::kDeloadDirectory)
+                        || s->relieveGrantPressure(lbdeload::kDeloadDirectory);
+                },
+                steward->emergencyFloorBlocks() * staticMemory().blockBytes(),
+                [this, s = steward.get()] {
+                    return relieveParkedGridPressure(lbdeload::kDeloadDirectory)
+                        || s->relieveGrantPressure(lbdeload::kDeloadDirectory, true);
+                });
+        } else {
+            ramBudget().setPressureValve(
+                [s = steward.get()] {
+                    return s->relieveGrantPressure(lbdeload::kDeloadDirectory);
+                },
+                steward->emergencyFloorBlocks() * staticMemory().blockBytes(),
+                [s = steward.get()] {
+                    return s->relieveGrantPressure(lbdeload::kDeloadDirectory, true);
+                });
+        }
+    }
     struct StewardScope {
         std::unique_ptr<MemorySteward>& s;
+        Prover* owner;
+        bool restoreParkedValve;
         ~StewardScope() {
             // TEARDOWN LOAD-SHEDDING: after the last iteration, the final
             // barrier's head-prefetch loads (and any straggler window tasks)
@@ -1646,8 +2214,19 @@ Prover::ProofProgress Prover::prove(int numberIterations,
             staticMemory().setExhaustionReporter(nullptr);
             ramBudget().setPressureValve(nullptr, 0);
             s.reset();
+            if (restoreParkedValve) owner->installParkedGridPressureValve();
         }
-    } stewardScope{ steward };
+    } stewardScope{ steward, this, restoreParkedValve };
+
+    for (Memory* b : bodies) {
+        if (b && b->isActive)
+            b->lastEncodedStatementCount = b->intEncodedStatementsCount();
+    }
+
+    const int64_t initTotalBlocks = staticMemory().totalBlocks();
+    const int64_t initUsedBlocks = initTotalBlocks - staticMemory().freeBlocks();
+    memoryCompressionActive = steward::compressionMaintenanceActive(
+        initUsedBlocks, initTotalBlocks, memoryCompressionActive);
 
     for (int completed = 0; completed < numberIterations; ++completed) {
         const int it = startingIteration + completed;
@@ -1662,7 +2241,7 @@ Prover::ProofProgress Prover::prove(int numberIterations,
                 // Deload-tolerant count: most LBs are cold between
                 // iterations and must not reload just to be counted.
                 totalExprs += static_cast<std::size_t>(
-                    bodies[bi]->intEncodedStatementsCount());
+                    bodies[bi]->lastEncodedStatementCount);
                 ++activeBodies;
             }
         }
@@ -1696,19 +2275,133 @@ Prover::ProofProgress Prover::prove(int numberIterations,
                   << "  skipped=" << lastSkippedCount << std::endl;
         std::cout.flush();
 
-        // Global deactivation sweep once per iteration, post-drain. The
-        // sweep used to run only from deactivateUnnecessary's tail — i.e.
-        // only when a theorem was emitted — so LBs whose last main-scope
-        // goal closed after the batch's final emission stayed active to
-        // batch end. Same I-48 predicate as before, evaluated every
-        // iteration on this single-threaded seam; reads only never-deloaded
-        // state (intToBeProved persistent I-108, isActive + tree edges on
-        // the LB slab I-109/I-110).
-        scopeLifecycle.deactivateRecursively();
+        // End-of-iteration tree-wide deactivation ran inside ProofBarrier::finish
+        // right before the discharge loop so every newly deactivated block
+        // (including quiescent-skipped blocks) discharges in the same barrier.
+        maybeAdvanceStratum(bodies, it, effectiveTotal - 1 - it);
         if (compressionReady && compressionReady())
             return ProofProgress{completed + 1, true};
     }
     return ProofProgress{numberIterations, false};
+}
+
+/// @brief Advance definition-depth stratified block activation when the
+///        active frontier closes, goes quiescent, stalls without new
+///        theorems, or reaches the remaining-burst reserve.
+///
+/// @details
+/// Runs after `proveKernel` on normal (non-compressor, non-incubator,
+/// non-warm-up) bursts while at least one higher stratum remains in
+/// `stratumLevels`. Updates `burstsSinceStratumProgress` by comparing
+/// `globalTheoremList.size()` against `stratumLastTheoremCount`, and
+/// checks whether any active block still has an open main goal
+/// (`ScopeLifecycle::mainGoalCount(*b) > 0 || b->primedForContradiction`).
+/// Advances when the frontier has no open goal (`"closed"`), when
+/// `lastSweptCount == 0` (`"quiescent"`), when
+/// `burstsSinceStratumProgress >= kStratumQuietBursts` (`"quiet"`), or
+/// when @p remainingBurstsAfterThis is nonnegative and at most
+/// `kFinalStratumReserveBursts + (remainingStrata - 1) * kStratumQuietBursts`
+/// (`"budget"`).
+/// Skips over any stratum whose parked blocks were all already retired
+/// while parked. Every woken block asserts `!dischargedForever &&
+/// !isActive && stratumActivationBurst <= proofBurstNumber`, clears
+/// `pendingStratumActivation`, sets `isActive = true` and `hasWork = true`,
+/// and converts `stratumActivationBurst` from the recorded park burst into
+/// `proofBurstNumber - stratumActivationBurst` (total bursts spent parked) so
+/// `InductionUsefulness` measures its active burst age accurately. Logs `[STRATUM]` to `diagnosticsLog()` and
+/// `std::cout`.
+///
+/// @param bodies                   Batch logical-block list.
+/// @param completedBurst           Diagnostic index of the burst that just finished.
+/// @param remainingBurstsAfterThis Bursts remaining in the current stage after
+///                                 @p completedBurst, or `-1` when unbounded.
+/// @return `true` iff at least one stratum boundary was crossed.
+/// @invariant Runs single-threaded between bursts; never wakes a block
+///            that does not carry `pendingStratumActivation` (zero blocks
+///            and retired blocks stay inactive). Asserts
+///            `remainingBurstsAfterThis >= -1`.
+/// @see ProofGridBuilder::prepareBatch, InductionUsefulness::settle.
+bool Prover::maybeAdvanceStratum(const std::vector<Memory*>& bodies, int completedBurst,
+    int remainingBurstsAfterThis) {
+    assert(remainingBurstsAfterThis >= -1
+        && "maybeAdvanceStratum: remainingBurstsAfterThis must be -1 or nonnegative");
+    if (parameters.compressor_mode || parameters.incubator_mode || warmUpPhase) return false;
+    if (activeStratumIndex + 1 >= stratumLevels.size()) return false;
+
+    const std::size_t currentTheoremCount = globalTheoremList.size();
+    if (currentTheoremCount > stratumLastTheoremCount) {
+        stratumLastTheoremCount = currentTheoremCount;
+        burstsSinceStratumProgress = 0;
+    } else {
+        ++burstsSinceStratumProgress;
+    }
+
+    bool frontierHasOpenGoal = false;
+    for (const Memory* b : bodies) {
+        if (!b || !b->isActive) continue;
+        if (ScopeLifecycle::mainGoalCount(*b) > 0 || b->primedForContradiction) {
+            frontierHasOpenGoal = true;
+            break;
+        }
+    }
+
+    const std::size_t remainingStrata = stratumLevels.size() - 1 - activeStratumIndex;
+    const int64_t budgetThreshold = static_cast<int64_t>(kFinalStratumReserveBursts)
+        + static_cast<int64_t>(remainingStrata - 1) * static_cast<int64_t>(kStratumQuietBursts);
+    const char* reason = nullptr;
+    if (!frontierHasOpenGoal) {
+        reason = "closed";
+    } else if (lastSweptCount == 0) {
+        reason = "quiescent";
+    } else if (burstsSinceStratumProgress >= kStratumQuietBursts) {
+        reason = "quiet";
+    } else if (remainingBurstsAfterThis >= 0
+               && static_cast<int64_t>(remainingBurstsAfterThis) <= budgetThreshold) {
+        reason = "budget";
+    } else {
+        return false;
+    }
+
+    bool advanced = false;
+    std::size_t totalActivated = 0;
+    std::size_t remaining = 0;
+    while (activeStratumIndex + 1 < stratumLevels.size()) {
+        ++activeStratumIndex;
+        const uint16_t nextStratum = stratumLevels[activeStratumIndex];
+        std::size_t activatedThisStratum = 0;
+        remaining = 0;
+        for (Memory* b : bodies) {
+            if (!b || !b->pendingStratumActivation) continue;
+            if (b->activationStratum <= nextStratum) {
+                assert(!b->dischargedForever && !b->isActive
+                    && "maybeAdvanceStratum: parked block must be live and inactive");
+                assert(b->stratumActivationBurst <= proofBurstNumber
+                    && "maybeAdvanceStratum: park burst cannot follow wake burst");
+                b->pendingStratumActivation = false;
+                b->isActive = true;
+                b->hasWork = true;
+                b->stratumActivationBurst = proofBurstNumber - b->stratumActivationBurst;
+                ++activatedThisStratum;
+            } else {
+                ++remaining;
+            }
+        }
+        advanced = true;
+        totalActivated += activatedThisStratum;
+        if (activatedThisStratum > 0 || remaining == 0) break;
+    }
+    stratumLastTheoremCount = currentTheoremCount;
+    burstsSinceStratumProgress = 0;
+
+    std::ostringstream line;
+    line << "[STRATUM] burst=" << completedBurst
+         << " reason=" << reason
+         << " stratum=" << stratumLevels[activeStratumIndex]
+         << " activated=" << totalActivated
+         << " remaining=" << remaining;
+    diagnosticsLog() << line.str() << std::endl;
+    std::cout << line.str() << std::endl;
+    return advanced;
 }
 
 
@@ -1958,22 +2651,61 @@ std::vector<std::string> Prover::refutedProtectedRows(const std::vector<std::str
     return refuted;
 }
 
+/// @brief The conjecture filter's test that every premise is needed, leaving
+///        the batch's filter state as it was.
+///
+/// @details See the declaration. The saved copies of the firing and
+/// held-out records and of the contradiction table are compared whole after
+/// the test (D-987).
+/// @param factFiles The lines of every fact file, in pass order.
+/// @param conjectures The survivors to judge, in list order.
+/// @param spared The supplied and protected conjectures, never judged.
+/// @param dropped Receives the dropped conjectures with their reasons.
+/// @return The kept conjectures, in list order.
+/// @invariant The filter state and the join's inactivity are unchanged on
+///            return (asserted).
+/// @see dropUnneededPremiseConjectures, runCeFilterOnly.
+std::vector<std::string> Prover::runUnneededPremiseTest(
+    const std::vector<std::vector<std::string>>& factFiles,
+    const std::vector<std::string>& conjectures, const std::unordered_set<std::string>& spared,
+    std::vector<RedundantConjecture>& dropped) {
+    assert(!ceFactJoin.active && "runUnneededPremiseTest: no counterexample pass is open");
+    const std::unordered_map<std::string, int64_t> firingsBefore = ceFiringsByConjecture;
+    const std::unordered_set<std::string> heldOutBefore = ceHeldOutConjectures;
+    const std::vector<ContradictionItem> tableBefore = contradictionTable;
+    const int passesBefore = cePassCount;
+    std::vector<std::string> kept = dropUnneededPremiseConjectures(ceFactJoin, factFiles, conjectures,
+        spared, definitions.configurations(), dropped, requiredPremises);
+    const auto sameRow = [](const ContradictionItem& a, const ContradictionItem& b) {
+        return a.expr == b.expr && a.successful == b.successful && a.firings == b.firings;
+    };
+    assert(ceFiringsByConjecture == firingsBefore && ceHeldOutConjectures == heldOutBefore
+        && std::equal(contradictionTable.begin(), contradictionTable.end(), tableBefore.begin(),
+               tableBefore.end(), sameRow)
+        && cePassCount == passesBefore && !ceFactJoin.active
+        && "runUnneededPremiseTest: the reduced conjectures leave no trace in the batch's filter state");
+    return kept;
+}
+
 /// @brief Run the counterexample filter, the never-fired rule and the
 ///        conjecture filter on a batch's conjectures and save the survivors.
 ///
 /// @details The conjecture filter runs when `redundancy_filter_hash_bursts`
 /// is positive, after the never-fired rule and before the survivors are
-/// saved (D-757): first its check blocks (`filterRedundantConjectures`),
-/// then its fewer-premise test on their survivors
-/// (`dropSubsumedConjectures`, D-766), which never
-/// drops a row of @p suppliedConjectures; an anchor bridge takes no part in
-/// it. The supplied rows are checked against @p theorems before any check
-/// block runs. A protected conjecture (`setProtectedConjectures`, a bridge
-/// or a lemma row of the equivalence round, D-770) leaves
+/// saved (D-757): first its test that every premise is needed
+/// (`runUnneededPremiseTest`, D-987), then its check
+/// blocks (`filterRedundantConjectures`), then its fewer-premise test on
+/// their survivors (`dropSubsumedConjectures`, D-766, with the constant
+/// instances of D-988). Neither the first nor the
+/// last test drops a row of @p suppliedConjectures; an anchor bridge takes
+/// no part in them. The supplied rows are checked against @p theorems before
+/// any of the three runs. A protected conjecture (`setProtectedConjectures`,
+/// a bridge or a lemma row of the equivalence round, D-770) leaves
 /// only by a counterexample or by the forced test of the check blocks
-/// (D-765): the never-fired rule never sees it, the check blocks' other
-/// verdicts keep it, and the fewer-premise test keeps it like a supplied
-/// row. A protected row that leaves is logged as `[CONJ-BRIDGE]
+/// (D-765): the never-fired rule never sees it, the test that every premise
+/// is needed does not judge it, the check blocks' other verdicts keep it,
+/// and the fewer-premise test keeps it like a supplied row. A protected row
+/// that leaves is logged as `[CONJ-BRIDGE]
 /// batch=<tag> refuted <row>` or `[CONJ-BRIDGE] batch=<tag> forced <a> <c>
 /// <row>`.
 /// @param theorems The batch's conjectures (raw MPL).
@@ -2007,6 +2739,7 @@ std::vector<std::string> Prover::runCeFilterOnly(
             assert(batchConjectures.count(row) != 0
                 && "runCeFilterOnly: every protected conjecture is one of the batch's conjectures");
     }
+    ceFactFiles_.clear();
     if (!parameters.skip_ce_filter) {
         ceFiringsByConjecture.clear();
         ceHeldOutConjectures.clear();
@@ -2014,6 +2747,7 @@ std::vector<std::string> Prover::runCeFilterOnly(
             loadMirrorPartners();
         }
         std::vector<std::vector<std::string>> simpleFactsLists = counterexampleFilter.readSimpleFacts();
+        ceFactFiles_ = simpleFactsLists;
         std::cout << "CE filter: " << filteredConjectures.size() << " conjectures, "
                   << simpleFactsLists.size() << " fact files." << std::endl;
         for (const auto& simpleFacts : simpleFactsLists)
@@ -2042,7 +2776,31 @@ std::vector<std::string> Prover::runCeFilterOnly(
             std::cout << "CE filter: never-fired survivors dropped " << dropped.size()
                       << ", kept " << filteredConjectures.size() << "." << std::endl;
         }
-        // The conjecture filter (D-757): check blocks
+        // Within each canonical operator-existence special-shape group, drop
+        // surviving non-spared rows whose domain tuple is covered by another
+        // surviving row across all fact files (breaking equal-extension ties by
+        // smaller total domain arity, then canonical predicate text).
+        {
+            std::unordered_set<std::string> domainSpared(
+                suppliedConjectures.begin(), suppliedConjectures.end());
+            domainSpared.insert(protectedConjectures_.begin(), protectedConjectures_.end());
+            std::vector<RedundantConjecture> domainSubsumed;
+            filteredConjectures = dropSubsumedDomainSpecialShapes(
+                filteredConjectures, simpleFactsLists, ceHeldOutConjectures, domainSpared,
+                definitions.configurations(), domainSubsumed);
+            for (const RedundantConjecture& row : domainSubsumed)
+                diagnosticsLog() << "[CE-DOMAIN-SUBSUMED] batch=" << anchorID_
+                                 << " reason=" << row.reason << ' ' << row.conjecture << '\n';
+            if (!domainSubsumed.empty()) {
+                std::cout << "CE filter: domain-subsumed special shapes dropped "
+                          << domainSubsumed.size() << ", kept "
+                          << filteredConjectures.size() << "." << std::endl;
+            }
+        }
+        // The conjecture filter (D-757). First the test
+        // that every premise is needed drops every conjecture with a premise
+        // whose removal leaves a conjecture the facts confirm
+        // (D-987). Then check blocks
         // with the earlier batches' theorems and the batch's anchor bridges as
         // rules drop every conjecture with a premise its other premises
         // derive, every conjecture whose premises force a variable to an
@@ -2050,16 +2808,18 @@ std::vector<std::string> Prover::runCeFilterOnly(
         // (D-765) and every conjecture whose premises
         // make two variables equal. The fewer-premise test then drops every
         // survivor another survivor with fewer premises and the same
-        // conclusion subsumes (D-766).
+        // conclusion, or of which it is a constant instance, subsumes (D-766,
+        // D-988).
         if (parameters.redundancy_filter_hash_bursts > 0) {
             assert(!parameters.incubator_mode
                 && !(provedTheorems.empty() && externalTheorems.empty())
                 && "the conjecture filter runs in a main batch with earlier theorems");
             // The supplied conjectures (the batch's supplied file: the
-            // commutative laws, FTA2's supplied lemmas), which the
-            // fewer-premise test never drops. Each must be spelled as the
-            // batch's conjecture list spells it, or the protection would
-            // miss it: checked before any check block runs.
+            // commutative laws, FTA2's supplied lemmas), which neither the
+            // test that every premise is needed nor the fewer-premise test
+            // drops. Each must be spelled as the batch's conjecture list
+            // spells it, or the protection would miss it: checked before
+            // any of the filter's tests runs.
             const std::unordered_set<std::string> batchConjectures(theorems.begin(), theorems.end());
             std::unordered_set<std::string> supplied;
             for (const std::string& row : suppliedConjectures) {
@@ -2067,6 +2827,21 @@ std::vector<std::string> Prover::runCeFilterOnly(
                     && "every supplied conjecture is one of the batch's conjectures");
                 supplied.insert(row);
             }
+            // The supplied and the protected rows: the test that every
+            // premise is needed does not judge them, and the fewer-premise
+            // test keeps them, though they may subsume others.
+            std::unordered_set<std::string> spared = supplied;
+            spared.insert(protectedConjectures_.begin(), protectedConjectures_.end());
+
+            // The test that every premise is needed, on the fact files the
+            // counterexample passes read; it leaves the batch's filter state
+            // as it was (asserted in `runUnneededPremiseTest`).
+            std::vector<RedundantConjecture> unneeded;
+            filteredConjectures = runUnneededPremiseTest(simpleFactsLists, filteredConjectures, spared, unneeded);
+            for (const RedundantConjecture& row : unneeded)
+                diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << " reason=" << row.reason
+                                 << ' ' << row.conjecture << '\n';
+
             const auto& configurations = definitions.configurations();
             std::vector<std::string> rules;
             std::unordered_set<std::string> seenRules;
@@ -2075,10 +2850,14 @@ std::vector<std::string> Prover::runCeFilterOnly(
                 if (compile) structuralCompiler.compileLoadedTheorem(rule);
                 if (seenRules.insert(rule).second) rules.push_back(std::move(rule));
             };
-            for (const auto& theorem : provedTheorems) appendRule(theorem, true);
-            for (const auto& theorem : externalTheorems) appendRule(theorem, true);
-            for (const auto& theorem : theorems)
-                if (isAnchorBridge(theorem, configurations)) appendRule(theorem, false);
+            {
+                CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+                for (const auto& theorem : provedTheorems) appendRule(theorem, true);
+                for (const auto& theorem : externalTheorems) appendRule(theorem, true);
+                for (const auto& theorem : theorems)
+                    if (isAnchorBridge(theorem, configurations)) appendRule(theorem, false);
+            }
+            definitions.syncStaticImage();
             std::vector<RedundantConjecture> dropped;
             std::vector<std::vector<ForcedValue>> forced;
             // A protected conjecture leaves by the forced test alone: a
@@ -2094,16 +2873,50 @@ std::vector<std::string> Prover::runCeFilterOnly(
                                      << ' ' << row.conjecture << '\n';
             }
 
-            // The fewer-premise test; an anchor bridge takes no part in it
-            // (no premise after its anchor). It keeps the supplied and the
-            // protected rows, which may subsume others.
+            // The fewer-premise test and proved symmetric-predicate deduplication;
+            // an anchor bridge takes no part in it (no premise after its anchor).
+            // It keeps the supplied and the protected rows, which may subsume
+            // others. When counterexample fact files exist, anchor-slot typing
+            // facts let typed general rows subsume their untyped anchor-constant
+            // instances.
             const std::vector<int16_t> commutativePositions(parameters.commutativeAnchorPositions,
                 parameters.commutativeAnchorPositions + parameters.commutativeAnchorPositionCount);
-            std::unordered_set<std::string> spared = supplied;
-            spared.insert(protectedConjectures_.begin(), protectedConjectures_.end());
+            std::unordered_set<std::string> anchorTypingFacts;
+            std::vector<SymmetricPredicateRule> symmetricRules;
+            std::vector<UnaryImplicationRule> implicationRules;
+            DomainTypingTable domainTyping;
+            std::string batchAnchorName;
+            if (!filteredConjectures.empty()) {
+                std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> firstChain;
+                (void)ce::disintegrateImplication(filteredConjectures.front(), firstChain, configurations);
+                assert(!firstChain.empty() && "runCeFilterOnly: a conjecture starts with its anchor");
+                const std::string& firstAnchor = std::get<0>(firstChain.front());
+                batchAnchorName = ce::extractExpression(firstAnchor);
+                if (!simpleFactsLists.empty())
+                    anchorTypingFacts = anchorTypingFactsFromFactFiles(firstAnchor, simpleFactsLists);
+                symmetricRules = extractSymmetricPredicateRules(rules, firstAnchor, configurations);
+                implicationRules = extractDefinitionalImplicationRules(configurations, definitions.entries());
+                for (UnaryImplicationRule& rule :
+                     extractDefinitionalExistentialImplicationRules(
+                         firstAnchor, configurations, definitions.entries())) {
+                    implicationRules.push_back(std::move(rule));
+                }
+                for (UnaryImplicationRule& rule :
+                     extractUnaryImplicationRules(rules, firstAnchor, configurations, simpleFactsLists)) {
+                    implicationRules.push_back(std::move(rule));
+                }
+                domainTyping = extractDomainTypingRules(
+                    firstAnchor, configurations, rules, anchorTypingFacts);
+            }
+            const AdmissionPolicy demandPolicy(definitions, parameters);
+            const SubsumptionDemandContext demandContext{
+                &demandPolicy, &definitions, &parameters, batchAnchorName
+            };
             std::vector<RedundantConjecture> subsumed;
             filteredConjectures = dropSubsumedConjectures(filteredConjectures, spared, configurations,
-                commutativePositions, subsumed);
+                commutativePositions, subsumed, anchorTypingFacts, symmetricRules, implicationRules, {},
+                batchAnchorName.empty() ? nullptr : &demandContext,
+                batchAnchorName.empty() ? nullptr : &domainTyping);
             for (const RedundantConjecture& row : subsumed)
                 diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << " reason=" << row.reason
                                  << ' ' << row.conjecture << '\n';
@@ -2117,6 +2930,112 @@ std::vector<std::string> Prover::runCeFilterOnly(
     std::cout << "Runtime counter example based filtering: " << dt.count() << " seconds\n";
 
     return filteredConjectures;
+}
+
+/// @brief Retire open conjectures subsumed or symmetry-equivalent under
+///        the current broadcast proved theorem pool, definitional
+///        implications, and proved unary implications.
+///
+/// @details Builds a read-only rule-extraction pool from @p rules plus
+/// `provedBridgeOnlyRows()` solely for `extractSymmetricPredicateRules`,
+/// `extractUnaryImplicationRules` (using `ceFactFiles_` when loaded), and
+/// `extractDomainTypingRules` (with `extractDefinitionalImplicationRules`
+/// read from `definitions`). Populates `candidates`, `symSpared`, and
+/// `provedSubsumers` strictly from broadcast @p rules — never from
+/// `provedBridgeOnlyRows()`, so a bridge-only row can never directly retire a
+/// broadcastable open conjecture (I-198, I-391) — places
+/// `suppliedRegistered_` rows into `symSpared`, constructs a
+/// `SubsumptionDemandContext` preserving D-716 input-slot admission demands
+/// on implication-based subsumption and cross-bucket weakening, runs
+/// `dropSubsumedConjectures`, guards every retirement through
+/// `keepNegatedSiblingsOpen` against @p openAll, retires accepted rows with
+/// `TheoremPublisher::retireUselessConjecture`, and logs each retirement to
+/// `diagnosticsLog()` with @p logPrefix.
+/// @param rules Current broadcast proved/external theorem pool plus anchor bridges.
+/// @param openAll Every open conjecture at the seam, protected included.
+/// @param open Unprotected open conjectures eligible for retirement.
+/// @param logPrefix Seam label appended to `[CONJ-FILTER] batch=<tag>`.
+/// @return Number of open conjectures retired.
+/// @invariant Returns `0` immediately when @p open is empty; every
+///            retired row lies in @p open (asserted via
+///            `keepNegatedSiblingsOpen`); no row in `provedBridgeOnlyRows()`
+///            enters `candidates`, `symSpared`, or `provedSubsumers`.
+/// @see runIntermittentConjectureFilter, dropSubsumedConjectures,
+///      extractDomainTypingRules, SubsumptionDemandContext,
+///      keepNegatedSiblingsOpen.
+std::size_t Prover::retireSubsumedOpenConjectures(
+    const std::vector<std::string>& rules,
+    const std::vector<std::string>& openAll,
+    const std::vector<std::string>& open,
+    const std::string& logPrefix) {
+    if (open.empty()) return 0;
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> firstChain;
+    (void)ce::disintegrateImplication(open.front(), firstChain, definitions.configurations());
+    assert(!firstChain.empty() && std::get<0>(firstChain.front()).rfind("(Anchor", 0) == 0
+        && "retireSubsumedOpenConjectures: an open conjecture starts with its anchor");
+    const std::string& firstAnchor = std::get<0>(firstChain.front());
+    const std::vector<int16_t> commutativePositions(parameters.commutativeAnchorPositions,
+        parameters.commutativeAnchorPositions + parameters.commutativeAnchorPositionCount);
+    std::vector<std::string> broadcastRules;
+    std::unordered_set<std::string> seenBroadcast;
+    broadcastRules.reserve(rules.size());
+    for (const std::string& rule : rules)
+        if (seenBroadcast.insert(rule).second) broadcastRules.push_back(rule);
+
+    // Bridge-only rows are read solely to extract symmetry, implication, and
+    // domain-typing rules; they never enter candidates/symSpared/provedSubsumers
+    // (I-198, I-391).
+    std::vector<std::string> ruleExtractPool = broadcastRules;
+    std::unordered_set<std::string> seenExtract = seenBroadcast;
+    for (const std::string& bridgeRule : provedBridgeOnlyRows())
+        if (seenExtract.insert(bridgeRule).second) ruleExtractPool.push_back(bridgeRule);
+
+    const std::vector<SymmetricPredicateRule> symmetricRules =
+        extractSymmetricPredicateRules(ruleExtractPool, firstAnchor, definitions.configurations());
+    std::vector<UnaryImplicationRule> implicationRules =
+        extractDefinitionalImplicationRules(definitions.configurations(), definitions.entries());
+    for (UnaryImplicationRule& rule : extractDefinitionalExistentialImplicationRules(
+             firstAnchor, definitions.configurations(), definitions.entries())) {
+        implicationRules.push_back(std::move(rule));
+    }
+    for (UnaryImplicationRule& rule : extractUnaryImplicationRules(
+             ruleExtractPool, firstAnchor, definitions.configurations(), ceFactFiles_)) {
+        implicationRules.push_back(std::move(rule));
+    }
+    const DomainTypingTable domainTyping =
+        extractDomainTypingRules(firstAnchor, definitions.configurations(), ruleExtractPool);
+
+    std::vector<std::string> candidates;
+    std::unordered_set<std::string> seenCandidates;
+    std::unordered_set<std::string> symSpared;
+    std::unordered_set<std::string> provedSubsumers;
+    candidates.reserve(broadcastRules.size() + open.size());
+    for (const std::string& rule : broadcastRules) {
+        if (seenCandidates.insert(rule).second) candidates.push_back(rule);
+        symSpared.insert(rule);
+        provedSubsumers.insert(rule);
+    }
+    for (const std::string& conjecture : open) {
+        if (seenCandidates.insert(conjecture).second) candidates.push_back(conjecture);
+        if (suppliedRegistered_.count(conjecture) != 0) symSpared.insert(conjecture);
+    }
+    const AdmissionPolicy demandPolicy(definitions, parameters);
+    const SubsumptionDemandContext demandContext{
+        &demandPolicy, &definitions, &parameters, ce::extractExpression(firstAnchor)
+    };
+    std::vector<RedundantConjecture> symDropped;
+    (void)dropSubsumedConjectures(candidates, symSpared, definitions.configurations(),
+        commutativePositions, symDropped, {}, symmetricRules, implicationRules, provedSubsumers,
+        &demandContext, &domainTyping);
+    std::size_t retired = 0;
+    for (const RedundantConjecture& row : keepNegatedSiblingsOpen(
+             openAll, symDropped, definitions.configurations())) {
+        theoremPublisher.retireUselessConjecture(row.conjecture);
+        diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << ' ' << logPrefix
+                         << " reason=" << row.reason << ' ' << row.conjecture << '\n';
+        ++retired;
+    }
+    return retired;
 }
 
 /// @brief Pass 2 of the conjecture filter at one compression seam: retire
@@ -2177,14 +3096,31 @@ std::size_t Prover::runIntermittentConjectureFilter(const std::vector<std::strin
     // heads that stay open (D-758, D-765); a conjecture whose negated-head
     // sibling stays open, a protected one included, stays open too (D-279).
     std::size_t retired = 0;
+    std::unordered_set<std::string> retiredNow;
     for (const RedundantConjecture& row : keepNegatedSiblingsOpen(openAll,
              premiseSetRetirements(open, dropped, forced, definitions.configurations()),
              definitions.configurations())) {
         theoremPublisher.retireUselessConjecture(row.conjecture);
+        retiredNow.insert(row.conjecture);
         diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << " pass=2 seam=" << seam
                          << " reason=" << row.reason << ' ' << row.conjecture << '\n';
         ++retired;
     }
+
+    // Retire open conjectures equivalent (under newly proved symmetric predicate
+    // rules or subsumption) to an earlier kept open survivor, supplied row, or
+    // already-proved theorem in @p rules (D-1130).
+    std::vector<std::string> remainingOpenAll;
+    std::vector<std::string> remainingOpen;
+    remainingOpenAll.reserve(openAll.size());
+    remainingOpen.reserve(open.size());
+    for (const std::string& conjecture : openAll)
+        if (retiredNow.count(conjecture) == 0) remainingOpenAll.push_back(conjecture);
+    for (const std::string& conjecture : open)
+        if (retiredNow.count(conjecture) == 0) remainingOpen.push_back(conjecture);
+
+    retired += retireSubsumedOpenConjectures(
+        rules, remainingOpenAll, remainingOpen, "pass=2 seam=" + std::to_string(seam));
     // The retirement walks owe the tree-wide prune; settle it before the next
     // burst, as the theorem drains and the in-run or seam do (D-451).
     if (deactivationSweepOwed) {
@@ -2306,6 +3242,7 @@ std::size_t Prover::runIntermittentEquivalenceMerge(const std::vector<std::strin
 void Prover::checkDefinitionCompile() {
     compilationReuse.freezePublicNames();
     orRuleCompiler.preMintReducedOrs();
+    definitions.syncStaticImage();
 }
 
 /// @brief Compile supplied conjectures exactly as the batch compiles them,
@@ -2345,6 +3282,7 @@ void Prover::checkSuppliedConjectures(const std::vector<std::string>& conjecture
         const std::string mirror = orTheoremBuilder.headSwitchOne(conjecture);
         if (!mirror.empty()) proofGridBuilder.canonicalConjecture(mirror);
         orRuleCompiler.preMintReducedOrs();
+        definitions.syncStaticImage();
         out << "[check-conjectures] compiled " << (k + 1) << "\n";
         out.flush();
     }
@@ -2412,6 +3350,7 @@ void Prover::reverseNames(const std::vector<std::string>& bodies, std::ostream& 
         assert(atomicOperatorCount() == atomicOperators
             && "reverseNames: a body applies an operator the registry does not hold");
         orRuleCompiler.preMintReducedOrs();
+        definitions.syncStaticImage();
         const std::string name = extractExpressionUniversalSpan(StrSpan(compact)).toStdString();
         assert(definitions.compiledEntity(StrSpan(name)) != nullptr
             && "reverseNames: the compact names a registered entity");
@@ -2453,6 +3392,7 @@ int Prover::markSingleValuedSlots() {
               << " single-valued:" << marked << ", seconds "
               << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
               << "." << std::endl;
+    definitions.syncStaticImage();
     return count;
 }
 
@@ -2481,6 +3421,10 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     assert(provedTheorems.size() <= SIZE_MAX - externalTheorems.size());
     CompressionThreshold schedule(provedTheorems.size() + externalTheorems.size(),
         parameters.compression_min_threshold);
+    CompressionThreshold filterSchedule(provedTheorems.size() + externalTheorems.size(),
+        parameters.compression_min_threshold);
+    size_t compressedOutSinceFilter = 0;
+    uint32_t intermittentFilterCount = 0;
     compressionThresholdValue = schedule.value();
     intermittentCompressionSeconds = 0.0;
     intermittentCompressionCount = 0;
@@ -2510,13 +3454,13 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     staticMemory().closeExtentFile();
     lbdeload::purgeDeloadDirectory(lbdeload::kDeloadDirectory);
     staticMemory().resetDeloadRegistry();
-    if (parameters.allow_ssd_deload && parameters.enable_extent_deload) {
-        // Start at one growth chunk: the extent then holds only the SSD space
-        // the evicted logic blocks need (counted against the run's SSD deload
-        // limit), growing in kExtentGrowChunkBytes steps as slabs pass its end.
+    if (parameters.allow_ssd_deload) {
+        // Start at zero bytes and grow lazily in kExtentGrowChunkBytes steps on
+        // the first slab allocation (`allocateExtentSlab`), avoiding eager
+        // preallocation/truncation on batches that never evict to disk.
         staticMemory().openExtentFile(
             std::filesystem::path(lbdeload::kDeloadDirectory) / "extent.bin",
-            kExtentGrowChunkBytes);
+            0);
     }
     pendingDischarge.clear();
     stewardEvictionPlan.clear();
@@ -2551,8 +3495,12 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     // The grid builder takes compiled conjectures only: every premise and
     // the head a simple atom. A supplied conjecture may take any form past
     // its anchor (an AND or OR head, an existence or conjunction premise).
-    for (std::string& conjecture : filteredConjectures)
-        structuralCompiler.compileConjecture(conjecture);
+    {
+        CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+        for (std::string& conjecture : filteredConjectures)
+            structuralCompiler.compileConjecture(conjecture);
+    }
+    definitions.syncStaticImage();
 
     // Pass 2 and the equivalence merge name the protected and the supplied
     // rows in their registered spelling; a lemma added only as a bridge is
@@ -2577,9 +3525,17 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     // Maps a compiled conjecture to its canonical spelling where the two differ.
     std::unordered_map<std::string, std::string> rawToCompiled;
 
+    const int preIterations = std::min(parameters.maxIterationNumberProof, 2);
+    const int availableProofBursts = std::max(0, parameters.maxIterationNumberProof - preIterations);
+    stratumLevels.clear();
+    activeStratumIndex = 0;
+    burstsSinceStratumProgress = 0;
+    stratumLastTheoremCount = 0;
     proofGridBuilder.prepareBatch(filteredConjectures, rawToCompiled,
         orTheoremBuilder, globalDependencies,
-        blockMailProcessor, dormantLogicBlocksAtGridBuild, rollingMailHistoryEnabled);
+        blockMailProcessor, dormantLogicBlocksAtGridBuild, rollingMailHistoryEnabled,
+        stratumLevels, availableProofBursts, /*enableStratification=*/!compressionStep,
+        /*parkImmediately=*/preIterations == 0);
     const auto preparationDone = std::chrono::steady_clock::now();
     startupTimings.extentPurgeSeconds = startupSeconds(purgeStarted, probeStarted);
     startupTimings.uniquenessProbeSeconds = startupSeconds(probeStarted, ceFilterStarted);
@@ -2639,11 +3595,46 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     // =========================================================================
 
     std::vector<std::string> compressionPool;
-    const auto compressionDue = [&] {
-        // The upper bound avoids compiling inputs before compression can be due.
-        const size_t received = provedTheorems.size() + externalTheorems.size();
-        assert(globalTheoremList.size() <= SIZE_MAX - received);
-        if (!schedule.ready(received + globalTheoremList.size())) return false;
+    // Lazy single-pass compile caches: preserves exact warm-up registry order
+    // while avoiding recompiling all loaded inputs on repeated compressionDue checks
+    // and again at broadcast.
+    std::vector<std::string> cachedCompiledProved;
+    std::vector<std::string> cachedCompiledExternals;
+    bool cachedCompiledProvedReady = false;
+    bool cachedCompiledExternalsReady = false;
+    const auto ensureCompiledProved = [&]() -> const std::vector<std::string>& {
+        if (!cachedCompiledProvedReady) {
+            cachedCompiledProved = provedTheorems;
+            {
+                CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+                for (auto& pt : cachedCompiledProved)
+                    structuralCompiler.compileLoadedTheorem(pt);
+            }
+            definitions.syncStaticImage();
+            cachedCompiledProvedReady = true;
+        }
+        return cachedCompiledProved;
+    };
+    const auto ensureCompiledExternals = [&]() -> const std::vector<std::string>& {
+        if (!cachedCompiledExternalsReady) {
+            cachedCompiledExternals = externalTheorems;
+            {
+                CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+                for (auto& et : cachedCompiledExternals)
+                    structuralCompiler.compileLoadedTheorem(et);
+            }
+            definitions.syncStaticImage();
+            cachedCompiledExternalsReady = true;
+        }
+        return cachedCompiledExternals;
+    };
+    bool compressionCacheValid = false;
+    size_t cachedLastPoolSize = 0;
+    size_t cachedLastGlobalSize = 0;
+    size_t cachedLastThreshold = 0;
+    uint64_t cachedLastNonAppendEpoch = 0;
+    int32_t cachedLastRetiredCount = 0;
+    const auto buildBroadcastPool = [&](std::vector<std::string>& outPool) {
         const auto vacuous = theoremPublisher.classifyVacuousPremisePairs(false);
         std::unordered_set<std::string> excludedVacuous;
         for (const auto& row : vacuous) excludedVacuous.insert(std::get<0>(row));
@@ -2654,23 +3645,51 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
             variants.insert(std::get<2>(row));
             variants.insert(std::get<3>(row));
         }
-        compressionPool.clear();
+        outPool.clear();
         std::unordered_set<std::string> seen;
-        const auto append = [&](const std::string& input, bool compile) {
-            std::string theorem = input;
-            if (compile) structuralCompiler.compileLoadedTheorem(theorem);
+        const auto append = [&](const std::string& theorem) {
             if (!theoremStore.inputRetired(StrSpan(theorem)) && seen.insert(theorem).second)
-                compressionPool.push_back(std::move(theorem));
+                outPool.push_back(theorem);
         };
-        for (const auto& theorem : provedTheorems) append(theorem, true);
+        for (const auto& theorem : ensureCompiledProved()) append(theorem);
         for (const auto& row : published) {
             const auto& theorem = std::get<0>(row);
             if (std::get<1>(row) == "proved not broadcast" || variants.count(theorem)
                 || excludedVacuous.count(theorem)) continue;
-            append(theorem, false);
+            append(theorem);
         }
-        for (const auto& theorem : externalTheorems) append(theorem, true);
-        return schedule.ready(compressionPool.size());
+        for (const auto& theorem : ensureCompiledExternals()) append(theorem);
+    };
+    const auto compressionDue = [&] {
+        // The upper bound avoids compiling inputs before compression can be due.
+        const size_t received = provedTheorems.size() + externalTheorems.size();
+        assert(globalTheoremList.size() <= SIZE_MAX - received);
+        if (!schedule.ready(received + globalTheoremList.size())) return false;
+        const size_t curGlobalSize = globalTheoremList.size();
+        const size_t curThreshold = schedule.value();
+        const uint64_t curNonAppendEpoch = theoremPublisher.nonAppendMutationEpoch();
+        const int32_t curRetiredCount = theoremStore.retiredInputCount();
+        if (compressionCacheValid
+            && curNonAppendEpoch == cachedLastNonAppendEpoch
+            && curRetiredCount == cachedLastRetiredCount
+            && curThreshold == cachedLastThreshold
+            && curGlobalSize >= cachedLastGlobalSize
+            && cachedLastPoolSize + (curGlobalSize - cachedLastGlobalSize) < curThreshold) {
+            return false;
+        }
+        buildBroadcastPool(compressionPool);
+        const bool due = schedule.ready(compressionPool.size());
+        if (due) {
+            compressionCacheValid = false;
+            return true;
+        }
+        cachedLastPoolSize = compressionPool.size();
+        cachedLastGlobalSize = curGlobalSize;
+        cachedLastThreshold = curThreshold;
+        cachedLastNonAppendEpoch = curNonAppendEpoch;
+        cachedLastRetiredCount = curRetiredCount;
+        compressionCacheValid = true;
+        return false;
     };
     // The proof event of the equivalence merge: a burst whose proofs make a
     // member a merge rule that was none (D-770). The rules
@@ -2692,20 +3711,67 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
         compressionRequested = compressionStep && compressionDue();
         return compressionRequested || equivalenceMergeRequested;
     };
+    const auto runLightweightSubsumptionSweep = [&](const std::vector<std::string>& pool,
+                                                      const std::string& logPrefix,
+                                                      const std::string& summaryLabel) {
+        assert(!deactivationSweepOwed
+            && "analyzeExpressions: no owed sweep before lightweight subsumption seam");
+        const auto subStarted = std::chrono::steady_clock::now();
+        std::vector<std::string> openAll;
+        std::vector<std::string> open;
+        for (const std::string& conjecture : registeredConjectures) {
+            if (!theoremPublisher.conjectureOpen(conjecture)) continue;
+            assert(theoremPublisher.retiredConjectures.count(conjecture) == 0
+                && "analyzeExpressions: a retired conjecture is never open");
+            openAll.push_back(conjecture);
+            if (protectedRegistered_.count(conjecture) == 0) open.push_back(conjecture);
+        }
+        std::vector<std::string> sweepRules;
+        std::unordered_set<std::string> seenSweepRules;
+        sweepRules.reserve(pool.size() + anchorBridges.size());
+        for (const std::string& theorem : pool)
+            if (seenSweepRules.insert(theorem).second) sweepRules.push_back(theorem);
+        for (const std::string& bridge : anchorBridges)
+            if (seenSweepRules.insert(bridge).second) sweepRules.push_back(bridge);
+        const std::size_t retired = retireSubsumedOpenConjectures(
+            sweepRules, openAll, open, logPrefix);
+        if (deactivationSweepOwed) {
+            deactivationSweepOwed = false;
+            scopeLifecycle.deactivateRecursively();
+        }
+        const double subSeconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - subStarted).count();
+        intermittentConjectureFilterSeconds += subSeconds;
+        intermittentConjecturesRetired += retired;
+        std::cout << "[CONJ-FILTER] " << summaryLabel
+                  << " open=" << openAll.size()
+                  << " retired=" << retired
+                  << " seconds=" << subSeconds << std::endl;
+    };
     const auto proveStage = [&](int iterations) {
         int completed = 0;
         while (completed < iterations) {
             const ProofProgress progress = prove(iterations - completed, permanentBodies,
-                compressionReady, completed);
+                compressionReady, completed, iterations);
             assert(progress.completedIterations > 0
                 && progress.completedIterations <= iterations - completed);
             completed += progress.completedIterations;
             if (!progress.compressionRequested) continue;
             assert((compressionRequested || equivalenceMergeRequested) && steward == nullptr
                 && !parameters.compressor_mode);
-            if (equivalenceMergeRequested)
+            if (equivalenceMergeRequested) {
                 runIntermittentEquivalenceMerge(registeredConjectures,
                     "proof=" + std::to_string(intermittentEquivalenceMerges + 1));
+                if (intermittentConjectureFilter && !compressionRequested) {
+                    std::vector<std::string> mergePool;
+                    buildBroadcastPool(mergePool);
+                    runLightweightSubsumptionSweep(mergePool,
+                        "pass=2 merge-subsumed proof="
+                            + std::to_string(intermittentEquivalenceMerges),
+                        "pass=2 merge-subsumed proof="
+                            + std::to_string(intermittentEquivalenceMerges));
+                }
+            }
             if (!compressionRequested) continue;
             const auto started = std::chrono::steady_clock::now();
             const size_t threshold = schedule.value();
@@ -2724,29 +3790,48 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
             for (Memory* block : permanentBodies) if (block->theoremStore == &theoremStore) {
                 block->storeGoalScanChainMark = 0;
                 block->storeContradictionChainMark = 0;
+                ++block->theoremStoreRefills;
             }
-            // Pass 2 of the conjecture filter: its check blocks run on their
-            // own compression store.
-            if (intermittentConjectureFilter)
+            // Pass 2 of the conjecture filter stays on its own doubling schedule,
+            // tracking theorems removed by earlier compressions since the last
+            // filter seam so frequent theorem compression neither slows the prover
+            // with extra Pass-2 sweeps nor delays Pass-2 seams.
+            assert(compressionPool.size() <= SIZE_MAX - compressedOutSinceFilter);
+            const size_t filterPoolSize = compressionPool.size() + compressedOutSinceFilter;
+            const bool filterDue = intermittentConjectureFilter
+                && filterSchedule.ready(filterPoolSize);
+            const size_t filterThreshold = filterSchedule.value();
+            if (filterDue) {
+                ++intermittentFilterCount;
                 runIntermittentConjectureFilter(compressionPool, registeredConjectures,
-                    anchorBridges, intermittentCompressionCount + 1);
-            schedule.record(compressionPool.size(), survivors.size());
+                    anchorBridges, intermittentFilterCount);
+                filterSchedule.record(filterPoolSize, survivors.size());
+                compressedOutSinceFilter = 0;
+            } else {
+                if (intermittentConjectureFilter) {
+                    runLightweightSubsumptionSweep(compressionPool,
+                        "pass=2 compress-seam",
+                        "pass=2 subsumed-only burst=" + std::to_string(proofBurstNumber));
+                }
+                assert(removed.size() <= SIZE_MAX - compressedOutSinceFilter);
+                compressedOutSinceFilter += removed.size();
+            }
+            schedule.recordAdditive(compressionPool.size(), survivors.size());
             compressionThresholdValue = schedule.value();
             intermittentCompressionSeconds += std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - started).count();
             ++intermittentCompressionCount;
             std::cout << "[COMPRESS] burst=" << proofBurstNumber
                       << " pool=" << compressionPool.size() << " kept=" << survivors.size()
-                      << " T=" << threshold << " next_T=" << schedule.value() << std::endl;
+                      << " T=" << threshold << " next_T=" << schedule.value()
+                      << " filter_due=" << (filterDue ? 1 : 0)
+                      << " filter_T=" << filterThreshold
+                      << " next_filter_T=" << filterSchedule.value() << std::endl;
         }
     };
 
     // ----- PROVE (warm-up + main) -----
     {
-        int preIterations = 2;
-        if (parameters.maxIterationNumberProof < preIterations)
-            preIterations = parameters.maxIterationNumberProof;
-
         if (preIterations > 0) {
             std::cout << "Phase 1: Running " << preIterations << " warm-up iterations..." << std::endl;
             // Quiescence: warm-up bursts never skip (D-194) —
@@ -2756,16 +3841,39 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
             this->warmUpPhase = false;
         }
 
-        int remainingIterations = parameters.maxIterationNumberProof - preIterations;
+        const int remainingIterations = availableProofBursts;
 
         // Compile the proved theorems for loading before broadcasting (I-1):
         // a theorem of an earlier batch may contain !(&...) (OR) or !(>[...])
         // (existence) that need compilation BEFORE disintegration, and an AND
         // conclusion compiles to the and<N> its proving batch installed.
-        std::vector<std::string> compiledProved = provedTheorems;
-        for (auto& pt : compiledProved) {
-            structuralCompiler.compileLoadedTheorem(pt);
+        std::vector<std::string> incubatorFilteredProved;
+        if (parameters.incubator_mode && !anchorInfo.name.empty()) {
+            incubatorFilteredProved = BlockMailProcessor::filterReachableIncubatorProvedTheorems(
+                provedTheorems, theorems, externalTheorems, anchorInfo.name);
+            if (incubatorFilteredProved.size() < provedTheorems.size()) {
+                std::cout << "[INIT] skipped " << (provedTheorems.size() - incubatorFilteredProved.size())
+                          << " proved theorems with unreachable incubator anchors." << std::endl;
+            }
+            {
+                CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(definitions);
+                for (auto& pt : incubatorFilteredProved) {
+                    structuralCompiler.compileLoadedTheorem(pt);
+                }
+            }
+            definitions.syncStaticImage();
+            const std::size_t beforeBroadcastFilter = incubatorFilteredProved.size();
+            incubatorFilteredProved = BlockMailProcessor::filterBroadcastableIncubatorProvedTheorems(
+                incubatorFilteredProved, this->definitions);
+            if (incubatorFilteredProved.size() < beforeBroadcastFilter) {
+                std::cout << "[INIT] skipped " << (beforeBroadcastFilter - incubatorFilteredProved.size())
+                          << " proved theorems with incubator_broadcast=false." << std::endl;
+            }
         }
+        const std::vector<std::string>& compiledProved =
+            (parameters.incubator_mode && !anchorInfo.name.empty())
+                ? incubatorFilteredProved
+                : ensureCompiledProved();
 
         if (!compiledProved.empty()) {
             std::cout << "Injecting " << compiledProved.size() << " proved theorems via broadcast..." << std::endl;
@@ -2775,17 +3883,15 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
             // nested rule (anchorOnlyRule false) goes to the anchor LB's log
             // instead, so the premise LBs below the anchor receive it.
             blockMailProcessor.broadcastTheorems(compiledProved, "broadcast", this->body,
-                parameters.incubator_mode ? blockMailProcessor.incubatorAnchorLb() : nullptr);
+                parameters.incubator_mode ? blockMailProcessor.incubatorAnchorLb() : nullptr,
+                /*collectInstalledSpellings=*/false);
         }
 
         if (!externalTheorems.empty()) {
             // Same load compile as provedTheorems — externals may carry raw
             // !(&...) / !(>...) that would otherwise reach LB memory
             // uncompiled, or an AND conclusion.
-            std::vector<std::string> compiledExternals = externalTheorems;
-            for (auto& et : compiledExternals) {
-                structuralCompiler.compileLoadedTheorem(et);
-            }
+            const std::vector<std::string>& compiledExternals = ensureCompiledExternals();
             // Keep the compiled twins for the post-run registry export —
             // base-form externals are registry-independent on the wire, but
             // chapter citations carry these compiled forms.
@@ -2844,6 +3950,11 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
         std::cout << std::endl;
 
         if (remainingIterations > 0) {
+            if (preIterations > 0 && stratumLevels.size() >= 2) {
+                proofGridBuilder.parkHigherStrata(stratumLevels, proofBurstNumber);
+            }
+            stratumLastTheoremCount = globalTheoremList.size();
+            burstsSinceStratumProgress = 0;
             std::cout << "Phase 2: Running remaining " << remainingIterations << " iterations..." << std::endl;
             proveStage(remainingIterations);
         }
@@ -2912,6 +4023,130 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
 
 
 
+
+/// @brief Destroy the prover and ensure no dangling parked-grid valve
+///        remains registered on `gl::ramBudget()` (see the declaration).
+///
+/// @details
+/// Clears the process-global pressure valve if `parkedGridValveInstalled` is
+/// still true (such as during stack unwinding before `setCompressionMode(false)`
+/// runs), preventing use-after-free on `permanentBodies`. Asserts
+/// `std::uncaught_exceptions() > 0` on non-unwinding destruction so unbalanced
+/// compression-mode transitions fail loudly (Rule 19).
+///
+/// @return No value.
+/// @invariant After destruction, `gl::ramBudget()` holds no callback capturing
+///            `this`.
+/// @see setCompressionMode, installParkedGridPressureValve.
+Prover::~Prover() {
+    if (parkedGridValveInstalled) {
+        ramBudget().setPressureValve(nullptr, 0);
+        parkedGridValveInstalled = false;
+        assert(std::uncaught_exceptions() > 0
+            && "~Prover: destroyed with parked-grid pressure valve still installed");
+    }
+}
+
+/// @brief Evict one eligible parked block from `permanentBodies` under grant
+///        pressure while `compressor_mode` is active (see the declaration).
+///
+/// @details
+/// Times `steward::evictOneParkedBlock` over `permanentBodies`, updating
+/// `deloadStats()` inline-evict latency and `emergencyEvictCount` only when a
+/// block is evicted.
+///
+/// @param directory Deload directory for the raw eviction dump.
+/// @return `true` if a parked block was evicted, `false` if none qualified.
+/// @invariant Requires `parameters.compressor_mode` and
+///            `parameters.allow_ssd_deload` (asserted).
+/// @see steward::evictOneParkedBlock, installParkedGridPressureValve.
+bool Prover::relieveParkedGridPressure(const std::string& directory) {
+    assert(parameters.compressor_mode && parameters.allow_ssd_deload
+        && "relieveParkedGridPressure: requires active compression mode with SSD deload");
+    const auto evStart = std::chrono::steady_clock::now();
+    if (!steward::evictOneParkedBlock(MemoryOrderView(&permanentBodies), directory))
+        return false;
+    deloadStats().recordWorkerInlineEvict(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - evStart).count());
+    deloadStats().emergencyEvictCount.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+/// @brief Install the steward-free parked-grid pressure valve on `ramBudget()`
+///        (see the declaration).
+///
+/// @details
+/// Installs a callback invoking `relieveParkedGridPressure` over
+/// `lbdeload::kDeloadDirectory` with floor
+/// `steward::kEmergencyFloorBlocks * staticMemory().blockBytes()`, allowing
+/// auxiliary compression phases between `prove()` calls to evict idle parked
+/// `permanentBodies` blocks.
+///
+/// @return No value.
+/// @invariant Requires `parameters.compressor_mode`,
+///            `parameters.allow_ssd_deload`, and `steward == nullptr`
+///            (asserted).
+/// @see relieveParkedGridPressure, setCompressionMode, prove.
+void Prover::installParkedGridPressureValve() {
+    assert(parameters.compressor_mode && parameters.allow_ssd_deload
+            && steward == nullptr
+        && "installParkedGridPressureValve: requires steward-free compression mode with SSD deload");
+    ramBudget().setPressureValve(
+        [this] {
+            return relieveParkedGridPressure(lbdeload::kDeloadDirectory);
+        },
+        steward::kEmergencyFloorBlocks * staticMemory().blockBytes());
+}
+
+/// @brief Set the compressor execution flags and parked-grid pressure valve
+///        together (see the declaration).
+///
+/// @details
+/// Saves and updates `ban_disintegration`, `warmUpPhase`, and `trackHistory`
+/// (along with `gl::history_mode`), installs the steward-free parked-grid
+/// pressure valve on entry when `parameters.allow_ssd_deload` is true, and
+/// clears it on exit before restoring the batch flags.
+///
+/// @param enabled Whether compression is entering its hash-burst phase.
+/// @return No value.
+/// @invariant Entering and leaving alternate outside `prove()` with
+///            `steward == nullptr` (asserted).
+/// @see installParkedGridPressureValve, relieveParkedGridPressure.
+void Prover::setCompressionMode(bool enabled) {
+    if (enabled) {
+        assert(!compressionForcedHistory && "setCompressionMode: compression entered twice");
+        assert(steward == nullptr && "setCompressionMode: enter outside prove()");
+        assert(!parkedGridValveInstalled
+            && "setCompressionMode: parked grid valve already installed");
+        banDisintegrationOutsideCompression = parameters.ban_disintegration;
+        warmUpOutsideCompression = warmUpPhase;
+        warmUpPhase = false;
+        parameters.ban_disintegration = true;
+        trackHistoryOutsideCompression = parameters.trackHistory;
+        compressionForcedHistory = true;
+        parameters.trackHistory = true;
+        parameters.compressor_mode = true;
+        gl::history_mode::setEnabled(parameters.trackHistory);
+        if (parameters.allow_ssd_deload) {
+            installParkedGridPressureValve();
+            parkedGridValveInstalled = true;
+        }
+    } else {
+        assert(compressionForcedHistory && "setCompressionMode: compression left without entering");
+        assert(steward == nullptr && "setCompressionMode: leave outside prove()");
+        if (parkedGridValveInstalled) {
+            ramBudget().setPressureValve(nullptr, 0);
+            parkedGridValveInstalled = false;
+        }
+        compressionForcedHistory = false;
+        parameters.ban_disintegration = banDisintegrationOutsideCompression;
+        warmUpPhase = warmUpOutsideCompression;
+        parameters.trackHistory = trackHistoryOutsideCompression;
+        parameters.compressor_mode = false;
+        gl::history_mode::setEnabled(parameters.trackHistory);
+    }
+}
 
 /// @brief Create an independent source for one compressor pool.
 /// @details The normal native source remains intact and serves the batch again

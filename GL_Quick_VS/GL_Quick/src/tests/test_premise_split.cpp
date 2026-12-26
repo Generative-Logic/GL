@@ -79,6 +79,7 @@ namespace {
 
         SplitFixture() {
             analyzer.anchorInfo.name = "AnchorTest92";
+            analyzer.anchorInfo.syncStatic();
             anchor.parentMemory = &root;
             premiseP.parentMemory = &anchor;
             premiseQ.parentMemory = &premiseP;

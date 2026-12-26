@@ -47,7 +47,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 ## Tag index
 
-39 `TAG_CHECKERS` registry entries. `implication grouping` and `contraposition` share the strict auxiliary checker; each retains its own proof contract and counter. `equalize variable` is a retired alias, while `multiplied from` remains active. The verifier iterates in registry order; see [`10_pipeline/08_verifier.md`](../10_pipeline/08_verifier.md).
+40 `TAG_CHECKERS` registry entries. `implication grouping` and `contraposition` share the strict auxiliary checker; each retains its own proof contract and counter. `equalize variable` is a retired alias, while `multiplied from` remains active. The verifier iterates in registry order; see [`10_pipeline/08_verifier.md`](../10_pipeline/08_verifier.md).
 
 - [`anchor handling`](#anchor-handling) — pin raw bound-variable index to anchor-slot name.
 - [`compilation`](#compilation) — implication compiled to its compact `(implication<N>[…])` named form (ASIC-prep provenance).
@@ -56,6 +56,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 - [`definition projection`](#definition-projection) — select a property through positive conjunction definitions, from one same-scope source.
 - [`equality1`](#equality1) — argument substitution via equality.
 - [`equality2`](#equality2) — transitivity of equality.
+- [`equality contraposition`](#equality-contraposition) — `!(=[a,b])` from two opposite-polarity flat atoms differing at one argument slot.
 - [`equalize variable`](#equalize-variable--multiplied-from) — (shared with `multiplied from`; dead alias).
 - [`expansion`](#expansion) — named expression rewritten to compiled form.
 - [`expansion for integration`](#expansion-for-integration) — mirror of expansion on integration side.
@@ -106,7 +107,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 ## `zoom in`
 
-**Purpose.** Record an unchanged expression released into a descendant validity scope, keeping its parent expression and derivation intact. The producer is `logical_block/rejected_source_replay.cpp` / `recordZoomInOrigin`, called for the released product and each sibling. It writes one direct dependency from release data and does not read the parent origin map. The normal history writer retains its duplicate and capacity policy.
+**Purpose.** Record an unchanged expression released into a descendant validity scope, keeping its parent expression and derivation intact. Released products write direct `zoom in` origin lines from release data (the legacy `recordZoomInOrigin` helper with zero callers was retired in Exp 1; active releases use `emitRevivalToInternalMail` / `queueSourceReplay`). The normal history writer retains its duplicate and capacity policy.
 
 **Schematic row.** `E child_scope zoom in E parent_scope` — exactly five tab-separated columns and one dependency. The source must be a strict ancestor (not necessarily the immediate parent); expressions must be identical.
 
@@ -195,7 +196,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Prover-side emission.** The eight `updateGlobalSingleChapter` / `updateGlobal` broadcast sites (plus the two formerly-backup-less producers — `broadcastTheorems` load-time and `addExprToMemoryBlock` recovered-implication re-broadcast — per [D-83](../40_decisions.md#d-83)) call `recordPendingCompaction`; the single-threaded post-`pool.join` drain compiles each via `StructuralCompiler::compileImplicationToCompact` and emits the `compilation` paired origin (gated on `parameters.trackHistory`; also discharges the receiver's [D-45](../40_decisions.md#d-45) paired-origin requirement). On the legacy `mailOut.implications.insert` sites are retired with the channel itself ([D-78](../40_decisions.md#d-78)); only the compact-form deposit on `mailOut.statements` remains. See [`03_mail_system.md`](03_mail_system.md#additive-compact-implication-deposit-asic-01-prep-d-76) and the [prover chapter](../10_pipeline/04_prover.md#compileimplicationtocompact).
 
-**In-burst producers.** Three producers publish a compact statement together with its `compilation` row at their own scope: `DisintegrationProcessor::collectContrapositionProducts` (supporting and contraposed compacts of an owner, `logical_block/disintegration_processor.cpp`), `DisintegrationProcessor::publishConjunctionRefutation` (the refutation compacts of an admitted OR's conjunction alternatives, same file), and `UnaryIntegrationProcessor::publishSubproofCompact` (`logical_block/unary_integration_processor.cpp`: the compact of an open implication subproof that a composed implication proves, citing the composed implication, [D-670](../40_decisions.md#d-670)).
+**In-burst producers.** Two producers publish a compact statement together with its `compilation` row at their own scope: `DisintegrationProcessor::collectContrapositionProducts` (supporting and contraposed compacts of an owner, `logical_block/disintegration_processor.cpp`), and `UnaryIntegrationProcessor::publishSubproofCompact` (`logical_block/unary_integration_processor.cpp`: the compact of an open implication subproof that a composed implication proves, citing the composed implication, [D-670](../40_decisions.md#d-670)). The former third producer, `DisintegrationProcessor::publishConjunctionRefutation`, was retired when conjunction refutations moved to on-demand evaluation ([D-1166](../40_decisions.md#d-1166)).
 
 ---
 
@@ -205,13 +206,15 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Emitted by.** `dischargeContradiction` ([`logical_block/goal_processor.hpp`](../../../GL_Quick_VS/GL_Quick/src/logical_block/goal_processor.hpp)) — the single per-step sweep over `intEncodedStatements` that detects a main/main contradiction and fires the discharge. (Formerly the "Site G" block inside `addExprToMemoryBlock`; see the [prover chapter](../10_pipeline/04_prover.md#contradiction-discharge).)
 
-**Checker.** `check_contradiction` at [`verifier.py`](../../verifier.py). Accepts the row/seed relation in either polarity: the row's expression and the seed (`cleanOp`, rest[4]) must be exact negations of each other — `"!"+cleanOp` for a verbatim positive-seed LB, `cleanOp == "!"+expression` for a complement negated-seed LB ([D-214](../40_decisions.md#d-214)).
+**Checker.** `check_contradiction` at [`verifier.py`](../../../python/verifier.py). Accepts the row/seed relation in either polarity: the row's expression and the seed (`cleanOp`, rest[4]) must be exact negations of each other — `"!"+cleanOp` for a verbatim positive-seed LB, `cleanOp == "!"+expression` for a complement negated-seed LB ([D-214](../40_decisions.md#d-214)).
 
-**Scope-carrying reductio variant** (sequenced-ordis campaign; emitted by `dischargeContradictionScopes` and `ordisMerge`'s branch-contradiction refutation): exactly FOUR rest fields — `X` at the marked child scope (rest[0..1]) and `negate(X)` at the scope where it is known (rest[2..3]). The checker validates: the two are exact negations; rest[3] is rest[1] or one of its `_boundary_`-ancestors; `line.namespace` is rest[1] minus its last `_boundary_<payload>` segment; and `line.expression` negates the scope's assumption (the negated seed of a `contradiction_<!S>` payload verbatim, or the disjunct's negation for an `ordis_<sig>_(<disjunct>)` payload). The companion `task formulation` checker accepts the contradiction scope's own positive seed row at that scope; the `contradiction trace` meta-check traces the new shape to the child scope's own seed row. The exporter keeps rest[1] at the refuted scope even when an ancestor derives `X` too (`ProofReconstructor::citesAtOwnScope`, [D-694](../40_decisions.md#d-694)).
+**Scope-carrying reductio variant** (sequenced-ordis campaign; emitted by `dischargeContradictionScopes` and `ordisMerge`'s branch-contradiction refutation): exactly FOUR rest fields — `X` at the marked child scope (rest[0..1]) and `negate(X)` at the scope where it is known (rest[2..3]). The checker validates: the two are exact negations; rest[3] is rest[1] or one of its `_boundary_`-ancestors; `line.namespace` is rest[1] minus its last `_boundary_<payload>` segment; and `line.expression` negates the scope's assumption (the product `P` of a `contradiction_<P>` payload verbatim, in either polarity, or the disjunct's negation for an `ordis_<sig>_(<disjunct>)` payload). The companion `task formulation` checker accepts the contradiction scope's own seed row at that scope, the negation of the product; the `contradiction trace` meta-check traces the new shape to the child scope's own seed row. The exporter keeps rest[1] at the refuted scope even when an ancestor derives `X` too (`ProofReconstructor::citesAtOwnScope`, [D-694](../40_decisions.md#d-694)).
+
+**Contradiction-scope polarity** ([D-1014](../40_decisions.md#d-1014), [I-413](../30_invariants.md#i-413)). A contradiction scope's payload is `contradiction_` + its product `P`, the statement its refutation writes at the scope's parent. Its assumption, the scope's `task formulation` row, is the negation of `P` with a double negation cancelled: `S` for a negated compound `P = !S` (negated-compound integration), `!P` for a positive `P`. The positive form is opened in an induction step block whose head `(H[..])` is an existence: the scope `main_boundary_contradiction_(H[..])` assumes `!(H[..])`, and its refutation writes `(H[..])` at `main`, citing a statement in the scope's subtree (typically in an `_if_` scope directly under it, which processing deletes, so the processed graph shows it at the contradiction scope) and its negation at the contradiction scope or an ancestor up to `main`. Reductio scopes nest: inside it, `main_boundary_contradiction_(H[..])_boundary_contradiction_!(Y[..])` assumes `(Y[..])` and writes `!(Y[..])` at the outer contradiction scope, where it may cite the outer assumption `!(H[..])` as the negation.
 
 **Rest fields.** Origin chain — references the two contradicting expressions and the discharged assumption.
 
-**Context.** Each contradiction step has an associated `origin` (non-checker) category entry recording the derivation tree. The verifier's origin-trace loop at [`verifier.py–2706`](../../verifier.py) walks this chain.
+**Context.** The `contradiction` tag is exempt from the chapter-level `origin` check (`_ORIGIN_EXEMPT_TAGS` in [`verifier.py`](../../../python/verifier.py)): it cites the assumption it refutes, which has no derivation of its own. The `contradiction trace` meta-check of `verify_chapter` walks the chain from one of the two contradicting expressions back to the seed instead.
 
 ---
 
@@ -271,6 +274,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 - `EqualityPropagation::drainStagedEquiProducts` at `logical_block/equality_propagation.hpp` — publication of staged statement rewrites. `rest[0]` is the original encodedStatement before args were mapped via the current class.
 - `applyEquivalenceClassToRejectedMapIntegration` (integration-revival path, see [`05_equivalence_classes.md`](05_equivalence_classes.md#extension--rejectedmapintegration)) — emits `rest[0]` = the pre-rewrite form of the emitted constituent (NOT the compound, NOT the post-rewrite form). Common authoring mistake: passing the compound in `rest[0]` — the arity check then fails because the constituent and the compound have different cores.
+- `DisintegrationProcessor::disintegrateExpr2NoDrain`, the rule of the named value ([D-1151](../40_decisions.md#d-1151)) — each other element of a witness that is a named value V: `rest[0]` the element with the witness's history-only name W (its `disintegration` row, or its `implication` row when the existence is a shot head), `rest[2]` `(=[W,V])` (its `implication` row through the uniqueness rule), both at the unfolding's scope.
 
 **Common authoring pitfalls.**
 
@@ -290,9 +294,23 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 ---
 
+## `equality contraposition`
+
+**Purpose.** Functional contraposition on equality — from a positive flat atom `(P[...])` and its negative counterpart `!(P[...])` with the same predicate and arity differing at a single argument position `a` vs `b`, emit `!(=[a,b])` at the shared or deeper scope ([D-941](../40_decisions.md#d-941)).
+
+**Producer.** `EquivalenceProcessor::deriveEqualityContrapositions` in [`logical_block/equivalence_processor.cpp`](../../../GL_Quick_VS/GL_Quick/src/logical_block/equivalence_processor.cpp).
+
+**Checker.** `check_equality_contraposition` at [`verifier.py`](../../verifier.py).
+
+**Rest fields.** Exactly two citations `(positive_atom, scope_a, negative_atom, scope_b)` whose scopes each equal or strictly ancestor-contain the conclusion scope.
+
+**Lean.** `python/proof_export/lean.py`, action `equality_contrapose`: derives `False` from `a = b` by substituting the equated term into the positive/negative pair and closing against its opposite-polarity counterpart.
+
+---
+
 ## `equalize variable` / `multiplied from`
 
-**Purpose.** A parent theorem is re-emitted with some of its bound variables identified according to a Bell partition — `multiplyImplication` at [`inference/implication_multiplier.cpp`](../../../GL_Quick_VS/GL_Quick/src/inference/implication_multiplier.cpp). Partitions that would merge two distinct free `u_*` anchor parameters into the same equivalence class are skipped (see [prover chapter](../10_pipeline/04_prover.md#multiplyimplication-bell-partition-equalisation) and [I-24](../30_invariants.md#i-24)).
+**Purpose.** *(Producer `multiplyImplication` in `inference/implication_multiplier.cpp` retired in `D-1267`; verifier tag checker remains intact per [I-16](../30_invariants.md#i-16).)* Historically, a parent theorem was re-emitted with some of its bound variables identified according to a Bell partition, skipping partitions that would merge two distinct free `u_*` anchor parameters (see [prover chapter](../10_pipeline/04_prover.md#multiplyimplication-bell-partition-equalisation) and [I-24](../30_invariants.md#i-24)).
 
 **Checker.** `check_equalize_variable` at [`verifier.py`](../../verifier.py) — **shared** by both tag keys.
 
@@ -363,7 +381,7 @@ A copy binds each name once along each scope chain: a merged class keeps its out
 
 ## `implication`
 
-**Purpose.** A compiled implication rule fired — its premise pattern was matched in hash memory at this scope and its conclusion was emitted.
+**Purpose.** A compiled implication rule fired — its premise pattern was matched in hash memory at this scope and its conclusion was emitted. A few producers apply a rule without a join firing and write the same row shape; one is the rule of the named value, which derives `(=[W,V])` through an installed uniqueness rule while it unfolds an existence ([D-1151](../40_decisions.md#d-1151); the rule and its scope, then the premise instances sorted by text and scope as the join cites them).
 
 **Checker.** `check_implication` at [`verifier.py`](../../verifier.py) — the most frequently-fired checker.
 
@@ -465,7 +483,7 @@ History: pre-D-35 the tag was claimed retired (replaced by `or theorem`). `or th
 
 ## `or convergence`
 
-**Equality-supported extension.** A row can cite different actual case facts plus positive equalities. `python/proof_export/or_convergence.py`, `match_equality_convergence`, checks one source and the necessary equality paths separately under each case scope, using that scope and ancestors only and accounting for every dependency. Retired cases retain explicit refutations. The verifier requires every cited pair to exist; the certificate records dependency indexes; Lean applies equalities inside each case before OR elimination. The exact-expression layout below remains the legacy contract. See [I-263](../30_invariants.md#i-263).
+**Equality-supported extension.** A row can cite different actual case facts plus positive equalities. `python/proof_export/or_convergence.py`, `match_equality_convergence`, checks one source and the necessary equality paths separately under each case scope (preferring branch-local `scope == branch` dependencies over visible ancestor-scope dependencies, [D-1096](../40_decisions.md#d-1096)), using that scope and ancestors only and accounting for every dependency. Retired cases retain explicit refutations. The verifier requires every cited pair to exist; the certificate records dependency indexes; Lean applies equalities inside each case before OR elimination. The exact-expression layout below remains the legacy contract. See [I-263](../30_invariants.md#i-263).
 
 **Purpose (mathematical contract).** An `or convergence` row certifies that the conclusion `line.expression` holds under EVERY branch of the case split on the OR cited in `rest[0]` — derived in each surviving branch, and discharged by reductio in each retired branch (dead-branch retirement: the branch's asserted disjunct is refuted) — and is therefore promoted to the OR's parent scope cited in `rest[1]`.
 
@@ -647,9 +665,9 @@ Read: inside the step chapter, `(in2[v4,v1,s])` — meaning `s(v4) = v1` — is 
 
 ## `task formulation`
 
-**Purpose.** A root premise of the theorem under proof, asserted without justification at the top of the chapter. In contradiction chapters, the assumed seed also carries this tag — always the exact negation of the theorem's head (the un-negated head for a negated-head theorem; the negated head for a positive-head theorem proved by reductio, [D-214](../40_decisions.md#d-214)).
+**Purpose.** A root premise of the theorem under proof, asserted without justification at the top of the chapter. In contradiction chapters, the assumed seed also carries this tag — always the exact negation of the theorem's head (the un-negated head for a negated-head theorem; the negated head for a positive-head theorem proved by reductio, [D-214](../40_decisions.md#d-214)). The assumption of a contradiction scope carries it too, at that scope: the negation of the scope's product, in either polarity (section `contradiction`, *Contradiction-scope polarity*).
 
-**Checker.** `check_task_formulation` at [`verifier.py`](../../verifier.py).
+**Checker.** `check_task_formulation` at [`verifier.py`](../../../python/verifier.py).
 
 **Example (end of 0_single_chapter_proof.txt):**
 
@@ -660,7 +678,7 @@ Read: inside the step chapter, `(in2[v4,v1,s])` — meaning `s(v4) = v1` — is 
 
 Two premises of the theorem `(>[i0,s,+,i1](AnchorPeano[...])(>[v1](in2[i0,v1,s])(in3[i0,i1,v1,+])))`. Both at the root of the chapter — their truth is assumed (the chapter proves the head follows from them).
 
-**Validation.** LHS must disintegrate to one of the theorem's premises (or the anchor, which is always a premise by structure).
+**Validation.** At `main`, LHS must disintegrate to one of the theorem's premises (or the anchor, which is always a premise by structure), or be the negation of the theorem's head. Below `main`, the row must sit at a contradiction scope `…_boundary_contradiction_<P>` and be the negation of `P`: `S` for `P = !S`, `!P` for a positive `P` ([D-1014](../40_decisions.md#d-1014)); every other row below `main` fails.
 
 ---
 
@@ -767,7 +785,7 @@ A non-zero `self-reference` count in the final tally is always a bug — it mean
 
 ## Internal-only labels (live in `exprOriginMap`, never in chapter rows)
 
-- `hypothesis` — terminal provenance (one tag, zero dependencies) of a hypothesis-scope constituent deposited by `disintegrateExprHypothetically` via internal mail, written at the `_hypo_` validity only. Hypothesis constituents steer proof direction but are not part of any proof; a `buildStack` emission assert guarantees the label never reaches a chapter row, so the verifier has no checker for it by design. See [D-259](../40_decisions.md#d-259).
+- `hypothesis` *(retired in [`D-1268`](../40_decisions.md#d-1268))* — formerly a terminal provenance label of a hypothesis-scope constituent deposited by the deleted `disintegrateExprHypothetically` via internal mail at `_hypo_` validity only. Never emitted into chapter rows; the verifier has no checker for it by design. See [D-259](../40_decisions.md#d-259).
 
 History (D-35, 2026-05-03). The tags `or branch proven` and `or branch assumption` were previously listed here as "retired but still written internally, overridden before export". The override never existed. FTA-rung-1 chapter rows carried the live tags, the verifier did not register them in `TAG_CHECKERS`, and they showed up as `<unknown:…>` failures in incubator runs. D-35 promotes both tags to first-class `TAG_CHECKERS` entries with full structural validation; see the per-tag sections above.
 

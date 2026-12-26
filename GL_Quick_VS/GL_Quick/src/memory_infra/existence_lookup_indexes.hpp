@@ -14,29 +14,25 @@ namespace gl {
 /// @details Append-only key gains extend the index. A count/insert-epoch
 /// difference detects erasure or reset and rebuilds it before querying.
 /// Canonical replacement clears this derived object at the owning lifecycle seam.
-/// Labels and postings use the owning arena and have no canonical deload facets.
+/// Postings use the owning arena and have no canonical deload facets.
 class ExistenceKeyLookup {
-    DirtyState dirty_ = DirtyState::Clean;
     int32_t scanned_ = 0;
     uint32_t epoch_ = 0;
     bool built_ = false;
 public:
-    ColdHashSet<BytesKeyStore> labels;
     OrPostingIndex<int64_t> postings;
 
     /// @brief Bind an empty derived lookup to its owning arena.
     /// @details No logical keys are created by construction.
     /// @param arena Resident owning arena, which outlives this object.
     /// @return An empty lookup.
-    explicit ExistenceKeyLookup(LbArena* arena)
-        : labels(arena, &dirty_), postings(arena) {}
+    explicit ExistenceKeyLookup(LbArena* arena) : postings(arena) {}
 
-    /// @brief Release every derived label and posting.
+    /// @brief Release every derived posting.
     /// @details Call before canonical release or replacement, while resident.
     /// @return Void.
     void clear() {
         postings.clear();
-        labels.resetToFresh();
         scanned_ = 0;
         epoch_ = 0;
         built_ = false;
@@ -44,12 +40,12 @@ public:
 
     /// @brief Extend or rebuild the projection of the current key set.
     /// @details The projector is called only for keys not yet indexed. It must
-    /// not mutate the source map; it may intern labels in this derived lookup.
+    /// not mutate the source map or allocate derived label state.
     /// Erasure plus insertion at the same count also forces a rebuild.
     /// @tparam Map A typed cold map or set with packed int64_t keys.
-    /// @tparam Project A callback mapping a packed key to its lookup label.
+    /// @tparam Project A callback mapping a packed key to its `int64_t` posting key.
     /// @param map Authoritative resident map.
-    /// @param project Pure key projection apart from derived label allocation.
+    /// @param project Pure key projection producing the indexed `int64_t` key.
     /// @return Void.
     template<class Map, class Project>
     void ensureCurrent(const Map& map, Project&& project) {
@@ -81,9 +77,9 @@ public:
     }
 
     /// @brief Account for all derived storage in arena compaction.
-    /// @details Includes normalized labels and posting structures.
+    /// @details Includes derived posting structures.
     /// @return Live bytes owned by the lookup.
-    int64_t liveBytes() const { return peak_snapshot::measure("labels", labels, [&] { return labels.liveBytes(); }) + peak_snapshot::measure("postings", postings, [&] { return postings.liveBytes(); }); }
+    int64_t liveBytes() const { return peak_snapshot::measure("postings", postings, [&] { return postings.liveBytes(); }); }
 };
 
 /// @brief Index source/scope identities to the parked keys retaining them.
@@ -150,7 +146,7 @@ public:
 /// Canonical release, scope wipe and discharge clear them; raw eviction retains
 /// their pages and descriptors. Fresh clones reconstruct from canonical sources.
 struct ExistenceLookupIndexes {
-    ExistenceKeyLookup algebraDemand, integrationDemand, integrationSet, receipts;
+    ExistenceKeyLookup receipts;
     ExistenceSourceLookup algebraSources, integrationSources;
 
     /// @brief Bind all lookups to one logic block's arena.
@@ -158,23 +154,20 @@ struct ExistenceLookupIndexes {
     /// @param arena Resident owning arena.
     /// @return Empty derived lookups.
     explicit ExistenceLookupIndexes(LbArena* arena)
-        : algebraDemand(arena), integrationDemand(arena), integrationSet(arena),
-          receipts(arena), algebraSources(arena), integrationSources(arena) {}
+        : receipts(arena), algebraSources(arena), integrationSources(arena) {}
 
     /// @brief Clear all derived state at a logical or canonical lifecycle seam.
     /// @details Call while the arena is resident and before releasing its pages.
     /// @return Void.
     void clear() {
-        algebraDemand.clear(); integrationDemand.clear(); integrationSet.clear();
         receipts.clear(); algebraSources.clear(); integrationSources.clear();
     }
 
     /// @brief Include every lookup in the owning arena's live-byte accounting.
     /// @details The canonical source-record footprint remains separately measured.
-    /// @return Total live bytes of the six lookups.
+    /// @return Total live bytes of the three lookups.
     int64_t liveBytes() const {
-        return peak_snapshot::measure("algebraDemand", algebraDemand, [&] { return algebraDemand.liveBytes(); }) + peak_snapshot::measure("integrationDemand", integrationDemand, [&] { return integrationDemand.liveBytes(); })
-            + peak_snapshot::measure("integrationSet", integrationSet, [&] { return integrationSet.liveBytes(); }) + peak_snapshot::measure("receipts", receipts, [&] { return receipts.liveBytes(); })
+        return peak_snapshot::measure("receipts", receipts, [&] { return receipts.liveBytes(); })
             + peak_snapshot::measure("algebraSources", algebraSources, [&] { return algebraSources.liveBytes(); }) + peak_snapshot::measure("integrationSources", integrationSources, [&] { return integrationSources.liveBytes(); });
     }
 };

@@ -16,5 +16,18 @@ template<class Owner, class... Args> static decltype(auto) expandCanonicalCompac
 template<class Owner, class... Args> static decltype(auto) removeCompactExpansion(Owner& target, Args&&... args) { return target.removeCompactExpansion(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) canonicalEqualityDeps(Owner& target, Args&&... args) { return target.canonicalEqualityDeps(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) expandCanonicalIntegrationCompact(Owner& target, Args&&... args) { return target.expandCanonicalIntegrationCompact(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) readCompactExpansionRecord(Args&&... args) { return CompactRuleProcessor::readCompactExpansionRecord(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) loadStatementLevelRun(Args&&... args) { return CompactRuleProcessor::loadStatementLevelRun(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) carrierHasArguments(Args&&... args) { return CompactRuleProcessor::carrierHasArguments(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) originHistoryCapacity(Owner& target, Args&&... args) { return target.originHistoryCapacity(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) copyNameToScratch(Args&&... args) { return CompactRuleProcessor::copyNameToScratch(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) assertNoOwnerlessRuleRemovalsPending(Args&&... args) { return CompactRuleProcessor::assertNoOwnerlessRuleRemovalsPending(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) canonicalCompactWithinLimits(Owner& target, Args&&... args) { return target.canonicalCompactWithinLimits(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) statementCanonicalPresentAtScope(Args&&... args) { return CompactRuleProcessor::statementCanonicalPresentAtScope(std::forward<Args>(args)...); }
+template<bool IsIntegration, class Owner, class... Args> static decltype(auto) drainPendingCanonicalCarriers(Owner& target, Args&&... args) { return target.template drainPendingCanonicalCarriers<IsIntegration>(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) recordNewlyHeldDemandBuiltRule(Owner& target, Args&&... args) { return target.recordNewlyHeldDemandBuiltRule(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) holdAndRecordCompactCopy(Args&&... args) { return CompactRuleProcessor::holdAndRecordCompactCopy(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) recordOriginAndMailOut(Args&&... args) { return CompactRuleProcessor::recordOriginAndMailOut(std::forward<Args>(args)...); }
+template<class... Args> static decltype(auto) appendCompactExpansionByIds(Args&&... args) { return CompactRuleProcessor::appendCompactExpansionByIds(std::forward<Args>(args)...); }
 };
 }

@@ -1,9 +1,9 @@
 {
   "next_counters": {
     "and": 30,
-    "existence": 35,
-    "implication": 7961,
-    "or": 46
+    "existence": 29,
+    "implication": 7061,
+    "or": 26
   },
   "replacements": {
     "implication78": {

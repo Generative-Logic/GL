@@ -26,6 +26,11 @@ SupportingRuleCompiler(CompiledDefinitionRegistry& definitions, StructuralCompil
         /// @details Uses only single-premise disintegration products. Conjunction
         /// families retain their source order and every covering subset; generated
         /// auxiliaries never become new defining elements or generation families.
+        /// A contraposition record pushed onto a grouped carrier that was prepared
+        /// before the call moves the registry's discover walk generation
+        /// (`CompiledDefinitionRegistry::advanceDiscoverWalkGeneration`,
+        /// D-1110): a burst's discover walk may
+        /// have read the carrier's empty list.
         /// @return Void.
         /// @invariant Compilation and canonical reference completion precede workers.
 void compileContrapositionFamilies();
@@ -128,6 +133,19 @@ public:
         /// @return True for precisely a public single-premise implication definition
         /// whose head leaves a premise-bound variable uncovered.
 static bool isContrapositionUncoveredDefinition(const LogicalEntity& entity, bool publicDefinition);
+
+/// @brief Recognize a single-premise implication whose contrapositive is itself.
+/// @details A rule `A => !A` or `!A => A` (such as `empty` or `emptyRelation`)
+/// has `negate(head) == premise`, so reversing it reproduces the identical
+/// implication. Preparing a reversal adds no new rule, and for a configured
+/// public definition whose whole body is that implication (`D-349`) compiling
+/// the reversal deduplicates back to the public definition name instead of an
+/// `implication<N>` compact. Contraposition preparation skips such rules; the
+/// forward rule stays installed.
+/// @param entity Compiled candidate implication.
+/// @return True for precisely a single-premise implication whose negated head
+///         equals its premise.
+static bool isContrapositionSelfReversal(const LogicalEntity& entity);
 
 /// @brief Visit every compiled definition in map order, saying whether it was
 ///        added since a pass recorded the entries present.

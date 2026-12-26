@@ -252,21 +252,14 @@ def disintegrate_implication(expr_for_desintegration, chain):
 # replace_keys_in_string (regex-based)
 # ---------------------------------------------------------------------------
 
-_regex_cache = {}
-
-
-def _get_compiled_regex(keys) -> re.Pattern:
-    key_tuple = tuple(sorted(keys))
-    if key_tuple not in _regex_cache:
-        escaped_keys = [re.escape(key) for key in key_tuple]
-        pattern = r'(?<=[\[,])(' + '|'.join(escaped_keys) + r')(?=[\],])'
-        _regex_cache[key_tuple] = re.compile(pattern)
-    return _regex_cache[key_tuple]
+_ARG_TOKEN_RE = re.compile(r'(?<=[\[,])([^,\[\]]+)(?=[\],])')
 
 
 def replace_keys_in_string(big_string: str, replacement_map: Dict[str, str]) -> str:
-    if not replacement_map:
+    """Replace argument-slot tokens in `big_string` using one precompiled regex."""
+    if not replacement_map or "[" not in big_string:
         return big_string
-
-    regex = _get_compiled_regex(replacement_map.keys())
-    return regex.sub(lambda m: replacement_map.get(m.group(1), m.group(1)), big_string)
+    assert not any("," in k or "[" in k or "]" in k for k in replacement_map), (
+        "replacement keys cannot span argument delimiters"
+    )
+    return _ARG_TOKEN_RE.sub(lambda m: replacement_map.get(m.group(1), m.group(1)), big_string)

@@ -480,7 +480,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": []
@@ -923,7 +923,6 @@
     "max_partition_size": 5,
     "minLenLongKey": 5,
     "minNumOperatorsKey": 2,
-    "sizeAllPermutationsAna": 7,
     "skip_eq_classes": false,
     "standardMaxSecondaryNumber": 1,
     "trackHistory": true,

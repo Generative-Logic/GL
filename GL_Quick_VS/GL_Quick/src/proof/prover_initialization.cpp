@@ -49,7 +49,7 @@ namespace gl {
 /// @details Stores explicit references to the owners; construction does not run initialization.
 /// @param parameters Existing batch state or operation used during initialization.
 /// @param body Existing batch state or operation used during initialization.
-/// @param allMappingsAna Existing batch state or operation used during initialization.
+/// @param allMappingsAna Pool-backed mapping table populated during initialization.
 /// @param globalDependencies Existing batch state or operation used during initialization.
 /// @param definitions Existing batch state or operation used during initialization.
 /// @param anchorInfo Existing batch state or operation used during initialization.
@@ -60,11 +60,12 @@ namespace gl {
 /// @param supportingRuleCompiler Existing batch state or operation used during initialization.
 /// @param compilationPersistence Existing batch state or operation used during initialization.
 /// @param compilationReuse Reuse component whose state a precompiled configuration replaces.
+/// @param requiredPremises Optional receiver for configured `required_premises` rules.
 /// @return Constructed initialization interface.
 /// @brief Release the initialization interface.
 /// @return No value.
 ProverInitialization::~ProverInitialization() = default;
-ProverInitialization::ProverInitialization(ProverParameters& parameters, Memory& body, std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse) : parameters(parameters), body(body), allMappingsAna(allMappingsAna), globalDependencies(globalDependencies), definitions(definitions), anchorInfo(anchorInfo), anchorID_(anchorID_), permanentBodies(permanentBodies), logicalCores(logicalCores), structuralCompiler(structuralCompiler), supportingRuleCompiler(supportingRuleCompiler), compilationPersistence(compilationPersistence), compilationReuse(compilationReuse) {}
+ProverInitialization::ProverInitialization(ProverParameters& parameters, Memory& body, StaticMappingsTable& allMappingsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse, std::vector<RequiredPremiseRule>* requiredPremises) : parameters(parameters), body(body), allMappingsAna(allMappingsAna), globalDependencies(globalDependencies), definitions(definitions), anchorInfo(anchorInfo), anchorID_(anchorID_), permanentBodies(permanentBodies), logicalCores(logicalCores), structuralCompiler(structuralCompiler), supportingRuleCompiler(supportingRuleCompiler), compilationPersistence(compilationPersistence), compilationReuse(compilationReuse), requiredPremises(requiredPremises) {}
 /// @brief Initialize the configuration, compiler and memory services for one batch.
 /// @details Executes the existing configuration loads, phase 2 settings, pool
 /// setup, mapping construction, registry load and rule preparation in their
@@ -92,12 +93,19 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 
     // Path logic matches readSimpleFacts / saveProvedTheorems
     fs::path configPath = gl::batchConfigPath(anchorID);
+    std::optional<std::string> configuredAnchorName;
+    std::vector<RequiredPremiseRule> parsedRequiredPremises;
+    if (requiredPremises != nullptr) requiredPremises->clear();
 
     if (fs::exists(configPath)) {
         try {
             std::ifstream f(configPath);
             nlohmann::json j;
             f >> j;
+
+            if (j.contains("anchor_name") && j["anchor_name"].is_string()) {
+                configuredAnchorName = j["anchor_name"].get<std::string>();
+            }
 
             if (j.contains("prover_parameters")) {
                 auto& pp = j["prover_parameters"];
@@ -107,7 +115,6 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 if (pp.contains("maxSizeTargetSetMapping")) parameters.maxSizeTargetSetMapping = pp["maxSizeTargetSetMapping"];
                 if (pp.contains("maxNumberSecondaryVariables")) parameters.maxNumberSecondaryVariables = pp["maxNumberSecondaryVariables"];
                 if (pp.contains("maxNumberSecondaryVariablesOrint")) parameters.maxNumberSecondaryVariablesOrint = pp["maxNumberSecondaryVariablesOrint"];
-                if (pp.contains("sizeAllPermutationsAna")) parameters.sizeAllPermutationsAna = pp["sizeAllPermutationsAna"];
                 if (pp.contains("minNumOperatorsKey")) parameters.minNumOperatorsKey = pp["minNumOperatorsKey"];
                 if (pp.contains("maxIterationNumberVariable")) parameters.maxIterationNumberVariable = pp["maxIterationNumberVariable"];
                 if (pp.contains("maxIntegrationDepth")) {
@@ -171,14 +178,16 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 if (pp.contains("skip_eq_classes")) parameters.skip_eq_classes = pp["skip_eq_classes"];
                 if (pp.contains("incubator_mode")) parameters.incubator_mode = pp["incubator_mode"];
                 if (pp.contains("axed_anchor_exception")) parameters.axed_anchor_exception = pp["axed_anchor_exception"];
-                if (pp.contains("allow_multiplication")) parameters.allow_multiplication = pp["allow_multiplication"];
-                if (pp.contains("max_partition_size")) parameters.max_partition_size = pp["max_partition_size"];
+                assert((!pp.contains("allow_multiplication") || !pp["allow_multiplication"].get<bool>())
+                    && "allow_multiplication has been retired and must be false");
                 if (pp.contains("max_or_depth")) parameters.max_or_depth = pp["max_or_depth"];
                 if (pp.contains("disable_lb_split")) parameters.disable_lb_split = pp["disable_lb_split"];
                 if (pp.contains("lb_split")) parameters.lb_split = pp["lb_split"];
                 if (pp.contains("min_split_work")) parameters.min_split_work = pp["min_split_work"];
-                if (pp.contains("enable_quiesce_skip")) parameters.enable_quiesce_skip = pp["enable_quiesce_skip"];
-                if (pp.contains("enable_extent_deload")) parameters.enable_extent_deload = pp["enable_extent_deload"];
+                assert((!pp.contains("enable_quiesce_skip") || pp["enable_quiesce_skip"].get<bool>())
+                    && "enable_quiesce_skip fallback has been retired and must be true");
+                assert((!pp.contains("enable_extent_deload") || pp["enable_extent_deload"].get<bool>())
+                    && "enable_extent_deload fallback has been retired and must be true");
                 if (pp.contains("allow_ssd_deload")) parameters.allow_ssd_deload = pp["allow_ssd_deload"];
                 // Memory-size knobs (static pool/block/page, persistent
                 // pool/block, hot-arena) are intentionally NOT read from the
@@ -197,8 +206,6 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 parameters.inference_engine = parameters.incubator_mode
                     ? InferenceEngine::join : InferenceEngine::hash;
                 const bool joinBatch = parameters.inference_engine == InferenceEngine::join;
-                assert((!joinBatch || !parameters.allow_multiplication)
-                    && "an incubator batch matches rules by a join, which reads every rule as written: allow_multiplication must be off");
                 gl::join_mode::setEnabled(joinBatch);
                 // The blocks below the anchor of an incubator batch that
                 // bans disintegration read the anchor's facts from the
@@ -249,6 +256,33 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 parameters.commutativeAnchorPositionCount);
             readDeclaredOperators("cancellative_operators", parameters.cancellativeAnchorPositions,
                 parameters.cancellativeAnchorPositionCount);
+            if (j.contains("required_premises")) {
+                const nlohmann::json& rpList = j["required_premises"];
+                assert(rpList.is_array() && "required_premises must be an array");
+                for (const nlohmann::json& rp : rpList) {
+                    assert(rp.is_object() && rp.contains("premise") && rp.contains("requires")
+                        && rp.contains("shared_slots")
+                        && "required_premises entry requires premise, requires, shared_slots");
+                    assert(rp["premise"].is_string() && rp["requires"].is_string()
+                        && rp["shared_slots"].is_array() && !rp["shared_slots"].empty()
+                        && "required_premises entry requires valid types and non-empty shared_slots");
+                    RequiredPremiseRule rule;
+                    rule.premise = rp["premise"].get<std::string>();
+                    rule.requires = rp["requires"].get<std::string>();
+                    assert(!rule.premise.empty() && !rule.requires.empty() && rule.premise != rule.requires
+                        && "required_premises: premise and requires must be distinct non-empty MPLs");
+                    for (const nlohmann::json& pairJson : rp["shared_slots"]) {
+                        assert(pairJson.is_array() && pairJson.size() == 2
+                            && pairJson[0].is_number_integer() && pairJson[1].is_number_integer()
+                            && "required_premises: shared_slots entry must be integer pair [pSlot, rSlot]");
+                        const int ps = pairJson[0].get<int>();
+                        const int rs = pairJson[1].get<int>();
+                        assert(ps >= 1 && rs >= 1 && "required_premises: slot indices count from 1");
+                        rule.sharedSlots.emplace_back(ps, rs);
+                    }
+                    parsedRequiredPremises.push_back(std::move(rule));
+                }
+            }
         }
         catch (const std::exception& e) {
             std::cerr << "Warning: Failed to load config from " << configPath << ": " << e.what() << std::endl;
@@ -257,12 +291,6 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 
     assert(parameters.maxNumberFilteredStatements > 0
         && parameters.maxNumberFilteredStatements <= ExecutionParameters::MAX_FILTERED_POSITION_CODE);
-    // No rule key holds more than MAX_EXPRESSIONS premises, so no longer rule
-    // fires in any batch; the flat integration walk drops every longer variant
-    // on that bound (D-805).
-    assert(parameters.sizeAllPermutationsAna >= 0
-        && parameters.sizeAllPermutationsAna <= ExecutionParameters::MAX_EXPRESSIONS
-        && "sizeAllPermutationsAna exceeds the largest rule key (MAX_EXPRESSIONS)");
     // The phase 2 matcher is the join in every batch (D-899,
     // D-897). An incubator batch is a join batch; every
     // other batch matches by the join in the restricted setting below, while
@@ -317,7 +345,7 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 
     std::cout << "[INIT] generating all mappings (defSet=" << parameters.maxSizeDefSetMapping
               << ", targetSet=" << parameters.maxSizeTargetSetMapping << ")..." << std::endl;
-    allMappingsAna = generateAllMappings(
+    allMappingsAna.build(
         parameters.maxSizeDefSetMapping,
         parameters.maxSizeTargetSetMapping
     );
@@ -347,26 +375,35 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 
     this->anchorID_ = anchorID;
 
-    // Check for explicit anchor_name override in config JSON
     std::string effectiveAnchorID = anchorID;
-    if (fs::exists(configPath)) {
-        try {
-            std::ifstream f2(configPath);
-            nlohmann::json j2;
-            f2 >> j2;
-            if (j2.contains("anchor_name")) {
-                std::string anchorName = j2["anchor_name"].get<std::string>();
-                // anchor_name is the full key (e.g. "AnchorIncubator"),
-                // but initAnchor prepends "Anchor", so strip it
-                if (anchorName.substr(0, 6) == "Anchor") {
-                    effectiveAnchorID = anchorName.substr(6);
-                }
-            }
-        } catch (...) {}
+    if (configuredAnchorName && configuredAnchorName->substr(0, 6) == "Anchor") {
+        effectiveAnchorID = configuredAnchorName->substr(6);
     }
     std::cout << "[INIT] initAnchor (effectiveID=" << effectiveAnchorID << ")..." << std::endl;
     anchorInfo = initAnchor(this->definitions.configurations(), effectiveAnchorID);
+    anchorInfo.syncStatic();
     std::cout << "[INIT] initAnchor done." << std::endl;
+
+    {
+        const auto& cfgMap = this->definitions.configurations();
+        for (const RequiredPremiseRule& rule : parsedRequiredPremises) {
+            assert(rule.premise != anchorInfo.name && rule.requires != anchorInfo.name
+                && "required_premises: anchor cannot appear in premise or requires");
+            const auto pIt = cfgMap.find(rule.premise);
+            const auto rIt = cfgMap.find(rule.requires);
+            assert(pIt != cfgMap.end() && "required_premises: premise MPL missing from batch definitions");
+            assert(rIt != cfgMap.end() && "required_premises: requires MPL missing from batch definitions");
+            const int pArity = pIt->second.arity;
+            const int rArity = rIt->second.arity;
+            for (const auto& [ps, rs] : rule.sharedSlots) {
+                assert(ps >= 1 && ps <= pArity && "required_premises: premise slot exceeds MPL arity");
+                assert(rs >= 1 && rs <= rArity && "required_premises: requires slot exceeds MPL arity");
+            }
+        }
+        if (requiredPremises != nullptr) {
+            *requiredPremises = std::move(parsedRequiredPremises);
+        }
+    }
 
     permanentBodies.clear();
     permanentBodies.push_back(&body);
@@ -413,6 +450,7 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
         supportingRuleCompiler.compileContrapositionFamilies();
         supportingRuleCompiler.compileDisintegrationPackages();
     }
+    definitions.syncStaticImage();
 }
 /// @brief Enumerate the finite argument mappings used by the request pipeline.
 /// @details Preserves packed-key order and mixed-radix enumeration of every function for the configured arity ranges.
@@ -420,7 +458,16 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 /// @param m Exclusive target-size limit.
 /// @return Existing mapping table indexed by packed domain and target sizes.
 std::map<int64_t, std::vector<std::vector<int>>> ProverInitialization::generateAllMappings(int n, int m) {
-        std::map<int64_t, std::vector<std::vector<int>>> functionMap;
+        using MappingTable = std::map<int64_t, std::vector<std::vector<int>>>;
+        static std::mutex cacheMutex;
+        static std::map<std::pair<int, int>, MappingTable> cache;
+        {
+            std::lock_guard<std::mutex> lock(cacheMutex);
+            const auto found = cache.find({n, m});
+            if (found != cache.end()) return found->second;
+        }
+
+        MappingTable functionMap;
         // Order-preserving only for non-negative halves (Rule-19 contract
         // documentation; i and j are positive loop indices here).
         constexpr auto packMappingKey = [](int i, int j) -> int64_t {
@@ -450,13 +497,14 @@ std::map<int64_t, std::vector<std::vector<int>>> ProverInitialization::generateA
                         f[static_cast<std::size_t>(pos)] = static_cast<int>(value % j);
                         value /= j;
                     }
-                    functions.push_back(f);
+                    functions.push_back(std::move(f));
                 }
 
-                functionMap[packMappingKey(i, j)] = functions;
+                functionMap.emplace(packMappingKey(i, j), std::move(functions));
             }
         }
 
-        return functionMap;
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        return cache.emplace(std::make_pair(n, m), std::move(functionMap)).first->second;
     }
 }

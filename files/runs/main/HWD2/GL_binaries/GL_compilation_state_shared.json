@@ -1,0 +1,40 @@
+{
+  "next_counters": {
+    "and": 49,
+    "existence": 81,
+    "implication": 19439,
+    "or": 286
+  },
+  "replacements": {
+    "existence29": {
+      "arguments": [
+        3,
+        4,
+        1,
+        2,
+        5,
+        6,
+        7
+      ],
+      "target": "incEq"
+    },
+    "implication76": {
+      "arguments": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "target": "agree"
+    },
+    "implication78": {
+      "arguments": [
+        1,
+        2
+      ],
+      "target": "subset"
+    }
+  },
+  "schema": 1
+}

@@ -1,0 +1,69 @@
+(=[T,R])	main	implication	(>[](implication75[T,R])(>[](implication75[R,T])(=[T,R])))	main	(implication75[T,R])	main	(implication75[R,T])	main
+(implication75[T,R])	main	validity name	(in2[x,y,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(implication75[R,T])	main	validity name	(in2[z,t,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(>[](implication75[T,R])(>[](implication75[R,T])(=[T,R])))	main	expansion	(implication6809[T,R])	main
+(implication6809[T,R])	main	reformulation for integration and	(&(implication75[T,R])(implication75[R,T]))_integration_goal	main
+(&(implication75[T,R])(implication75[R,T]))_integration_goal	main	expansion for integration	(=[T,R])_integration_goal	main
+(in2[x,y,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	equality1	(in2[x,u,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	(=[u,y])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(=[u,y])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[k̃,g̃](sequence[N,+,i0,k̃,g̃])(>[ĩ,t̃](termAt[*,ĩ,g̃,f̃,t̃])(>[x̃](termAt[*,ĩ,g̃,f̃,x̃])(=[t̃,x̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(sequence[N,+,i0,k,g])	main	(sequence[N,+,i0,m,f])	main	(termAt[*,x,g,f,u])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	(termAt[*,x,g,f,y])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(termAt[*,x,g,f,y])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,T])(termAt[*,x̃,g,f,ỹ]))	main	(in2[x,y,T])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(termAt[*,x,g,f,u])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,R])(termAt[*,x̃,g,f,ỹ]))	main	(in2[x,u,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(in2[x,u,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	disintegration	!(>[u](in[u,N])!(in2[x,u,R]))	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+!(>[u](in[u,N])!(in2[x,u,R]))	main_boundary_(=[T,R])_subproof_(implication75[T,R])	expansion	(existence0[N,x,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(existence0[N,x,R])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,R]))	main	(in[x,X])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(in[x,X])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,T])(in[x̃,X]))	main	(in2[x,y,T])	main_boundary_(=[T,R])_subproof_(implication75[T,R])
+(in2[x,y,T])	main_boundary_(=[T,R])_subproof_(implication75[T,R])	premise element	(>[x,y](in2[x,y,T])(in2[x,y,R]))_integration_goal	main
+(>[x,y](in2[x,y,T])(in2[x,y,R]))_integration_goal	main	expansion for integration	(implication75[T,R])_integration_goal	main
+(in2[z,t,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	equality1	(in2[z,y₁,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	(=[y₁,t])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(=[y₁,t])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[k̃,g̃](sequence[N,+,i0,k̃,g̃])(>[ĩ,t̃](termAt[*,ĩ,g̃,f̃,t̃])(>[x̃](termAt[*,ĩ,g̃,f̃,x̃])(=[t̃,x̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(sequence[N,+,i0,k,g])	main	(sequence[N,+,i0,m,f])	main	(termAt[*,z,g,f,y₁])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	(termAt[*,z,g,f,t])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(termAt[*,z,g,f,t])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[x̃,ỹ](in2[x̃,ỹ,R])(termAt[*,x̃,g,f,ỹ]))	main	(in2[z,t,R])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(termAt[*,z,g,f,y₁])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[x̃,ỹ](in2[x̃,ỹ,T])(termAt[*,x̃,g,f,ỹ]))	main	(in2[z,y₁,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(in2[z,y₁,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	disintegration	!(>[y₁](in[y₁,N])!(in2[z,y₁,T]))	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+!(>[y₁](in[y₁,N])!(in2[z,y₁,T]))	main_boundary_(=[T,R])_subproof_(implication75[R,T])	expansion	(existence0[N,z,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(existence0[N,z,T])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,T]))	main	(in[z,X])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(in[z,X])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,n])(in[m̃,X])))	main	(preorder[N,+,i0,z])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	(preorder[N,+,z,n])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(preorder[N,+,i0,z])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[m̃](in[m̃,Y])(preorder[N,+,i0,m̃]))	main	(in[z,Y])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(preorder[N,+,z,n])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[ñ](in[ñ,Y])(preorder[N,+,ñ,n]))	main	(in[z,Y])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(in[z,Y])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	implication	(>[x̃,ỹ](in2[x̃,ỹ,R])(in[x̃,Y]))	main	(in2[z,t,R])	main_boundary_(=[T,R])_subproof_(implication75[R,T])
+(in2[z,t,R])	main_boundary_(=[T,R])_subproof_(implication75[R,T])	premise element	(>[z,t](in2[z,t,R])(in2[z,t,T]))_integration_goal	main
+(>[z,t](in2[z,t,R])(in2[z,t,T]))_integration_goal	main	expansion for integration	(implication75[R,T])_integration_goal	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,R]))	main	expansion	(implication6[X,N,R])	main
+(implication6[X,N,R])	main	equality1	(implication6[Y,N,R])	main	(=[Y,X])	main
+(=[Y,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,n,X])	main	(interval[N,+,i0,n,Y])	main
+(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,n])(in[m̃,X])))	main	expansion	(implication43[N,+,i0,n,X])	main
+(implication43[N,+,i0,n,X])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main	expansion	(interval[N,+,i0,n,X])	main
+(interval[N,+,i0,n,X])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[T,X,N]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,T])(in[x̃,X]))	main	expansion	(implication0[T,X])	main
+(implication0[T,X])	main	disintegration	(&(&(&(implication0[T,X])(implication1[T,N]))(implication6[X,N,T]))(implication7[X,T]))	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,T]))	main	expansion	(implication6[X,N,T])	main
+(implication6[X,N,T])	main	disintegration	(&(&(&(implication0[T,X])(implication1[T,N]))(implication6[X,N,T]))(implication7[X,T]))	main
+(&(&(&(implication0[T,X])(implication1[T,N]))(implication6[X,N,T]))(implication7[X,T]))	main	expansion	(fXY[T,X,N])	main
+(fXY[T,X,N])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[T,X,N]))	main
+!(>[X](interval[N,+,i0,n,X])!(fXY[T,X,N]))	main	expansion	(sequence[N,+,i0,n,T])	main
+(sequence[N,+,i0,n,T])	main	disintegration	(&(sequence[N,+,i0,n,T])(implication7081[T,*,g,f]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,T])(termAt[*,x̃,g,f,ỹ]))	main	expansion	(implication7081[T,*,g,f])	main
+(implication7081[T,*,g,f])	main	disintegration	(&(sequence[N,+,i0,n,T])(implication7081[T,*,g,f]))	main
+(&(sequence[N,+,i0,n,T])(implication7081[T,*,g,f]))	main	expansion	(termSeq[N,+,*,i0,n,g,f,T])	main
+(implication6[Y,N,R])	main	disintegration	(&(&(&(implication0[R,Y])(implication1[R,N]))(implication6[Y,N,R]))(implication7[Y,R]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,R])(in[x̃,Y]))	main	expansion	(implication0[R,Y])	main
+(implication0[R,Y])	main	disintegration	(&(&(&(implication0[R,Y])(implication1[R,N]))(implication6[Y,N,R]))(implication7[Y,R]))	main
+(>[m̃](in[m̃,Y])(preorder[N,+,i0,m̃]))	main	expansion	(implication41[Y,N,+,i0])	main
+(implication41[Y,N,+,i0])	main	disintegration	(&(&(&(&(implication41[Y,N,+,i0])(implication42[Y,N,+,n]))(implication43[N,+,i0,n,Y]))(in[i0,N]))(in[n,N]))	main
+(>[ñ](in[ñ,Y])(preorder[N,+,ñ,n]))	main	expansion	(implication42[Y,N,+,n])	main
+(implication42[Y,N,+,n])	main	disintegration	(&(&(&(&(implication41[Y,N,+,i0])(implication42[Y,N,+,n]))(implication43[N,+,i0,n,Y]))(in[i0,N]))(in[n,N]))	main
+(&(&(&(&(implication41[Y,N,+,i0])(implication42[Y,N,+,n]))(implication43[N,+,i0,n,Y]))(in[i0,N]))(in[n,N]))	main	expansion	(interval[N,+,i0,n,Y])	main
+(&(&(&(implication0[R,Y])(implication1[R,N]))(implication6[Y,N,R]))(implication7[Y,R]))	main	expansion	(fXY[R,Y,N])	main
+(fXY[R,Y,N])	main	disintegration	!(>[Y](interval[N,+,i0,n,Y])!(fXY[R,Y,N]))	main
+(interval[N,+,i0,n,Y])	main	disintegration	!(>[Y](interval[N,+,i0,n,Y])!(fXY[R,Y,N]))	main
+!(>[Y](interval[N,+,i0,n,Y])!(fXY[R,Y,N]))	main	expansion	(sequence[N,+,i0,n,R])	main
+(sequence[N,+,i0,n,R])	main	disintegration	(&(sequence[N,+,i0,n,R])(implication7081[R,*,g,f]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,R])(termAt[*,x̃,g,f,ỹ]))	main	expansion	(implication7081[R,*,g,f])	main
+(implication7081[R,*,g,f])	main	disintegration	(&(sequence[N,+,i0,n,R])(implication7081[R,*,g,f]))	main
+(&(sequence[N,+,i0,n,R])(implication7081[R,*,g,f]))	main	expansion	(termSeq[N,+,*,i0,n,g,f,R])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[i,t](termAt[*,i,g,f,t])(>[x](termAt[*,i,g,f,x])(=[t,x]))))))	main	theorem
+(termSeq[N,+,*,i0,n,g,f,R])	main	task formulation
+(termSeq[N,+,*,i0,n,g,f,T])	main	task formulation
+(sequence[N,+,i0,k,g])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

@@ -1,0 +1,18 @@
+(=[x,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[p̃](fold[N,s,+,+,f̃,i0,m̃,p̃])(>[q̃](fold[N,s,+,+,f̃,i0,m̃,q̃])(=[p̃,q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,+,h,i0,n,x])	main	(fold[N,s,+,+,h,i0,n,y])	main	(sequence[N,+,i0,n,h])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[p](fold[N,s,+,+,f,i0,m,p])(>[q](fold[N,s,+,+,f,i0,m,q])(=[p,q])))))	main	theorem
+(fold[N,s,+,+,h,i0,n,y])	main	equality1	(fold[N,s,+,+,f₁,i0,n,y])	main	(=[f₁,h])	main
+(=[f₁,h])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[k̃,g̃](sequence[N,+,i0,k̃,g̃])(>[ñ,T̃](termSeq[N,+,*,i0,ñ,g̃,f̃,T̃])(>[R̃](termSeq[N,+,*,i0,ñ,g̃,f̃,R̃])(=[T̃,R̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(sequence[N,+,i0,k,g])	main	(sequence[N,+,i0,m,f])	main	(termSeq[N,+,*,i0,n,g,f,h])	main	(termSeq[N,+,*,i0,n,g,f,f₁])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[n,T](termSeq[N,+,*,i0,n,g,f,T])(>[R](termSeq[N,+,*,i0,n,g,f,R])(=[T,R]))))))	main	theorem
+(fold[N,s,+,+,f₁,i0,n,y])	main	disintegration	!(>[f₁](termSeq[N,+,*,i0,n,g,f,f₁])!(fold[N,s,+,+,f₁,i0,n,y]))	main
+(termSeq[N,+,*,i0,n,g,f,f₁])	main	disintegration	!(>[f₁](termSeq[N,+,*,i0,n,g,f,f₁])!(fold[N,s,+,+,f₁,i0,n,y]))	main
+!(>[f₁](termSeq[N,+,*,i0,n,g,f,f₁])!(fold[N,s,+,+,f₁,i0,n,y]))	main	expansion	(placeVal[N,s,+,*,i0,n,g,f,y])	main
+(fold[N,s,+,+,h,i0,n,x])	main	disintegration	!(>[h](termSeq[N,+,*,i0,n,g,f,h])!(fold[N,s,+,+,h,i0,n,x]))	main
+(sequence[N,+,i0,n,h])	main	disintegration	(&(sequence[N,+,i0,n,h])(implication7081[h,*,g,f]))	main
+(&(sequence[N,+,i0,n,h])(implication7081[h,*,g,f]))	main	expansion	(termSeq[N,+,*,i0,n,g,f,h])	main
+(termSeq[N,+,*,i0,n,g,f,h])	main	disintegration	!(>[h](termSeq[N,+,*,i0,n,g,f,h])!(fold[N,s,+,+,h,i0,n,x]))	main
+!(>[h](termSeq[N,+,*,i0,n,g,f,h])!(fold[N,s,+,+,h,i0,n,x]))	main	expansion	(placeVal[N,s,+,*,i0,n,g,f,x])	main
+(placeVal[N,s,+,*,i0,n,g,f,y])	main	task formulation
+(placeVal[N,s,+,*,i0,n,g,f,x])	main	task formulation
+(sequence[N,+,i0,k,g])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

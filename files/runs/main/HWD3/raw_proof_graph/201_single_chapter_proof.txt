@@ -1,0 +1,15 @@
+(faX[1,2,6,9,10,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](or4[9,2,6])(>[10](or4[10,2,6])(>[11](or4[11,2,6])(>[](xorOut[1,2,6,9,10])(faX[1,2,6,9,10,11]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(or4[10,2,6])	main	(or4[11,2,6])	main	(or4[9,2,6])	main	(xorOut[1,2,6,9,10])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](or4[9,2,6])(>[10](or4[10,2,6])(>[11](or4[11,2,6])(>[](xorOut[1,2,6,9,10])(faX[1,2,6,9,10,11]))))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(or4[10,2,6])	main	task formulation
+(or4[11,2,6])	main	task formulation
+(or4[9,2,6])	main	task formulation
+(xorOut[1,2,6,9,10])	main	or convergence	(or4[9,2,6])	main	(xorOut[1,2,6,2,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(xorOut[1,2,6,6,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))	(=[9,6])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))
+(xorOut[1,2,6,2,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	equality1	(xorOut[1,2,6,9,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))
+(xorOut[1,2,6,9,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(>[10](or4[10,2,6])(xorOut[1,2,6,9,10]))))	main	(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(or4[10,2,6])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(>[10](or4[10,2,6])(xorOut[1,2,6,9,10]))))	main	theorem
+(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	or disintegration	(or4[9,2,6])	main
+(xorOut[1,2,6,6,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))	equality1	(xorOut[1,2,6,9,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))	(=[9,6])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))
+(xorOut[1,2,6,9,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,6])(>[10](or4[10,2,6])(xorOut[1,2,6,9,10]))))	main	(=[9,6])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(or4[10,2,6])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,6])(>[10](or4[10,2,6])(xorOut[1,2,6,9,10]))))	main	theorem
+(=[9,6])	main_boundary_ordis_(or4[9,2,6])_((=[9,6]))	or disintegration	(or4[9,2,6])	main

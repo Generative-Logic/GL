@@ -93,6 +93,7 @@ namespace gl {
             assert(!roundOpen_ && active_ == 0 && "a parked worker pool runs one round at a time");
             if (helpers != 0) {
                 job_ = job;
+                indexedJob_ = nullptr;
                 context_ = context;
                 seats_ = helpers;
                 roundOpen_ = true;
@@ -110,6 +111,50 @@ namespace gl {
         seats_ = 0;
         settled_.wait(lock, [this] { return active_ == 0; });
         job_ = nullptr;
+        indexedJob_ = nullptr;
+        context_ = nullptr;
+    }
+
+    /// @brief Dispatch an indexed job across @p helpers pool threads plus caller slot `helpers`.
+    /// @details Synchronizes round open/close with `mutex_` and `settled_`. Runs synchronously on
+    /// slot `0` when `helpers == 0`.
+    /// @param helpers Number of background pool threads to wake (`0..workerCount()`).
+    /// @param job     Worker entry receiving its slot ordinal `[0..helpers]` and @p context.
+    /// @param context Opaque caller context passed through to @p job.
+    /// @return Nothing (joins all active workers before return).
+    void ParkedWorkerPool::runIndexed(unsigned helpers, IndexedJob job, void* context) {
+        assert(job != nullptr && "an indexed round of a parked worker pool needs a job");
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            assert(started_ && "an indexed round runs on a started parked worker pool");
+            assert(helpers <= workers_ && "an indexed round asks for at most every worker of the pool");
+            assert(!roundOpen_ && active_ == 0 && "a parked worker pool runs one round at a time");
+            if (helpers != 0) {
+                job_ = nullptr;
+                indexedJob_ = job;
+                context_ = context;
+                seats_ = helpers;
+                roundOpen_ = true;
+                ++round_;
+            }
+        }
+        const int previousCore = WorkerContext::coreId();
+        if (helpers == 0) {
+            WorkerContext::setCoreId(0);
+            job(0, context);
+            WorkerContext::setCoreId(previousCore);
+            return;
+        }
+        wake_.notify_all();
+        WorkerContext::setCoreId(static_cast<int>(helpers));
+        job(helpers, context);
+        WorkerContext::setCoreId(previousCore);
+        std::unique_lock<std::mutex> lock(mutex_);
+        roundOpen_ = false;
+        seats_ = 0;
+        settled_.wait(lock, [this] { return active_ == 0; });
+        job_ = nullptr;
+        indexedJob_ = nullptr;
         context_ = nullptr;
     }
 
@@ -131,12 +176,19 @@ namespace gl {
             if (stopping_) return;
             seen = round_;
             if (!roundOpen_ || seats_ == 0) continue;
-            --seats_;
+            const unsigned seat = --seats_;
             ++active_;
+            const IndexedJob indexedJob = indexedJob_;
             const Job job = job_;
             void* const context = context_;
             lock.unlock();
-            job(context);
+            if (indexedJob != nullptr) {
+                WorkerContext::setCoreId(static_cast<int>(seat));
+                indexedJob(seat, context);
+                WorkerContext::setCoreId(static_cast<int>(slot));
+            } else {
+                job(context);
+            }
             lock.lock();
             assert(active_ > 0);
             if (--active_ == 0) settled_.notify_all();
@@ -169,6 +221,18 @@ namespace gl {
             return;
         }
         pool.start(workers);
+    }
+
+    /// @brief Lazily start `ceJoinWorkerPool()` using hardware concurrency and return worker count.
+    /// @details Calls `startCeJoinWorkerPool` if not yet started.
+    /// @return Active worker count in `ceJoinWorkerPool()`.
+    unsigned ensureCeJoinWorkerPoolStarted() {
+        ParkedWorkerPool& pool = ceJoinWorkerPool();
+        if (!pool.started()) {
+            const unsigned cores = (std::max)(1u, std::thread::hardware_concurrency());
+            startCeJoinWorkerPool(cores);
+        }
+        return pool.workerCount();
     }
 
 }  // namespace gl

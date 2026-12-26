@@ -11,5 +11,5 @@ MAIN_ANCHOR_CORPORA = {
     "AnchorFTA": "fta",
 }
 MAIN_ANCHORS = frozenset(MAIN_ANCHOR_CORPORA)
-INCUBATOR_ANCHORS = frozenset({"AnchorIncubator3", "AnchorIncubator8", "AnchorIncubator11", "AnchorIncubator15"})
+INCUBATOR_ANCHORS = frozenset({"AnchorIncubator3", "AnchorIncubator8", "AnchorIncubator8M1", "AnchorIncubator11", "AnchorIncubator15"})
 ORDERED_BOOK_ANCHORS = MAIN_ANCHORS | INCUBATOR_ANCHORS

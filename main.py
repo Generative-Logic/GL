@@ -334,14 +334,6 @@ def main():
     with open(traps_log, "w", encoding="utf-8"):
         pass
 
-    # The chain-selected section audit (GL_RT_AUDIT_CHAIN) appends to its own
-    # file; truncate it once per pipeline run like the trap file.
-    audit_log = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        ".debug", "rt_audit.log")
-    with open(audit_log, "w", encoding="utf-8"):
-        pass
-
     # The run's batch order and its compiled configs: checked against the run
     # file, then every Python stage and native process of the pipeline reads
     # the configs from the run's folder (GL_CONFIG_DIR) and writes below its
@@ -509,7 +501,7 @@ def _exit_on_verifier_failures(failures: int) -> None:
     """
     assert failures >= 0, "a verifier failure count is never negative"
     if failures:
-        print(f"[main.py] The verifier reported {failures} failure(s); "
+        print(f"[main.py] Verification reported {failures} failure(s); "
               "exiting with status 1.", file=sys.stderr)
         sys.exit(1)
 

@@ -49,10 +49,24 @@ public:
             NewVarStore(const NewVarStore&) = delete;
             NewVarStore& operator=(const NewVarStore&) = delete;
 
-            /// @brief Append one defining element to @p var's run.
-            /// @param var  Witness variable name. @param elem Element expression.
-            void addElement(const StrSpan& var, const StrSpan& elem) {
-                runs.appendToTail(var, elems.mint(elem));
+            /// @brief Append one defining element to @p var's run and return @p var's key id.
+            /// @details Mints or extends the tail variable run in `runs` after interning @p elem in `elems`.
+            /// @param var  Witness variable name (tail or new key).
+            /// @param elem Element expression span.
+            /// @return Positive key id of @p var in `runs`.
+            /// @see addElementToTailVar.
+            int32_t addElement(const StrSpan& var, const StrSpan& elem) {
+                return runs.appendToTail(var, elems.mint(elem));
+            }
+            /// @brief Append one defining element to the active tail variable @p tailVarId without re-hashing its name.
+            /// @details Interns @p elem in `elems` and forwards to `ColdMultiMap::appendValueToTailKey`.
+            /// @param tailVarId Key id of the current tail variable (`tailVarId == varCount()`, asserted).
+            /// @param elem      Element expression span.
+            /// @return Nothing.
+            /// @invariant `tailVarId >= 1 && tailVarId == varCount()` (asserted).
+            /// @see addElement.
+            void addElementToTailVar(int32_t tailVarId, const StrSpan& elem) {
+                runs.appendValueToTailKey(tailVarId, elems.mint(elem));
             }
             /// @brief Whether @p var is a key. @return `true` if present.
             bool hasVar(const StrSpan& var) const { return runs.lookup(var) != 0; }

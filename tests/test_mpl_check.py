@@ -36,11 +36,31 @@ def entry(name, args, outputs=()):
             "notation": {"reads": rf"\mathrm{{{name}}}(" + ", ".join(f"{{{a}}}" for a in args) + ")"}}
 
 
+def named(name, args, letters):
+    """An interface entry (`entry`) whose slots carry names in proofs (slot -> letters, `a,b`)."""
+    built = entry(name, args)
+    for slot in built["args"]:
+        if slot["name"] in letters:
+            slot[model.PREFERRED_NAME] = letters[slot["name"]]
+    return built
+
+
+# The names in proofs the shipped folder gives the atomic MPLs' number slots: a variable a body binds in such a slot
+# has letters, as Compile asks of every bound variable.
+ATOMIC_LETTERS = {"in": {"1": "x,y,z,t,u"}, "=": {"1": "x,y,z,t,u", "2": "y,z,t,u,x"},
+                  "in2": {"1": "x,y,z,t,u", "2": "y,z,t,u,x"}, "in3": {"1": "a,b,c,d,e", "2": "b,c,d,e,a", "3": "c,d,e,a,b"}}
+
+
 def interfaces(*entries):
-    return {"format": model.INTERFACES_FORMAT, "interfaces": [dict(i) for i in model.ATOMIC_INTERFACES] + list(entries)}
+    atomic = [dict(i, args=[dict(a, **({model.PREFERRED_NAME: ATOMIC_LETTERS[i["name"]][a["name"]]}
+                                       if a["name"] in ATOMIC_LETTERS[i["name"]] else {})) for a in i["args"]])
+              for i in model.ATOMIC_INTERFACES]
+    return {"format": model.INTERFACES_FORMAT, "interfaces": atomic + list(entries)}
 
 
-BASE = [entry("succOf", ["N", "s", "x", "y"]), entry("hasPred", ["N", "s", "y"]), entry("twoSteps", ["N", "s", "x", "z"])]
+# twoSteps binds y in succOf's slots x and y, which therefore carry letters.
+BASE = [named("succOf", ["N", "s", "x", "y"], {"x": "x,y", "y": "y,x"}), entry("hasPred", ["N", "s", "y"]),
+        entry("twoSteps", ["N", "s", "x", "z"])]
 
 
 def check(texts, docs="base"):
@@ -198,6 +218,14 @@ class VariablesTest(unittest.TestCase):
         result = check({"pair": text}, interfaces(entry("pair", ["N", "s"])))
         self.assertTrue(any("binds one witness" in m for m in messages(result, "pair")))
 
+    def test_existence_whose_second_part_does_not_hold_the_witness_compiles(self):
+        # The shape of shifterPos: the second part is a named definition (here the conjunction succOf) without the
+        # witness x. The batch compiler gives such an existence no existence implications; Compile accepts it.
+        text = "(succOfPos[N,s,y,z]) :=\n!(>[x]\n\t(in2[x,y,s])\n\t!(succOf[N,s,y,z])\n)\n"
+        result = check({"succOf": SUCC_OF, "succOfPos": text},
+                       interfaces(entry("succOf", ["N", "s", "x", "y"]), entry("succOfPos", ["N", "s", "y", "z"])))
+        self.assertEqual(result["problems"], [])
+
     def test_unused_parameter_is_located_on_line_one(self):
         result = check({"succOf": SUCC_OF.replace("[N,s,x,y]) :=", "[N,s,x,y,z]) :=")},
                        interfaces(entry("succOf", ["N", "s", "x", "y", "z"])))
@@ -242,15 +270,6 @@ class InterfacesTest(unittest.TestCase):
         bad["args"][3][model.INDUCTION] = True
         self.assertIn("slot y: induction is false (never induct on it) or absent (induction allowed), found True",
                       messages(check({"succOf": SUCC_OF}, interfaces(bad)), "succOf"))
-
-
-def named(name, args, letters):
-    """An interface entry (`entry`) whose slots carry names in proofs (slot -> letters, `a,b`)."""
-    built = entry(name, args)
-    for slot in built["args"]:
-        if slot["name"] in letters:
-            slot[model.PREFERRED_NAME] = letters[slot["name"]]
-    return built
 
 
 def with_atomic_letters(docs, name, letters):
@@ -352,7 +371,7 @@ class NotationTest(unittest.TestCase):
         self.assertIn("s(x) = y", has_pred)
 
     def test_a_missing_notation_is_a_problem_for_the_mpl_and_its_users(self):
-        bare = entry("succOf", ["N", "s", "x", "y"])
+        bare = named("succOf", ["N", "s", "x", "y"], {"y": "y"})   # names twoSteps' bound y
         del bare["notation"]
         result = check({"succOf": SUCC_OF, "twoSteps": TWO_STEPS}, interfaces(bare, entry("twoSteps", ["N", "s", "x", "z"])))
         self.assertIn("succOf has no notation: write how it reads in common notation in the Notation box under its interface",
@@ -505,8 +524,8 @@ class NamesInProofsOfConjecturesTest(unittest.TestCase):
         tree, _end = mpl_check._Parser(self.CONJECTURE).expression(0)
         lettered = {"succOf": [{"name": "N"}, {"name": "s"}, {"name": "x", model.PREFERRED_NAME: "x"}, {"name": "y"}],
                     "hasPred": [{"name": "N"}, {"name": "s"}, {"name": "y", model.PREFERRED_NAME: "y"}]}
-        self.assertEqual(mpl_check._unnamed_variables(tree, lettered), [])
-        self.assertEqual(mpl_check._unnamed_variables(tree, {}),
+        self.assertEqual(mpl_check._unnamed_variables(tree.conclusion, lettered), [])
+        self.assertEqual(mpl_check._unnamed_variables(tree.conclusion, {}),
                          [("x", self.CONJECTURE.index("s,x,y])") + 2, [("succOf", "3")]),
                           ("y", self.CONJECTURE.index("s,x,y])") + 4, [("succOf", "4"), ("hasPred", "3")])])
 
@@ -514,6 +533,55 @@ class NamesInProofsOfConjecturesTest(unittest.TestCase):
         texts, docs, conjectures = mpl_check.read_folder(ROOT / "files" / "definitions")
         result = mpl_check.check_folder(texts, docs, conjectures)
         self.assertEqual([p["message"] for p in result["problems"] if "without names in proofs" in p["message"]], [])
+
+
+class NamesInProofsOfDefinitionsTest(unittest.TestCase):
+    """Compile names a variable a definition binds that no slot gives a name in proofs (Rule 42: valEq bound x in
+    placeVal's slot v alone, which had no letters; Compile passed, and the run stopped after the prover, in the proof
+    processing's name_book)."""
+
+    MESSAGE = ("y stands only in slots without names in proofs (succOf's slot y, succOf's slot x): give one of them "
+               "letters, the proof books name a variable by the letters of its slots")
+
+    def folder(self, letters, texts=None):
+        """succOf with `letters` on its slots (slot -> letters), the definitions `texts` (twoSteps by default)."""
+        texts = texts or {"twoSteps": TWO_STEPS}
+        return check(dict(texts, succOf=SUCC_OF),
+                     interfaces(named("succOf", ["N", "s", "x", "y"], letters), *(entry(name, args) for name, args in
+                                (("twoSteps", ["N", "s", "x", "z"]), ("sides", ["N", "s", "x"])) if name in texts)))
+
+    def test_a_bound_variable_without_a_lettered_slot_is_a_problem(self):
+        result = self.folder({})
+        found = [p for p in result["problems"] if p["mpl"] == "twoSteps"]
+        self.assertEqual([p["message"] for p in found], [self.MESSAGE])
+        self.assertEqual((found[0]["line"], found[0]["column"]), (3, 16))   # y's first slot: (succOf[N,s,x,y])
+        self.assertEqual(found[0]["related"], {"mpl": "succOf", "line": 1, "column": 1})
+        self.assertFalse(result["mpls"]["twoSteps"]["ok"])
+        self.assertEqual(mpl_check.failing_uses(result, ["twoSteps"]), ["twoSteps"])
+
+    def test_one_lettered_slot_names_it_and_the_parameters_need_none(self):
+        # y stands in succOf's lettered slot x too; the parameter z stands only in succOf's slot y, without letters.
+        result = self.folder({"x": "x"})
+        self.assertEqual(messages(result, "twoSteps"), [])
+        self.assertTrue(result["mpls"]["twoSteps"]["ok"])
+
+    def test_each_binding_is_a_variable_of_its_own(self):
+        # Two existences side by side bind y: the first in succOf's lettered slot x, the second only in its slot y.
+        sides = ("(sides[N,s,x]) :=\n(&\n\t!(>[y]\n\t\t(succOf[N,s,y,x])\n\t\t!(succOf[N,s,y,y])\n\t)\n"
+                 "\t!(>[y]\n\t\t(succOf[N,s,x,y])\n\t\t!(succOf[N,s,x,y])\n\t)\n)\n")
+        found = [p for p in self.folder({"x": "x"}, {"sides": sides})["problems"] if p["mpl"] == "sides"]
+        self.assertEqual([(p["line"], p["column"], p["message"]) for p in found],
+                         [(8, 17, "y stands only in slots without names in proofs (succOf's slot y): give one of them "
+                                  "letters, the proof books name a variable by the letters of its slots")])
+
+    def test_naming_problems_of_a_body(self):
+        tree, where, _expression = mpl_check._body("twoSteps", TWO_STEPS, [])
+        bare = {"succOf": entry("succOf", ["N", "s", "x", "y"])["args"]}
+        self.assertEqual(mpl_check._naming_problems("twoSteps", tree, where, bare),
+                         [{"mpl": "twoSteps", "line": 3, "column": 16, "message": self.MESSAGE,
+                           "related": {"mpl": "succOf", "line": 1, "column": 1}}])
+        lettered = {"succOf": named("succOf", ["N", "s", "x", "y"], {"y": "y"})["args"]}
+        self.assertEqual(mpl_check._naming_problems("twoSteps", tree, where, lettered), [])
 
 
 if __name__ == "__main__":

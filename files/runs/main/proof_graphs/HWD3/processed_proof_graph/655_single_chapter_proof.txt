@@ -1,0 +1,19 @@
+(=[q,i0])	main	equality2	(=[q,i1])	main	(=[i1,i0])	main
+(=[i1,i0])	main	symmetry of equality	(=[i0,i1])	main
+(=[q,i1])	main	disintegration	(&(&(=[x,i1])(=[i0,i1]))(=[q,i1]))	main
+(=[i0,i1])	main	disintegration	(&(&(=[x,i1])(=[i0,i1]))(=[q,i1]))	main
+(&(&(=[x,i1])(=[i0,i1]))(=[q,i1]))	main	expansion	(and30[x,i1,i0,q])	main
+(and30[x,i1,i0,q])	main	implication	(>[]!(and30[x,i0,i0,q])(>[]!(and31[x,i0,i0,i1,q])(>[]!(and31[i0,i0,x,i1,q])(and30[x,i1,i0,q]))))	main	!(and30[x,i0,i0,q])	main	!(and31[i0,i0,x,i1,q])	main	!(and31[x,i0,i0,i1,q])	main
+!(and30[x,i0,i0,q])	main	implication	(>[]!(=[q,i0])!(and30[x,i0,i0,q]))	main	!(=[q,i0])	main
+!(and31[i0,i0,x,i1,q])	main	implication	(>[]!(=[q,i0])!(and31[i0,i0,x,i1,q]))	main	!(=[q,i0])	main
+!(and31[x,i0,i0,i1,q])	main	implication	(>[]!(=[q,i0])!(and31[x,i0,i0,i1,q]))	main	!(=[q,i0])	main
+(>[]!(and30[x,i0,i0,q])(>[]!(and31[x,i0,i0,i1,q])(>[]!(and31[i0,i0,x,i1,q])(and30[x,i1,i0,q]))))	main	expansion	(implication7137[x,i0,i0,q,i1])	main
+(implication7137[x,i0,i0,q,i1])	main	disintegration	!(&(&(&!(and30[x,i0,i0,q])!(and31[x,i0,i0,i1,q]))!(and31[i0,i0,x,i1,q]))!(and30[x,i1,i0,q]))	main
+!(&(&(&!(and30[x,i0,i0,q])!(and31[x,i0,i0,i1,q]))!(and31[i0,i0,x,i1,q]))!(and30[x,i1,i0,q]))	main	expansion	(andGate[i0,i1,x,i0,q])	main
+(>[]!(=[q,i0])!(and30[x,i0,i0,q]))	main	expansion	(andGate[i0,i1,x,i0,q])	main
+(>[]!(=[q,i0])!(and31[i0,i0,x,i1,q]))	main	expansion	(andGate[i0,i1,x,i0,q])	main
+(>[]!(=[q,i0])!(and31[x,i0,i0,i1,q]))	main	expansion	(andGate[i0,i1,x,i0,q])	main
+(andGate[i0,i1,x,i0,q])	main	disintegration	!(>[x](in2[i,x,Q])!(andGate[i0,i1,x,i0,q]))	main
+!(>[x](in2[i,x,Q])!(andGate[i0,i1,x,i0,q]))	main	expansion	(loAndCell[i0,i1,i,Q,q])	main
+!(=[q,i0])	main	task formulation
+(loAndCell[i0,i1,i,Q,q])	main	task formulation

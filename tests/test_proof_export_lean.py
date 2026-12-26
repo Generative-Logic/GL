@@ -25,6 +25,7 @@ from proof_export.certificate import (
     _or_disjunct_positions,
     _chapter_certificate,
     _defined_output_totality,
+    _merge_repeated_goal_expansions,
     _schema3_action_metadata,
     build_certificate,
     write_certificate,
@@ -40,6 +41,8 @@ from proof_export.graph import (
 )
 from proof_export.certificate import is_subset_implication
 from proof_export.lean import (
+    SOLVE_BY_ELIM_DEFAULT_DEPTH,
+    _hypothesis_premise_search,
     _assert_manifest_coverage,
     _chapter_copy_sources,
     _chapter_replacements,
@@ -55,6 +58,7 @@ from proof_export.lean import (
     _external_reference_interfaces,
     _helper_free_tokens,
     _render_reformulated_theorem,
+    _render_chapter_steps,
     _order_scope_projections,
     _render_scoped_proposition,
     _scope_entry_and_specializations,
@@ -69,7 +73,7 @@ from proof_export.lean import (
     render_peano_theory,
     write_lean,
 )
-from proof_export.mpl import Implication, iter_atoms, parse_mpl, to_mpl
+from proof_export.mpl import Implication, alpha_key, expression_json, iter_atoms, parse_mpl, to_mpl
 from proof_export.types import (
     BINARY_RELATION,
     ELEMENT,
@@ -80,12 +84,25 @@ from proof_export.types import (
 )
 
 
+import run_tree
+
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 LEAN_FIXTURES = REPOSITORY_ROOT / "tests" / "fixtures" / "lean_certificates"
 FULL_CERTIFICATE = LEAN_FIXTURES / "lean_full_65.json"
 GAUSS_CERTIFICATE = LEAN_FIXTURES / "lean_gauss_main_29.json"
-LIVE_MAIN_EXPORT = Path(os.environ.get(
-    "GL_TEST_LEAN_EXPORT", str(REPOSITORY_ROOT / "files/runs/main/full_proof_graph/lean_export")))
+
+
+def _default_live_main_export() -> Path:
+    """Resolve the first branch tip's connected Lean export under `files/runs/main/books/<tip>/lean_export`."""
+    run_file = REPOSITORY_ROOT / "files" / "runs" / "main" / "run.json"
+    if run_file.is_file():
+        tips = run_tree.tips(json.loads(run_file.read_text(encoding="utf-8"))["batches"])
+        if tips:
+            return run_tree.book_dir(REPOSITORY_ROOT / "files/runs/main", tips[0], "main") / "lean_export"
+    return REPOSITORY_ROOT / "files/runs/main/books/ENT2/lean_export"
+
+
+LIVE_MAIN_EXPORT = Path(os.environ.get("GL_TEST_LEAN_EXPORT", str(_default_live_main_export())))
 FTA_CERTIFICATE = LIVE_MAIN_EXPORT / "certificates/fta/certificate.json"
 live_exports_present = unittest.skipUnless(
     FTA_CERTIFICATE.is_file()
@@ -274,6 +291,30 @@ class LeanOrdinaryTypeTests(unittest.TestCase):
                     "right": {"elements": ["(left[u_1])"]},
                 }
             )
+
+    def test_hypothesis_premise_search_writes_the_depth_above_five_premises(self) -> None:
+        five = [f"p_{index}" for index in range(1, 6)]
+        self.assertEqual(
+            _hypothesis_premise_search(five),
+            "solve_by_elim* only [p_1, p_2, p_3, p_4, p_5]",
+        )
+        self.assertEqual(
+            _hypothesis_premise_search(["p_1"]),
+            "solve_by_elim* only [p_1]",
+        )
+        six = five + ["p_6"]
+        self.assertEqual(
+            _hypothesis_premise_search(six),
+            "solve_by_elim* (maxDepth := 12) only [p_1, p_2, p_3, p_4, p_5, p_6]",
+        )
+        self.assertEqual(SOLVE_BY_ELIM_DEFAULT_DEPTH, 6)
+        with self.assertRaises(AssertionError):
+            _hypothesis_premise_search([])
+        support = (
+            Path(__file__).resolve().parent.parent
+            / "lean_export" / "GLExport" / "ProofSupport.lean"
+        ).read_text(encoding="utf-8")
+        self.assertIn("import Lean.Meta.Tactic.SolveByElim\n", support)
 
     def test_proof_support_existence_elimination_is_explicit(self) -> None:
         source = (
@@ -1158,6 +1199,40 @@ class LeanGaussCertificateTests(unittest.TestCase):
             },
         )
 
+    def test_schema3_or_case_scope_of_a_repeated_disjunct(self) -> None:
+        """A case scope whose disjunct occurs twice in its source gets one context; a case that is no disjunct asserts."""
+
+        def scoped(text: str) -> ScopedExpression:
+            return ScopedExpression(parse_mpl(text), text, "ordinary")
+
+        # At equal arguments the first two disjuncts of the source are one expression.
+        definitions = {"or7": {"category": "or", "elements": ["(p[u_1])", "(p[u_2])", "(q[u_1])"]}}
+        source = scoped("(or7[a,a])")
+
+        def chapter_with_case(case: str) -> Chapter:
+            namespace = f"main_boundary_ordis_(or7[a,a])_({case})"
+            return Chapter(
+                Path("synthetic.txt"),
+                1,
+                "single chapter proof",
+                (
+                    ProofRow(1, source, "main", "task formulation", ()),
+                    ProofRow(2, scoped(case), namespace, "or disintegration", (Dependency(source, "main"),)),
+                ),
+            )
+
+        metadata, contexts = _schema3_action_metadata(chapter_with_case("(p[a])"), definitions, {}, {})
+        namespace = "main_boundary_ordis_(or7[a,a])_((p[a]))"
+        self.assertEqual(metadata, {2: {"scope_namespace": namespace}})
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0]["namespace"], namespace)
+        self.assertEqual(contexts[0]["scope_kind"], "or_branch")
+        self.assertEqual(contexts[0]["parent_namespace"], "main")
+        self.assertEqual(contexts[0]["definition_head"], "or7")
+        self.assertEqual(contexts[0]["template"]["mpl"], "(>[](p[a])(p[a]))")
+        with self.assertRaises(AssertionError):
+            _schema3_action_metadata(chapter_with_case("(q[b])"), definitions, {}, {})
+
     def test_gauss_context_and_scope_render_as_ordinary_predicates(self) -> None:
         certificate = _gauss_certificate()
         theorem = next(
@@ -1227,6 +1302,123 @@ class LeanGaussCertificateTests(unittest.TestCase):
         self.assertIn("⟨definition_premise_0, definition_premise_1⟩", rendered)
         self.assertNotIn("grind", rendered)
         self.assertEqual(manifest["method"], "reformulated statement")
+
+
+class RepeatedGoalExpansionTests(unittest.TestCase):
+    """Two expansions of one subproof goal in one scope (the base chapter of an
+    induction holds the parent block's and the base block's): the other
+    expansion's bound names are mapped onto the expansion the discharge cites
+    (`_merge_repeated_goal_expansions`)."""
+
+    SUBPROOF = "main_boundary_(impG[a])_subproof_(impG[a])"
+    GOAL = "(impG[a])_integration_goal"
+    DEFINITIONS = {"impG": {"category": "implication", "signature": "(impG[u_1])",
+                            "elements": ["(p[1,u_1])", "(q[1,2])", "(r[2,u_1])"]}}
+    SIGNATURES = {"p": ("element", "element"), "q": ("element", "element"),
+                  "r": ("element", "element"), "t": ("element", "element"),
+                  "impG": ("element",)}
+    THEOREM_T = "(>[u](p[u,a])(t[u,a]))"
+    THEOREM_R = "(>[u](t[u,a])(>[v](q[u,v])(r[v,a])))"
+
+    @staticmethod
+    def expansion(level: str, swapped: bool = False) -> str:
+        """The goal's expansion with the bound names w<level>_0, w<level>_1;
+        `swapped` exchanges the arguments of its middle premise."""
+        x, y = f"w{level}_0", f"w{level}_1"
+        middle = f"(q[{y},{x}])" if swapped else f"(q[{x},{y}])"
+        return f"(>[{x}](p[{x},a])(>[{y}]{middle}(r[{y},a])))_integration_goal"
+
+    def row(self, line: int, conclusion: str, namespace: str, tag: str, *dependencies) -> ProofRow:
+        return ProofRow(line, parse_scoped_expression(conclusion), namespace, tag,
+                        tuple(Dependency(parse_scoped_expression(text), scope) for text, scope in dependencies))
+
+    def chapter(self, other: str | None, cited_head: str = "(r[w4_1,a])") -> Chapter:
+        """The base-chapter shape. With `other`, the parent block's expansion
+        (bound names w3_*) stands before the cited one (w4_*), a premise element
+        and a derived row use its name w3_0, and line 6 is line 4 once w3_0
+        reads w4_0. Without it, the same proof with the cited expansion only and
+        no line 6."""
+        canonical = self.expansion("4")
+        first = "w3_0" if other is not None else "w4_0"
+        rows = [self.row(1, "(impG[a])", "main", "validity name", (cited_head, self.SUBPROOF))]
+        if other is not None:
+            rows.append(self.row(2, other, "main", "expansion for integration", (self.GOAL, "main")))
+        rows += [
+            self.row(3, canonical, "main", "expansion for integration", (self.GOAL, "main")),
+            self.row(4, f"(p[{first},a])", self.SUBPROOF, "premise element",
+                     (other if other is not None else canonical, "main")),
+            self.row(5, "(q[w4_0,w4_1])", self.SUBPROOF, "premise element", (canonical, "main")),
+        ]
+        if other is not None:
+            rows.append(self.row(6, "(p[w4_0,a])", self.SUBPROOF, "premise element", (canonical, "main")))
+        rows += [
+            self.row(7, f"(t[{first},a])", self.SUBPROOF, "implication",
+                     (self.THEOREM_T, "main"), (f"(p[{first},a])", self.SUBPROOF)),
+            self.row(8, "(r[w4_1,a])", self.SUBPROOF, "implication",
+                     (self.THEOREM_R, "main"), (f"(t[{first},a])", self.SUBPROOF),
+                     ("(q[w4_0,w4_1])", self.SUBPROOF)),
+        ]
+        return Chapter(Path("two_expansions.txt"), 1, "check_zero", tuple(rows), "0" * 64)
+
+    def certificate(self, chapter: Chapter, *theorems: str) -> dict[str, object]:
+        selected = {
+            alpha_key(parse_mpl(text)): [{"theorem_id": f"t{index}", "source_index": index,
+                                          "theorem": expression_json(parse_mpl(text))}]
+            for index, text in enumerate((self.THEOREM_T, self.THEOREM_R, *theorems))
+        }
+        return _chapter_certificate(chapter, self.SIGNATURES, selected, {}, certificate_schema=3,
+                                    binary_entries=self.DEFINITIONS)
+
+    def test_the_other_expansion_takes_the_names_of_the_cited_one(self) -> None:
+        certificate = self.certificate(self.chapter(self.expansion("3")))
+        self.assertNotIn("w3_", json.dumps(certificate, ensure_ascii=False))
+        steps = certificate["steps"]
+        # Line 3 (the cited expansion) and line 6 repeat lines 2 and 4 once renamed.
+        self.assertEqual(sorted(step["source_line"] for step in steps), [1, 2, 4, 5, 7, 8])
+        self.assertEqual([step["source_tag"] for step in steps].count("expansion for integration"), 1)
+        contexts = certificate["scope_contexts"]
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0]["namespace"], self.SUBPROOF)
+        self.assertEqual(parse_mpl(contexts[0]["template"]["mpl"]),
+                         parse_scoped_expression(self.expansion("4")).expression)
+
+    def test_a_theorem_row_outside_the_subproof_keeps_its_names(self) -> None:
+        """A theorem row at main binds both a mapped name (w3_0) and its
+        target (w4_0); a row inside the subproof cites it. Only the subproof
+        is renamed: the theorem row and the citation of it stay as they are,
+        and the citing row's own conclusion is instantiated."""
+        both = "(>[w3_0](p[w3_0,a])(>[w4_0](p[w4_0,a])(t[w3_0,a])))"
+        rows = [row for row in self.chapter(self.expansion("3")).rows if row.source_line != 7]
+        rows.insert(-1, self.row(7, "(t[w3_0,a])", self.SUBPROOF, "implication", (both, "main"),
+                                 ("(p[w3_0,a])", self.SUBPROOF), ("(p[w4_0,a])", self.SUBPROOF)))
+        rows.append(self.row(9, both, "main", "theorem"))
+        chapter = Chapter(Path("two_expansions.txt"), 1, "check_zero", tuple(rows), "0" * 64)
+        steps = {step["source_line"]: step for step in self.certificate(chapter, both)["steps"]}
+        self.assertEqual(steps[9]["conclusion"]["source_mpl"], both)
+        self.assertEqual(parse_mpl(steps[7]["conclusion"]["mpl"]), parse_mpl("(t[w4_0,a])"))
+        cited = [dependency for dependency in steps[7]["dependencies"]
+                 if dependency["namespace"] == "main"]
+        self.assertEqual(len(cited), 1)
+        self.assertEqual(cited[0]["expression"]["source_mpl"], both)
+        self.assertEqual(cited[0]["step"], "chapter_1_line_9")
+        self.assertEqual(sorted(steps), [1, 2, 4, 5, 7, 8, 9])
+
+    def test_a_chapter_with_one_expansion_is_returned_unchanged(self) -> None:
+        chapter = self.chapter(None)
+        self.assertIs(_merge_repeated_goal_expansions(chapter), chapter)
+        self.assertEqual(len(self.certificate(chapter)["steps"]), 6)
+
+    def test_expansions_that_differ_beyond_their_names_still_assert(self) -> None:
+        chapter = self.chapter(self.expansion("3", swapped=True))
+        self.assertIs(_merge_repeated_goal_expansions(chapter), chapter)
+        with self.assertRaises(AssertionError):
+            self.certificate(chapter)
+
+    def test_expansions_whose_head_no_discharge_cites_still_assert(self) -> None:
+        chapter = self.chapter(self.expansion("3"), cited_head="(r[a,a])")
+        self.assertIs(_merge_repeated_goal_expansions(chapter), chapter)
+        with self.assertRaises(AssertionError):
+            self.certificate(chapter)
 
 
 class LeanFTACertificateTests(unittest.TestCase):
@@ -2555,6 +2747,417 @@ class ScopeInheritanceTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 _chapter_certificate(Chapter(path, 0, "single_chapter_proof", (child, parent)),
                                      signatures, {}, {}, certificate_schema=2, binary_entries=entries)
+
+    def test_equality_contraposition_certificate_and_lean_tactics(self) -> None:
+        child_scope = "main_boundary_(implication99[x,z,N])"
+        template = parse_scoped_expression("(>[](in[z,N])(in[x,N]))_integration_goal")
+        pos_expr = parse_scoped_expression("(in[x,N])")
+        neg_expr = parse_scoped_expression("!(in[y,N])")
+        pos_scoped = parse_scoped_expression("(in[z,N])")
+        eq_main = parse_scoped_expression("!(=[x,y])")
+        eq_scoped = parse_scoped_expression("!(=[z,y])")
+
+        rows = (
+            ProofRow(1, parse_scoped_expression("(implication99[x,z,N])"), "main", "validity name",
+                     (Dependency(pos_expr, child_scope),)),
+            ProofRow(2, eq_scoped, child_scope, "equality contraposition",
+                     (Dependency(pos_scoped, child_scope), Dependency(neg_expr, "main"))),
+            ProofRow(3, pos_expr, child_scope, "zoom in",
+                     (Dependency(pos_expr, "main"),)),
+            ProofRow(4, pos_scoped, child_scope, "premise element",
+                     (Dependency(template, "main"),)),
+            ProofRow(5, template, "main", "expansion for integration",
+                     (Dependency(parse_scoped_expression("(implication99[x,z,N])_integration_goal"), "main"),)),
+            ProofRow(6, eq_main, "main", "equality contraposition",
+                     (Dependency(pos_expr, "main"), Dependency(neg_expr, "main"))),
+            ProofRow(7, pos_expr, "main", "task formulation", ()),
+            ProofRow(8, neg_expr, "main", "task formulation", ()),
+        )
+        entries = {"implication99": {"arity": 3, "category": "implication",
+                                     "elements": ["(in[u_2,u_3])", "(in[u_1,u_3])"],
+                                     "signature": "(implication99[u_1,u_2,u_3])"}}
+        signatures = {"in": (ELEMENT, SET), "implication99": (ELEMENT, ELEMENT, SET)}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "eq_contra.txt"
+            path.write_text("(in[x,N])\tmain\ttask formulation\n", encoding="utf-8")
+            chapter = Chapter(path, 0, "single_chapter_proof", rows)
+            certificate = _chapter_certificate(chapter, signatures, {}, {}, certificate_schema=2,
+                                               binary_entries=entries)
+            contra_steps = [s for s in certificate["steps"] if s["source_tag"] == "equality contraposition"]
+            self.assertEqual(len(contra_steps), 2)
+            for step in contra_steps:
+                self.assertEqual(step["action"], "equality_contrapose")
+
+            lines, _ = _render_chapter_steps(
+                certificate,
+                "test_eq_contra",
+                {"(in[x,N])": "hx", "!(in[y,N])": "hny"},
+                {"N": "N", "x": "x", "y": "y", "z": "z"},
+                "AnchorPeano",
+                ambient_variables={"N", "x", "y"},
+                signatures={k: list(v) for k, v in signatures.items()},
+            )
+            rendered = "\n".join(lines)
+            for expected in (
+                "have eq_contra_pos := row_7",
+                "have eq_contra_neg := row_8",
+                "have eq_contra_pos := scoped_fact_1",
+                "revert eq_contra_pos",
+                "revert eq_contra_neg",
+                "revert eq_contra_eq",
+                "generalize x = eq_contra_arg_1",
+                "generalize y = eq_contra_arg_2",
+                "generalize z = eq_contra_arg_1",
+                "cases eq_contra_eq",
+                "exact eq_contra_neg eq_contra_pos",
+                "have scoped_fact_1 := row_4 z scope_premise_1",
+            ):
+                self.assertIn(expected, rendered)
+
+    def test_mpl_hash_expression_json_and_reflexive_equality_helper(self) -> None:
+        import pickle
+        from dataclasses import fields
+        from proof_export.citation_policy import (
+            is_reflexive_equality_expression,
+            is_reflexive_equality_text,
+        )
+        from proof_export.mpl import Atom, Conjunction, Implication, Negation, expression_json, to_mpl
+
+        a1 = parse_mpl("(in[x,N])")
+        a2 = Atom("in", ("x", "N"))
+        self.assertEqual(a1, a2)
+        self.assertEqual(hash(a1), hash(a2))
+        self.assertEqual([field.name for field in fields(a1)], ["head", "arguments"])
+
+        compound = Implication(
+            ("x",),
+            Conjunction((a1, Negation(Atom("=", ("x", "y"))))),
+            Atom("in", ("x", "N")),
+        )
+        unpickled = pickle.loads(pickle.dumps(compound))
+        self.assertEqual(unpickled, compound)
+        self.assertEqual(hash(unpickled), hash(compound))
+        encoded = expression_json(compound)
+        self.assertEqual(encoded["mpl"], to_mpl(compound))
+        self.assertEqual(encoded["premise"]["mpl"], to_mpl(compound.premise))
+        self.assertEqual(
+            list(encoded),
+            ["kind", "bound_variables", "premise", "conclusion", "mpl"],
+        )
+
+        for expr, expected in (
+            (parse_mpl("(=[a,a])"), True),
+            (parse_mpl("(=[a,b])"), False),
+            (parse_mpl("!(=[a,a])"), False),
+            (parse_mpl("(in[a,a])"), False),
+            (Atom("=", ("a[b]", "a[b]")), False),
+            (Atom("=", ("a,b", "a,b")), False),
+            (compound, False),
+        ):
+            self.assertEqual(is_reflexive_equality_expression(expr), expected)
+            self.assertEqual(is_reflexive_equality_text(to_mpl(expr)), expected)
+        self.assertFalse(is_reflexive_equality_expression(Atom("=", ("a]b", "a]b"))))
+
+    def test_infer_expression_variables_fast_and_equality_paths(self) -> None:
+        from proof_export.types import infer_expression_variables
+
+        signatures = {"in": (ELEMENT, SET)}
+        no_eq = [parse_mpl("(in[x,N])")]
+        self.assertEqual(infer_expression_variables(no_eq, signatures), {"N": SET, "x": ELEMENT})
+        with self.assertRaises(AssertionError):
+            infer_expression_variables(no_eq, signatures, fixed={"x": SET})
+
+        with_eq = [parse_mpl("(&(=[a,b])(=[b,c])(in[a,N]))"), parse_mpl("(=[u,v])")]
+        self.assertEqual(
+            infer_expression_variables(with_eq, signatures, fixed={"v": SET, "unused": ELEMENT}),
+            {"N": SET, "a": ELEMENT, "b": ELEMENT, "c": ELEMENT, "u": SET, "v": SET},
+        )
+        with self.assertRaises(AssertionError):
+            infer_expression_variables([parse_mpl("(&(=[x,S])(in[x,S]))")], signatures)
+
+    def test_chapter_certificate_heap_order_and_cycle_rejection(self) -> None:
+        signatures = {"in": (ELEMENT, SET), "comp": (ELEMENT, SET)}
+        entries = {
+            "comp": {
+                "arity": 2,
+                "category": "implication",
+                "elements": ["(in[u_1,u_2])", "(in[u_1,u_2])"],
+                "signature": "(comp[u_1,u_2])",
+            }
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "0_single_chapter_proof.txt"
+            path.write_text("(in[x,N])\tmain\ttask formulation\n", encoding="utf-8")
+            rows = (
+                ProofRow(1, parse_scoped_expression("(in[x,N])"), "main", "task formulation", ()),
+                ProofRow(
+                    2,
+                    parse_scoped_expression("(comp[x,N])"),
+                    "main",
+                    "expansion",
+                    (Dependency(parse_scoped_expression("(in[x,N])"), "main"),),
+                ),
+                ProofRow(3, parse_scoped_expression("(in[y,N])"), "main", "task formulation", ()),
+            )
+            cert = _chapter_certificate(
+                Chapter(path, 0, "single_chapter_proof", rows, source_sha256="PRESET"),
+                signatures,
+                {},
+                {},
+                certificate_schema=2,
+                binary_entries=entries,
+            )
+            self.assertEqual(cert["source_sha256"], "PRESET")
+            self.assertEqual([step["source_line"] for step in cert["steps"]], [3, 1, 2])
+
+            forward_rows = (
+                ProofRow(1, parse_scoped_expression("(in[x,N])"), "main", "task formulation", ()),
+                ProofRow(2, parse_scoped_expression("(in[y,N])"), "main", "task formulation", ()),
+                ProofRow(
+                    3,
+                    parse_scoped_expression("(comp[y,N])"),
+                    "main",
+                    "expansion",
+                    (Dependency(parse_scoped_expression("(in[y,N])"), "main"),),
+                ),
+            )
+            forward_cert = _chapter_certificate(
+                Chapter(path, 0, "single_chapter_proof", forward_rows, source_sha256="PRESET"),
+                signatures,
+                {},
+                {},
+                certificate_schema=2,
+                binary_entries=entries,
+            )
+            self.assertEqual([step["source_line"] for step in forward_cert["steps"]], [2, 3, 1])
+
+            cyclic = (
+                ProofRow(
+                    1,
+                    parse_scoped_expression("(in[a,N])"),
+                    "main",
+                    "expansion",
+                    (Dependency(parse_scoped_expression("(in[b,N])"), "main"),),
+                ),
+                ProofRow(
+                    2,
+                    parse_scoped_expression("(in[b,N])"),
+                    "main",
+                    "expansion",
+                    (Dependency(parse_scoped_expression("(in[a,N])"), "main"),),
+                ),
+            )
+            with self.assertRaisesRegex(AssertionError, "topologically resolvable"):
+                _chapter_certificate(
+                    Chapter(path, 0, "single_chapter_proof", cyclic),
+                    signatures,
+                    {},
+                    {},
+                    certificate_schema=2,
+                    binary_entries=entries,
+                )
+
+    def test_lean_name_free_tokens_and_unbound_witness_updates(self) -> None:
+        from proof_export.lean import _free_tokens, lean_constant, lean_name, render_expression
+
+        self.assertEqual(lean_name("in"), "glv_in")
+        self.assertEqual(lean_constant("addToSet"), "gl_addToSet")
+        expr = parse_mpl("(>[x](in[x,S])(in[y,S]))")
+        self.assertEqual(_free_tokens(expr), frozenset({"S", "y"}))
+        binder_free = parse_mpl("(>[](in[x,S])(in[x,S]))")
+        self.assertEqual(
+            render_expression(binder_free, {"x": ELEMENT, "S": SET}, {"x": "αx"}),
+            "((S αx) → (S αx))",
+        )
+
+    def test_gauss_renderer_handles_or_theorem(self) -> None:
+        """Gauss corpus theorems proved via or construction render without FTA assertions."""
+
+        certificate = copy.deepcopy(_gauss_certificate())
+        certificate["corpus"]["id"] = "gauss_synthetic_or"
+        certificate["binary_definitions"]["or12"] = {
+            "arity": 3,
+            "category": "or",
+            "elements": ["(=[u_1,u_2])", "!(=[u_1,u_3])"],
+            "signature": ["element", "element", "element"],
+        }
+        certificate["types"]["or12"] = [ELEMENT, ELEMENT, ELEMENT]
+        goal_mpl = "(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or12[i0,a,c])))"
+        dep1_mpl = "(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(=[i0,a])!(=[i0,c]))))"
+        dep2_mpl = "(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](=[i0,c])(=[i0,a]))))"
+        goal_expr = expression_json(parse_mpl(goal_mpl))
+        goal_expr["proof_scope"] = "ordinary"
+        goal_expr["source_mpl"] = goal_mpl
+        dep1_expr = expression_json(parse_mpl(dep1_mpl))
+        dep2_expr = expression_json(parse_mpl(dep2_mpl))
+        or_theorem = {
+            "id": "gauss_source_999",
+            "source_index": 999,
+            "name": "Gauss source 999",
+            "method": "or theorem",
+            "induction_variable": "-",
+            "theorem": goal_expr,
+            "variable_types": {"+": TERNARY_RELATION, "*": TERNARY_RELATION, "N": SET, "i0": ELEMENT, "i1": ELEMENT, "i2": ELEMENT, "s": BINARY_RELATION, "id": BINARY_RELATION, "a": ELEMENT, "b": ELEMENT, "c": ELEMENT},
+            "theorem_dependencies": [
+                {"source_index": 113, "theorem_id": "gauss_source_113", "theorem": expression_json(parse_mpl(dep1_mpl))},
+                {"source_index": 114, "theorem_id": "gauss_source_114", "theorem": expression_json(parse_mpl(dep2_mpl))},
+            ],
+            "external_dependencies": [],
+            "source_tags": ["or theorem"],
+            "chapters": [{
+                "number": 999,
+                "role": "or_theorem",
+                "scope_contexts": [],
+                "source_file": "999_or_theorem.txt",
+                "source_sha256": "0" * 64,
+                "variable_types": {},
+                "steps": [{
+                    "id": "chapter_999_line_1",
+                    "source_line": 1,
+                    "source_tag": "or theorem",
+                    "action": "or_construct",
+                    "namespace": "main",
+                    "conclusion": goal_expr,
+                    "constructed_or_definition": {
+                        "arguments": ["i0", "a", "c"],
+                        "arity": 3,
+                        "category": "or",
+                        "definition_source": "or_theorem_action",
+                        "disjunct_positions": [0, 1],
+                        "elements": ["(=[u_1,u_2])", "!(=[u_1,u_3])"],
+                        "head": "or12",
+                        "signature": "(or12[u_1,u_2,u_3])",
+                    },
+                    "dependencies": [
+                        {"expression": dep1_expr, "namespace": "main", "source_kind": "selected_theorem", "theorem_reference": {"source_index": 113, "theorem_id": "gauss_source_113", "theorem": dep1_expr}},
+                        {"expression": dep2_expr, "namespace": "main", "source_kind": "selected_theorem", "theorem_reference": {"source_index": 114, "theorem_id": "gauss_source_114", "theorem": dep2_expr}},
+                    ],
+                }],
+            }],
+        }
+        certificate["theorems"].append(or_theorem)
+        source, manifest = render_gauss_theory(certificate)
+        repeated, repeated_manifest = render_gauss_theory(certificate)
+        self.assertEqual(source, repeated)
+        self.assertEqual(manifest, repeated_manifest)
+        self.assertIn("theorem gauss_source_999", source)
+        self.assertIn("GL tag or theorem.", source)
+        self.assertIn("by_cases or_case_1", source)
+        self.assertIn("Or.inl", source)
+        self.assertIn("Or.inr", source)
+        self.assertEqual(len(_assert_manifest_coverage(certificate, manifest)), len(certificate["theorems"]))
+        for forbidden in ("sorry", "admit", "axiom ", "opaque ", "unsafe "):
+            self.assertNotIn(forbidden, source.lower())
+
+    def test_gauss_renderer_handles_or_elimination(self) -> None:
+        """Gauss corpus theorems proved via or elimination render without FTA assertions."""
+
+        certificate = copy.deepcopy(_gauss_certificate())
+        certificate["corpus"]["id"] = "gauss_synthetic_or_elim"
+        certificate["binary_definitions"]["or12"] = {
+            "arity": 3,
+            "category": "or",
+            "elements": ["(=[u_1,u_2])", "!(=[u_1,u_3])"],
+            "signature": ["element", "element", "element"],
+        }
+        certificate["types"]["or12"] = [ELEMENT, ELEMENT, ELEMENT]
+        anchor = "(AnchorGauss[N,i0,s,+,*,i1,i2,id])"
+        or_thm_mpl = f"(>[N,i0,s,+,*,i1,i2,id]{anchor}(>[a,c](in[a,N])(>[](in[c,N])(or12[i0,a,c]))))"
+        var1_mpl = f"(>[N,i0,s,+,*,i1,i2,id]{anchor}(>[a,b,c](in3[a,b,c,+])(>[](=[i0,a])(=[a,a]))))"
+        var2_mpl = f"(>[N,i0,s,+,*,i1,i2,id]{anchor}(>[a,b,c](in3[a,b,c,+])(>[]!(=[i0,c])(=[a,a]))))"
+        merged_mpl = f"(>[N,i0,s,+,*,i1,i2,id]{anchor}(>[a,b,c](in3[a,b,c,+])(=[a,a])))"
+        merged_expr = expression_json(parse_mpl(merged_mpl))
+        merged_expr["proof_scope"] = "ordinary"
+        merged_expr["source_mpl"] = merged_mpl
+        var1_expr = expression_json(parse_mpl(var1_mpl))
+        var2_expr = expression_json(parse_mpl(var2_mpl))
+        or_thm_expr = expression_json(parse_mpl(or_thm_mpl))
+        or_elim_theorem = {
+            "id": "gauss_source_998",
+            "source_index": 998,
+            "name": "Gauss source 998",
+            "method": "or elimination",
+            "induction_variable": "-",
+            "theorem": merged_expr,
+            "variable_types": {"+": TERNARY_RELATION, "*": TERNARY_RELATION, "N": SET, "i0": ELEMENT, "i1": ELEMENT, "i2": ELEMENT, "s": BINARY_RELATION, "id": BINARY_RELATION, "a": ELEMENT, "b": ELEMENT, "c": ELEMENT},
+            "theorem_dependencies": [
+                {"source_index": 115, "theorem_id": "gauss_source_115", "theorem": var1_expr},
+                {"source_index": 116, "theorem_id": "gauss_source_116", "theorem": var2_expr},
+                {"source_index": 117, "theorem_id": "gauss_source_117", "theorem": or_thm_expr},
+            ],
+            "external_dependencies": [],
+            "source_tags": ["or elimination"],
+            "chapters": [{
+                "number": 998,
+                "role": "or_elimination",
+                "scope_contexts": [],
+                "source_file": "998_or_elimination.txt",
+                "source_sha256": "0" * 64,
+                "variable_types": {},
+                "steps": [{
+                    "id": "chapter_998_line_1",
+                    "source_line": 1,
+                    "source_tag": "or elimination",
+                    "action": "or_eliminate_theorem",
+                    "namespace": "main",
+                    "or_definition_head": "or12",
+                    "conclusion": merged_expr,
+                    "dependencies": [
+                        {"expression": var1_expr, "namespace": "main", "source_kind": "selected_theorem", "theorem_reference": {"source_index": 115, "theorem_id": "gauss_source_115", "theorem": var1_expr}},
+                        {"expression": var2_expr, "namespace": "main", "source_kind": "selected_theorem", "theorem_reference": {"source_index": 116, "theorem_id": "gauss_source_116", "theorem": var2_expr}},
+                        {"expression": or_thm_expr, "namespace": "main", "source_kind": "selected_theorem", "theorem_reference": {"source_index": 117, "theorem_id": "gauss_source_117", "theorem": or_thm_expr}},
+                    ],
+                }],
+            }],
+        }
+        certificate["theorems"].append(or_elim_theorem)
+        source, manifest = render_gauss_theory(certificate)
+        self.assertIn("theorem gauss_source_998", source)
+        self.assertIn("GL tag or elimination.", source)
+        self.assertIn("or_elim_parent_3", source)
+        self.assertEqual(len(_assert_manifest_coverage(certificate, manifest)), len(certificate["theorems"]))
+        for forbidden in ("sorry", "admit", "axiom ", "opaque ", "unsafe "):
+            self.assertNotIn(forbidden, source.lower())
+
+    def test_match_equality_convergence_backtracks_overlapping_sources(self) -> None:
+        """Exact-cover matching covers cited sources/equalities when greedy reuses a parent fact."""
+        from proof_export.or_convergence import match_equality_convergence
+
+        parent = "main"
+        b0 = "main_boundary_ordis_(andGate[i0,i1,p,b,c1])_((and30[p,i0,b,c1]))"
+        b1 = "main_boundary_ordis_(andGate[i0,i1,p,b,c1])_((and31[p,i0,b,i1,c1]))"
+        b2 = "main_boundary_ordis_(andGate[i0,i1,p,b,c1])_((and31[b,i0,p,i1,c1]))"
+        b3 = "main_boundary_ordis_(andGate[i0,i1,p,b,c1])_((and30[p,i1,b,c1]))"
+        cases = [
+            (parse_mpl("(and30[p,i0,b,c1])"), b0),
+            (parse_mpl("(and31[p,i0,b,i1,c1])"), b1),
+            (parse_mpl("(and31[b,i0,p,i1,c1])"), b2),
+            (parse_mpl("(and30[p,i1,b,c1])"), b3),
+        ]
+        target = parse_mpl("(in3[y,c1,i0,*])")
+        dependencies = [
+            (parse_mpl("(in3[y,i0,i0,*])"), "main"),
+            (parse_mpl("(=[c1,i0])"), b0),
+            (parse_mpl("(in3[i0,i1,i0,*])"), "main"),
+            (parse_mpl("(=[y,i0])"), b3),
+            (parse_mpl("(=[c1,i1])"), b3),
+            (parse_mpl("(in3[y,i0,i0,*])"), b1),
+            (parse_mpl("(=[c1,i0])"), b1),
+            (parse_mpl("(in3[c,i0,i0,*])"), "main"),
+            (parse_mpl("(=[y,c])"), b2),
+            (parse_mpl("(=[c1,i0])"), b2),
+        ]
+        plan = match_equality_convergence(target, parent, cases, dependencies)
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        self.assertEqual([entry["source"] for entry in plan], [0, 5, 7, 2])
+        self.assertEqual([entry["equalities"] for entry in plan], [[1], [6], [8, 9], [3, 4]])
+        # Negative: dropping case 2's branch equality leaves dep 7 unreachable/unused.
+        self.assertIsNone(match_equality_convergence(target, parent, cases, dependencies[:8] + dependencies[9:]))
+        # Negative: moving case 2's equality to sibling branch b1 makes index 5 and 8 mutually exclusive.
+        sibling_deps = list(dependencies)
+        sibling_deps[8] = (parse_mpl("(=[y,c])"), b1)
+        self.assertIsNone(match_equality_convergence(target, parent, cases, sibling_deps))
 
 
 if __name__ == "__main__":

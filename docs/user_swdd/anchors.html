@@ -239,7 +239,7 @@ known type. That treatment is what the rest of this chapter unpacks.
 <!-- ===================== 9.2 ===================== -->
 <h2 id="three">9.2 &nbsp;The four current anchors</h2>
 <p>
-Five anchors are live in the codebase. They differ in slot count and in which
+Six anchors are live in the codebase. They differ in slot count and in which
 kinds of mathematics they commit to.
 </p>
 
@@ -247,9 +247,10 @@ kinds of mathematics they commit to.
 <tr><th>Anchor</th><th>Slots</th><th>What it commits to</th></tr>
 <tr><td><code>AnchorPeano</code></td><td>6 — <code>[N, i0, s, +, *, i1]</code></td><td>(N, i0, s, +, *) satisfy the Peano axioms; i1 is the successor of i0. Drives the first batch.</td></tr>
 <tr><td><code>AnchorGauss</code></td><td>8 — <code>[N, i0, s, +, *, i1, i2, id]</code></td><td>Extends Peano with two more constants (i2, id). Drives the Gauss summation theorem and intermediate algebra.</td></tr>
-<tr><td><code>AnchorIncubator15</code></td><td>21 — <code>[N, i0, s, +, *, i1, i2, id, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15]</code></td><td>The widest anchor: it names the numbers 0 to 15 and replaces the 17-slot <code>AnchorIncubator11</code> (0 to 11), which had replaced the 14-slot <code>AnchorIncubator8</code> (0 to 8). Used by the wide incubator batches to produce ground-level facts; FTA1's counterexample filter reads every fact the FTA incubator proves over it. Many slots are unused in any individual theorem but available to the conjecturer's enumeration.</td></tr>
+<tr><td><code>AnchorIncubator15</code></td><td>21 — <code>[N, i0, s, +, *, i1, i2, id, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15]</code></td><td>The widest anchor: it names the numbers 0 to 15 and replaces the 17-slot <code>AnchorIncubator11</code> (0 to 11), which had replaced the 14-slot <code>AnchorIncubator8</code> (0 to 8). Used by the wide incubator batches to produce ground-level facts; FTAD's counterexample filter reads every fact the FTA incubator proves over it. Many slots are unused in any individual theorem but available to the conjecturer's enumeration.</td></tr>
+<tr><td><code>AnchorIncubator8M1</code></td><td>15 — <code>[N, i0, s, +, *, i1, i2, id, i3, i4, i5, i6, i7, i8, nm1]</code></td><td>Extends the 14-slot <code>AnchorIncubator8</code> (numbers 0 to 8) with <code>nm1</code> (= &minus;1, explicitly outside ℕ). Used by the <code>ftad_ablation</code> incubator batches so the counterexample filter rejects non-ℕ witnesses automatically.</td></tr>
 <tr><td><code>AnchorIncubator3</code></td><td>9 — <code>[N, i0, s, +, *, i1, i2, id, i3]</code></td><td>The narrow incubator anchor (Gauss plus <code>i3</code>). Used by the AI3 incubator batches and the FTA-rung-1 batch, whose shorter successor chain generates only the i0–i3 facts it needs and so keeps the name-id count well within the mint ceiling.</td></tr>
-<tr><td><code>AnchorFTA</code></td><td>8 — <code>[N, i0, s, +, *, i1, i2, id]</code></td><td>A byte-copy of <code>AnchorGauss</code> under its own name. Drives the FTA batches (FTA1, FTA2) of the full run and the development shortcut: the previously proved corpus keeps its Gauss/Peano anchors and is activated by two connection theorems (§9.8) that the prover proves itself.</td></tr>
+<tr><td><code>AnchorFTA</code></td><td>8 — <code>[N, i0, s, +, *, i1, i2, id]</code></td><td>A byte-copy of <code>AnchorGauss</code> under its own name. Drives the FTA batches (FTA1, FTA2, FTAD, plus ENT1, ENT2, HWD1, HWD2, HWD3) of the full run and the development shortcut: the previously proved corpus keeps its Gauss/Peano anchors and is activated by two connection theorems (§9.8) that the prover proves itself.</td></tr>
 </table>
 
 <figure>
@@ -428,7 +429,7 @@ descendant LB — only those whose original argument <i>actually appears</i> in
 the chain of LB <code>exprKey</code>s between the anchor LB and the current
 one. The function collects the chain's variables into a
 <code>traceVariables</code> set as it walks upward, and the slot-replacement
-step skips any slot whose original argument isn't in that set. The effect is
+step skips any slot whose original argument isn't in that set. That trace check also unfolds positive simple definitions of hypothetical goal assumptions (conjunctions, implications, and disjunctions, while skipping atomic and existential goals so bounded witnesses do not duplicate unnecessarily). The block's own queued goals determine which anchor copies are registered locally, while ancestor goal assumptions remain tracked in the containment door so every descendant door stays a superset of its ancestors' copied anchors. The effect is
 that the axed expression is minimally specialised — adding fresh
 <code>x</code>-names only for slots the current LB actually mentions.
 </p>
@@ -506,7 +507,9 @@ nesting in practice).
 (<a href="substrate.html#hash-join">the join engine</a>), which lets a rule variable
 take an anchor constant and two rule variables take one value, so
 neither the <code>x</code>-named anchor nor any <code>_copy</code> name of this
-section occurs in its proofs.
+section occurs in its proofs. For the same reason an incubator prepares a compound
+premise that names one object twice, such as <i>i</i> = 0 and <i>p</i> = 0, as it
+reads; a main batch sets such a premise aside and reaches it through a copy.
 </p>
 <p>
 <b>Copies requested by a goal.</b> A goal can also request a second name for one of
@@ -528,7 +531,7 @@ one operation, a head that states a property of a set D that a premise defines f
 that holds one variable twice in its number slots (r&middot;r&nbsp;=&nbsp;d gives r a copy r_copy, so a rule with
 two different variables, a&middot;c, can read r&middot;r as r&middot;r_copy), a lemma about
 an arbitrary number v (its first premise is v&nbsp;&isin;&nbsp;&#8469;), and an expression that holds one of the
-anchor's numbers both among its own fixed arguments and at an ordinary number slot (a<sup>1</sup>&nbsp;=&nbsp;p holds 1
+anchor's numbers both among its own fixed arguments and at an ordinary number slot (including when hidden inside a positive conjunction, which unpacks unconditionally at the start of the proof; a<sup>1</sup>&nbsp;=&nbsp;p holds 1
 as power's one and as the exponent). In that last shape every ordinary slot holding the number gets a name of its own:
 0<sup>9</sup>&nbsp;=&nbsp;0 holds 0 at the base and at the result, so the block of the last premise receives
 <code>0&nbsp;=&nbsp;0_copy</code> and the conjecture's induction step block also
@@ -540,6 +543,14 @@ block receives <code>n&nbsp;=&nbsp;n_copy</code> and the rules fire at the copy.
 premise v&nbsp;&isin;&nbsp;&#8469;, which every lemma about v shares, receives <code>v&nbsp;=&nbsp;v_copy</code>, and the
 copy reaches all those lemmas: each may use v&nbsp;+&nbsp;0&nbsp;=&nbsp;v or 1&nbsp;&middot;&nbsp;v&nbsp;=&nbsp;v, which the
 definitions state with two variables joined by an equality.
+A strong induction step block receives one more kind of copy. When a premise states, through its definition, an instance
+of the bound the multiplication catcher uses (x&middot;m&nbsp;=&nbsp;n) with one of the anchor's numbers as the partner
+(m even: some i with i&middot;2&nbsp;=&nbsp;m), the hypothesis stands at the premise's witness anyway; it is the catcher's
+bound and the variables of a theorem that need the number under a second name, because the rule fixes the number itself.
+So the strong step block receives <code>2&nbsp;=&nbsp;2_copy</code>; the weak step block and the premise blocks receive
+nothing. The anchor's 0 and 1 never receive such a copy: the bound has m&nbsp;&ne;&nbsp;n and n is a successor, so the
+partner can be neither 1 nor 0. An order premise c&nbsp;&le;&nbsp;m, an instance of the hypothesis's sum bound
+m&nbsp;+&nbsp;x&nbsp;=&nbsp;n, gives no copy: no lemma has needed it, and giving it cost a theorem in a test run.
 A strong induction step on n whose conjecture has another variable in n's set gets no copy: its hypothesis is
 given a second form with that variable written as n (<a href="mechanisms.html#induction-scopes">one scope for
 each use of the induction hypothesis</a>), because a copy of n would be a second name every rule of the step block
@@ -742,7 +753,7 @@ at the top of the supplied conjecture list, the prover closes them first, and
 the Gauss and Peano corpus then fires under the FTA grid through them. The
 full run uses the results proved earlier in that same run; the development
 shortcut uses the proved pool the full run left in the folders of the batches
-before FTA1.
+before the FTA trunk or FTAD.
 </p>
 
 <figure>

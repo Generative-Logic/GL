@@ -1,0 +1,23 @@
+(sequence[N,+,i0,x,f])	main	equality1	(sequence[N,+,i0,z,f])	main	(=[z,x])	main
+(=[z,x])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[](preorder[N,+,m̃,ñ])(=[ñ,m̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,z,x])	main	(preorder[N,+,x,z])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,x,z])	main	implication	(>[ñ](in[ñ,X])(preorder[N,+,ñ,z]))	main	(in[x,X])	main
+(in[x,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	(in2[x,y,f])	main
+(>[ñ](in[ñ,X])(preorder[N,+,ñ,z]))	main	expansion	(implication42[X,N,+,z])	main
+(implication42[X,N,+,z])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,z]))(implication43[N,+,i0,z,X]))(in[i0,N]))(in[z,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,z]))(implication43[N,+,i0,z,X]))(in[i0,N]))(in[z,N]))	main	expansion	(interval[N,+,i0,z,X])	main
+(interval[N,+,i0,z,X])	main	disintegration	!(>[X](interval[N,+,i0,z,X])!(fXY[f,X,N]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	expansion	(implication0[f,X])	main
+(implication0[f,X])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,X,N])	main	disintegration	!(>[X](interval[N,+,i0,z,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,z,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,z,f])	main
+(preorder[N,+,z,x])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(preorder[N,+,x̃,x]))	main	(in2[z,y,g])	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(preorder[N,+,x̃,x]))	main	expansion	(implication74[g,N,+,x])	main
+(implication74[g,N,+,x])	main	disintegration	(&(&(implication74[g,N,+,x])(implication75[g,f]))(implication76[N,+,x,f,g]))	main
+(&(&(implication74[g,N,+,x])(implication75[g,f]))(implication76[N,+,x,f,g]))	main	expansion	(limitSequence[N,+,x,f,g])	main
+(sequence[N,+,i0,z,f])	main	task formulation
+(limitSequence[N,+,x,f,g])	main	task formulation
+(in2[z,y,g])	main	task formulation
+(in2[x,y,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

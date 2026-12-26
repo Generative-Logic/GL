@@ -33,6 +33,7 @@
 
 #include "../memory.hpp"
 #include "../prover.hpp"
+#include "../memory_infra/deload_disk_budget.hpp"
 #include "../memory_infra/deload_stats.hpp"
 #include "../memory_infra/dirty_state.hpp"
 #include "../memory_infra/global_memory_manager.hpp"
@@ -48,6 +49,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -733,6 +735,118 @@ TEST(raw_image, canonical_cache_only_mutation_requires_a_fresh_raw_snapshot) {
     ASSERT_EQ(gl::deloadStats().fullDumpCount.load(),dumps+1);
 }
 
+TEST(raw_image, own_join_rule_index_dirty_tracks_clean_skip_and_raw_reload) {
+    gl::deloadStats().reset();
+    const std::string directory = freshRawDir("own_join_rule_index_dirty");
+    gl::Memory memory;
+    memory.setExprKey("(own_join_rule_index_dirty)");
+    const gl::NameId rIn = memory.nameMap.encode(gl::StrSpan("in"));
+    const gl::NameId rS = memory.nameMap.encode(gl::StrSpan("s"));
+    const char rdata[1] = { 'r' };
+    gl::JoinAtom atom0{};
+    atom0.nameId = rIn;
+    atom0.arity = 2;
+    atom0.variable[0] = 0;
+    atom0.variable[1] = -1;
+    atom0.fixedId[1] = rS;
+    memory.joinRules.append(&atom0, 1, 1, rdata, 1, 100, gl::NameMap::MAIN_ID,
+        gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal, 1);
+
+    auto& idx = memory.lbMemory.ownJoinRuleIndex;
+    idx.sync(memory.joinRules);
+    ASSERT_TRUE(idx.hasRawChanges());
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_FALSE(idx.hasRawChanges());
+    const int64_t dumpsAfterFirst = gl::deloadStats().rawDumpCount.load();
+
+    // Clean resident redump skips rewriting raw file.
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_EQ(gl::deloadStats().rawDumpCount.load(), dumpsAfterFirst);
+
+    // Syncing a newly appended rule dirties ownJoinRuleIndex so deloadStaticContainersRaw writes a new snapshot.
+    memory.joinRules.append(&atom0, 1, 1, rdata, 1, 101, gl::NameMap::MAIN_ID,
+        gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal, 2);
+    idx.sync(memory.joinRules);
+    ASSERT_TRUE(idx.hasRawChanges());
+    memory.deloadStaticContainersRaw(directory);
+    ASSERT_EQ(gl::deloadStats().rawDumpCount.load(), dumpsAfterFirst + 1);
+    ASSERT_FALSE(memory.lbMemory.manager.resident());
+
+    memory.ensureLoaded(directory);
+    ASSERT_TRUE(memory.lbMemory.manager.resident());
+    ASSERT_FALSE(memory.lbMemory.ownJoinRuleIndex.hasRawChanges());
+    ASSERT_EQ(memory.lbMemory.ownJoinRuleIndex.localRules().size(), 2);
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_EQ(gl::deloadStats().rawDumpCount.load(), dumpsAfterFirst + 1);
+}
+
+TEST(raw_image, processed_or_lookup_dirty_tracks_clean_skip_and_raw_reload) {
+    gl::deloadStats().reset();
+    const std::string directory = freshRawDir("processed_or_lookup_dirty");
+    gl::Memory memory;
+    memory.setExprKey("(processed_or_lookup_dirty)");
+    const gl::NameId mainId = memory.nameMap.encode(gl::StrSpan("main"));
+    ASSERT_EQ(mainId, gl::NameMap::MAIN_ID);
+    const gl::NameId origA = memory.nameMap.encode(gl::StrSpan("(or97[a,7,9])"));
+    const gl::NameId origB = memory.nameMap.encode(gl::StrSpan("(or97[b,7,9])"));
+
+    memory.processedOrLedger.insertSorted(mainId, gl::packInt32Pair(origA, origA),
+        [](int64_t a, int64_t b) { return a < b; });
+
+    auto& idx = memory.lbMemory.processedOrLookup;
+    idx.ensureBuilt(memory.processedOrLedger);
+    ASSERT_TRUE(idx.isBuilt());
+    ASSERT_TRUE(idx.hasRawChanges());
+
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_FALSE(idx.hasRawChanges());
+    const int64_t dumpsAfterFirst = gl::deloadStats().rawDumpCount.load();
+
+    // Clean resident redump skips rewriting raw file.
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_EQ(gl::deloadStats().rawDumpCount.load(), dumpsAfterFirst);
+
+    // Mutating processedOrLookup dirties it so deloadStaticContainersRaw writes a new snapshot.
+    memory.processedOrLedger.insertSorted(mainId, gl::packInt32Pair(origA, origB),
+        [](int64_t a, int64_t b) { return a < b; });
+    idx.record(mainId, origB, origA);
+    ASSERT_TRUE(idx.hasRawChanges());
+    memory.deloadStaticContainersRaw(directory);
+    ASSERT_EQ(gl::deloadStats().rawDumpCount.load(), dumpsAfterFirst + 1);
+    ASSERT_FALSE(memory.lbMemory.manager.resident());
+
+    memory.ensureLoaded(directory);
+    ASSERT_TRUE(memory.lbMemory.manager.resident());
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.hasRawChanges());
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.isBuilt());
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.containsOriginal(mainId, origB));
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.containsCanonical(mainId, origA));
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_EQ(gl::deloadStats().rawDumpCount.load(), dumpsAfterFirst + 1);
+
+    // Tombstone reuse + recanonicalize + non-empty clear each propagate rawDirty_.
+    memory.lbMemory.processedOrLookup.erase(mainId, origB, origA);
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.hasRawChanges());
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.containsOriginal(mainId, origB));
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.hasRawChanges());
+
+    memory.lbMemory.processedOrLookup.record(mainId, origB, origB);
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.hasRawChanges());
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.containsCanonical(mainId, origB));
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.hasRawChanges());
+
+    memory.lbMemory.processedOrLookup.recanonicalize(mainId, origB, origB, origA);
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.hasRawChanges());
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.containsCanonical(mainId, origB));
+    memory.dumpStaticContainersRaw(directory);
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.hasRawChanges());
+
+    memory.lbMemory.processedOrLookup.clear();
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.hasRawChanges());
+}
+
 TEST(raw_image, v3_image_still_loads_through_dispatch_and_rebuilds) {
     gl::deloadStats().reset();
     const std::string dir = freshRawDir("v3_dispatch");
@@ -1044,12 +1158,59 @@ TEST(raw_image, extent_round_trip_positioned_io_at_nonzero_offset) {
     file.close();
 }
 
+TEST(raw_image, extent_fragmented_pages_over_write_buffer_roundtrip) {
+    // Fragment > 1 MiB of live pages with alternating freed holes so every
+    // live page emitted by emitRawImage is non-adjacent and the coalescing
+    // write buffer spans multiple flushes across header and payload chunks.
+    const std::string dir = freshRawDir("extent_coalesce");
+    gl::GlobalMemoryManager m;
+    m.init(gl::StaticMemoryConfig{ 1 << 23, 1 << 18 }); // 8 MiB pool, 256 KiB block, 8 KiB page
+    gl::LbMemory lb(&m);
+    const int32_t pb = m.pageBytes();
+    const int32_t totalVids = 360;                    // 180 live = 1.4 MiB > 1 MiB
+    fillArenaPages(lb, totalVids, pb);
+    for (int32_t v = 1; v < totalVids; v += 2) {
+        lb.manager.freePage(v);
+    }
+    const std::string chain = "(extent_coalesce_lb)__";
+    const int64_t ordinal = 500099;
+
+    gl::ExtentAllocator alloc;
+    alloc.init(m.blockBytes());
+    const int64_t need = gl::lbdeload::rawImageBytesFor(lb, chain);
+    const gl::SlabAllocation slab = alloc.allocSlab(need);
+    gl::PositionedFile file;
+    file.open(std::filesystem::path(dir) / "extent.bin");
+    file.preallocate(alloc.highWaterBytes());
+
+    const int64_t payload = gl::lbdeload::dumpLbMemoryRawAt(
+        lb, chain, ordinal, file, slab.offset, slab.classBytes);
+    ASSERT_EQ(payload, static_cast<int64_t>(totalVids / 2) * pb);
+
+    lb.manager.releaseAllForRawImage();
+    lb.manager.markDeloaded();
+    lb.manager.markResident();
+    gl::lbdeload::loadLbMemoryRawAt(lb, chain, ordinal, file, slab.offset);
+    for (int32_t v = 0; v < totalVids; ++v) {
+        if (v & 1) {
+            ASSERT_EQ(lb.manager.rawShape().vidCount, totalVids);
+            continue;
+        }
+        const char* page = lb.manager.pageAt(v);
+        for (int32_t i = 0; i < pb; ++i) {
+            ASSERT_EQ(static_cast<unsigned char>(page[i]),
+                      static_cast<unsigned char>(vidByte(v)));
+        }
+    }
+    file.close();
+}
+
 TEST(raw_image, extent_in_place_redump_then_class_promotion) {
     // The steady-state (in-place overwrite) and growth (promotion) cases the
     // wiring drives — simulated here directly against the primitives.
     const std::string dir = freshRawDir("extent_grow");
     gl::GlobalMemoryManager m;
-    m.init(kRawCfg16);                                // 256 KiB block, 8 KiB page
+    m.init(gl::StaticMemoryConfig{ 1 << 23, 1 << 18 }); // 8 MiB pool, 256 KiB block, 8 KiB page
     gl::LbMemory lb(&m);
     const int32_t pb = m.pageBytes();
     const std::string chain = "(extent_grow_lb)__";
@@ -1065,6 +1226,9 @@ TEST(raw_image, extent_in_place_redump_then_class_promotion) {
     int64_t need = gl::lbdeload::rawImageBytesFor(lb, chain);
     gl::SlabAllocation slab = alloc.allocSlab(need);
     ASSERT_EQ(slab.classBytes, m.blockBytes());
+    // Pin the trailing tail so freeing `slab` does not retract highWater_ to 0;
+    // promotion must then relocate past `pin`.
+    const gl::SlabAllocation pin = alloc.allocSlab(m.blockBytes());
     file.preallocate(alloc.highWaterBytes());
     gl::lbdeload::dumpLbMemoryRawAt(lb, chain, ordinal, file, slab.offset,
                                     slab.classBytes);
@@ -1092,7 +1256,7 @@ TEST(raw_image, extent_in_place_redump_then_class_promotion) {
     alloc.freeSlab(slab.offset, slab.classBytes);
     slab = alloc.allocSlab(need);
     ASSERT_EQ(slab.classBytes, 2 * m.blockBytes());
-    ASSERT_NE(slab.offset, offsetV1);                // relocated
+    ASSERT_NE(slab.offset, offsetV1);                // relocated past pin
     if (alloc.highWaterBytes() > file.fileSize())
         file.grow(alloc.highWaterBytes());
     gl::lbdeload::dumpLbMemoryRawAt(lb, chain, ordinal, file, slab.offset,
@@ -1104,6 +1268,7 @@ TEST(raw_image, extent_in_place_redump_then_class_promotion) {
     lb.manager.markResident();
     gl::lbdeload::loadLbMemoryRawAt(lb, chain, ordinal, file, slab.offset);
     checkArenaPages(lb, 40, pb);
+    alloc.freeSlab(pin.offset, pin.classBytes);
     file.close();
 }
 
@@ -1288,19 +1453,21 @@ TEST(raw_image, extent_slab_registry_tracks_alloc_free_and_file_growth) {
     ASSERT_EQ(m.extentSlabRegistry().at(7).classBytes, s7.classBytes);
 
     // Class promotion: free + realloc bigger under the SAME ordinal — the
-    // registry row is replaced, never duplicated.
+    // registry row is replaced, never duplicated. Tail retraction brings
+    // highWater_ back to 0 so the 4-block class fits within the 1 MiB
+    // preallocation with zero spurious growth.
     m.freeExtentSlab(7, s7.offset, s7.classBytes);
     ASSERT_TRUE(m.extentSlabRegistry().empty());
     const gl::SlabAllocation s7b =
         m.allocateExtentSlab(7, 3 * m.blockBytes());
     ASSERT_EQ(m.extentSlabRegistry().size(), static_cast<std::size_t>(1));
     ASSERT_EQ(m.extentSlabRegistry().at(7).classBytes, s7b.classBytes);
-    // The 4-block class bumped the high-water past the 1 MiB preallocation:
-    // the file grew to a whole grow-chunk multiple.
-    ASSERT_EQ(m.extentFileBytes(), gl::kExtentGrowChunkBytes);
+    ASSERT_EQ(m.extentFileBytes(), static_cast<int64_t>(1 << 20));
 
-    // A second ordinal coexists; openExtentFile resets everything.
+    // A second ordinal pushes live extent past the 1 MiB preallocation:
+    // the file grows to a whole grow-chunk multiple; openExtentFile resets.
     m.allocateExtentSlab(9, m.blockBytes());
+    ASSERT_EQ(m.extentFileBytes(), gl::kExtentGrowChunkBytes);
     ASSERT_EQ(m.extentSlabRegistry().size(), static_cast<std::size_t>(2));
     m.openExtentFile(std::filesystem::path(dir) / "extent.bin", 1 << 20);
     ASSERT_TRUE(m.extentSlabRegistry().empty());
@@ -1575,4 +1742,187 @@ TEST(raw_image, lb_memory_arena_offers_sub_pages) {
     for (int32_t cls = 0; cls < gl::LbArena::kSubPageMaxClasses; ++cls)
         slabs += memory.manager.subPageSlabs(cls);
     ASSERT_TRUE(slabs >= 1);
+}
+
+TEST(raw_image, zero_initial_extent_grows_lazily_on_first_slab_allocation) {
+    const std::string dir = freshRawDir("lazy_zero_extent");
+    gl::GlobalMemoryManager m;
+    m.init(kRawCfg16);
+    m.openExtentFile(std::filesystem::path(dir) / "extent.bin", 0);
+    ASSERT_TRUE(m.useExtent());
+    ASSERT_EQ(m.extentFileBytes(), int64_t{ 0 });
+    const gl::SlabAllocation slab = m.allocateExtentSlab(1, m.blockBytes());
+    ASSERT_EQ(slab.offset, int64_t{ 0 });
+    ASSERT_EQ(m.extentFileBytes(), gl::kExtentGrowChunkBytes);
+    m.freeExtentSlab(1, slab.offset, slab.classBytes);
+    m.closeExtentFile();
+    ASSERT_EQ(m.extentFileBytes(), int64_t{ 0 });
+}
+
+TEST(raw_image, trim_extent_file_shrinks_after_slabs_freed) {
+    const std::string dir = freshRawDir("trim_extent");
+    gl::DeloadDiskBudget& budget = gl::deloadDiskBudget();
+    const int64_t baseUsed = budget.usedBytes();
+    gl::GlobalMemoryManager m;
+    m.init(kRawCfg16);
+
+    // Calling trimExtentFile when extent is closed / disabled is a safe no-op.
+    m.trimExtentFile();
+    ASSERT_EQ(budget.usedBytes(), baseUsed);
+
+    m.openExtentFile(std::filesystem::path(dir) / "extent.bin", 0);
+    ASSERT_EQ(m.extentFileBytes(), int64_t{ 0 });
+
+    const gl::SlabAllocation slabA = m.allocateExtentSlab(1, m.blockBytes());
+    ASSERT_EQ(slabA.offset, int64_t{ 0 });
+    ASSERT_EQ(m.extentFileBytes(), gl::kExtentGrowChunkBytes);
+    ASSERT_EQ(budget.usedBytes(), baseUsed + gl::kExtentGrowChunkBytes);
+
+    std::vector<char> keep(4096, 'T');
+    m.extentFile().writeAt(slabA.offset, keep.data(), static_cast<int64_t>(keep.size()));
+
+    // Allocate a second slab pushing high-water into chunk 1.
+    const gl::SlabAllocation slabB = m.allocateExtentSlab(2, gl::kExtentGrowChunkBytes);
+    ASSERT_EQ(m.extentFileBytes(), 2 * gl::kExtentGrowChunkBytes);
+    ASSERT_EQ(budget.usedBytes(), baseUsed + 2 * gl::kExtentGrowChunkBytes);
+
+    // Freeing slabB leaves non-zero high-water in chunk 0: trimExtentFile
+    // rounds up to one grow chunk, credits budget, and preserves slabA data.
+    m.freeExtentSlab(2, slabB.offset, slabB.classBytes);
+    m.trimExtentFile();
+    ASSERT_EQ(m.extentFileBytes(), gl::kExtentGrowChunkBytes);
+    ASSERT_EQ(budget.usedBytes(), baseUsed + gl::kExtentGrowChunkBytes);
+
+    std::vector<char> back(4096, 0);
+    m.extentFile().readAt(slabA.offset, back.data(), static_cast<int64_t>(back.size()));
+    ASSERT_TRUE(keep == back);
+
+    // Repeated trim with no trailing high-water drop is a no-op.
+    m.trimExtentFile();
+    ASSERT_EQ(m.extentFileBytes(), gl::kExtentGrowChunkBytes);
+    ASSERT_EQ(budget.usedBytes(), baseUsed + gl::kExtentGrowChunkBytes);
+
+    m.freeExtentSlab(1, slabA.offset, slabA.classBytes);
+    m.trimExtentFile();
+    ASSERT_EQ(m.extentFileBytes(), int64_t{ 0 });
+    ASSERT_EQ(budget.usedBytes(), baseUsed);
+
+    m.closeExtentFile();
+}
+
+TEST(raw_image, discharge_without_history_releases_resident_and_cold_blocks_with_zero_v3_writes) {
+    const std::string dir = freshRawDir("discharge_no_history");
+    gl::staticMemory().openExtentFile(
+        std::filesystem::path(dir) / "extent.bin", 0);
+    ASSERT_TRUE(gl::staticMemory().useExtent());
+    {
+        // Resident LB discharged without history: main and persistent blocks
+        // returned immediately, no extent slab, no v3 deload files created.
+        gl::Memory resLb;
+        resLb.setExprKey("(discharge_res)");
+        resLb.isActive = false;
+        resLb.nameMap.encode("main");
+        resLb.intToBeProved.assignSet(
+            gl::packStatementKey(resLb.nameMap.encode("(goal_res)"), gl::NameMap::MAIN_ID),
+            nullptr, 0);
+        for (int16_t i = 0; i < 20; ++i)
+            resLb.intEncodedStatements.push_back(rawExpr(i));
+        ASSERT_TRUE(resLb.lbMemory.manager.resident());
+        ASSERT_TRUE(resLb.lbMemory.manager.blocksHeld() > 0);
+        ASSERT_TRUE(resLb.persistentArena.blocksHeld() > 0);
+        resLb.dischargeWithoutHistory();
+        ASSERT_TRUE(resLb.dischargedForever);
+        ASSERT_FALSE(resLb.lbMemory.manager.resident());
+        ASSERT_EQ(resLb.lbMemory.manager.blocksHeld(), int64_t{ 0 });
+        ASSERT_EQ(resLb.persistentArena.blocksHeld(), int64_t{ 0 });
+        ASSERT_TRUE(resLb.deloadFiles.empty());
+
+        // Cold raw-evicted LB discharged without history: slab and persistent
+        // blocks freed cleanly without reloading from disk or writing v3 files.
+        gl::Memory coldLb;
+        coldLb.setExprKey("(discharge_cold)");
+        coldLb.isActive = true;
+        coldLb.nameMap.encode("main");
+        coldLb.intToBeProved.assignSet(
+            gl::packStatementKey(coldLb.nameMap.encode("(goal_cold)"), gl::NameMap::MAIN_ID),
+            nullptr, 0);
+        for (int16_t i = 0; i < 40; ++i)
+            coldLb.intEncodedStatements.push_back(rawExpr(i));
+        coldLb.deloadStaticContainersRaw(dir);
+        ASSERT_FALSE(coldLb.lbMemory.manager.resident());
+        ASSERT_TRUE(coldLb.rawExtentOffset_ >= 0);
+        ASSERT_TRUE(gl::staticMemory().extentAllocatedBytes() > 0);
+        ASSERT_TRUE(gl::staticMemory().extentLiveBytes() > 0);
+        ASSERT_TRUE(coldLb.persistentArena.blocksHeld() > 0);
+
+        coldLb.isActive = false;
+        coldLb.dischargeWithoutHistory();
+        ASSERT_TRUE(coldLb.dischargedForever);
+        ASSERT_FALSE(coldLb.lbMemory.manager.resident());
+        ASSERT_EQ(coldLb.persistentArena.blocksHeld(), int64_t{ 0 });
+        ASSERT_EQ(coldLb.rawExtentOffset_, int64_t{ -1 });
+        ASSERT_EQ(coldLb.rawExtentClassBytes_, int64_t{ 0 });
+        ASSERT_EQ(gl::staticMemory().extentAllocatedBytes(), int64_t{ 0 });
+        ASSERT_EQ(gl::staticMemory().extentLiveBytes(), int64_t{ 0 });
+        ASSERT_TRUE(gl::staticMemory().extentSlabRegistry().empty());
+        ASSERT_TRUE(coldLb.deloadFiles.empty());
+
+        // Reloaded resident LB that still retains an extent slab: discharging
+        // without history releases resident blocks, persistent blocks, AND slab.
+        gl::Memory reloadedLb;
+        reloadedLb.setExprKey("(discharge_reloaded)");
+        reloadedLb.isActive = true;
+        reloadedLb.nameMap.encode("main");
+        reloadedLb.intToBeProved.assignSet(
+            gl::packStatementKey(reloadedLb.nameMap.encode("(goal_reloaded)"), gl::NameMap::MAIN_ID),
+            nullptr, 0);
+        for (int16_t i = 0; i < 40; ++i)
+            reloadedLb.intEncodedStatements.push_back(rawExpr(i));
+        reloadedLb.deloadStaticContainersRaw(dir);
+        reloadedLb.ensureLoaded(dir);
+        ASSERT_TRUE(reloadedLb.lbMemory.manager.resident());
+        ASSERT_TRUE(reloadedLb.rawExtentOffset_ >= 0);
+        ASSERT_TRUE(gl::staticMemory().extentAllocatedBytes() > 0);
+        ASSERT_TRUE(gl::staticMemory().extentLiveBytes() > 0);
+        ASSERT_TRUE(reloadedLb.persistentArena.blocksHeld() > 0);
+
+        reloadedLb.isActive = false;
+        reloadedLb.dischargeWithoutHistory();
+        ASSERT_TRUE(reloadedLb.dischargedForever);
+        ASSERT_FALSE(reloadedLb.lbMemory.manager.resident());
+        ASSERT_EQ(reloadedLb.lbMemory.manager.blocksHeld(), int64_t{ 0 });
+        ASSERT_EQ(reloadedLb.persistentArena.blocksHeld(), int64_t{ 0 });
+        ASSERT_EQ(reloadedLb.rawExtentOffset_, int64_t{ -1 });
+        ASSERT_EQ(reloadedLb.rawExtentClassBytes_, int64_t{ 0 });
+        ASSERT_EQ(gl::staticMemory().extentAllocatedBytes(), int64_t{ 0 });
+        ASSERT_EQ(gl::staticMemory().extentLiveBytes(), int64_t{ 0 });
+        ASSERT_TRUE(gl::staticMemory().extentSlabRegistry().empty());
+        ASSERT_TRUE(reloadedLb.deloadFiles.empty());
+    }
+    // Verify no v3 lb*_of_*.bin files were written to dir.
+    int binFiles = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().extension() == ".bin"
+            && entry.path().filename() != "extent.bin") {
+            ++binFiles;
+        }
+    }
+    ASSERT_EQ(binFiles, 0);
+    gl::staticMemory().closeExtentFile();
+    ASSERT_FALSE(gl::staticMemory().useExtent());
+}
+
+TEST(raw_image, extent_slab_class_bytes_holds_64bit_without_truncation) {
+    static_assert(std::is_same_v<decltype(gl::Memory::rawExtentClassBytes_), int64_t>);
+    static_assert(sizeof(decltype(gl::Memory::rawExtentClassBytes_)) == sizeof(int64_t));
+    // Verify a >= 2 GiB power-of-two slab class survives storage without
+    // signed 32-bit wrap-around (previously static_cast<int32_t> wrapped
+    // 2 GiB to -2,147,483,648 and tripped lb_deload.cpp's total <= slabBytes).
+    constexpr int64_t twoGiB = int64_t{ 1 } << 31;
+    gl::Memory lb;
+    lb.rawExtentClassBytes_ = twoGiB;
+    ASSERT_EQ(lb.rawExtentClassBytes_, twoGiB);
+    ASSERT_TRUE(lb.rawExtentClassBytes_ > int64_t{ 0 });
+    ASSERT_TRUE((int64_t{ 1 } << 30) + 1 <= lb.rawExtentClassBytes_);
+    lb.rawExtentClassBytes_ = 0;
 }

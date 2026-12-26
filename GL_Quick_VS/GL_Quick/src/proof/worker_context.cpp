@@ -8,6 +8,7 @@
 
 namespace gl {
 thread_local int WorkerContext::demandBuiltReadLimit_ = -1;
+thread_local int WorkerContext::burstStartDemandBuiltCount_ = -1;
 thread_local bool WorkerContext::phase2Finalize_ = false;
 thread_local bool WorkerContext::inParallelWorkerPhase_ = false;
 thread_local int WorkerContext::coreId_ = -1;

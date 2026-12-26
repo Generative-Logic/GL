@@ -11,14 +11,18 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <unordered_map>
 #include <unordered_set>
 #include <limits>
 
 namespace gl {
 
     /// @brief The approved theorem-count threshold for intermittent compression.
-    /// @details The first threshold is max(2 * received, minimum). A compression
-    /// keeps it when fewer than three quarters survive and otherwise doubles it.
+    /// @details The first threshold is max(2 * received, minimum). Doubling
+    /// updates keep the threshold when fewer than three quarters survive and
+    /// otherwise double it; additive updates advance from the surviving count
+    /// by max(minimum, received / 2) so theorem compression runs more often
+    /// than the doubling Pass-2 conjecture filter schedule.
     class CompressionThreshold {
     public:
         /// @brief Initialize a batch's compression threshold.
@@ -30,12 +34,18 @@ namespace gl {
             assert(minimum > 0 && "compression_min_threshold must be positive");
             assert(received <= std::numeric_limits<size_t>::max() / 2
                 && "received theorem count overflows the compression threshold");
-            threshold_ = std::max(2 * received, static_cast<size_t>(minimum));
+            const size_t minValue = static_cast<size_t>(minimum);
+            threshold_ = std::max(2 * received, minValue);
+            step_ = std::max(minValue, received / 2);
         }
         /// @brief Read the current threshold.
         /// @details The value changes only after a scheduled compression.
         /// @return Current positive theorem-count threshold.
         size_t value() const { return threshold_; }
+        /// @brief Read the additive growth step between theorem compressions.
+        /// @details Equals max(compression_min_threshold, received / 2).
+        /// @return Positive theorem-count increment added to surviving theorems.
+        size_t step() const { return step_; }
         /// @brief Decide whether the current eligible pool requires compression.
         /// @details Pool size is the last kept set plus newly proved eligible inputs.
         /// @param pool Number of currently eligible inputs.
@@ -55,8 +65,23 @@ namespace gl {
                 && "compression threshold doubling overflows");
             threshold_ *= 2;
         }
+        /// @brief Advance the threshold additively from the surviving theorem count.
+        /// @details Sets the next threshold to kept + step() so theorem compression
+        /// fires after a bounded number of net new theorems instead of waiting for
+        /// a doubled threshold.
+        /// @param pool Input size of a compression triggered by this threshold.
+        /// @param kept Number of surviving inputs, no larger than the input pool.
+        /// @return Nothing.
+        void recordAdditive(size_t pool, size_t kept) {
+            assert(pool >= threshold_ && kept <= pool
+                && "additive compression threshold update requires a due pool and valid survivors");
+            assert(kept <= std::numeric_limits<size_t>::max() - step_
+                && "additive compression threshold update overflows");
+            threshold_ = kept + step_;
+        }
     private:
         size_t threshold_ = 0;
+        size_t step_ = 0;
     };
 
     /// @brief Per-LB proof graph extracted from the prover's hash bursts —
@@ -378,8 +403,12 @@ namespace gl {
         // premises make the variable a equal to the anchor value c and the
         // head equates no variable with an anchor value), `equal <a> <b>`
         // (the premises make the variables a and b equal), `contradictory
-        // premises` or `subsumed <S>` (the surviving conjecture S has fewer
-        // premises and the same conclusion, `dropSubsumedConjectures`).
+        // premises`, `subsumed <S>` (the surviving conjecture S states the
+        // same with fewer premises or more variables,
+        // `dropSubsumedConjectures`), `unneeded premise <P>` or
+        // `unneeded premise (domain-typed) <P>` (the conjecture without its
+        // premise P, or with P replaced by ambient domain typing, holds on
+        // every fact file, `dropUnneededPremiseConjectures`).
         std::string reason;
     };
 
@@ -472,17 +501,338 @@ namespace gl {
         std::vector<std::string> variables;
     };
 
+    /// @brief A proved two-slot symmetry rule for a predicate under fixed
+    ///        anchor arguments: exchanging two quantified input slots preserves
+    ///        the predicate atom.
+    ///
+    /// @details Extracted from proved single-premise implications `(Anchor[...])
+    /// ⇒ (P[...] ⇒ P[...])` whose premise and conclusion are positive flat atoms
+    /// of `@p predName` with identical arguments except at two swapped quantified
+    /// variable slots (`slotA < slotB`) while every remaining slot matches a
+    /// fixed anchor argument position (`anchorSlotPositions`).
+    /// @invariant `0 <= slotA && slotA < slotB && slotB < arity`, and every
+    ///            entry in `anchorSlotPositions` maps a non-swapped 0-based
+    ///            predicate slot to a positive 1-based anchor slot.
+    /// @see extractSymmetricPredicateRules, readAtomChainConjecture.
+    struct SymmetricPredicateRule {
+        // Anchor head name under which the theorem was proved, e.g. `AnchorFTA`.
+        std::string anchorName;
+        // Anchor argument count under which the theorem was proved.
+        int anchorArity = 0;
+        // Predicate symbol name, e.g. `coprime` or `bez1`.
+        std::string predName;
+        // Total number of arguments taken by `@p predName`.
+        int arity = 0;
+        // Lower 0-based swapped argument index (`slotA < slotB`).
+        int slotA = -1;
+        // Higher 0-based swapped argument index (`slotA < slotB`).
+        int slotB = -1;
+        // Pairs `(argIdx, anchorSlot1Based)` constraining all non-swapped slots.
+        std::vector<std::pair<int, int>> anchorSlotPositions;
+    };
+
+    /// @brief Extract proved two-slot predicate symmetry rules compatible with
+    ///        a target anchor atom.
+    ///
+    /// @details Scans @p theorems for implications whose anchor premise shares
+    /// the expression name and arity of @p anchorAtom and has a single positive
+    /// flat premise `(P[...])` followed by a positive flat conclusion `(P[...])`
+    /// with the exact same predicate name and argument count, agreeing on every
+    /// slot except two swapped quantified variable slots `slotA < slotB` that
+    /// do not appear in the rule's anchor arguments, while every remaining slot
+    /// equals one of the rule's anchor arguments (recorded as `(argIdx,
+    /// anchorSlot1Based)`). Duplicate extracted rules are collapsed in input order.
+    ///
+    /// Because each rule derives directly from a proved theorem in the current
+    /// batch or an earlier batch, reading `P` and its slot-swapped twin as
+    /// interchangeable preserves semantic equivalence without unproved guessing.
+    /// @param theorems Candidate proved or external theorem strings (MPL).
+    /// @param anchorAtom Target batch's anchor atom `(Anchor...[...])`.
+    /// @param configurations Batch's compiled definitions for implication splitting.
+    /// @return Deduplicated symmetric predicate rules applicable to @p anchorAtom.
+    /// @invariant Pure; @p anchorAtom starts with `(Anchor` (asserted).
+    /// @see SymmetricPredicateRule, readAtomChainConjecture,
+    ///      dropSubsumedConjectures.
+    std::vector<SymmetricPredicateRule> extractSymmetricPredicateRules(
+        const std::vector<std::string>& theorems,
+        const std::string& anchorAtom,
+        const ce::CoreExpressionMap& configurations);
+
+    /// @brief Per-variable ambient domain membership requirement recorded on a
+    ///        `UnaryImplicationRule` or derived by `DomainTypingTable`.
+    /// @details Distinguishes untyped variables (`None`), natural/domain element
+    ///          membership `in[v, domainSet]` (`InDomain`), and subset membership
+    ///          `subset[v, domainSet]` (`SubsetDomain`) so ambient-typed proved
+    ///          rules never conflate element and subset typing.
+    enum class AmbientDomainKind : std::uint8_t {
+        None = 0,
+        InDomain = 1,
+        SubsetDomain = 2
+    };
+
+    /// @brief One extracted unary atomic implication rule used by implication-aware
+    ///        conjecture subsumption (`extractDefinitionalImplicationRules`,
+    ///        `extractUnaryImplicationRules`, `dropSubsumedConjectures`).
+    ///
+    /// @details Represents a single-premise implication `P(...) => Q(...)` where
+    /// every argument slot is either a 1-based target anchor slot (`> 0`) or a
+    /// quantified variable index encoded as `-varIndex` (`<= 0`, so `0` is
+    /// variable 0, `-1` is variable 1, and so on). Definitional rules extracted
+    /// from proper conjunction definitions leave `anchorName` empty and
+    /// `anchorArity == 0` with `strict == true`; proved rules record the target
+    /// anchor name and arity and set `strict == true` only when the converse
+    /// implication is refuted on the loaded counterexample fact files. Rules
+    /// extracted from proved theorems that carry ambient domain-typing premises
+    /// (`in[v, domainSet]` / `subset[v, domainSet]`) record the target anchor
+    /// slot in `domainAnchorSlot` and per-variable requirements in
+    /// `varDomainRequirements` so closure applies them only when each required
+    /// variable is deductively verified from the conjecture's premises via
+    /// `DomainTypingTable`.
+    /// @invariant Every non-anchor variable index in `conclusionSlotMap` occurs
+    ///            in `premiseSlotMap`; positive entries are 1-based anchor slots;
+    ///            `domainAnchorSlot > 0` iff at least one entry in
+    ///            `varDomainRequirements` is non-`None`.
+    /// @see AmbientDomainKind, DomainTypingTable,
+    ///      extractDefinitionalImplicationRules, extractUnaryImplicationRules,
+    ///      extractDomainTypingRules, dropSubsumedConjectures.
+    struct UnaryImplicationRule {
+        // Target anchor name for proved rules; empty for universal definitional rules.
+        std::string anchorName;
+        // Target anchor argument count for proved rules; 0 for universal definitional rules.
+        int anchorArity = 0;
+        // Polarity of the premise atom (`true` when prefixed with `!`).
+        bool premiseNegated = false;
+        // Premise predicate name (without parentheses or polarity).
+        std::string premisePred;
+        // Argument count of the premise atom.
+        int premiseArity = 0;
+        // Slot mapping for each premise argument (`> 0`: 1-based anchor slot; `<= 0`: `-varIdx`).
+        std::vector<int> premiseSlotMap;
+        // Polarity of the conclusion atom (`true` when prefixed with `!`).
+        bool conclusionNegated = false;
+        // Conclusion predicate name (without parentheses or polarity).
+        std::string conclusionPred;
+        // Argument count of the conclusion atom.
+        int conclusionArity = 0;
+        // Slot mapping for each conclusion argument (`> 0`: 1-based anchor slot; `<= 0`: `-varIdx`).
+        std::vector<int> conclusionSlotMap;
+        // True iff the converse is strictly weaker (proper definitional conjunction or refuted on fact files).
+        bool strict = false;
+        // 1-based target anchor slot naming the ambient domain set when any variable requires typing; 0 otherwise.
+        int domainAnchorSlot = 0;
+        // Per-variable ambient domain requirements indexed by rule variable `0 .. numVars - 1`; empty if untyped.
+        std::vector<AmbientDomainKind> varDomainRequirements;
+    };
+
+    /// @brief One sound predicate-to-ambient-domain typing rule derived from
+    ///        anchor definitions or proved single-premise theorems.
+    ///
+    /// @details Whenever a positive flat atom `(predName[a_0, ..., a_{arity-1}])`
+    /// matches every `(argIdx, anchorSlot1Based)` pair in `fixedAnchorSlots`
+    /// against the target anchor's arguments, each `(argIdx, kind)` in
+    /// `impliedSlots` deductively establishes `in[a_{argIdx}, domainSet]`
+    /// (`InDomain`) or `subset[a_{argIdx}, domainSet]` (`SubsetDomain`).
+    /// @invariant `0 <= argIdx < arity` and `anchorSlot1Based >= 1` for every
+    ///            entry in `fixedAnchorSlots`; `kind != AmbientDomainKind::None`
+    ///            for every entry in `impliedSlots`.
+    /// @see DomainTypingTable, extractDomainTypingRules, dropSubsumedConjectures.
+    struct DomainTypingRule {
+        // Predicate symbol name (without parentheses or polarity).
+        std::string predName;
+        // Total number of arguments taken by `predName`.
+        int arity = 0;
+        // Pairs `(argIdx, anchorSlot1Based)` constraining anchor-matched slots.
+        std::vector<std::pair<int, int>> fixedAnchorSlots;
+        // Pairs `(argIdx, kind)` giving deductively implied ambient domain membership.
+        std::vector<std::pair<int, AmbientDomainKind>> impliedSlots;
+    };
+
+    /// @brief Anchor-indexed collection of sound ambient domain-typing facts and
+    ///        rules for discharging `UnaryImplicationRule::varDomainRequirements`.
+    ///
+    /// @details Populated by `extractDomainTypingRules` strictly from positive
+    /// deductive eliminations (conjunction, existential, disjunction intersection,
+    /// `fXY`/`fXYZ` universal function-domain mappings, subset introduction, and
+    /// proved single-premise `in`/`subset` theorems) plus verified
+    /// `anchorTypingFacts`. Purely universal predicates such as `coprime`,
+    /// `ordered`, `primeseq`, and `empty` contribute no facts.
+    /// @invariant `domainAnchorSlot == 0` when the anchor has no unique slot-0
+    ///            `"P(1)"` domain set; otherwise `domainAnchorSlot == 1` and
+    ///            `inAnchorSlots` / `subsetAnchorSlots` hold sorted unique
+    ///            1-based anchor slots.
+    /// @see DomainTypingRule, extractDomainTypingRules, dropSubsumedConjectures.
+    struct DomainTypingTable {
+        // Target anchor predicate name, e.g. `AnchorFTA`.
+        std::string anchorName;
+        // Target anchor argument count.
+        int anchorArity = 0;
+        // 1-based target anchor slot naming the ambient domain set; 0 when none exists.
+        int domainAnchorSlot = 0;
+        // Sorted unique 1-based anchor slots verified in `domainSet`.
+        std::vector<int> inAnchorSlots;
+        // Sorted unique 1-based anchor slots verified as subsets of `domainSet`.
+        std::vector<int> subsetAnchorSlots;
+        // Deterministically ordered predicate-to-domain typing rules.
+        std::vector<DomainTypingRule> rules;
+    };
+
+    /// @brief Extract sound ambient domain-typing facts and predicate rules for
+    ///        a target anchor atom from its definition, optional proved theorems,
+    ///        and optional verified anchor typing facts.
+    ///
+    /// @details Expands @p anchorAtom using sound positive eliminations only
+    /// (conjunction union, existential witness opening, disjunction intersection
+    /// up to bounded depth, universal function-domain rules such as `fXY`/`fXYZ`
+    /// and `identity` whose bound variables occur once in the guard, and
+    /// single-variable subset introduction) to collect `inAnchorSlots`,
+    /// `subsetAnchorSlots`, and anchor-fixed `DomainTypingRule` entries. Also
+    /// scans @p theorems across transitive anchor bridges for single-premise
+    /// positive flat-atom theorems `A, (P[...]) => (in[v, N])` or
+    /// `(subset[v, N])` whose predicate `P` is configured, non-anchor,
+    /// non-helper, and not `=`/`in`/`subset` and whose non-anchor premise
+    /// arguments are pairwise distinct (rejecting diagonal constraints).
+    /// Negated atoms never contribute domain facts.
+    /// @param anchorAtom Target batch anchor atom `(Anchor...[...])`.
+    /// @param configurations Batch's compiled expression configurations.
+    /// @param theorems Optional proved/external/bridge-only theorem rows (MPL).
+    /// @param anchorTypingFacts Optional verified `(in[slot_i,slot_j])` facts.
+    /// @return Deterministically sorted `DomainTypingTable` for @p anchorAtom.
+    /// @invariant @p anchorAtom starts with `"(Anchor"` (asserted).
+    /// @see DomainTypingTable, DomainTypingRule, UnaryImplicationRule,
+    ///      dropSubsumedConjectures.
+    DomainTypingTable extractDomainTypingRules(
+        const std::string& anchorAtom,
+        const ce::CoreExpressionMap& configurations,
+        const std::vector<std::string>& theorems = {},
+        const std::unordered_set<std::string>& anchorTypingFacts = {});
+
+    /// @brief Extract strict unary atomic implication rules from configured
+    ///        proper-conjunction definitions.
+    ///
+    /// @details Iterates every configured entry in deterministic key order,
+    /// skipping anchor definitions (`Anchor*`), equality (`=`), numbered
+    /// compiler-generated helper predicates (`orN`/`andN`/`implicationN`/`existenceN`),
+    /// operation entries (`!cfg.outputIndices.empty()`), entries without
+    /// a valid signature, and entries whose single-step expansion
+    /// (`DefinitionExpansion::expandExpr`) equals their signature. Splits
+    /// top-level conjunctions via `DefinitionExpansion::collectConjuncts` and
+    /// requires at least two conjuncts so each extracted flat conjunct is
+    /// strictly weaker (`strict == true`). Pure flat conjunctions (such as
+    /// `strictOrder(a,b) := preorder(a,b) & !(a=b)`) are included alongside
+    /// compound conjunctions (such as `prime` and `minimum`). Each emitted
+    /// conjunct must be a flat positive or negated atom whose predicate differs
+    /// from the defined predicate, is not an anchor or numbered compiler helper,
+    /// is `=` or configured, and references only formal arguments of the signature.
+    /// @param configurations The batch's compiled expression configurations.
+    /// @param compiledExpressions The batch's compiled definition entries.
+    /// @return Deduplicated universal strict `UnaryImplicationRule` entries in
+    ///         deterministic order.
+    /// @invariant Pure; every returned rule has empty `anchorName`,
+    ///            `anchorArity == 0`, and `strict == true`.
+    /// @see UnaryImplicationRule, extractUnaryImplicationRules,
+    ///      dropSubsumedConjectures.
+    std::vector<UnaryImplicationRule> extractDefinitionalImplicationRules(
+        const ce::CoreExpressionMap& configurations,
+        const CompiledExpressionMap& compiledExpressions);
+
+    /// @brief Extract strict unary existential-projection implication rules
+    ///        from configured single-witness ambient-domain existential definitions.
+    ///
+    /// @details Scans every configured entry in deterministic key order,
+    /// skipping anchor definitions (`Anchor*`), equality (`=`), numbered
+    /// compiler-generated helper predicates (`orN`/`andN`/`implicationN`/`existenceN`),
+    /// operation entries (`!cfg.outputIndices.empty()`), entries without a valid
+    /// flat signature with unique formal parameters, and entries whose
+    /// single-step expansion (`DefinitionExpansion::expandExpr`) does not have
+    /// the exact existential shape `!(>[w](guard[w,N])!(Body[...]))` where:
+    /// - `w` is a single freshly bound witness variable not among the signature's
+    ///   formal parameters;
+    /// - `guard` is a positive flat `(in[w,N])` or `(subset[w,N])` atom whose
+    ///   second argument `N` is a formal parameter of the defined relation with
+    ///   configured definition set `"P(1)"`;
+    /// - `Body` is a single positive flat atom (from `!(Body)`) over `=` or a
+    ///   configured non-anchor, non-helper predicate distinct from the defined
+    ///   relation, referencing only the signature's formal parameters and `w`,
+    ///   binding `w` and every formal parameter of the defined relation other
+    ///   than `N`.
+    ///
+    /// Each emitted rule maps `Body` to the defined relation under @p anchorAtom
+    /// with `strict == true` (hiding the witness `w` is strictly weaker), binds
+    /// `N` to @p anchorAtom's unique slot-1 `"P(1)"` domain set (`domainAnchorSlot = 1`),
+    /// and places `AmbientDomainKind::InDomain` (for `in`) or
+    /// `AmbientDomainKind::SubsetDomain` (for `subset`) on `w` in
+    /// `varDomainRequirements` so `expandImpliedAtoms` fires the projection only
+    /// when `DomainTypingTable` deductively verifies `w`'s ambient domain from
+    /// the conjecture's premises. Returns an empty vector when @p anchorAtom has
+    /// no unique slot-0 `"P(1)"` domain set (`anchorDomainSet`).
+    /// @param anchorAtom Target batch anchor atom `(Anchor...[...])`.
+    /// @param configurations The batch's compiled expression configurations.
+    /// @param compiledExpressions The batch's compiled definition entries.
+    /// @return Deduplicated strict existential-projection `UnaryImplicationRule`
+    ///         entries targeting @p anchorAtom in deterministic order.
+    /// @invariant Pure; @p anchorAtom starts with `"(Anchor"` and any unique
+    ///            domain set sits at slot 1 (asserted); every returned rule has
+    ///            `strict == true` and `domainAnchorSlot == 1`.
+    /// @see UnaryImplicationRule, extractDefinitionalImplicationRules,
+    ///      extractUnaryImplicationRules, extractDomainTypingRules,
+    ///      dropSubsumedConjectures.
+    std::vector<UnaryImplicationRule> extractDefinitionalExistentialImplicationRules(
+        const std::string& anchorAtom,
+        const ce::CoreExpressionMap& configurations,
+        const CompiledExpressionMap& compiledExpressions);
+
+    /// @brief Extract proved unary atomic implication rules compatible with a
+    ///        target anchor atom, optionally classifying strictness on fact files.
+    ///
+    /// @details Builds a transitive anchor-bridge slot map starting from the
+    /// identity mapping on @p anchorAtom so proved rules stated under bridged
+    /// sub-anchors (for example `AnchorGauss` bridged from `AnchorFTA`) translate
+    /// directly to @p anchorAtom's 1-based slot indices. Scans @p theorems for
+    /// single-premise chains (`chain.size() >= 2` with exactly one non-typing
+    /// premise after stripping positive ambient `in[v,N]` / `subset[v,N]` domain
+    /// premises over quantified variables of that premise) whose premise and conclusion
+    /// are distinct flat atoms over configured non-anchor, non-helper predicates
+    /// (or `=`), where the premise is a pure relation (`outputIndices.empty()`,
+    /// excluding operations such as `in2`, `in3`, `fold`, `appendToSequence`,
+    /// `limitSequence`, and `remainder`) and the premise and conclusion share
+    /// the exact same set of non-anchor quantified variables (no variable-dropping
+    /// projections). Rules carrying ambient typing premises set
+    /// `domainAnchorSlot` and per-variable `varDomainRequirements` (coalescing
+    /// duplicates by keeping the more general requirement tuple and retaining
+    /// incomparable tuples).
+    ///
+    /// When @p factFiles is non-empty, constructs each extracted rule's converse
+    /// conjecture under @p anchorAtom (appending allowed ambient domain-typing
+    /// premises from `anchorDomainSet` and `factFileDomainCoverage` to avoid
+    /// non-domain counterexample artifacts), batches eligible converses through
+    /// `judgeByFactJoin` with `skipDecided = false`, and marks `strict == true`
+    /// iff the converse was read and refuted in at least one fact file. When
+    /// @p factFiles is empty or a converse is skipped, `strict` remains `false`.
+    /// @param theorems Proved, external, and anchor-bridge theorem rows (MPL).
+    /// @param anchorAtom Target batch anchor atom `(Anchor...[...])`.
+    /// @param configurations Batch's compiled expression configurations.
+    /// @param factFiles Optional counterexample fact tables for converse refutation.
+    /// @return Deduplicated proved `UnaryImplicationRule` entries targeting @p anchorAtom.
+    /// @invariant @p anchorAtom starts with `(Anchor` (asserted).
+    /// @see UnaryImplicationRule, extractDefinitionalImplicationRules,
+    ///      dropSubsumedConjectures.
+    std::vector<UnaryImplicationRule> extractUnaryImplicationRules(
+        const std::vector<std::string>& theorems,
+        const std::string& anchorAtom,
+        const ce::CoreExpressionMap& configurations,
+        const std::vector<std::vector<std::string>>& factFiles = {});
+
     /// @brief Read a conjecture as a chain of atoms under its anchor, with the
-    /// commutative twin of every atom.
+    /// commutative or proved symmetric twin of every atom.
     ///
     /// @details The conjecture filter judges only conjectures whose premises
     /// after the anchor and whose conclusion are atoms, positive or negated:
     /// the shape the conjecturer writes. Its check blocks (`redundancyChecks`,
-    /// D-757) and its fewer-premise test (`conjectureSubsumes`,
-    /// D-766) read every conjecture through this
-    /// function. A conjecture with a compound premise or a compound
-    /// conclusion (a supplied existence statement), or without a premise
-    /// after its anchor (an anchor bridge), is no such chain: a defined
+    /// D-757) and its fewer-premise and symmetric-equivalence tests
+    /// (`conjectureSubsumes`, D-766; `conjectureSymmetricEquivalent`) read every
+    /// conjecture through this function. A conjecture with a compound premise
+    /// or a compound conclusion (a supplied existence statement), or without a
+    /// premise after its anchor (an anchor bridge), is no such chain: a defined
     /// answer, the filter leaves it alone.
     ///
     /// An `in3` atom `(in3[a,b,c,op])` states `a op b = c`. When its
@@ -491,10 +841,11 @@ namespace gl {
     /// statement of the batch's commutative law; that spelling is the atom's
     /// twin, the atom's text with the two input arguments swapped and its
     /// polarity kept. The conjecturer folds the two spellings into one row
-    /// (D-659), so the test reads them as equal. No other expression has a
-    /// twin, also one with two inputs, one output and an operation slot
-    /// (`ce::twoInputOperationSlot`): its inputs need not trade places, as
-    /// `residual[n,m,p,+]`, defined as p + m = n, shows.
+    /// (D-659), so the test reads them as equal. When no commutative `in3` twin
+    /// applies, any matching proved rule in @p symmetricRules swaps its two
+    /// slots `slotA` and `slotB` (preserving leading polarity) whenever all
+    /// constrained slots match the conjecture's anchor arguments and the two
+    /// swapped arguments differ.
     /// @param conjecture The conjecture (raw MPL).
     /// @param configurations The batch's compiled definitions (operator
     ///        configurations).
@@ -503,18 +854,21 @@ namespace gl {
     ///        (`ProverParameters::commutativeAnchorPositions`), ascending;
     ///        empty when none is declared.
     /// @param shape Receives the chain when it is one; untouched otherwise.
+    /// @param symmetricRules Optional proved two-slot predicate symmetry rules
+    ///        from `extractSymmetricPredicateRules`; empty by default.
     /// @return True iff the conjecture is a chain of atoms with at least one
     ///         premise after its anchor.
     /// @invariant Pure; the chain starts with an anchor, the positions are
-    ///            ascending, and with a declared commutative operator `in3`
-    ///            is configured with two inputs, one output and an operation
-    ///            slot, and every `in3` atom has its configured number of
-    ///            arguments (asserted).
-    /// @see redundancyChecks, conjectureSubsumes, dropSubsumedConjectures,
+    ///            ascending, every @p symmetricRules entry has `0 <= slotA < slotB < arity`,
+    ///            with a declared commutative operator `in3` is configured with
+    ///            two inputs, one output and an operation slot, and every `in3`
+    ///            atom has its configured number of arguments (asserted).
+    /// @see redundancyChecks, conjectureSubsumes, conjectureSymmetricEquivalent,
+    ///      dropSubsumedConjectures, extractSymmetricPredicateRules,
     ///      ce::resolveOperatorAnchorPositions.
     bool readAtomChainConjecture(const std::string& conjecture,
         const ce::CoreExpressionMap& configurations, const std::vector<int16_t>& commutativePositions,
-        AtomChainConjecture& shape);
+        AtomChainConjecture& shape, const std::vector<SymmetricPredicateRule>& symmetricRules = {});
 
     /// @brief The checks of the conjecture filter for a conjecture list.
     ///
@@ -695,6 +1049,17 @@ namespace gl {
         const std::vector<RedundantConjecture>& wanted,
         const ce::CoreExpressionMap& configurations);
 
+    /// @brief Default batch size for chunked conjecture-filter check blocks.
+    ///
+    /// @details Bounds the number of independent check blocks allocated, proved,
+    /// and kept live simultaneously inside `filterRedundantConjectures` so
+    /// high-conjecture intermittent filter sweeps during theorem proving do not
+    /// exhaust the configured RAM budget (`GL_RAM_LIMIT_BYTES`, default `16 GiB`)
+    /// while keeping every check independent.
+    /// @invariant Strictly positive.
+    /// @see filterRedundantConjectures.
+    inline constexpr std::size_t kConjectureFilterChunkSize = 1024;
+
     /// @brief The conjecture filter: drop every conjecture with a premise its
     /// other premises derive, every conjecture whose premises force a
     /// variable to an anchor value unless its head equates a variable with an
@@ -708,11 +1073,13 @@ namespace gl {
     /// D-757). Each check of `redundancyChecks` runs
     /// on its own independent check block, built like a compressor node:
     /// @p rules are its implication rules (the pass's theorems and the
-    /// batch's anchor bridges, read from one shared source), its facts are
-    /// seeded as premises and its goal as the goal, and the blocks run
+    /// batch's anchor bridges, read from one shared source built once for the
+    /// call), its facts are seeded as premises and its goal as the goal, and
+    /// sequential slices of at most @p chunkSize independent check blocks run
     /// @p bursts hash bursts together in compression mode: firing only, no
-    /// witness, no theorem published. Unlike a compressor node, a check
-    /// block holds the copied anchor (`ProofGridBuilder::
+    /// witness, no theorem published, and each slice's check blocks are scored
+    /// and destroyed before the next slice is allocated. Unlike a compressor
+    /// node, a check block holds the copied anchor (`ProofGridBuilder::
     /// handleCheckBlockAnchor`), so a rule binds a lemma variable to an
     /// anchor value: dropping a conjecture is no step a later batch must
     /// redo, the reason D-718 removed the copy from compressor nodes. A
@@ -749,80 +1116,477 @@ namespace gl {
     ///        bridge, D-770) leaves the filter only by the
     ///        forced test of D-765; a premise, contradictory or equal verdict
     ///        keeps it. Empty by default.
+    /// @param chunkSize Maximum number of independent check blocks allocated,
+    ///        proved, and destroyed together per sequential slice; strictly
+    ///        positive, defaults to `kConjectureFilterChunkSize`.
     /// @return The kept conjectures, in list order.
     /// @invariant Compression mode is off on entry and on exit (asserted by
-    ///            `Prover::setCompressionMode`); every check block is
-    ///            destroyed before return; every conjecture starts with the
-    ///            same anchor (asserted); @p forced has one entry per
-    ///            conjecture on return.
-    /// @see redundancyChecks, seedIndependentNode, forcedAnchorValues,
-    ///      Prover::runCeFilterOnly.
+    ///            `Prover::setCompressionMode`); @p chunkSize is positive
+    ///            (asserted); every check block is destroyed at the end of its
+    ///            chunk before return; every conjecture starts with the same
+    ///            anchor (asserted); @p forced has one entry per conjecture on
+    ///            return.
+    /// @see kConjectureFilterChunkSize, redundancyChecks, seedIndependentNode,
+    ///      forcedAnchorValues, Prover::runCeFilterOnly.
     std::vector<std::string> filterRedundantConjectures(Prover& prover,
         const std::vector<std::string>& conjectures, const std::vector<std::string>& rules,
         int bursts, std::vector<RedundantConjecture>& dropped,
         std::vector<std::vector<ForcedValue>>& forced,
-        const std::unordered_set<std::string>& forcedTestOnly = {});
+        const std::unordered_set<std::string>& forcedTestOnly = {},
+        std::size_t chunkSize = kConjectureFilterChunkSize);
 
-    /// @brief Does a conjecture with fewer premises state everything another
-    /// states?
+    /// @brief Extract anchor-slot typing facts agreed upon across every
+    ///        counterexample fact file.
     ///
-    /// @details @p fewer subsumes @p more when both have the same anchor,
-    /// @p fewer has fewer premises after the anchor, and a one-to-one
-    /// renaming of @p fewer's variables to variables of @p more maps
-    /// @p fewer's conclusion onto @p more's conclusion and every premise of
-    /// @p fewer onto a premise of @p more (D-766).
-    /// The anchor's arguments are constants: they map to themselves. Premise
-    /// order does not matter, and an atom matches the commutative twin of its
-    /// target as well as the target itself (`readAtomChainConjecture`). Then
-    /// every instance of @p more's premises is an instance of @p fewer's
-    /// premises with the same conclusion: @p more is the weakening of
-    /// @p fewer by its extra premises and says nothing @p fewer does not.
+    /// @details
+    /// For each fact file in @p factFiles, locates the unique positive row
+    /// naming the anchor of @p anchor (matching its predicate name and slot
+    /// count), maps ordered pairs `(factArgs[i], factArgs[j])` appearing in
+    /// positive `(in[...])` facts back onto the conjecture anchor's slot
+    /// tokens `(in[slotTokens[i],slotTokens[j]])`, and intersects those sets
+    /// across all files in @p factFiles. Returns an empty set when
+    /// @p factFiles is empty so callers without counterexample fact files fall
+    /// back to syntactic premise-by-premise subsumption.
+    ///
+    /// @param anchor The conjecture anchor atom, e.g. `(AnchorFTA[1,2,3,4,5,6,7,8])`.
+    /// @param factFiles Loaded counterexample fact tables (one inner vector per file).
+    /// @return Positive `(in[slot_i,slot_j])` strings present in every file.
+    /// @invariant Pure. Asserts @p anchor starts with `(Anchor`, every fact file
+    ///            is non-empty, and each fact file contains a unique matching
+    ///            anchor row with matching arity.
+    /// @see conjectureSubsumes, dropSubsumedConjectures, Prover::runCeFilterOnly.
+    std::unordered_set<std::string> anchorTypingFactsFromFactFiles(
+        const std::string& anchor,
+        const std::vector<std::vector<std::string>>& factFiles);
+
+    /// @brief Does a conjecture state everything another states, with fewer
+    /// premises or as its constant instance?
+    ///
+    /// @details @p fewer subsumes @p more when both have the same anchor and
+    /// a substitution of @p fewer's variables maps @p fewer's conclusion onto
+    /// @p more's conclusion and every premise of @p fewer onto a premise of
+    /// @p more (D-766). When @p anchorTypingFacts is non-empty, a positive
+    /// typing premise `(in[u, w])` of @p fewer may alternatively be discharged
+    /// at the complete match when both `u` and `w` resolve to anchor constants
+    /// `c1` and `c2` such that `(in[c1, c2])` is in @p anchorTypingFacts. The
+    /// substitution sends each variable of @p fewer either to a variable of
+    /// @p more, two different variables never to the same one, or to an
+    /// argument of @p more's anchor, a constant, which several variables may
+    /// share (D-988). The anchor's own arguments map to themselves. With no
+    /// @p anchorTypingFacts, @p fewer has at most as many premises after the
+    /// anchor as @p more; with @p anchorTypingFacts, @p fewer has at most as
+    /// many non-`in` premises as @p more's premises. When
+    /// `@p fewer.premises.size() >= @p more.premises.size()`, at least one
+    /// variable of @p fewer must go to an anchor argument. Premise order does
+    /// not matter, and an atom matches the commutative twin of its target as
+    /// well as the target itself (`readAtomChainConjecture`). Then @p more is
+    /// an instance of @p fewer, weakened by its extra premises or instantiated
+    /// at a known typed anchor constant, and says nothing @p fewer does not.
     /// @param fewer The conjecture that may subsume.
     /// @param more The conjecture that may be subsumed.
+    /// @param anchorTypingFacts Optional set of `(in[slot_i,slot_j])` typing
+    ///        facts verified across the counterexample fact files; empty by default.
     /// @return True iff @p fewer subsumes @p more.
-    /// @invariant Pure; a conjecture never subsumes itself (it does not have
-    ///            fewer premises).
-    /// @see readAtomChainConjecture, dropSubsumedConjectures, demandCovers.
-    bool conjectureSubsumes(const AtomChainConjecture& fewer, const AtomChainConjecture& more);
+    /// @invariant Pure. Equal anchors bind (asserted). Notice that a conjecture
+    ///            can match itself when two of its premises collapse onto one
+    ///            target premise, or when a typing premise discharges under a
+    ///            variable-to-constant map.
+    /// @see readAtomChainConjecture, dropSubsumedConjectures,
+    ///      anchorTypingFactsFromFactFiles, demandCovers.
+    bool conjectureSubsumes(const AtomChainConjecture& fewer, const AtomChainConjecture& more,
+        const std::unordered_set<std::string>& anchorTypingFacts = {});
 
-    /// @brief The conjecture filter's fewer-premise test: drop every
-    /// conjecture that another surviving conjecture with fewer premises
-    /// subsumes.
+    /// @brief Are two equal-premise atom-chain conjectures equivalent modulo
+    ///        proved predicate/operator symmetry twins and variable renaming?
+    ///
+    /// @details Returns true when @p a and @p b share the exact same anchor
+    /// premise, have equal numbers of premises and bound variables, agree on
+    /// conclusion head prefix, and admit a pure variable-to-variable bijection
+    /// fixing all anchor arguments that maps @p a's conclusion onto @p b's
+    /// conclusion or twin and bijectively maps each premise of @p a onto a
+    /// distinct premise (or twin) of @p b. Unlike `conjectureSubsumes`, no
+    /// variable may map to an anchor constant and no two premises may collapse
+    /// onto one target premise, ensuring symmetric equivalence.
+    /// @param a First parsed atom-chain conjecture (with populated twins).
+    /// @param b Second parsed atom-chain conjecture (with populated twins).
+    /// @return True iff @p a and @p b are bijectively equivalent up to twins.
+    /// @invariant Pure; reflexive and symmetric; equal anchors bind (asserted).
+    /// @see readAtomChainConjecture, conjectureSubsumes, dropSubsumedConjectures.
+    bool conjectureSymmetricEquivalent(const AtomChainConjecture& a, const AtomChainConjecture& b);
+
+    /// @brief Context enabling D-716 input-slot admission-demand preservation
+    ///        inside `dropSubsumedConjectures`.
+    ///
+    /// @details Holds non-owning pointers to the batch's admission policy,
+    /// compiled definition registry, prover parameters, and batch anchor name
+    /// so `dropSubsumedConjectures` can precompute `theoremDemands` single-threaded
+    /// and gate implication-based premise expansion (`allowImplied`) and
+    /// cross-bucket proved-head weakening whenever a target files a D-716
+    /// input-slot admission demand not syntactically covered (`demandCovers`)
+    /// by its subsumer, while leaving classic D-766/D-988/D-1092 exact
+    /// fewer-premise subsumption and equal-premise symmetric-predicate duplicate
+    /// collapsing ungated.
+    /// @invariant All pointers are non-null and @p batchAnchorName is non-empty
+    ///            when passed to `dropSubsumedConjectures` (asserted).
+    /// @see dropSubsumedConjectures, theoremDemands, demandCovers.
+    struct SubsumptionDemandContext {
+        const AdmissionPolicy* policy = nullptr;
+        const CompiledDefinitionRegistry* definitions = nullptr;
+        const ProverParameters* parameters = nullptr;
+        std::string batchAnchorName;
+    };
+
+    /// @brief The conjecture filter's fewer-premise and symmetric-equivalence
+    ///        test: drop every conjecture subsumed by or symmetric-equivalent to
+    ///        another surviving conjecture.
     ///
     /// @details Pass 1 of the conjecture filter runs it after every verdict
     /// of `filterRedundantConjectures`, on that filter's survivors
     /// (D-766): both survived the counterexample
     /// filter, so both are probably true, and the conjecture with more
-    /// premises and the same conclusion says nothing new. A conjecture R is
-    /// dropped when a survivor S that is not itself dropped subsumes it
-    /// (`conjectureSubsumes`); the reason is `subsumed <S>`, S the first such
-    /// survivor in list order, written as its text. The conjectures are
-    /// judged in ascending premise count, so the verdict of every possible S
-    /// is final when R is judged; subsumption is transitive, so a chain
-    /// S ⊂ R ⊂ T drops R and T, both citing S. A supplied conjecture (a row
-    /// of the batch's supplied-conjectures file, @p supplied) is never
-    /// dropped, but it subsumes like any survivor. A conjecture that is no
-    /// chain of atoms (`readAtomChainConjecture`) takes no part: one with a
+    /// premises and the same conclusion, an instance of the other with
+    /// an anchor argument for a variable (D-988), or an orientation equivalent
+    /// under proved predicate symmetry (`extractSymmetricPredicateRules`),
+    /// says nothing new. Chains are grouped deterministically by
+    /// `(anchor, headPrefix)` in original list order and pruned by pairwise
+    /// dominance (`conjectureSubsumes` or `conjectureSymmetricEquivalent`),
+    /// breaking mutual ties by ascending premise count, keeping supplied rows,
+    /// descending variable count, and ascending list order. A conjecture R is
+    /// dropped when a kept survivor S in its bucket strictly dominates it; the
+    /// reason is `subsumed <S>`, S the first such kept survivor in list order,
+    /// written as its text. Subsumption is transitive, so a chain S ⊂ R ⊂ T
+    /// drops R and T, both citing S. A supplied conjecture (a row of the
+    /// batch's supplied-conjectures file, or a protected row; the set @p supplied)
+    /// is never dropped, but it subsumes like any survivor. A conjecture that is
+    /// no chain of atoms (`readAtomChainConjecture`) takes no part: one with a
     /// compound premise or conclusion, and an anchor bridge, which has no
-    /// premise after its anchor. One line
+    /// premise after its anchor. When @p demandContext is supplied,
+    /// implication-based premise expansion (`allowImplied` in
+    /// `dropSubsumedConjectures`) and cross-bucket proved-head weakening
+    /// additionally preserve every D-716 input-slot admission demand
+    /// (`theoremDemands`, `demandCovers`), while classic D-766/D-988/D-1092 exact
+    /// fewer-premise subsumption and equal-premise symmetric-predicate duplicate
+    /// collapsing stay ungated. One line
     /// `Conjecture filter: subsumed N, kept M, seconds T.` goes to the run
     /// log.
     /// @param conjectures The survivors to judge, in list order (raw MPL).
-    /// @param supplied The supplied conjectures among them, which this test
-    ///        never drops.
+    /// @param supplied The supplied and protected conjectures among them,
+    ///        which this test never drops.
     /// @param configurations The batch's compiled definitions.
     /// @param commutativePositions The 1-based anchor positions of the
     ///        batch's declared commutative operators, ascending.
     /// @param dropped Receives the dropped conjectures with their reasons, in
     ///        list order; empty on entry.
+    /// @param anchorTypingFacts Optional set of `(in[slot_i,slot_j])` typing
+    ///        facts from `anchorTypingFactsFromFactFiles`; empty by default.
+    /// @param symmetricRules Optional proved two-slot predicate symmetry rules
+    ///        from `extractSymmetricPredicateRules`; empty by default.
+    /// @param implicationRules Optional definitional and proved unary atomic
+    ///        implication rules from `extractDefinitionalImplicationRules` and
+    ///        `extractUnaryImplicationRules`; empty by default.
+    /// @param provedSubsumers Optional subset of @p supplied holding already-proved
+    ///        theorems allowed to apply non-strict implication rules and weaken
+    ///        their conclusions across buckets; empty by default.
+    /// @param demandContext Optional D-716 input-slot demand-preservation
+    ///        context; `nullptr` disables demand gating (default).
+    /// @param domainTyping Optional deductively extracted `DomainTypingTable`
+    ///        for discharging `UnaryImplicationRule::varDomainRequirements`;
+    ///        when `nullptr` and @p implicationRules is non-empty, builds a
+    ///        per-anchor fallback table via `extractDomainTypingRules` (default).
     /// @return The kept conjectures, in list order.
-    /// @invariant @p dropped is empty on entry (asserted); every dropped
-    ///            conjecture's subsumer is kept.
-    /// @see conjectureSubsumes, filterRedundantConjectures,
-    ///      Prover::runCeFilterOnly.
+    /// @invariant @p dropped is empty on entry and every entry of
+    ///            @p provedSubsumers belongs to @p supplied (both asserted);
+    ///            every dropped conjecture's subsumer is kept.
+    /// @see conjectureSubsumes, conjectureSymmetricEquivalent,
+    ///      extractSymmetricPredicateRules, extractDefinitionalImplicationRules,
+    ///      extractUnaryImplicationRules, extractDomainTypingRules,
+    ///      anchorTypingFactsFromFactFiles, filterRedundantConjectures,
+    ///      SubsumptionDemandContext, DomainTypingTable,
+    ///      Prover::runCeFilterOnly, Prover::runIntermittentConjectureFilter.
     std::vector<std::string> dropSubsumedConjectures(const std::vector<std::string>& conjectures,
         const std::unordered_set<std::string>& supplied, const ce::CoreExpressionMap& configurations,
-        const std::vector<int16_t>& commutativePositions, std::vector<RedundantConjecture>& dropped);
+        const std::vector<int16_t>& commutativePositions, std::vector<RedundantConjecture>& dropped,
+        const std::unordered_set<std::string>& anchorTypingFacts = {},
+        const std::vector<SymmetricPredicateRule>& symmetricRules = {},
+        const std::vector<UnaryImplicationRule>& implicationRules = {},
+        const std::unordered_set<std::string>& provedSubsumers = {},
+        const SubsumptionDemandContext* demandContext = nullptr,
+        const DomainTypingTable* domainTyping = nullptr);
+
+    /// @brief Prune redundant domain-restricted operator-existence special shapes
+    ///        within each canonical operator group.
+    ///
+    /// @details
+    /// Parses survivors of the counterexample filter that match either main-batch
+    /// operator-existence special shape: an anchor premise, one positive atomic
+    /// unary domain premise per outer quantified variable (either all input slots
+    /// for forward totality, or the sole output slot for single-input preimage
+    /// existence), and an existential existence conclusion
+    /// `!(>[...](...)!(op[...]))` binding the witness slot (and any free
+    /// `(1)` parameter slots of `op`). Groups matching candidates by
+    /// `(anchorName, anchorArity, opName, witnessHeadTemplate, fixedOpSlots)`.
+    ///
+    /// Within every group of size two or more, evaluates each domain predicate's
+    /// unary extension on every counterexample fact file in `@p factFiles`.
+    /// Candidates in `@p heldOut` (those the counterexample join could not read
+    /// and thus left unjudged) are skipped completely so they are neither
+    /// dropped nor allowed to subsume narrower candidates.
+    /// Candidate `A` dominates candidate `B` when for every input slot `j` and
+    /// every fact file `f`, `ext_f(B_j) <= ext_f(A_j)`, and either at least one
+    /// `(j, f)` inclusion is strict (`|ext_f(A_j)| > |ext_f(B_j)|`) or all
+    /// extensions match across all fact files and `A` strictly precedes `B` by:
+    /// (1) smaller sum of domain-predicate arities, then (2) lexicographically
+    /// smaller sequence of `(predName, slotPattern)` templates, then (3) raw
+    /// conjecture text. Non-spared candidates dominated by another group member
+    /// are dropped with reason `"domain-subsumed " + survivingSubsumer`; rows in
+    /// `@p spared` are never dropped (but may subsume others).
+    ///
+    /// @param conjectures Counterexample-filter survivors in list order.
+    /// @param factFiles Loaded counterexample fact tables, one vector of atom lines
+    ///        per pass.
+    /// @param heldOut Unjudged conjectures skipped by `ceReadJoinRule`, never
+    ///        dropped and never acting as subsumers.
+    /// @param spared Supplied and protected conjectures, never dropped.
+    /// @param configurations The batch's compiled definitions.
+    /// @param dropped Receives dropped rows and their `"domain-subsumed ..."`
+    ///        reasons in list order; empty on entry.
+    /// @return Kept conjectures in original list order.
+    /// @invariant `@p dropped` is empty on entry and every dropped row's named
+    ///            subsumer is kept (both asserted).
+    /// @see dropSubsumedConjectures, Prover::runCeFilterOnly.
+    std::vector<std::string> dropSubsumedDomainSpecialShapes(
+        const std::vector<std::string>& conjectures,
+        const std::vector<std::vector<std::string>>& factFiles,
+        const std::unordered_set<std::string>& heldOut,
+        const std::unordered_set<std::string>& spared,
+        const ce::CoreExpressionMap& configurations,
+        std::vector<RedundantConjecture>& dropped);
+
+    /// @brief A chain of atoms without one of its premises, written as a
+    /// conjecture.
+    ///
+    /// @details The conjecture filter's test that every premise is needed
+    /// (`dropUnneededPremiseConjectures`) judges each survivor without one
+    /// premise. The reduced conjecture keeps the anchor, the other premises
+    /// in their order and the conclusion; it is written by the builder of an
+    /// implication chain with full binding
+    /// (`ImplicationBuilder::reconstructImplicationFullBind`, the anchor as
+    /// the chain's first link), which binds every name at its first
+    /// occurrence, the anchor's arguments at the anchor and every variable at
+    /// the first remaining premise that holds it: the spelling of the batch's
+    /// `conjectures.txt`. With @p shape `a + b = c, s(a) = d, b ≤ d ⇒ a ≤ c`
+    /// (premises `(in3[9,10,11,4])`, `(in2[9,12,3])`,
+    /// `(preorder[1,4,10,12])`), removing the second premise gives
+    /// `(>[1,...,8](AnchorFTA[1,...,8])(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,10,12])(preorder[1,4,9,11]))))`:
+    /// d is now bound at the premise `b ≤ d`.
+    /// @param shape The conjecture as a chain of atoms
+    ///        (`readAtomChainConjecture`).
+    /// @param premise The position of the premise to leave out, among the
+    ///        premises after the anchor.
+    /// @return The reduced conjecture.
+    /// @invariant @p premise is a premise of @p shape, and every variable of
+    ///            the conclusion is held by a remaining premise after the
+    ///            anchor (both asserted): the builder binds no name that only
+    ///            the conclusion holds.
+    /// @see dropUnneededPremiseConjectures, readAtomChainConjecture,
+    ///      ImplicationBuilder::reconstructImplicationFullBind.
+    std::string conjectureWithoutPremise(const AtomChainConjecture& shape, std::size_t premise);
+
+    /// @brief Return the slot-0 anchor argument when it is the unique `P(1)`
+    ///        domain set slot.
+    ///
+    /// @details Scans every slot of @p anchor in its compiled configuration
+    /// (`configurations`) looking for definition set `"P(1)"`. Returns
+    /// `arguments[0]` iff slot `0` has definition set `"P(1)"` and no later
+    /// slot `k > 0` has `"P(1)"`, matching `ceParseJoinAtom`'s hardcoded
+    /// `kAnchorFactNames[0] == "N"` convention. Returns `""` when slot `0` is
+    /// not `"P(1)"` or when multiple slots have `"P(1)"`.
+    ///
+    /// @param anchor The anchor atom as a conjecture states it, e.g.
+    ///        `(AnchorFTA[1,2,3,4,5,6,7,8])`.
+    /// @param configurations The batch's compiled expression configurations.
+    /// @return `arguments[0]` when slot `0` is the unique `"P(1)"` slot, or
+    ///         `""` otherwise.
+    /// @invariant @p anchor starts with `"(Anchor"`, exists in @p configurations,
+    ///            has at least one argument, and defines a definition set for
+    ///            every slot (all asserted).
+    /// @see anchorNumberValues, dropUnneededPremiseConjectures.
+    std::string anchorDomainSet(const std::string& anchor,
+        const ce::CoreExpressionMap& configurations);
+
+    /// @brief Write a chain of atoms with one premise replaced by ambient
+    ///        domain-typing atoms.
+    ///
+    /// @details Builds the chain starting with @p shape.anchor, followed by
+    /// every premise of @p shape.premises except @p premise in their original
+    /// order, followed by @p domainReplacements in order, then formats the
+    /// implication with `ImplicationBuilder::reconstructImplicationFullBind`
+    /// so every variable is bound at its first occurrence.
+    ///
+    /// @param shape The conjecture as a chain of atoms
+    ///        (`readAtomChainConjecture`).
+    /// @param premise The zero-based index of the premise to replace.
+    /// @param domainReplacements One or more ambient typing atoms (such as
+    ///        `(in[9,1])` or `(subset[9,1])`) to append after the remaining
+    ///        premises.
+    /// @return The rewritten conjecture text.
+    /// @invariant @p premise lies within @p shape.premises,
+    ///            @p domainReplacements is non-empty, no replacement atom is
+    ///            empty or identical to @p shape.head, and every quantified
+    ///            variable of @p shape.head is held by a premise of the
+    ///            resulting chain (all asserted).
+    /// @see conjectureWithoutPremise, dropUnneededPremiseConjectures,
+    ///      ImplicationBuilder::reconstructImplicationFullBind.
+    std::string conjectureWithDomainReplacement(const AtomChainConjecture& shape,
+        std::size_t premise, const std::vector<std::string>& domainReplacements);
+
+    /// @brief Determine whether a premise atom serves as an irreplaceable required
+    ///        domain premise for another positive premise in the same chain.
+    ///
+    /// @details Scans every rule in @p requiredPremises whose `requires` matches
+    /// the positive expression name at @p index. Whenever another positive premise
+    /// `q != index` carries `rule.premise` and agrees with `index` on all
+    /// configured 1-based `(pSlot, rSlot)` pairs, verifies whether a distinct
+    /// third positive premise `r != index && r != q` already supplies the same
+    /// `rule.requires` domain; if not, `index` cannot be dropped without
+    /// stripping the required domain guard of `q`.
+    /// @param premises Premise strings of the atom chain after the anchor.
+    /// @param premiseArguments Extracted argument vectors aligned with @p premises.
+    /// @param index Zero-based index of the candidate premise in @p premises.
+    /// @param requiredPremises Configured required-domain-premise rules.
+    /// @return `true` if dropping @p index would leave a required-premise pair
+    ///         unsatisfied; `false` otherwise.
+    /// @invariant @p index lies within @p premises, @p premiseArguments
+    ///            matches @p premises in length, and every string in @p premises
+    ///            is non-empty (all asserted).
+    /// @see dropUnneededPremiseConjectures, RequiredPremiseRule.
+    bool isRequiredDomainPremise(const std::vector<std::string>& premises,
+        const std::vector<std::vector<std::string>>& premiseArguments,
+        std::size_t index, const std::vector<RequiredPremiseRule>& requiredPremises);
+
+    /// @brief Per-batch ambient domain-typing coverage across loaded
+    ///        counterexample fact files.
+    ///
+    /// @details Tracks whether every loaded fact file supplies positive
+    /// `(in[*, N])` and `(subset[*, N])` rows (slot `0` `"N"` per
+    /// `ceParseJoinAtom`'s `kAnchorFactNames[0]`), and whether any fact file
+    /// carries an explicit non-domain witness (`!(in[*, N])` or
+    /// `!(subset[*, N])`). In Stage 2 of `dropUnneededPremiseConjectures`,
+    /// `everyFileHasIn` / `everyFileHasSubset` guard against vacuity on files
+    /// lacking ambient `"N"` rows, while `anyFileHasNonDomainIn` /
+    /// `anyFileHasNonDomainSubset` restrict Stage 2 to batches with explicit
+    /// non-domain witnesses because Stage 1 already tested plain
+    /// `headBound == true` removal.
+    struct FactFileDomainCoverage {
+        // True iff every fact file contains at least one positive `(in[*, N])` row.
+        bool everyFileHasIn = false;
+        // True iff every fact file contains at least one positive `(subset[*, N])` row.
+        bool everyFileHasSubset = false;
+        // True iff at least one fact file contains a negative `!(in[*, N])` row.
+        bool anyFileHasNonDomainIn = false;
+        // True iff at least one fact file contains a negative `!(subset[*, N])` row.
+        bool anyFileHasNonDomainSubset = false;
+    };
+
+    /// @brief Scan loaded counterexample fact files for ambient `N` domain-typing
+    ///        coverage and explicit non-domain witnesses.
+    ///
+    /// @details Inspects every `in` and `subset` atom (asserting arity 2) whose
+    /// second argument is `"N"` (matching `ceParseJoinAtom`'s slot-0
+    /// `kAnchorFactNames[0]`) across all tables in @p factFiles. Returns all
+    /// `false` if @p factFiles is empty; otherwise sets `everyFileHasIn` /
+    /// `everyFileHasSubset` iff every file contains at least one matching
+    /// positive row, and sets `anyFileHasNonDomainIn` /
+    /// `anyFileHasNonDomainSubset` iff at least one file contains a matching
+    /// negative row.
+    /// @param factFiles Loaded counterexample fact tables, one vector of atom lines
+    ///        per pass.
+    /// @return The aggregated `FactFileDomainCoverage` flags.
+    /// @invariant Pure; asserts every `in` and `subset` atom encountered has arity 2.
+    /// @see FactFileDomainCoverage, dropUnneededPremiseConjectures.
+    FactFileDomainCoverage factFileDomainCoverage(
+        const std::vector<std::vector<std::string>>& factFiles);
+
+    /// @brief Do all loaded counterexample fact files contain a witness of an empty set?
+    ///
+    /// @details Scans every table in @p factFiles for at least one set token `E`
+    /// satisfying: (1) `E` appears in at least one negative membership row
+    /// `!(in[..., E])`, (2) `E` appears in zero positive membership rows
+    /// `(in[..., E])`, and (3) whenever positive `(subset[...])` facts appear
+    /// in that table, the reflexive fact `(subset[E, E])` is also present so
+    /// set-inclusion chains can instantiate `E` on every subset slot. Returns
+    /// `false` if @p factFiles is empty or any file lacks such a complete empty-set
+    /// witness (`D-1129`).
+    ///
+    /// @param factFiles Loaded counterexample fact tables, one vector of atom lines
+    ///        per pass.
+    /// @return `true` iff every file in @p factFiles holds a complete empty-set witness.
+    /// @invariant Pure; asserts every `in` and `subset` atom encountered has arity 2.
+    /// @see dropUnneededPremiseConjectures.
+    bool factFilesHaveEmptySetWitness(const std::vector<std::vector<std::string>>& factFiles);
+
+    /// @brief The conjecture filter's test that every premise is needed:
+    /// drop every conjecture with a premise the facts do not need.
+    ///
+    /// @details Runs in two stages on non-spared atom chains
+    /// (`readAtomChainConjecture`). Stage 1 (`D-987`, `D-1129`) removes each
+    /// eligible premise `Pi` outright (`conjectureWithoutPremise`) when every
+    /// conclusion variable stays held by a remaining premise, and drops the
+    /// conjecture when `judgeByFactJoin` read the reduced conjecture in every
+    /// file, refuted it in none, and fired at least once in total. Stage 2
+    /// (`D-1247`) runs on Stage 1 survivors
+    /// when `factFiles` is non-empty, `anchorDomainSet` confirms slot `0` is
+    /// the unique `P(1)` domain set slot (matching `ceParseJoinAtom`'s
+    /// `kAnchorFactNames[0] == "N"`), and at least one typing kind is allowed
+    /// (`in` configured with `everyFileHasIn && anyFileHasNonDomainIn`, or
+    /// `subset` configured with `factFilesHaveEmptySetWitness &&
+    /// everyFileHasSubset && anyFileHasNonDomainSubset`). Like Stage 1,
+    /// Stage 2 requires every conclusion variable to stay held by a remaining
+    /// premise before replacement (`headBound == true`). It infers each
+    /// quantified variable's definition set from non-equality and anchor-slot
+    /// atoms, propagates types across polymorphic `=` edges to fixpoint
+    /// (asserting I-29 consistency), and falls back to `"="` slot `1` only for
+    /// equality-only components. For each eligible premise `Pi`, Stage 2
+    /// replaces every quantified variable `v` of `Pi` appearing in remaining
+    /// premises or the conclusion with its allowed ambient domain-typing atom
+    /// (`(in[v, anchorSet])` for `(1)`, `(subset[v, anchorSet])` for `P(1)`)
+    /// not already present among remaining premises, skipping when any
+    /// replacement equals the conclusion (tautology guard), when no atom is
+    /// added, or when premise count would exceed `min(CeJoinRule::kMaxPremises, ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS - 2)`.
+    /// Stage 2 drops the conjecture when `judgeByFactJoin` read the rewritten
+    /// conjecture in every file, refuted it in none, and fired at least once
+    /// in total. Both stages skip
+    /// anchor-domain `in[x, anchorSet]`, bound-set `in[x, S]` without a
+    /// complete empty-set witness, anchor-domain `subset[A, anchorSet]`, and
+    /// irreplaceable `required_premises` (`isRequiredDomainPremise`). Stage 1
+    /// records `"unneeded premise <P>"`; Stage 2 records
+    /// `"unneeded premise (domain-typed) <P>"`. Never dropped: rows in
+    /// @p spared or non-atom-chain rows. Logs
+    /// `Conjecture filter: unneeded premise N (domain-typed D), kept M, seconds T.`.
+    /// @param join The batch's fact join, not active
+    ///        (`Prover::ceFactJoin`).
+    /// @param factFiles The lines of every fact file of the batch, in pass
+    ///        order.
+    /// @param conjectures The survivors to judge, in list order (raw MPL).
+    /// @param spared The supplied and protected conjectures, never judged.
+    /// @param configurations The batch's compiled definitions.
+    /// @param dropped Receives the dropped conjectures with their reasons, in
+    ///        list order; empty on entry.
+    /// @param requiredPremises Configured required-domain-premise rules; a
+    ///        positive `requires` premise paired with a partial `premise`
+    ///        on matching shared slots is never tested for removal.
+    /// @return The kept conjectures, in list order.
+    /// @invariant @p dropped is empty on entry (asserted); the join is not
+    ///            active on entry and on return (`judgeByFactJoin`).
+    /// @see anchorDomainSet, conjectureWithDomainReplacement,
+    ///      factFileDomainCoverage, factFilesHaveEmptySetWitness,
+    ///      judgeByFactJoin, conjectureWithoutPremise,
+    ///      Prover::runUnneededPremiseTest, Prover::runCeFilterOnly.
+    std::vector<std::string> dropUnneededPremiseConjectures(CeFactJoin& join,
+        const std::vector<std::vector<std::string>>& factFiles,
+        const std::vector<std::string>& conjectures, const std::unordered_set<std::string>& spared,
+        const ce::CoreExpressionMap& configurations, std::vector<RedundantConjecture>& dropped,
+        const std::vector<RequiredPremiseRule>& requiredPremises = {});
 
     /// @brief The hash bursts of one uniqueness probe block
     ///        (D-891).
@@ -918,6 +1682,23 @@ namespace gl {
         CompressorReachability(const CompressorNode& node,
                                const std::vector<std::string>& theorems);
 
+        /// @brief Construct a reachability index using a prebuilt `theorem -> index` table.
+        ///
+        /// @details Walks the graph's `main`-validity node indices once in
+        /// `O(|indices|)` time and orders matching `theoremSeeds()` strictly by
+        /// their index in the caller's `theorems` list. Named static factory so
+        /// `{...}` braced-list callers stay unambiguous with the vector overload.
+        /// @param node Extracted graph, premises, and target expression.
+        /// @param theoremIndex Map from theorem string to its position in the
+        ///        batch theorem list.
+        /// @return Constructed graph index with stable local expression and
+        ///         derivation indices.
+        /// @invariant Produces exact `theoremSeeds()` order matching the vector
+        ///            constructor without scanning non-occurring theorems.
+        static CompressorReachability fromTheoremIndex(
+            const CompressorNode& node,
+            const std::unordered_map<std::string, std::size_t>& theoremIndex);
+
         /// @brief Test the least fixed point under the candidate removed set.
         ///
         /// @details Seeds premises, unconditional derivations, and surviving
@@ -959,6 +1740,18 @@ namespace gl {
         }
 
     private:
+        /// @brief Tag disambiguating the pre-indexed constructor from `{...}` list init.
+        struct IndexedTag {};
+
+        /// @brief Construct a reachability index using a caller-owned theorem index map.
+        /// @details Shared private constructor behind `fromTheoremIndex` and the vector overload.
+        /// @param node Extracted graph, premises, and target expression.
+        /// @param theoremIndex Map from theorem string to its position in the batch theorem list.
+        /// @return Constructed graph index with stable local expression and derivation indices.
+        CompressorReachability(const CompressorNode& node,
+                               const std::unordered_map<std::string, std::size_t>& theoremIndex,
+                               IndexedTag);
+
         // Head first, then the node's settlers.
         std::vector<std::size_t> targets_;
         std::vector<std::vector<std::size_t>> consumers_;

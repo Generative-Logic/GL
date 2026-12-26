@@ -6,6 +6,7 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/statement_arrivals.hpp"
+#include "../logical_block/discovery_templates.hpp"
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory.hpp"
@@ -16,8 +17,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -33,7 +32,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -42,8 +40,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/if_scope_identity.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
@@ -94,6 +90,7 @@ class EquivalenceProcessor;
 class GoalProcessor;
 class ImplicationSubproofs;
 class InductionUsefulness;
+class IntegrationProcessor;
 class OrImplicationProcessor;
 class StatementMemory;
 class UnaryIntegrationProcessor;
@@ -125,10 +122,12 @@ public:
 /// @param contradictionDemand Borrowed ContradictionDemand (the contradiction-scope demand drain of step 4b); must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay (the demand-built OR event drain of step 4b); must outlive this component.
 /// @param ifScopeIdentity Borrowed IfScopeIdentity (the end-of-burst wipe of the smaller of two identical `_if_` scopes, D-724); must outlive this component.
+/// @param integrationProcessor Borrowed IntegrationProcessor interface or state; must outlive this component.
+/// @param discoveryTemplateStore Borrowed batch store of discover templates and the worker slot memos (`standardProcessing` binds them for its statement drain, D-1110); must outlive this component.
 /// @param phase13TimingRows Borrowed per-worker timing storage, available when detailed phase timing is enabled.
 /// @param phase13TimingWorkers Borrowed unsigned interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-LogicBlockOperations(LogicBlockIdentity& blockIdentity, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, BlockMailProcessor& blockMailProcessor, CaseProcessor& caseProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, GoalProcessor& goalProcessor, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, OrImplicationProcessor& orImplicationProcessor, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, ContradictionDemand& contradictionDemand, RejectedSourceReplay& rejectedSourceReplay, const IfScopeIdentity& ifScopeIdentity
+LogicBlockOperations(LogicBlockIdentity& blockIdentity, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, BlockMailProcessor& blockMailProcessor, CaseProcessor& caseProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, GoalProcessor& goalProcessor, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, OrImplicationProcessor& orImplicationProcessor, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, ContradictionDemand& contradictionDemand, RejectedSourceReplay& rejectedSourceReplay, const IfScopeIdentity& ifScopeIdentity, IntegrationProcessor& integrationProcessor, DiscoveryTemplateStore& discoveryTemplateStore
 #if PHASE13_DEEP_TIMING
 , int64_t*& phase13TimingRows
 #endif
@@ -139,68 +138,6 @@ LogicBlockOperations(LogicBlockIdentity& blockIdentity, const ProverParameters& 
 );
 
 private:
-/// @brief Parse a hypo validity name into its parent scope and its
-        ///        `_var<i>_` payload variables — the byte-exact extraction
-        ///        twin of `reactToHypo`'s retired inline `std::string` block.
-        ///
-        /// @details
-        /// The canonical grammar (producer
-        /// `logical_block/logic_block_operations.hpp::disintegrateExprHypothetically`) is
-        /// `parent + "_boundary_" + "_var0_<x>[_var1_<y>...]" + "_hypo_" + expr`.
-        /// The four gates run in the historical order, each a bare
-        /// reject:
-        /// 1. the LAST `"_hypo_"` occurrence bounds the payload (`rfind`
-        ///    no-pos form); absent -> reject;
-        /// 2. any `"__or__"` occurrence rejects (OR-tagged scopes never
-        ///    react — case-analysis interference);
-        /// 3. the last `"_boundary__var0_"` at-or-before the hypo marker
-        ///    anchors the payload (`rfind` bounded at `posHypo`); absent ->
-        ///    reject; the parent slice is `[0, posBoundary)` and the marker
-        ///    walk starts at `posBoundary + 10` (skipping `"_boundary_"`);
-        /// 4. an empty extracted-variable set rejects (folded into the
-        ///    return value — the historical four `continue`s had no side
-        ///    effects between them, so one boolean reproduces them exactly).
-        ///
-        /// The marker walk is the verbatim twin of the historical loop,
-        /// including its two subtleties: the `_var<i+1>_` search runs over
-        /// the WHOLE name from the content start (the historical `find` was
-        /// NOT bounded by the hypo position — the `nextPos >= suffixPos`
-        /// check comes after and turns a post-suffix hit into "last
-        /// variable"), and the marker-existence check is the same two-step
-        /// gate (bounds first, then byte equality). Markers are built in a
-        /// stack `char[24]` via `writeDecimalDigits` — no heap, no
-        /// `std::to_string`.
-        ///
-        /// The producer bound (`MAX_ARITY` variables) is asserted as a
-        /// Rule-19 tripwire on both the marker index and the dedup insert; a
-        /// firing assert means a NEW producer of hypo names appeared and
-        /// must be reported, never widened silently. The producer always
-        /// appends the `"_hypo_"` marker AFTER the payload, so the last
-        /// variable's end never precedes its start. On the
-        /// producer-unreachable overlap shape where the LAST `"_hypo_"`
-        /// begins INSIDE the matched `"_boundary__var0_"` fragment (payload
-        /// content opening with `"hypo_"` and no later `"_hypo_"`), the
-        /// end-before-start slice fires the `StrSpan` length assert BY
-        /// DESIGN — a deliberate tripwire replacing the retired `substr`'s
-        /// silent `size_t` wrap-around, which returned a garbage whole-tail
-        /// "variable" (Rule 19: a loud assert over silent nonsense; the
-        /// retired garbage tail matched no class member anyway).
-        ///
-        /// @param validityName The validity name to parse; the out-spans
-        ///                     alias its bytes (caller keeps them stable).
-        /// @param out          Receives the parse; written only on the path
-        ///                     that reaches each field (parent + vars are
-        ///                     valid only when the return is `true`).
-        /// @return `true` when all four gates pass (at least one variable
-        ///         extracted); `false` otherwise.
-        /// @invariant Byte-exact gate verdicts, parent slice, and variable
-        ///            SET versus the retired `rfind`/`find`/`substr`/
-        ///            `std::set<std::string>` block (unit-test-pinned
-        ///            against that block as the oracle).
-        /// @see HypoScopeParse, reactToHypo, findSpanFrom, rfindSpanBefore,
-        ///      writeDecimalDigits.
-inline bool parseHypoScopeVars(const StrSpan& validityName,
-                                       HypoScopeParse& out);
 
 public:
 /// @brief Per-call mail-absorb pipeline: drain one external and
@@ -236,9 +173,7 @@ public:
         ///
         /// 1. **Absorb external mail** (only if `externalMailIn` is
         ///    non-null): bulk merge `externalMailIn->exprOriginMap` into
-        ///    `body.exprOriginMap` (capped, existing rows win); sync
-        ///    equality origins into each containing class's
-        ///    `equalityOriginMap` (trackHistory only); drain
+        ///    `body.exprOriginMap` (capped, existing rows win); drain
         ///    `externalMailIn->statements` via flat `addExprToMemoryBlock`
         ///    with `status = 3` (each entry additionally staged into
         ///    `externalStatements` and `intExternalStatements` so the
@@ -260,8 +195,7 @@ public:
         ///    other across the two calls; clearing in the middle is the only
         ///    timing that keeps both correct). The external routing inbox
         ///    (`body.mailIn`) is cleared by the caller after the call returns.
-        /// 4. `reactToHypo(body)`, then `applyEquiClasses(body)` — hypothesis
-        ///    copy equalities enter the same call's class processing and history
+        /// 4. `applyEquiClasses(body)` — class application and history
         ///    publication. One explicit equivalence-class
         ///    application pass over the freshly-populated
         ///    `intLocalEncodedStatementsDelta`.
@@ -381,72 +315,6 @@ private:
 void enrichProductsOfRecursionFromChangedClasses(Memory& mb);
 
 private:
-// Turn optimizations OFF for just this section
-//#pragma optimize("", off)
-
-// The hash-engine bodies live in memory.cpp: addToHashMemory(),
-// makeNormalizedKeysForAdmission(), lessByName() and lessByOriginal().
-
-// ========================================================================
-// Static pipeline: IntEncodedExpr-based, zero-alloc request generation
-// ========================================================================
-
-//#pragma optimize("", off)
-/// @brief Install the dead-end variable-copy equalities for every
-/// hypo-scoped validity before standard class application.
-///
-/// @details
-/// `disintegrateExprHypothetically` opens validity scopes named
-/// `parent + "_boundary_" + "_var0_<x>[_var1_<y>...]" + "_hypo_" + expr`,
-/// one per hypothetically disintegrated integration goal. Both ordinary
-/// standard-processing calls react after input clearing and before class
-/// application, with one worker owning the LB. This function walks every equivalence-class scope of the LB and, on each
-/// hypo-scoped row, checks every class member that is one of the payload
-/// variables: when ALL of its class-mates are forced or ordinary integration witness names and at
-/// least one class-mate exists, the dead-end equality `(=[var,var_copy])`
-/// is installed at the PARENT scope via `addExprToMemoryBlock` with the
-/// `variableCopy` origin (the "variable copy" proof tag).
-///
-/// The interior is statified
-/// (I-142; 09b/09c cookbooks):
-/// - Row order: a validity-id array on the per-slot gen-scratch byte-bump
-///   tier, sorted by `compareSpans(decodeView(a), decodeView(b))` — the
-///   decoded-name lex order of the retired string-pair snapshot, never id
-///   order (I-84). Tie-free (distinct vids decode to distinct names) and
-///   mint-free for the whole sort window (I-3).
-/// - Row names: the cheap `_hypo_` gate runs on the raw `decodeView`
-///   span; a passing row is copied to a per-row `ScratchString` on the
-///   string-scratch tier so the `parseHypoScopeVars` spans survive the
-///   class loop's NameMap mints.
-/// - Per-row class read: an arena MEMBER-RUN SNAPSHOT (`memberPool` /
-///   `classStarts`, gen-scratch page tier, cleared per row) taken BEFORE
-///   the class loop. The loop's own `addExprToMemoryBlock` can splice
-///   this same map's shared blob pool through a DIFFERENT key (the
-///   parent-scope equality), so live blob views would both see mid-row
-///   mutations the retired heap decode never saw and dangle; the snapshot
-///   reproduces the heap `decodeClassesById` isolation exactly, and is
-///   content-complete because the loop reads only member ids. Bucket
-///   content is read at row start — the decode-at-the-point-of-processing
-///   semantics: an earlier row's mutations to a later row's bucket ARE
-///   seen, exactly as before.
-/// - Firing product: exact-length `ScratchString` build of
-///   `(=[var,var_copy])` plus the byte-exact `removeUPrefixScratch` twin;
-///   the add door receives byte-identical spans, levels, origin, and
-///   flags in the identical call order.
-///
-/// The door levels ride a hoisted one-element stack run (`{ mb.level }`):
-/// `addExprToMemoryBlock` takes an ascending-unique `(const int*, int32_t)`
-/// run, caller-owned per the levels-run chain contract. `mb.level` is
-/// written only at LB creation, so one run per call equals the retired
-/// one set per firing.
-///
-/// @param mb The LB whose equivalence-class scopes are surveyed; the add
-///           door mints into `mb.nameMap` under the owning worker claim.
-/// @see parseHypoScopeVars, HypoScopeParse — the name parse;
-///      `disintegrateExprHypothetically` — the hypo-scope producer;
-///      `EqClassNameCaches::kindOf` — the class-mate tier probe.
-void reactToHypo(Memory& mb);
-private:
 
 LogicBlockIdentity& blockIdentity;
 const ProverParameters& parameters;
@@ -465,6 +333,8 @@ WatchProcessor& watchProcessor;
 ContradictionDemand& contradictionDemand;
 RejectedSourceReplay& rejectedSourceReplay;
 const IfScopeIdentity& ifScopeIdentity;
+IntegrationProcessor& integrationProcessor;
+DiscoveryTemplateStore& discoveryTemplateStore;
 #if PHASE13_DEEP_TIMING
 int64_t*& phase13TimingRows;
 #endif
@@ -479,6 +349,7 @@ unsigned& phase13TimingWorkers;
 #include "../logical_block/equivalence_processor.hpp"
 #include "../logical_block/goal_processor.hpp"
 #include "../logical_block/implication_subproofs.hpp"
+#include "../logical_block/integration_processor.hpp"
 #include "../logical_block/contradiction_demand.hpp"
 #include "../logical_block/rejected_source_replay.hpp"
 #include "../proof/induction_usefulness.hpp"
@@ -487,169 +358,6 @@ unsigned& phase13TimingWorkers;
 #include "../logical_block/unary_integration_processor.hpp"
 #include "../logical_block/watch_processor.hpp"
 namespace gl {
-
-/// @brief Parse a hypo validity name into its parent scope and its
-        ///        `_var<i>_` payload variables — the byte-exact extraction
-        ///        twin of `reactToHypo`'s retired inline `std::string` block.
-        ///
-        /// @details
-        /// The canonical grammar (producer
-        /// `logical_block/logic_block_operations.hpp::disintegrateExprHypothetically`) is
-        /// `parent + "_boundary_" + "_var0_<x>[_var1_<y>...]" + "_hypo_" + expr`.
-        /// The four gates run in the historical order, each a bare
-        /// reject:
-        /// 1. the LAST `"_hypo_"` occurrence bounds the payload (`rfind`
-        ///    no-pos form); absent -> reject;
-        /// 2. any `"__or__"` occurrence rejects (OR-tagged scopes never
-        ///    react — case-analysis interference);
-        /// 3. the last `"_boundary__var0_"` at-or-before the hypo marker
-        ///    anchors the payload (`rfind` bounded at `posHypo`); absent ->
-        ///    reject; the parent slice is `[0, posBoundary)` and the marker
-        ///    walk starts at `posBoundary + 10` (skipping `"_boundary_"`);
-        /// 4. an empty extracted-variable set rejects (folded into the
-        ///    return value — the historical four `continue`s had no side
-        ///    effects between them, so one boolean reproduces them exactly).
-        ///
-        /// The marker walk is the verbatim twin of the historical loop,
-        /// including its two subtleties: the `_var<i+1>_` search runs over
-        /// the WHOLE name from the content start (the historical `find` was
-        /// NOT bounded by the hypo position — the `nextPos >= suffixPos`
-        /// check comes after and turns a post-suffix hit into "last
-        /// variable"), and the marker-existence check is the same two-step
-        /// gate (bounds first, then byte equality). Markers are built in a
-        /// stack `char[24]` via `writeDecimalDigits` — no heap, no
-        /// `std::to_string`.
-        ///
-        /// The producer bound (`MAX_ARITY` variables) is asserted as a
-        /// Rule-19 tripwire on both the marker index and the dedup insert; a
-        /// firing assert means a NEW producer of hypo names appeared and
-        /// must be reported, never widened silently. The producer always
-        /// appends the `"_hypo_"` marker AFTER the payload, so the last
-        /// variable's end never precedes its start. On the
-        /// producer-unreachable overlap shape where the LAST `"_hypo_"`
-        /// begins INSIDE the matched `"_boundary__var0_"` fragment (payload
-        /// content opening with `"hypo_"` and no later `"_hypo_"`), the
-        /// end-before-start slice fires the `StrSpan` length assert BY
-        /// DESIGN — a deliberate tripwire replacing the retired `substr`'s
-        /// silent `size_t` wrap-around, which returned a garbage whole-tail
-        /// "variable" (Rule 19: a loud assert over silent nonsense; the
-        /// retired garbage tail matched no class member anyway).
-        ///
-        /// @param validityName The validity name to parse; the out-spans
-        ///                     alias its bytes (caller keeps them stable).
-        /// @param out          Receives the parse; written only on the path
-        ///                     that reaches each field (parent + vars are
-        ///                     valid only when the return is `true`).
-        /// @return `true` when all four gates pass (at least one variable
-        ///         extracted); `false` otherwise.
-        /// @invariant Byte-exact gate verdicts, parent slice, and variable
-        ///            SET versus the retired `rfind`/`find`/`substr`/
-        ///            `std::set<std::string>` block (unit-test-pinned
-        ///            against that block as the oracle).
-        /// @see HypoScopeParse, reactToHypo, findSpanFrom, rfindSpanBefore,
-        ///      writeDecimalDigits.
-inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName,
-                                       HypoScopeParse& out) {
-            const StrSpan kHypo("_hypo_", 6);
-            const StrSpan kOr("__or__", 6);
-            const StrSpan kBoundaryVar0("_boundary__var0_", 16);
-
-            // Gate 1: the LAST "_hypo_" bounds the variable payload.
-            const int32_t posHypo =
-                rfindSpanBefore(validityName, kHypo, validityName.len);
-            if (posHypo == -1) return false;
-
-            // Gate 2: OR-tagged validity names never react (case-analysis
-            // interference).
-            if (findSpanFrom(validityName, kOr, 0) != -1) return false;
-
-            // Gate 3: the last "_boundary__var0_" at-or-before the hypo
-            // marker separates the parent from the payload.
-            const int32_t posBoundary =
-                rfindSpanBefore(validityName, kBoundaryVar0, posHypo);
-            if (posBoundary == -1) return false;
-
-            out.parentValidity = StrSpan(validityName.ptr, posBoundary);
-
-            // posVar points at the "_var0_" sub-token — skip the
-            // "_boundary_" (10 bytes).
-            const int32_t posVar = posBoundary + 10;
-
-            int32_t idx = 0;
-            int32_t currentPos = posVar;
-            const int32_t suffixPos = posHypo;  // variables end at "_hypo_"
-
-            while (true) {
-                assert(idx < ExecutionParameters::MAX_ARITY
-                    && "parseHypoScopeVars: marker index exceeds the producer "
-                       "arity bound — a new hypo-name producer appeared");
-
-                // currentMarker = "_var" + digits(idx) + "_" in a stack
-                // buffer ("_var" 4 + <=10 digits + "_" 1 <= 15 bytes).
-                char curBuf[24];
-                std::memcpy(curBuf, "_var", 4);
-                int32_t curLen = 4 + writeDecimalDigits(curBuf + 4, idx);
-                curBuf[curLen++] = '_';
-                const StrSpan currentMarker(curBuf, curLen);
-
-                // Marker-existence check — the same two-step gate as the
-                // historical compare (bounds first, then bytes).
-                if (currentPos + currentMarker.len > validityName.len
-                    || !equalSpans(StrSpan(validityName.ptr + currentPos,
-                                           currentMarker.len),
-                                   currentMarker)) {
-                    break;  // sequence broken or malformed
-                }
-
-                const int32_t startContent = currentPos + currentMarker.len;
-
-                char nextBuf[24];
-                std::memcpy(nextBuf, "_var", 4);
-                int32_t nextLen = 4 + writeDecimalDigits(nextBuf + 4, idx + 1);
-                nextBuf[nextLen++] = '_';
-                const StrSpan nextMarker(nextBuf, nextLen);
-
-                // Whole-span search — deliberately NOT bounded by suffixPos;
-                // the >= suffixPos test below reproduces the historical
-                // semantics exactly.
-                const int32_t nextPos =
-                    findSpanFrom(validityName, nextMarker, startContent);
-
-                int32_t endContent;
-                bool isLast = false;
-                if (nextPos == -1 || nextPos >= suffixPos) {
-                    endContent = suffixPos;
-                    isLast = true;
-                } else {
-                    endContent = nextPos;
-                }
-
-                const StrSpan extractedVar(validityName.ptr + startContent,
-                                           endContent - startContent);
-
-                // Dedup insert — content equality, insertion order kept.
-                bool duplicate = false;
-                for (int32_t i = 0; i < out.varCount; ++i) {
-                    if (equalSpans(out.vars[i], extractedVar)) {
-                        duplicate = true;
-                        break;
-                    }
-                }
-                if (!duplicate) {
-                    assert(out.varCount < ExecutionParameters::MAX_ARITY
-                        && "parseHypoScopeVars: variable count exceeds the "
-                           "producer arity bound");
-                    out.vars[out.varCount++] = extractedVar;
-                }
-
-                if (isLast) break;
-                currentPos = nextPos;
-                ++idx;
-            }
-
-            // Gate 4: no variables extracted -> reject.
-            return out.varCount > 0;
-        }
 
 /// @brief Per-call mail-absorb pipeline: drain one external and
         /// one internal `Mail` container, apply equivalence classes,
@@ -684,9 +392,7 @@ inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName
         ///
         /// 1. **Absorb external mail** (only if `externalMailIn` is
         ///    non-null): bulk merge `externalMailIn->exprOriginMap` into
-        ///    `body.exprOriginMap` (capped, existing rows win); sync
-        ///    equality origins into each containing class's
-        ///    `equalityOriginMap` (trackHistory only); drain
+        ///    `body.exprOriginMap` (capped, existing rows win); drain
         ///    `externalMailIn->statements` via flat `addExprToMemoryBlock`
         ///    with `status = 3` (each entry additionally staged into
         ///    `externalStatements` and `intExternalStatements` so the
@@ -708,8 +414,7 @@ inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName
         ///    other across the two calls; clearing in the middle is the only
         ///    timing that keeps both correct). The external routing inbox
         ///    (`body.mailIn`) is cleared by the caller after the call returns.
-        /// 4. `reactToHypo(body)`, then `applyEquiClasses(body)` — hypothesis
-        ///    copy equalities enter the same call's class processing and history
+        /// 4. `applyEquiClasses(body)` — class application and history
         ///    publication. One explicit equivalence-class
         ///    application pass over the freshly-populated
         ///    `intLocalEncodedStatementsDelta`.
@@ -814,19 +519,10 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                 using MailT = std::decay_t<decltype(mail)>;
                 constexpr bool isRoutingColdMail = std::is_same<MailT, RoutingColdMail>::value;
 
-                // Origin processing (bulk exprOriginMap merge + equality-class
-                // equalityOriginMap sync), iterating the cold origin ids directly —
-                // no heap decodeMailInOrigins / decodeInternalMailOrigins snapshot.
-                // The former snapshot was EWV-key sorted with each run std::sorted;
-                // that is reproduced by two arena-backed decoded-lex indices on the
-                // per-slot genScratchArenas: a CROSS-ROW index (decodedOriginKeyLess)
-                // for the EWV-key row order, and a PER-RUN index (originLineLessId)
-                // for the sorted-run order. Both orders are observable — the cross-
-                // row order drives the exprOriginMap cold key mint order (and, for
-                // the routing channel, the originInterner re-mint order → the deload
-                // stream), the run order drives the cap gate — so
-                // both are byte-reproduced (I-84, plan risk 3).
-                // I-138 (L8 S2).
+                // Origin processing (bulk exprOriginMap merge), iterating the distinct cold origin ids
+                // directly (`1..originN`) with only per-key multi-record run sorting
+                // (`originLineLessId`) — eliminating the cross-row heap/arena key
+                // sort (`D-930`, `I-84`).
 #if PHASE13_DEEP_TIMING
                 const auto originAbsorbStarted =
                     std::chrono::steady_clock::now();
@@ -847,27 +543,44 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                             : genScratchArenas().slotCount() - 1;
                         ScratchArena& ogArena = genScratchArenas().forSlot(ogSlot);
                         ScratchScope ogScope(ogArena);
-                        // Cross-row index: origins_ ids in decoded EWV-key
-                        // order. Block-chunked (ChunkSortedOrdinals): a mail
-                        // deposit's row count is unbounded at rung-2+ scale,
-                        // so the contiguous one-block index it replaces
-                        // outgrew LbArena::alloc. decodedOriginKeyLess is a
-                        // strict TOTAL order over distinct cold keys, so the
-                        // merged sequence is byte-identical to the former
-                        // single std::sort (I-84).
-                        const auto rowLess = [&](int32_t a, int32_t b) {
-                            if constexpr (isRoutingColdMail) {
-                                return decodedOriginKeyLess(mail.origins_.decodeKey(a),
-                                    mail.origins_.decodeKey(b), mailInterner());
-                            } else {
-                                return decodedOriginKeyLess(mail.origins_.decodeKey(a),
-                                    mail.origins_.decodeKey(b), memoryBlock.originInterner);
-                            }
+                        // Direct-mapped (mailInterner id -> block originInterner id) scratch cache
+                        // for SP_ABSORB_ORIGINS_EXT.
+                        struct MailOriginIdSlot {
+                            int32_t mailId;
+                            int32_t lbId;
                         };
-                        ChunkSortedOrdinals<decltype(rowLess)> rowOrder(
-                            ogArena, originN, 1, rowLess);
+                        static constexpr int32_t kMailOriginCacheSlots = 2048;
+                        static constexpr int32_t kMailOriginCacheMask = kMailOriginCacheSlots - 1;
+                        MailOriginIdSlot* mailOriginCache = nullptr;
+                        if constexpr (isRoutingColdMail) {
+                            mailOriginCache = reinterpret_cast<MailOriginIdSlot*>(ogArena.resolve(
+                                ogArena.alloc(kMailOriginCacheSlots * static_cast<int32_t>(sizeof(MailOriginIdSlot)),
+                                              static_cast<int32_t>(alignof(MailOriginIdSlot)))));
+                            std::memset(mailOriginCache, 0,
+                                static_cast<std::size_t>(kMailOriginCacheSlots) * sizeof(MailOriginIdSlot));
+                        }
+                        const auto lookupLbOriginId = [&](int32_t mailId, StrSpan span) -> int32_t {
+                            assert(mailId > 0);
+                            MailOriginIdSlot& slot = mailOriginCache[mailId & kMailOriginCacheMask];
+                            if (slot.mailId == mailId) return slot.lbId;
+                            const int32_t lbId = memoryBlock.originInterner.lookup(span);
+                            if (lbId != 0) {
+                                slot.mailId = mailId;
+                                slot.lbId = lbId;
+                            }
+                            return lbId;
+                        };
+                        const auto encodeLbOriginId = [&](int32_t mailId, StrSpan span) -> int32_t {
+                            assert(mailId > 0);
+                            MailOriginIdSlot& slot = mailOriginCache[mailId & kMailOriginCacheMask];
+                            if (slot.mailId == mailId) return slot.lbId;
+                            const int32_t lbId = memoryBlock.originInterner.encode(span);
+                            slot.mailId = mailId;
+                            slot.lbId = lbId;
+                            return lbId;
+                        };
 
-                        // Bulk exprOriginMap merge, in cross-row × sorted-run order.
+                        // Bulk exprOriginMap merge, in distinct-key order × sorted-run order.
                         // Nothing reads exprOriginMap inside this loop except
                         // each addition's own duplicate and cap check, so the
                         // accepted lines are staged and written in one
@@ -887,343 +600,132 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                 status == 3 && parameters.trackHistory
                                 && blockIdentity.relaysAbsorbedHistory(memoryBlock);
                             OriginAbsorbBatch originBatch(memoryBlock.exprOriginMap, ogArena);
-                            for (int32_t ri = 0; ri < originN; ++ri) {
-                                const int32_t rid = rowOrder.next();
+                            for (int32_t rid = 1; rid <= originN; ++rid) {
                                 const int64_t coldKey = mail.origins_.decodeKey(rid);
-                                const int32_t rr = mail.origins_.runLen(rid);
-                                ScratchScope runScope(ogArena);
-                                int32_t* runIdx = reinterpret_cast<int32_t*>(
-                                    ogArena.resolve(ogArena.alloc(
-                                        rr * static_cast<int32_t>(sizeof(int32_t)),
-                                        static_cast<int32_t>(alignof(int32_t)))));
-                                for (int32_t j = 0; j < rr; ++j) runIdx[j] = j;
+                                const int32_t keyExprId = static_cast<int32_t>(
+                                    static_cast<uint64_t>(coldKey) >> 32);
+                                const int32_t keyValId = static_cast<int32_t>(
+                                    coldKey & 0xFFFFFFFFLL);
+                                StrSpan keyExpr;
+                                StrSpan keyVal;
+                                int32_t lbKeyExprId = 0;
+                                int32_t lbKeyValId = 0;
+                                int64_t existingPk = 0;
+                                int32_t existingOid = 0;
                                 if constexpr (isRoutingColdMail) {
-                                    std::sort(runIdx, runIdx + rr, [&](int32_t a, int32_t b) {
-                                        int32_t la, lb;
-                                        const char* pa = mail.origins_.peekRecordBytes(rid, a, la, ogArena);
-                                        const char* pb = mail.origins_.peekRecordBytes(rid, b, lb, ogArena);
-                                        return originLineLessId(viewMailOriginBlob(pa, la),
-                                            viewMailOriginBlob(pb, lb), mailInterner());
-                                    });
-                                } else {
-                                    std::sort(runIdx, runIdx + rr, [&](int32_t a, int32_t b) {
-                                        int32_t la, lb;
-                                        const char* pa = mail.origins_.peekRecordBytes(rid, a, la, ogArena);
-                                        const char* pb = mail.origins_.peekRecordBytes(rid, b, lb, ogArena);
-                                        return originLineLessId(viewMailOriginBlob(pa, la),
-                                            viewMailOriginBlob(pb, lb), memoryBlock.originInterner);
-                                    });
-                                }
-                                if constexpr (isRoutingColdMail) {
-                                    // Routing: key + deps are global mailInterner ids;
-                                    // the span door re-mints them into originInterner
-                                    // (byte-identically to the former decode → EWV →
-                                    // addOriginEncoded), preserving the mint order.
-                                    const int32_t keyExprId = static_cast<int32_t>(
-                                        static_cast<uint64_t>(coldKey) >> 32);
-                                    const int32_t keyValId = static_cast<int32_t>(
-                                        coldKey & 0xFFFFFFFFLL);
-                                    const StrSpan keyExpr = mailInterner().view(keyExprId);
-                                    const StrSpan keyVal = mailInterner().view(keyValId);
-                                    for (int32_t jj = 0; jj < rr; ++jj) {
-                                        int32_t rl;
-                                        const char* rp = mail.origins_.peekRecordBytes(
-                                            rid, runIdx[jj], rl, ogArena);
-                                        const MailOriginBlobView v = viewMailOriginBlob(rp, rl);
-                                        OriginDep deps[64];
-                                        assert(v.depN <= 64 && "origin chain exceeds 64");
-                                        for (int32_t d = 0; d < v.depN; ++d) {
-                                            const int64_t dk = mailOriginDepAt(v, d);
-                                            const int32_t de = static_cast<int32_t>(
-                                                static_cast<uint64_t>(dk) >> 32);
-                                            const int32_t dv = static_cast<int32_t>(
-                                                dk & 0xFFFFFFFFLL);
-                                            deps[d] = { mailInterner().view(de),
-                                                        mailInterner().view(dv) };
+                                    keyExpr = mailInterner().view(keyExprId);
+                                    keyVal = mailInterner().view(keyValId);
+                                    lbKeyValId = lookupLbOriginId(keyValId, keyVal);
+                                    lbKeyExprId = lookupLbOriginId(keyExprId, keyExpr);
+                                    if (lbKeyExprId != 0 && lbKeyValId != 0) {
+                                        existingPk = packOriginKey(lbKeyExprId, lbKeyValId);
+                                        existingOid = memoryBlock.exprOriginMap.lookup(existingPk);
+                                        if (!relayHistory && existingOid != 0
+                                            && memoryBlock.exprOriginMap.runLen(existingOid) >= maxOriginsForBulk) {
+                                            continue;
                                         }
-                                        originBatch.addEncoded(
-                                            memoryBlock.originInterner, keyExpr, keyVal,
-                                            static_cast<OriginTag>(v.tag), deps, v.depN,
-                                            maxOriginsForBulk);
+                                    }
+                                } else {
+                                    const int32_t existingOidLocal =
+                                        memoryBlock.exprOriginMap.lookup(coldKey);
+                                    if (existingOidLocal != 0
+                                        && memoryBlock.exprOriginMap.runLen(existingOidLocal) >= maxOriginsForBulk) {
+                                        continue;
+                                    }
+                                }
+                                const int32_t rr = mail.origins_.runLen(rid);
+                                const auto emitOriginBlob = [&](int32_t rl, const char* rp) {
+                                    const MailOriginBlobView v = viewMailOriginBlob(rp, rl);
+                                    if constexpr (isRoutingColdMail) {
+                                        assert(v.depN <= ExecutionParameters::kMaxOriginDeps && "origin chain exceeds kMaxOriginDeps");
+                                        const bool alreadyAtCap = (existingPk != 0)
+                                            && originBatch.isKeyAtCap(existingPk, existingOid, maxOriginsForBulk);
+                                        if (!alreadyAtCap) {
+                                            if (existingPk == 0) {
+                                                if (lbKeyExprId == 0)
+                                                    lbKeyExprId = encodeLbOriginId(keyExprId, keyExpr);
+                                                if (lbKeyValId == 0)
+                                                    lbKeyValId = encodeLbOriginId(keyValId, keyVal);
+                                                existingPk = packOriginKey(lbKeyExprId, lbKeyValId);
+                                            }
+                                            int64_t depKeys[ExecutionParameters::kMaxOriginDeps];
+                                            for (int32_t d = 0; d < v.depN; ++d) {
+                                                const int64_t dk = mailOriginDepAt(v, d);
+                                                const int32_t de = static_cast<int32_t>(
+                                                    static_cast<uint64_t>(dk) >> 32);
+                                                const int32_t dv = static_cast<int32_t>(
+                                                    dk & 0xFFFFFFFFLL);
+                                                const int32_t dExprId = encodeLbOriginId(de, mailInterner().view(de));
+                                                const int32_t dValId = encodeLbOriginId(dv, mailInterner().view(dv));
+                                                depKeys[d] = packOriginKey(dExprId, dValId);
+                                            }
+                                            originBatch.add(existingPk, v.tag, depKeys, v.depN, maxOriginsForBulk);
+                                        }
                                         if (relayHistory) {
+                                            OriginDep deps[ExecutionParameters::kMaxOriginDeps];
+                                            for (int32_t d = 0; d < v.depN; ++d) {
+                                                const int64_t dk = mailOriginDepAt(v, d);
+                                                const int32_t de = static_cast<int32_t>(
+                                                    static_cast<uint64_t>(dk) >> 32);
+                                                const int32_t dv = static_cast<int32_t>(
+                                                    dk & 0xFFFFFFFFLL);
+                                                deps[d] = { mailInterner().view(de),
+                                                            mailInterner().view(dv) };
+                                            }
                                             memoryBlock.addMailOutOrigin(keyExpr, keyVal,
                                                 static_cast<OriginTag>(v.tag), deps,
                                                 v.depN, maxOriginsForBulk);
                                         }
-                                    }
-                                } else {
-                                    // Internal: the cold record's ids ARE originInterner
-                                    // ids and coldKey IS the exprOriginMap key — a pure
-                                    // id copy, no re-mint (byte-identical to the former
-                                    // decode → re-encode, which re-interned no-ops).
-                                    // Mirror the routing branch's peek-view read: read
-                                    // the blob zero-copy and feed the POD cold addOriginId
-                                    // overload, so no heap IntMailOrigin / IdOrigin is
-                                    // materialized.
-                                    for (int32_t jj = 0; jj < rr; ++jj) {
-                                        int32_t rl;
-                                        const char* rp = mail.origins_.peekRecordBytes(
-                                            rid, runIdx[jj], rl, ogArena);
-                                        const MailOriginBlobView v = viewMailOriginBlob(rp, rl);
-                                        int64_t deps[64];
-                                        assert(v.depN <= 64 && "internal origin chain exceeds 64");
+                                    } else {
+                                        int64_t deps[ExecutionParameters::kMaxOriginDeps];
+                                        assert(v.depN <= ExecutionParameters::kMaxOriginDeps && "internal origin chain exceeds kMaxOriginDeps");
                                         for (int32_t d = 0; d < v.depN; ++d) {
                                             deps[d] = mailOriginDepAt(v, d);
                                         }
                                         originBatch.add(coldKey,
                                             v.tag, deps, v.depN, maxOriginsForBulk);
                                     }
+                                };
+                                if (rr == 1) {
+                                    char blobBuf[ExecutionParameters::kMaxOriginBlobBytes];
+                                    int32_t rl = 0;
+                                    const char* rp = mail.origins_.peekRecordBytes(
+                                        rid, 0, rl, blobBuf,
+                                        ExecutionParameters::kMaxOriginBlobBytes);
+                                    emitOriginBlob(rl, rp);
+                                } else {
+                                    ScratchScope runScope(ogArena);
+                                    int32_t* runIdx = reinterpret_cast<int32_t*>(
+                                        ogArena.resolve(ogArena.alloc(
+                                            rr * static_cast<int32_t>(sizeof(int32_t)),
+                                            static_cast<int32_t>(alignof(int32_t)))));
+                                    for (int32_t j = 0; j < rr; ++j) runIdx[j] = j;
+                                    if constexpr (isRoutingColdMail) {
+                                        std::sort(runIdx, runIdx + rr, [&](int32_t a, int32_t b) {
+                                            int32_t la, lb;
+                                            const char* pa = mail.origins_.peekRecordBytes(rid, a, la, ogArena);
+                                            const char* pb = mail.origins_.peekRecordBytes(rid, b, lb, ogArena);
+                                            return originLineLessId(viewMailOriginBlob(pa, la),
+                                                viewMailOriginBlob(pb, lb), mailInterner());
+                                        });
+                                    } else {
+                                        std::sort(runIdx, runIdx + rr, [&](int32_t a, int32_t b) {
+                                            int32_t la, lb;
+                                            const char* pa = mail.origins_.peekRecordBytes(rid, a, la, ogArena);
+                                            const char* pb = mail.origins_.peekRecordBytes(rid, b, lb, ogArena);
+                                            return originLineLessId(viewMailOriginBlob(pa, la),
+                                                viewMailOriginBlob(pb, lb), memoryBlock.originInterner);
+                                        });
+                                    }
+                                    for (int32_t jj = 0; jj < rr; ++jj) {
+                                        int32_t rl;
+                                        const char* rp = mail.origins_.peekRecordBytes(
+                                            rid, runIdx[jj], rl, ogArena);
+                                        emitOriginBlob(rl, rp);
+                                    }
                                 }
                             }
                             originBatch.apply();
-                        }
-
-                        // Equality-class equalityOriginMap sync (trackHistory), same
-                        // cross-row order (rowOrder replayed from the start). The
-                        // matched class is read + rewritten via a zero-copy
-                        // EquivalenceClassView cold RMW (no heap
-                        // std::vector<EquivalenceClass> snapshot).
-                        rowOrder.reset();
-                        if (parameters.trackHistory) {
-                            RT_SCOPE_HERE("SP_ABSORB_EQORIGIN_SYNC");
-                            DirtyState metadataDirty = DirtyState::Clean;
-                            TypedColdSet<NameId> metadataScopes(&ogArena,&metadataDirty);
-                            const int maxOrig = parameters.compressor_mode
-                                ? parameters.compressor_max_origins_per_expr
-                                : parameters.max_origin_per_expr;
-                            for (int32_t ri = 0; ri < originN; ++ri) {
-                                const int32_t rid = rowOrder.next();
-                                const int64_t coldKey = mail.origins_.decodeKey(rid);
-                                const int32_t keyExprId = static_cast<int32_t>(
-                                    static_cast<uint64_t>(coldKey) >> 32);
-                                const int32_t keyValId = static_cast<int32_t>(
-                                    coldKey & 0xFFFFFFFFLL);
-                                const unsigned decodeSlot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-                                ScratchArena& decodeArena = scratchArenas().forSlot(decodeSlot);
-                                ScratchScope decodeScope(decodeArena);
-                                StrSpan exprSpan;
-                                StrSpan vNameSpan;
-                                if constexpr (isRoutingColdMail) {
-                                    exprSpan = mailInterner().view(keyExprId);
-                                    vNameSpan = mailInterner().view(keyValId);
-                                } else {
-                                    exprSpan = memoryBlock.originInterner.copyView(keyExprId, decodeArena);
-                                    vNameSpan = memoryBlock.originInterner.copyView(keyValId, decodeArena);
-                                }
-                                if (exprSpan.len < 3
-                                    || std::memcmp(exprSpan.ptr, "(=[", 3) != 0) continue;
-                                StrSpan args[ExecutionParameters::MAX_ARITY];
-                                const int32_t argN = getArgsSpans(exprSpan, args,
-                                    ExecutionParameters::MAX_ARITY);
-                                if (argN != 2) continue;
-                                const NameId vId = memoryBlock.nameMap.lookup(vNameSpan);
-                                if (vId == 0) continue;
-                                const NameId arg0Id = memoryBlock.nameMap.lookup(args[0]);
-                                const NameId arg1Id = memoryBlock.nameMap.lookup(args[1]);
-                                if (arg0Id == 0 || arg1Id == 0) continue;
-                                // Locate the matched class via a zero-copy
-                                // EquivalenceClassView walk over the cold blob run —
-                                // no heap std::vector<EquivalenceClass> snapshot. The
-                                // classes at a scope are DISJOINT, so at most one
-                                // contains BOTH args; find it (and the run's total
-                                // bytes) in one pass. This is the updateEquivalenceClasses
-                                // RMW twin. Per-row scratch (class peeks + the sorted
-                                // origin index + the splice buffer) rides `ogArena`
-                                // under `rowScope`.
-                                ScratchScope rowScope(ogArena);
-                                const int32_t crid =
-                                    memoryBlock.equivalenceClassesMap.lookup(vId);
-                                if (crid == 0) continue;
-                                const int32_t crl =
-                                    memoryBlock.equivalenceClassesMap.runLen(crid);
-                                int32_t matchJ = -1;
-                                int64_t sumAllBlens = 0;
-                                int32_t matchedBlen = 0;
-                                for (int32_t cj = 0; cj < crl; ++cj) {
-                                    int32_t cblen = 0;
-                                    const char* cbp = memoryBlock.equivalenceClassesMap
-                                        .peekRecordBytes(crid, cj, cblen, ogArena);
-                                    sumAllBlens += cblen;
-                                    if (matchJ >= 0) continue;
-                                    const EquivalenceClassView cv{ cbp, cblen };
-                                    bool has0 = false;
-                                    bool has1 = false;
-                                    for (int32_t mi = 0; mi < cv.memberCount(); ++mi) {
-                                        const NameId m = cv.memberId(mi);
-                                        if (m == arg0Id) has0 = true;
-                                        if (m == arg1Id) has1 = true;
-                                    }
-                                    if (has0 && has1) { matchJ = cj; matchedBlen = cblen; }
-                                }
-                                if (matchJ < 0) continue;   // no matching class
-
-                                // Sorted per-run origin index (the former per-run
-                                // std::sort), then decode ONLY the matched class,
-                                // append the run's origins to its equalityOriginMap,
-                                // and re-serialize.
-                                const int32_t rr = mail.origins_.runLen(rid);
-                                int32_t* runIdx = reinterpret_cast<int32_t*>(
-                                    ogArena.resolve(ogArena.alloc(
-                                        rr * static_cast<int32_t>(sizeof(int32_t)),
-                                        static_cast<int32_t>(alignof(int32_t)))));
-                                for (int32_t j = 0; j < rr; ++j) runIdx[j] = j;
-                                if constexpr (isRoutingColdMail) {
-                                    std::sort(runIdx, runIdx + rr, [&](int32_t a, int32_t b) {
-                                        int32_t la, lb;
-                                        const char* pa = mail.origins_.peekRecordBytes(rid, a, la, ogArena);
-                                        const char* pb = mail.origins_.peekRecordBytes(rid, b, lb, ogArena);
-                                        return originLineLessId(viewMailOriginBlob(pa, la),
-                                            viewMailOriginBlob(pb, lb), mailInterner());
-                                    });
-                                } else {
-                                    std::sort(runIdx, runIdx + rr, [&](int32_t a, int32_t b) {
-                                        int32_t la, lb;
-                                        const char* pa = mail.origins_.peekRecordBytes(rid, a, la, ogArena);
-                                        const char* pb = mail.origins_.peekRecordBytes(rid, b, lb, ogArena);
-                                        return originLineLessId(viewMailOriginBlob(pa, la),
-                                            viewMailOriginBlob(pb, lb), memoryBlock.originInterner);
-                                    });
-                                }
-                                // Seed a MergeClassAccum from the matched class's
-                                // zero-copy view instead of decoding a heap
-                                // EquivalenceClass: on an EMPTY accum
-                                // unionMembersFromView / mergeLevelsBBase /
-                                // mergeOriginsBBase are verbatim copies of the
-                                // class's members / levels / origins (view order),
-                                // so the accum holds the exact former mcls state.
-                                // acc is declared AFTER rowScope so it destructs
-                                // first — frees its page-tier containers before the
-                                // scope rewinds the byte-bump tier (I-130/I-131).
-                                int32_t mblen = 0;
-                                const char* mbp = memoryBlock.equivalenceClassesMap
-                                    .peekRecordBytes(crid, matchJ, mblen, ogArena);
-                                const EquivalenceClassView mview{ mbp, mblen };
-                                MergeClassAccum acc(&ogArena);
-                                acc.unionMembersFromView(mview, memoryBlock.nameMap);
-                                acc.mergeLevelsBBase(mview);
-                                acc.mergeOriginsBBase(mview, maxOrig);
-                                for (int32_t jj = 0; jj < rr; ++jj) {
-                                    if constexpr (isRoutingColdMail) {
-                                        int32_t rl;
-                                        const char* rp = mail.origins_.peekRecordBytes(
-                                            rid, runIdx[jj], rl, ogArena);
-                                        const MailOriginBlobView v = viewMailOriginBlob(rp, rl);
-                                        OriginDep deps[64];
-                                        assert(v.depN <= 64 && "origin chain exceeds 64");
-                                        for (int32_t d = 0; d < v.depN; ++d) {
-                                            const int64_t dk = mailOriginDepAt(v, d);
-                                            const int32_t de = static_cast<int32_t>(
-                                                static_cast<uint64_t>(dk) >> 32);
-                                            const int32_t dv = static_cast<int32_t>(
-                                                dk & 0xFFFFFFFFLL);
-                                            deps[d] = { mailInterner().view(de),
-                                                        mailInterner().view(dv) };
-                                        }
-                                        // Byte-twin of addOriginEncoded (key-first
-                                        // mint into originInterner, same runIdx
-                                        // sorted-run order — mint sequence preserved).
-                                        acc.addOriginEnc(memoryBlock.originInterner,
-                                            exprSpan, vNameSpan,
-                                            static_cast<OriginTag>(v.tag), deps, v.depN,
-                                            maxOrig);
-                                    } else {
-                                        int32_t rl;
-                                        const char* rp = mail.origins_.peekRecordBytes(
-                                            rid, runIdx[jj], rl, ogArena);
-                                        const MailOriginBlobView v = viewMailOriginBlob(rp, rl);
-                                        int64_t deps[64];
-                                        assert(v.depN <= 64 && "origin chain exceeds 64");
-                                        for (int32_t d = 0; d < v.depN; ++d) {
-                                            deps[d] = mailOriginDepAt(v, d);
-                                        }
-                                        // Byte-twin of the POD addOriginId (mints
-                                        // nothing — internal deps are originInterner
-                                        // ids already).
-                                        acc.addOriginId(coldKey, v.tag, deps, v.depN,
-                                            maxOrig);
-                                    }
-                                }
-                                // serialize -> mBlob byte-identical to the former
-                                // serializeEquivalenceClassInto(ogArena, mcls): the
-                                // two serializers share layout field-for-field
-                                // (members, ascending level keys, ascending origin
-                                // keys with per-key lines in insertion order). The
-                                // splice below is unchanged.
-                                const int32_t mBlobLen = acc.serializedSize();
-                                char* mBlobBuf = reinterpret_cast<char*>(
-                                    ogArena.resolve(ogArena.alloc(mBlobLen, 1)));
-                                acc.serializeInto(mBlobBuf);
-                                const StrSpan mBlob(mBlobBuf, mBlobLen);
-                                if (mBlobLen != mblen || std::memcmp(mBlobBuf, mbp, mBlobLen) != 0)
-                                    metadataScopes.mint(vId);
-
-
-                                // Write-back: splice the run in order, the
-                                // matched class replaced by mBlob, the rest raw blobs
-                                // verbatim (a raw blob == re-serializing its decoded
-                                // class — the codec is a lossless pure function of
-                                // content, I-103), so byte-identical to the former
-                                // decodeClassesById + append + assignClassesById. The
-                                // kept blobs are copied out BEFORE the assignRun that
-                                // replaces the run, so the peeked pointers never dangle.
-                                // mBlob rides ogArena's byte-bump tier below the outBytes
-                                // alloc; byte-bump blocks are stable (I-107) so it stays
-                                // valid across the splice allocs and peeks.
-                                {
-                                    const int64_t total = sumAllBlens
-                                        - static_cast<int64_t>(matchedBlen)
-                                        + static_cast<int64_t>(mBlob.len);
-                                    // Per-blob staging + the emitter run door:
-                                    // each kept blob is copied into its OWN
-                                    // byte-bump allocation (single-blob ≤ one
-                                    // block, the pre-existing peek bound) and
-                                    // the run is written via assignRunGenerated
-                                    // — no whole-run contiguous buffer, so the
-                                    // run total may exceed one pool block. The
-                                    // engine's contract makes the CSR bytes
-                                    // identical to the former one-buffer concat
-                                    // + assignRun. Copies are taken BEFORE the
-                                    // run-replacing write, so the peeked
-                                    // pointers never dangle.
-                                    StrSpan* runBlobs = reinterpret_cast<StrSpan*>(
-                                        ogArena.resolve(ogArena.alloc(
-                                            crl * static_cast<int32_t>(sizeof(StrSpan)),
-                                            static_cast<int32_t>(alignof(StrSpan)))));
-                                    int64_t off = 0;
-                                    for (int32_t cj = 0; cj < crl; ++cj) {
-                                        if (cj == matchJ) {
-                                            runBlobs[cj] = mBlob;
-                                        } else {
-                                            int32_t cblen = 0;
-                                            const char* cbp = memoryBlock.equivalenceClassesMap
-                                                .peekRecordBytes(crid, cj, cblen, ogArena);
-                                            char* copy = reinterpret_cast<char*>(
-                                                ogArena.resolve(ogArena.alloc(
-                                                    cblen > 0 ? cblen : 1, 1)));
-                                            std::memcpy(copy, cbp,
-                                                        static_cast<std::size_t>(cblen));
-                                            runBlobs[cj] = StrSpan(copy, cblen);
-                                        }
-                                        off += runBlobs[cj].len;
-                                    }
-                                    assert(off == total);
-                                    memoryBlock.equivalenceClassesMap.inner()
-                                        .assignRunGenerated(vId, crl,
-                                            static_cast<int32_t>(total),
-                                            [&](auto&& sink) {
-                                                for (int32_t cj = 0; cj < crl; ++cj)
-                                                    sink(runBlobs[cj].ptr,
-                                                         runBlobs[cj].len);
-                                            });
-                                }
-                            }
-                            for (int32_t i=1;i<=metadataScopes.count();++i) {
-                                const NameId scope=metadataScopes.keyAt(i);
-                                bool inherited=false;
-                                for (NameId parent=memoryBlock.nameMap.parentOf(scope);parent!=0;parent=memoryBlock.nameMap.parentOf(parent))
-                                    if (metadataScopes.contains(parent)) { inherited=true; break; }
-                                if (!inherited) equivalenceProcessor.refreshCanonicalClasses(memoryBlock,scope);
-                            }
                         }
                     }
                 }
@@ -1266,14 +768,15 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                             : genScratchArenas().slotCount() - 1;
                         ScratchArena& stArena = genScratchArenas().forSlot(stSlot);
                         ScratchScope stScope(stArena);
+                        // The instances this pass disintegrates share discover
+                        // templates by shape (ProverParameters::discovery_templates):
+                        // the batch store and this worker's slot memo
+                        // (D-1110).
+                        ScopedDiscoveryTemplates discoveryTemplates(memoryBlock, discoveryTemplateStore, true);
                         // Statement rows in decoded (original, validityName)
-                        // order. Block-chunked (ChunkSortedOrdinals) like the
-                        // origin cross-row index above: the deposit's row
-                        // count is unbounded, decodedStatementLess is a
-                        // strict TOTAL order over distinct cold keys, so the
-                        // merged sequence is byte-identical to the former
-                        // single std::sort (I-84 / I-102 sorted deposit
-                        // boundary).
+                        // order via block-chunked `ChunkSortedOrdinals`: the deposit's
+                        // row count is unbounded, `decodedStatementLess` is a strict
+                        // total order over distinct cold keys (`I-84` / `I-102`).
                         const auto stmtLess = [&](int32_t a, int32_t b) {
                             if constexpr (isRoutingColdMail) {
                                 return decodedStatementLess(mail.statements_.keyAt(a),
@@ -1284,7 +787,10 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                             }
                         };
                         ChunkSortedOrdinals<decltype(stmtLess)> stmtOrder(
-                            stArena, stmtN, 1, stmtLess);
+                            stArena, stmtN > 1 ? stmtN : 0, 1, stmtLess);
+                        DirtyState stagedExtDirty = DirtyState::Clean;
+                        std::optional<ColdHashSet<PodKeyStore<int64_t>>> stagedExternal;
+                        uint32_t stagedExtEraseEpoch = 0;
 
                         // addExprToMemoryBlock now takes StrSpan expr + StrSpan
                         // validityName; the two former reused heap std::string
@@ -1304,7 +810,8 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                             // field reads, so no heap IntMailStatementKey / its
                             // std::vector<int32_t> levels is built. Mirrors how
                             // decodedStatementLess reads the same blob.
-                            const StrSpan kb = mail.statements_.keyAt(stmtOrder.next());
+                            const int32_t stmtOrd = (stmtN == 1) ? 1 : stmtOrder.next();
+                            const StrSpan kb = mail.statements_.keyAt(stmtOrd);
                             assert(kb.len >= 12 && "IntMailStatementKey blob truncated");
                             int32_t kOrig, kVal, levelCount;
                             std::memcpy(&kOrig, kb.ptr + 0, 4);
@@ -1367,20 +874,10 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                             // keeps the origin/signal locals from leaking.
                             {
                                 ScratchScope frontScope(stArena);
-                                OriginDep drainDeps[64];
                                 TransientOrigin origin{};
                                 RT_SCOPE_HERE("SP_ABSORB_STMT_ROW");
                                 if (parameters.trackHistory) {
                                     RT_SCOPE_HERE("SP_ABSORB_ROW_ORIGIN_MIN");
-                                    // D-45: every mailed statement has a paired
-                                    // origin. A direct origin-key lookup + a decoded
-                                    // min-scan replaces the lower_bound on the former
-                                    // sorted origins snapshot — min-of-run under
-                                    // originLineLessId == the former sorted run's
-                                    // .front() (no non-identical ties). Routing shares
-                                    // mailInterner with the statement key; internal
-                                    // crosses NameMap → originInterner via the
-                                    // non-minting span probe.
                                     int64_t okey = 0;
                                     if constexpr (isRoutingColdMail) {
                                         okey = packOriginKey(kOrig, kVal);
@@ -1394,71 +891,55 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                     const int32_t oid = mail.origins_.lookup(okey);
                                     assert(oid != 0 && "D-45: mailed statement missing "
                                         "its origin run");
+                                    uint8_t bestTag = 0;
                                     {
-                                    const int32_t rr = mail.origins_.runLen(oid);
-                                    assert(rr > 0);
-                                    int32_t bestLen = 0;
-                                    const char* bestPtr = mail.origins_.peekRecordBytes(
-                                        oid, 0, bestLen, stArena);
-                                    MailOriginBlobView best =
-                                        viewMailOriginBlob(bestPtr, bestLen);
-                                    for (int32_t j = 1; j < rr; ++j) {
-                                        int32_t lj;
-                                        const char* pj = mail.origins_.peekRecordBytes(
-                                            oid, j, lj, stArena);
-                                        const MailOriginBlobView vj =
-                                            viewMailOriginBlob(pj, lj);
-                                        bool less;
-                                        if constexpr (isRoutingColdMail)
-                                            less = originLineLessId(vj, best, mailInterner());
-                                        else
-                                            less = originLineLessId(vj, best,
-                                                memoryBlock.originInterner);
-                                        if (less) best = vj;
-                                    }
-                                    // Materialize the winning record's deps as spans
-                                    // over COPIES on the scratch arena:
-                                    // addExprToMemoryBlock mints into originInterner,
-                                    // so a live decodeView span would dangle (I-3) —
-                                    // copy uniformly for both channels.
-                                    int n = 0;
-                                    for (int32_t d = 0; d < best.depN; ++d) {
-                                        assert(n < 64 && "drain origin chain exceeds 64");
-                                        const int64_t dk = mailOriginDepAt(best, d);
-                                        const int32_t de = static_cast<int32_t>(
-                                            static_cast<uint64_t>(dk) >> 32);
-                                        const int32_t dv = static_cast<int32_t>(
-                                            dk & 0xFFFFFFFFLL);
-                                        StrSpan eSp;
-                                        StrSpan vSp;
-                                        if constexpr (isRoutingColdMail) {
-                                            eSp = mailInterner().view(de);
-                                            vSp = mailInterner().view(dv);
-                                        } else {
-                                            eSp = memoryBlock.originInterner.copyView(de, stArena);
-                                            vSp = memoryBlock.originInterner.copyView(dv, stArena);
-                                        }
-                                        if constexpr (isRoutingColdMail) {
-                                        char* eC = reinterpret_cast<char*>(stArena.resolve(
-                                            stArena.alloc(eSp.len > 0 ? eSp.len : 1, 1)));
-                                        char* vC = reinterpret_cast<char*>(stArena.resolve(
-                                            stArena.alloc(vSp.len > 0 ? vSp.len : 1, 1)));
-                                        if (eSp.len > 0)
-                                            std::memcpy(eC, eSp.ptr,
-                                                        static_cast<size_t>(eSp.len));
-                                        if (vSp.len > 0)
-                                            std::memcpy(vC, vSp.ptr,
-                                                        static_cast<size_t>(vSp.len));
-                                        drainDeps[n++] = { StrSpan(eC, eSp.len),
-                                                           StrSpan(vC, vSp.len) };
-                                        } else {
-                                            drainDeps[n++] = { eSp, vSp };
+                                        const int32_t rr = mail.origins_.runLen(oid);
+                                        assert(rr > 0);
+                                        char bestBuf[ExecutionParameters::kMaxOriginBlobBytes];
+                                        int32_t bestLen = 0;
+                                        const char* bestPtr = mail.origins_.peekRecordBytes(
+                                            oid, 0, bestLen, bestBuf,
+                                            ExecutionParameters::kMaxOriginBlobBytes);
+                                        MailOriginBlobView best =
+                                            viewMailOriginBlob(bestPtr, bestLen);
+                                        bestTag = best.tag;
+                                        if (rr > 1) {
+                                            bool sameTag = true;
+                                            for (int32_t j = 1; j < rr; ++j) {
+                                                char jBuf[ExecutionParameters::kMaxOriginBlobBytes];
+                                                int32_t lj = 0;
+                                                const char* pj = mail.origins_.peekRecordBytes(
+                                                    oid, j, lj, jBuf,
+                                                    ExecutionParameters::kMaxOriginBlobBytes);
+                                                if (viewMailOriginBlob(pj, lj).tag != bestTag) {
+                                                    sameTag = false;
+                                                    break;
+                                                }
+                                            }
+                                            if (!sameTag) {
+                                                for (int32_t j = 1; j < rr; ++j) {
+                                                    int32_t lj = 0;
+                                                    const char* pj = mail.origins_.peekRecordBytes(
+                                                        oid, j, lj, stArena);
+                                                    const MailOriginBlobView vj =
+                                                        viewMailOriginBlob(pj, lj);
+                                                    bool less;
+                                                    if constexpr (isRoutingColdMail)
+                                                        less = originLineLessId(vj, best, mailInterner());
+                                                    else
+                                                        less = originLineLessId(vj, best,
+                                                            memoryBlock.originInterner);
+                                                    if (less) {
+                                                        best = vj;
+                                                        bestTag = best.tag;
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     origin = TransientOrigin{
-                                        true, static_cast<OriginTag>(best.tag),
-                                        drainDeps, n };
-                                    }
+                                        true, static_cast<OriginTag>(bestTag),
+                                        nullptr, 0, /*alreadyStored=*/true };
                                 }
                                 // Recover the firing-time disintegration decision
                                 // and the witness-generation stamp carried
@@ -1479,6 +960,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                 bool rhSig = false;
                                 bool orSourceSig = false;
                                 bool forcedSig = false;
+                                bool impliedRefusableSig = false;
                                 bool premiseOrdisSig = false;
                                 int32_t itSig = -1;
                                 int32_t integrationDepthSig = -1;
@@ -1492,7 +974,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                     mail.getDisintegrationSignal(
                                         packOriginKey(kOrig, kVal),
                                         dndSig, aodSig, itSig, &rhSig, &orSourceSig, &integrationDepthSig,
-                                        &forcedSig);
+                                        &forcedSig, &impliedRefusableSig);
                                     // The case of a cohort opened from a
                                     // conjecture premise's OR is disintegrated
                                     // like a premise, with force_ witnesses
@@ -1568,7 +1050,8 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                                         memoryBlock.pendingIntegrationDepth(carrier));
                                                 });
                                             if ((savedState & 16) != 0) replayKinds |= 8;
-                                            rejectedSources.writeExistenceState(memoryBlock, sourceKey, savedState & 3);
+                                            rejectedSources.writeExistenceState(memoryBlock, sourceKey,
+                                                savedState & kReceiptCompletedBits);
                                         }
                                     }
                                 }
@@ -1578,14 +1061,18 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                     origin, coreId, -1, vName, dndSig, aodSig,
                                     &registered, rhSig, &internalMailOut, replayKinds,
                                     replayKinds != 0 ? integrationDepthSig : -1,
-                                    /*integrationPremise=*/false, /*conjecturePremise=*/premiseOrdisSig);
+                                    /*integrationPremise=*/false, /*conjecturePremise=*/premiseOrdisSig,
+                                    impliedRefusableSig,
+                                    isRoutingColdMail ? 0 : static_cast<NameId>(kOrig),
+                                    isRoutingColdMail ? 0 : static_cast<NameId>(kVal));
                                 if (orSourceSig) {
                                     const NameId scope = memoryBlock.nameMap.lookup(vName);
                                     assert(scope != 0);
                                     orImplicationProcessor.activateOrImplicationContinuation(memoryBlock,
                                         StrSpan(statement), scope, registered.originalId, &internalMailOut);
                                 }
-
+                            }
+                            {
                                 // External-mail staging — enables request
                                 // generation to see freshly-arrived rules and
                                 // facts as mailed-pool-eligible. I-26
@@ -1621,21 +1108,39 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                     && stagedFlags != nullptr
                                     && !stagedFlags->local) {
                                     RT_SCOPE_HERE("SP_ABSORB_STAGE_EXTERNAL");
-                                    bool alreadyStaged = false;
-                                    for (std::size_t si = 0;
-                                         si < memoryBlock.intExternalStatements.size();
-                                         ++si) {
-                                        const IntEncodedExpr& row =
-                                            memoryBlock.intExternalStatements[si];
-                                        if (row.originalId == registered.originalId
-                                            && row.validityId == registered.validityId) {
-                                            alreadyStaged = true;
-                                            break;
+                                    if (!stagedExternal.has_value()) {
+                                        stagedExternal.emplace(&stArena, &stagedExtDirty);
+                                        for (int32_t si = 0;
+                                             si < memoryBlock.intExternalStatements.size();
+                                             ++si) {
+                                            const IntEncodedExpr& row =
+                                                memoryBlock.intExternalStatements[si];
+                                            stagedExternal->mint(
+                                                packStatementKey(row.originalId, row.validityId));
                                         }
+                                        stagedExtEraseEpoch =
+                                            memoryBlock.intExternalStatements.eraseEpoch();
+                                    } else if (memoryBlock.intExternalStatements.eraseEpoch()
+                                               != stagedExtEraseEpoch) {
+                                        stagedExternal->resetToFresh();
+                                        for (int32_t si = 0;
+                                             si < memoryBlock.intExternalStatements.size();
+                                             ++si) {
+                                            const IntEncodedExpr& row =
+                                                memoryBlock.intExternalStatements[si];
+                                            stagedExternal->mint(
+                                                packStatementKey(row.originalId, row.validityId));
+                                        }
+                                        stagedExtEraseEpoch =
+                                            memoryBlock.intExternalStatements.eraseEpoch();
                                     }
-                                    if (!alreadyStaged)
+                                    const int64_t extKey = packStatementKey(
+                                        registered.originalId, registered.validityId);
+                                    if (stagedExternal->lookup(extKey) == 0) {
+                                        stagedExternal->mint(extKey);
                                         memoryBlock.intExternalStatements.push_back(
                                             registered);
+                                    }
                                 }
                             }
                         }
@@ -1674,12 +1179,25 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
             // ColdMail, absorbed directly from its sorted snapshots + the
             // disintegration-signal read door — no transient heap Mail.
             absorb(internalMailIn, 1);
-            memoryBlock.replayMailDuringAbsorb = nullptr;
             --memoryBlock.ruleStagingArmDepth;
             if (memoryBlock.ruleStagingArmDepth == 0) {
-                RT_SCOPE_HERE("SP_FLUSH_RULE_STAGING");
-                gl::HashRuleIndex::closeRuleIndexStaging(memoryBlock);
+                {
+                    RT_SCOPE_HERE("SP_FLUSH_RULE_STAGING");
+                    gl::HashRuleIndex::closeRuleIndexStaging(memoryBlock);
+                }
+                if (memoryBlock.intToBeProved.count() > 0
+                    && memoryBlock.overallHashMemory.goalScanChainMark
+                        < memoryBlock.overallHashMemory.originals.count()) {
+                    RT_SCOPE_HERE("SP_RESCAN_GOALS_OWNER_GAIN");
+                    integrationProcessor.rescanGoalsAgainstNewChains(memoryBlock);
+                }
             }
+            // The goal rescan above can queue source replays (a rule it
+            // installs files a demand that wakes a parked source): until the
+            // input channel is cleared below they ride the output channel, as
+            // the replays of the absorbs do, or the clear would drop them with
+            // their receipts still pending.
+            memoryBlock.replayMailDuringAbsorb = nullptr;
 
             // Step 3: clear the internal channel AFTER drain, BEFORE apply /
             // discharge / fillMailOut. This ordering is load-bearing — discharge
@@ -1702,19 +1220,6 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
 #endif
 
 #if PHASE13_DEEP_TIMING
-            const auto reactToHypothesisStarted = std::chrono::steady_clock::now();
-#endif
-            // The hypothesis scopes and their copies exist only in a hash
-            // batch (D-863).
-            if (parameters.inference_engine == InferenceEngine::hash) { RT_SCOPE_HERE("REACT_TO_HYPO");
-                this->reactToHypo(memoryBlock);
-            } // RT_SCOPE REACT_TO_HYPO
-#if PHASE13_DEEP_TIMING
-            recordPhase13Detail(Phase13TimingSlot::reactToHypothesis,
-                               reactToHypothesisStarted);
-#endif
-
-#if PHASE13_DEEP_TIMING
             const auto applyEquivalenceStarted =
                 std::chrono::steady_clock::now();
 #endif
@@ -1723,6 +1228,12 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
             {
                 RT_SCOPE_HERE("SP_APPLY_EQUI_CLASSES");
                 equivalenceProcessor.applyEquiClasses(memoryBlock);
+                if (memoryBlock.intToBeProved.count() > 0
+                    && memoryBlock.overallHashMemory.goalScanChainMark
+                        < memoryBlock.overallHashMemory.originals.count()) {
+                    RT_SCOPE_HERE("SP_RESCAN_GOALS_OWNER_GAIN");
+                    integrationProcessor.rescanGoalsAgainstNewChains(memoryBlock);
+                }
                 unaryIntegrationProcessor.drainUnaryComposition(memoryBlock, internalMailOut);
                 unaryIntegrationProcessor.transferUnaryIntegrationDemands(memoryBlock);
             }
@@ -1795,6 +1306,19 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                     scheduleScope(memoryBlock.changedClassesThisStep.validityAt(i));
                 equalityPropagation.cleanUpExpressions(memoryBlock, cleanupScopes);
                 memoryBlock.lbMemory.canonicalClassChanges.resetToFresh();
+            }
+            if (memoryBlock.isActive && parameters.incubator_mode
+                && memoryBlock.primedForContradiction) {
+                {
+                    RT_SCOPE_HERE("SP_EQUALITY_CONTRAPOSITION");
+                    equivalenceProcessor.deriveEqualityContrapositions(
+                        memoryBlock, internalMailOut);
+                }
+                {
+                    RT_SCOPE_HERE("SP_UNARY_RULE_CONTRAPOSITION");
+                    equivalenceProcessor.deriveUnaryRuleContrapositions(
+                        memoryBlock, internalMailOut);
+                }
             }
 #if PHASE13_DEEP_TIMING
             recordPhase13Detail(Phase13TimingSlot::cleanupExpressions,
@@ -2005,6 +1529,20 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                     RT_SCOPE_HERE("FREEZE_RESOLVED_OR_BRANCHES");
                     caseProcessor.freezeResolvedOrBranches(memoryBlock);
                 }
+
+                // Held-case retirement, after the freeze sweep so that a case
+                // that has just reached its last goal is frozen and keeps its
+                // result: of two open cohorts of one parent whose other leaves
+                // are the same, the one whose live assumption the other's live
+                // case scope holds is retired with the satisfied-cohort steps
+                // and its parked records leave
+                // (D-1125). The release drain
+                // below skips it (no count row); its wipe lands in the wipe
+                // drain below.
+                {
+                    RT_SCOPE_HERE("RETIRE_HELD_OR_COHORTS");
+                    caseProcessor.retireHeldOrCohorts(memoryBlock);
+                }
 #if PHASE13_DEEP_TIMING
                 recordPhase13Detail(Phase13TimingSlot::freezeResolvedOrBranches,
                                    freezeResolvedOrBranchesStarted);
@@ -2091,6 +1629,12 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                     RT_SCOPE_HERE("RETIRE_ALIAS_INDUCTION_SCOPES");
                     implicationSubproofs.retireAliasInductionScopes(memoryBlock);
                 }
+
+                // An int scope whose own goal is already served at its parent
+                // has nothing left to bring there: it joins the wipe drain
+                // below, without promotion; the other scopes of its group
+                // stay (D-578).
+                statementMemory.retireServedIntScopes(memoryBlock);
 
                 // A closed or queued implication subproof takes its reductio
                 // scope along; runs last so it sees every scope queued this

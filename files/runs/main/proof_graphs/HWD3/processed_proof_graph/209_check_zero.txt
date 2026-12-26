@@ -1,0 +1,2 @@
+(=[i0,p])	main	symmetry of equality	(=[p,i0])	main
+(=[p,i0])	main	recursion

@@ -43,12 +43,17 @@ incubator book (`python.processed_graph.incubator`) while the parent processes t
 main graph (`python.processed_graph.main`); both record under `python.finalization`.
 After joining it, the parent launches the incubator output process, which renders and
 verifies incubator chapters while the parent writes the Lean export
-(`python.lean_export.main`, the build excluded), renders main HTML, verifies main
-chapters and finally waits for the background kernel check
+(`python.lean_export.main`, the build excluded), starts the background kernel check,
+and — when HTML output enables the main book — launches `_verify_main_worker`
+(`python.verifier.main` / `python.verifier.shortcut`) concurrently with rendering main
+HTML (`python.html.main` / `python.html.shortcut`), joins the verifier worker, and
+finally waits for the background kernel check
 (`python.lean_kernel_wait.main`: only the part of the build the parent waits for).
-Each process owns its renderer state and output tree. The parent joins every child
-and the kernel check on success and failure, retains the child logs, and combines
-both verifier counts only after successful child execution. During the batches,
+When HTML omits the main book, main verification runs in-process.
+Each process owns its renderer state and output tree. The parent awaits and closes
+every started child and the kernel check on success and failure without masking a
+primary exception, retains the child logs, and combines both verifier counts only after
+successful child execution. During the batches,
 each batch records its input composition (`python.batch_input`: `run_tree.materialize`
 writing its subfolder) and its output reduction with the build record
 (`python.batch_outputs`), and a group's first main batch records the scratch view of
@@ -61,10 +66,13 @@ which the finalization then reads. `python.global_setup` is the removal of the e
 layout's leftovers at a full run's start (`run_tree.remove_leftovers`).
 
 `python.finalization` is the elapsed wall-time scope under `python.pipeline`.
-Its main and incubator child scopes overlap, so their sum is not elapsed time;
-a negative child-sum residual at this parent represents overlap. Descendant stage
-records retain their individual costs. Use the measured parent wall duration in
-whole-run attribution. See `D-345`, `D-540` and `D-537`.
+Its main and incubator child scopes overlap, and when HTML output enables the main
+book `python.finalization.main` and `python.finalization.shortcut` also overlap
+`python.html.<family>` and `python.verifier.<family>`, so their child sums are not
+elapsed time; a negative child-sum residual at `python.finalization` or
+`python.finalization.<family>` represents overlap. Descendant stage records retain
+their individual costs. Use the measured parent wall duration in whole-run attribution.
+See `D-345`, `D-540`, `D-537` and [D-1261](../40_decisions.md#d-1261).
 
 ---
 

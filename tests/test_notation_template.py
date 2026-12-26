@@ -30,6 +30,13 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(nodes(r"km2\{\}\ \quad x"), (nt.Letters("km"), nt.Letters("2"), nt.Glyph("{"), nt.Glyph("}"),
                                                        nt.Space(), nt.Space(), nt.Space(), nt.Letters("x")))
 
+    def test_shift_symbols(self):
+        r"""The shift signs: a notation such as "{a} = {b} \ll {n}" compiles."""
+        self.assertEqual(nodes(r"{a} = {b} \ll {n}"), (
+            nt.Slot("a"), nt.Space(), nt.Glyph("="), nt.Space(), nt.Slot("b"), nt.Space(), nt.Glyph("≪"), nt.Space(),
+            nt.Slot("n")))
+        self.assertEqual(nodes(r"{a} \gg {m}")[2], nt.Glyph("≫"))
+
     def test_boxes_restrictions_lines_scripts_and_products(self):
         self.assertEqual(nodes(r"{b} = \mbox{[{n}, {m}]}")[-1],
                          nt.Box((nt.Glyph("["), nt.Slot("n"), nt.Glyph(","), nt.Space(), nt.Slot("m"), nt.Glyph("]"))))

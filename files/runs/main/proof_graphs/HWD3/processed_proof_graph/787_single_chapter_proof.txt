@@ -1,0 +1,9 @@
+(exclClass[N,*,i0,i1,P,Q])	main	validity name	(in3[a,b,i0,*])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])
+(in3[a,b,i0,*])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(>[z̃](in2[x̃,z̃,Q])(in3[ỹ,z̃,i0,*])))	main	(in2[x,a,P])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])	(in2[x,b,Q])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])
+(in2[x,a,P])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])	premise element	(>[x,a](in2[x,a,P])(>[b](in2[x,b,Q])(>[](in[x,N])(>[](preorder[N,*,i1,x])(in3[a,b,i0,*])))))_integration_goal	main
+(in2[x,b,Q])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])	premise element	(>[x,a](in2[x,a,P])(>[b](in2[x,b,Q])(>[](in[x,N])(>[](preorder[N,*,i1,x])(in3[a,b,i0,*])))))_integration_goal	main
+(in[x,N])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])	premise element	(>[x,a](in2[x,a,P])(>[b](in2[x,b,Q])(>[](in[x,N])(>[](preorder[N,*,i1,x])(in3[a,b,i0,*])))))_integration_goal	main
+(preorder[N,*,i1,x])	main_boundary_(exclClass[N,*,i0,i1,P,Q])_subproof_(exclClass[N,*,i0,i1,P,Q])	premise element	(>[x,a](in2[x,a,P])(>[b](in2[x,b,Q])(>[](in[x,N])(>[](preorder[N,*,i1,x])(in3[a,b,i0,*])))))_integration_goal	main
+(>[x,a](in2[x,a,P])(>[b](in2[x,b,Q])(>[](in[x,N])(>[](preorder[N,*,i1,x])(in3[a,b,i0,*])))))_integration_goal	main	expansion for integration	(exclClass[N,*,i0,i1,P,Q])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(>[z̃](in2[x̃,z̃,Q])(in3[ỹ,z̃,i0,*])))	main	expansion	(exclPair[*,i0,P,Q])	main
+(exclPair[*,i0,P,Q])	main	task formulation

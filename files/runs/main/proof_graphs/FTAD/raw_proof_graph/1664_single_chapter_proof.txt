@@ -1,0 +1,6 @@
+(sequence[1,4,2,9,12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSequence[1,4,9,11,12])(>[](sequence[1,4,2,10,11])(sequence[1,4,2,9,12])))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(in2[9,10,3])	main	(limitSequence[1,4,9,11,12])	main	(sequence[1,4,2,10,11])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorGauss[1,2,3,4,5,6,7,8]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in2[9,10,3])	main	task formulation
+(limitSequence[1,4,9,11,12])	main	task formulation
+(sequence[1,4,2,10,11])	main	task formulation

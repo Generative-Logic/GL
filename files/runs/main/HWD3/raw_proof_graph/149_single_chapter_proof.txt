@@ -1,0 +1,16 @@
+(sumOut[1,4,2,6,2,9,10,11])	main	implication	(>[pi_lev_1_9](in[pi_lev_1_9,u_1])(>[pi_lev_1_10](sumRun[u_1,u_4,u_2,u_6,u_2,u_9,u_10,u_11,pi_lev_1_10])(>[](in2[u_2,pi_lev_1_9,pi_lev_1_10])(sumOut[u_1,u_4,u_2,u_6,u_2,u_9,u_10,u_11]))))	main	(in2[2,force_lev_1_0,int_0_lev_1_5])	main	(in[force_lev_1_0,1])	main	(sumRun[1,4,2,6,2,9,10,11,int_0_lev_1_5])	main
+(>[pi_lev_1_9](in[pi_lev_1_9,u_1])(>[pi_lev_1_10](sumRun[u_1,u_4,u_2,u_6,u_2,u_9,u_10,u_11,pi_lev_1_10])(>[](in2[u_2,pi_lev_1_9,pi_lev_1_10])(sumOut[u_1,u_4,u_2,u_6,u_2,u_9,u_10,u_11]))))	main	expansion	(implication20222[1,4,2,6,2,9,10,11])	main
+(implication20222[1,4,2,6,2,9,10,11])	main	reformulation for integration flattened	(sumOut[1,4,2,6,2,9,10,11])_integration_goal	main
+(in2[2,force_lev_1_0,int_0_lev_1_5])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](EnumerationRelationSet1[9,10,11])(in2[9,10,11])))	main	(AnchorFTA[1,x2,3,4,5,x6,7,8])	main	(EnumerationRelationSet1[2,force_lev_1_0,int_0_lev_1_5])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](EnumerationRelationSet1[9,10,11])(in2[9,10,11])))	main	theorem
+(AnchorFTA[1,x2,3,4,5,x6,7,8])	main	anchor handling	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(EnumerationRelationSet1[2,force_lev_1_0,int_0_lev_1_5])	main	disintegration	!(>[int_0_lev_1_5](EnumerationRelationSet1[2,force_lev_1_0,int_0_lev_1_5])!(sumRun[1,4,2,6,2,9,10,11,int_0_lev_1_5]))	main
+!(>[int_0_lev_1_5](EnumerationRelationSet1[2,force_lev_1_0,int_0_lev_1_5])!(sumRun[1,4,2,6,2,9,10,11,int_0_lev_1_5]))	main	expansion	(existence140[2,force_lev_1_0,1,4,6,9,10,11])	main
+(existence140[2,force_lev_1_0,1,4,6,9,10,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](sumAt[2,6,2,9,10,11,12])(>[](in[12,1])(existence140[2,12,1,4,6,9,10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in[force_lev_1_0,1])	main	(sumAt[2,6,2,9,10,11,force_lev_1_0])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](sumAt[2,6,2,9,10,11,12])(>[](in[12,1])(existence140[2,12,1,4,6,9,10,11]))))	main	theorem
+(in[force_lev_1_0,1])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(sumAt[2,6,2,9,10,11,force_lev_1_0]))	main
+!(>[force_lev_1_0](in[force_lev_1_0,1])!(sumAt[2,6,2,9,10,11,force_lev_1_0]))	main	expansion	(sumAtOut[1,2,6,2,9,10,11])	main
+(sumAtOut[1,2,6,2,9,10,11])	main	task formulation
+(sumAt[2,6,2,9,10,11,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(sumAt[2,6,2,9,10,11,force_lev_1_0]))	main
+(sumRun[1,4,2,6,2,9,10,11,int_0_lev_1_5])	main	disintegration	!(>[int_0_lev_1_5](EnumerationRelationSet1[2,force_lev_1_0,int_0_lev_1_5])!(sumRun[1,4,2,6,2,9,10,11,int_0_lev_1_5]))	main

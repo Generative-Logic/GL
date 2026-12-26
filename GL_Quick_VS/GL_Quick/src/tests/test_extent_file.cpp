@@ -157,6 +157,49 @@ TEST(extent_file, deload_bytes_follow_sizing_and_close_truncates) {
     ASSERT_EQ(static_cast<int64_t>(std::filesystem::file_size(path)), int64_t(0));
 }
 
+TEST(extent_file, shrink_truncates_file_and_credits_budget) {
+    gl::DeloadDiskBudget& budget = gl::deloadDiskBudget();
+    const int64_t base = budget.usedBytes();
+    const std::filesystem::path p = freshExtent("shrink");
+    gl::PositionedFile f;
+    f.open(p);
+    f.preallocate(4 << 20);
+    ASSERT_EQ(f.fileSize(), int64_t(4) << 20);
+    ASSERT_EQ(budget.usedBytes(), base + (int64_t(4) << 20));
+
+    std::vector<char> keep(4096, 'K');
+    f.writeAt(0, keep.data(), static_cast<int64_t>(keep.size()));
+    f.shrink(1 << 20);
+    ASSERT_EQ(f.fileSize(), int64_t(1) << 20);
+    ASSERT_EQ(static_cast<int64_t>(std::filesystem::file_size(p)), int64_t(1) << 20);
+    ASSERT_EQ(budget.usedBytes(), base + (int64_t(1) << 20));
+
+    std::vector<char> back(4096);
+    f.readAt(0, back.data(), static_cast<int64_t>(back.size()));
+    ASSERT_TRUE(std::memcmp(keep.data(), back.data(), keep.size()) == 0);
+
+    // Same-size shrink is a no-op.
+    f.shrink(1 << 20);
+    ASSERT_EQ(budget.usedBytes(), base + (int64_t(1) << 20));
+
+    // Shrink to 0 and grow back: data written after reopening size survives.
+    f.shrink(0);
+    ASSERT_EQ(f.fileSize(), int64_t(0));
+    ASSERT_EQ(static_cast<int64_t>(std::filesystem::file_size(p)), int64_t(0));
+    ASSERT_EQ(budget.usedBytes(), base);
+
+    f.grow(1 << 20);
+    ASSERT_EQ(f.fileSize(), int64_t(1) << 20);
+    ASSERT_EQ(budget.usedBytes(), base + (int64_t(1) << 20));
+    f.writeAt(0, keep.data(), static_cast<int64_t>(keep.size()));
+    std::memset(back.data(), 0, back.size());
+    f.readAt(0, back.data(), static_cast<int64_t>(back.size()));
+    ASSERT_TRUE(std::memcmp(keep.data(), back.data(), keep.size()) == 0);
+
+    f.close();
+    ASSERT_EQ(budget.usedBytes(), base);
+}
+
 TEST(extent_file, reopen_reuses_thread_handle_across_generation) {
     // The open-generation guard: a second open of the SAME object must not
     // reuse the handle a prior generation cached in this thread's TLS.
@@ -317,24 +360,86 @@ TEST(extent_allocator, free_then_realloc_reuses_same_class_offset) {
     (void)s1;
 }
 
-TEST(extent_allocator, class_promotion_grows_high_water) {
-    // The LB-growth case: an LB re-dumped into a bigger image promotes its
-    // class — the wiring frees the old slab and allocates the new one.
+TEST(extent_allocator, class_promotion_retracts_trailing_high_water) {
+    // When a promoted slab is the only slab, freeing its prior allocation
+    // retracts highWater_ to 0 so the new class starts at 0 without stranding
+    // lower-class holes.
     gl::ExtentAllocator a;
     a.init(kBlk);
-    gl::SlabAllocation cur = a.allocSlab(kBlk);            // 1 block
+    gl::SlabAllocation cur = a.allocSlab(kBlk);            // 1 block at 0
     ASSERT_EQ(cur.classBytes, kBlk);
-    // Grows past its class: free old, alloc bigger.
     a.freeSlab(cur.offset, cur.classBytes);
-    cur = a.allocSlab(3 * kBlk);                          // -> 4 blocks
+    ASSERT_EQ(a.highWaterBytes(), int64_t{ 0 });
+    cur = a.allocSlab(3 * kBlk);                          // -> 4 blocks at 0
+    ASSERT_EQ(cur.offset, int64_t{ 0 });
     ASSERT_EQ(cur.classBytes, 4 * kBlk);
     a.freeSlab(cur.offset, cur.classBytes);
-    cur = a.allocSlab(6 * kBlk);                          // -> 8 blocks
+    ASSERT_EQ(a.highWaterBytes(), int64_t{ 0 });
+    cur = a.allocSlab(6 * kBlk);                          // -> 8 blocks at 0
+    ASSERT_EQ(cur.offset, int64_t{ 0 });
     ASSERT_EQ(cur.classBytes, 8 * kBlk);
-    // Only the newest slab is live; the freed 1- and 4-block slabs sit on
-    // their free-lists (slack), so allocated < high-water.
     ASSERT_EQ(a.allocatedBytes(), 8 * kBlk);
-    ASSERT_TRUE(a.highWaterBytes() > a.allocatedBytes());
+    ASSERT_EQ(a.highWaterBytes(), 8 * kBlk);
+}
+
+TEST(extent_allocator, adjacent_lower_class_slabs_coalesce_for_promotion) {
+    gl::ExtentAllocator a;
+    a.init(kBlk);
+    std::vector<gl::SlabAllocation> slabs;
+    for (int i = 0; i < 4; ++i)
+        slabs.push_back(a.allocSlab(2 * kBlk));           // [0, 8*kBlk)
+    const gl::SlabAllocation pin = a.allocSlab(kBlk);     // pins tail at 9*kBlk
+    const int64_t hwBefore = a.highWaterBytes();
+    ASSERT_EQ(hwBefore, 9 * kBlk);
+
+    // Free in non-adjacent order; left+right coalescing merges them to [0, 8*kBlk).
+    a.freeSlab(slabs[0].offset, slabs[0].classBytes);
+    a.freeSlab(slabs[2].offset, slabs[2].classBytes);
+    a.freeSlab(slabs[1].offset, slabs[1].classBytes);
+    a.freeSlab(slabs[3].offset, slabs[3].classBytes);
+
+    const gl::SlabAllocation promoted = a.allocSlab(8 * kBlk);
+    ASSERT_EQ(promoted.offset, int64_t{ 0 });
+    ASSERT_EQ(promoted.classBytes, 8 * kBlk);
+    ASSERT_EQ(a.highWaterBytes(), hwBefore);
+    a.freeSlab(promoted.offset, promoted.classBytes);
+    a.freeSlab(pin.offset, pin.classBytes);
+    ASSERT_EQ(a.highWaterBytes(), int64_t{ 0 });
+}
+
+TEST(extent_allocator, larger_free_slab_splits_for_smaller_request) {
+    gl::ExtentAllocator a;
+    a.init(kBlk);
+    const gl::SlabAllocation big = a.allocSlab(4 * kBlk); // [0, 4*kBlk)
+    const gl::SlabAllocation pin = a.allocSlab(kBlk);     // [4*kBlk, 5*kBlk)
+    a.freeSlab(big.offset, big.classBytes);
+
+    const gl::SlabAllocation s1 = a.allocSlab(kBlk);
+    const gl::SlabAllocation s2 = a.allocSlab(2 * kBlk);
+    const gl::SlabAllocation s3 = a.allocSlab(kBlk);
+    ASSERT_EQ(s1.offset, int64_t{ 0 });
+    ASSERT_EQ(s2.offset, kBlk);
+    ASSERT_EQ(s3.offset, 3 * kBlk);
+    ASSERT_EQ(a.highWaterBytes(), 5 * kBlk);
+    (void)pin;
+}
+
+TEST(extent_allocator, lockstep_growth_does_not_strand_classes) {
+    gl::ExtentAllocator a;
+    a.init(kBlk);
+    std::vector<gl::SlabAllocation> active;
+    for (int i = 0; i < 16; ++i)
+        active.push_back(a.allocSlab(kBlk));
+
+    for (int64_t mult : { int64_t{ 2 }, int64_t{ 4 }, int64_t{ 8 } }) {
+        for (gl::SlabAllocation& cur : active) {
+            a.freeSlab(cur.offset, cur.classBytes);
+            cur = a.allocSlab(mult * kBlk);
+        }
+    }
+    const int64_t finalAlloc = a.allocatedBytes();
+    ASSERT_EQ(finalAlloc, 16 * 8 * kBlk);
+    ASSERT_TRUE(a.highWaterBytes() <= 2 * finalAlloc);
 }
 
 TEST(extent_allocator, reset_recycles_offsets_from_zero) {

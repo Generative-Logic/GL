@@ -1422,3 +1422,90 @@ class OrCaseTitleTests(unittest.TestCase):
             (Path(folder) / visu_helpers.SHARED_DEFINITION_REGISTRY).unlink()
             with self.assertRaisesRegex(AssertionError, "missing shared definition registry"):
                 generator.or_entity_names(folder)
+
+
+# A refuted positive-product scope (the existence head of an induction step
+# block) with a negated-compound scope nested in it, and the negated-compound
+# form alone. A scope `contradiction_<P>` assumes the negation of its product.
+POSITIVE_SCOPE = "main_boundary_contradiction_(=[a,b])"
+NESTED_SCOPE = POSITIVE_SCOPE + "_boundary_contradiction_!(=[c,e])"
+NEGATED_SCOPE = "main_boundary_contradiction_!(=[a,b])"
+
+
+def positive_product_rows():
+    """Given a = c and e = c, assume a != b; inside, assume c = e, derive
+    a = b and refute it with the outer assumption; from c != e follows
+    e != c, which the given e = c refutes: a = b."""
+    return [
+        ["(=[a,b])", "main", "contradiction", "!(=[e,c])", POSITIVE_SCOPE, "(=[e,c])", "main"],
+        ["!(=[e,c])", POSITIVE_SCOPE, "symmetry of inequality", "!(=[c,e])", POSITIVE_SCOPE],
+        ["!(=[c,e])", POSITIVE_SCOPE, "contradiction", "(=[a,b])", NESTED_SCOPE, "!(=[a,b])", POSITIVE_SCOPE],
+        ["(=[a,b])", NESTED_SCOPE, "equality1", "(=[c,e])", NESTED_SCOPE, "(=[a,c])", "main"],
+        ["(=[c,e])", NESTED_SCOPE, "task formulation"],
+        ["!(=[a,b])", POSITIVE_SCOPE, "task formulation"],
+        ["(=[e,c])", "main", "task formulation"],
+        ["(=[a,c])", "main", "task formulation"],
+    ]
+
+
+def negated_product_rows():
+    """Given b != a, assume a = b, derive b = a there: a != b."""
+    return [
+        ["!(=[a,b])", "main", "contradiction", "(=[b,a])", NEGATED_SCOPE, "!(=[b,a])", "main"],
+        ["(=[b,a])", NEGATED_SCOPE, "symmetry of equality", "(=[a,b])", NEGATED_SCOPE],
+        ["(=[a,b])", NEGATED_SCOPE, "task formulation"],
+        ["!(=[b,a])", "main", "task formulation"],
+    ]
+
+
+def render_reader_rows(rows):
+    """Reader HTML of a processed section with an identity notation."""
+    tree = reader_plan(rows, resolved_dependencies(rows, []))
+    rows = [rows[i] for i in reversed(expanded_rows(tree))]
+    readable = Mock()
+    readable.presentation_base = readable
+    readable.presentation.return_value = readable
+    readable.formula.side_effect = lambda text: text
+    readable.rule_application.side_effect = lambda expression, *args, **kwargs: expression
+    with patch.object(generator, "_readable_form_for_render", readable), \
+            patch.object(generator, "_or_entities_for_render", frozenset()):
+        return render_reader_proof(rows, "c7s0", generator, [])
+
+
+class ContradictionScopeReadingTests(unittest.TestCase):
+    def test_a_scope_assumes_the_negation_of_its_product_in_either_polarity(self):
+        from proof_reader_html import contradiction_seeds
+        self.assertEqual(contradiction_seeds(positive_product_rows()),
+                         {("!(=[a,b])", POSITIVE_SCOPE), ("(=[c,e])", NESTED_SCOPE)})
+        self.assertEqual(contradiction_seeds(negated_product_rows()), {("(=[a,b])", NEGATED_SCOPE)})
+        with self.assertRaisesRegex(AssertionError, "does not match its result"):
+            contradiction_seeds([["(=[b,a])", "main", "contradiction",
+                                  "!(=[b,a])", POSITIVE_SCOPE, "(=[b,a])", "main"]])
+
+    def test_the_assumption_reads_as_assumed_and_the_closing_row_as_a_contradiction(self):
+        from proof_reader_html import CONTRADICTION_SEED_PROSE, READER_PROSE, contradiction_seeds
+        readable = visu_helpers.ReadableForm({}, {}, NOTATIONS, structured_implications=True)
+        for rows in (positive_product_rows(), negated_product_rows()):
+            seeds = contradiction_seeds(rows)
+            for row in rows:
+                caption = complete_caption(row, readable, (row[0], row[1]) in seeds)
+                with self.subTest(row=row):
+                    if row[2] == "contradiction":
+                        self.assertIn(READER_PROSE["contradiction"], caption)
+                    elif row[2] == "task formulation" and row[1] != "main":
+                        self.assertIn(CONTRADICTION_SEED_PROSE, caption)
+                        self.assertNotIn(READER_PROSE["task formulation"], caption)
+                    elif row[2] == "task formulation":
+                        self.assertIn(READER_PROSE["task formulation"], caption)
+                        self.assertNotIn(CONTRADICTION_SEED_PROSE, caption)
+
+    def test_a_positive_product_scope_renders_like_the_negated_form(self):
+        from proof_reader_html import CONTRADICTION_SEED_PROSE, READER_PROSE
+        for rows, scopes, givens in ((positive_product_rows(), 2, 2), (negated_product_rows(), 1, 1)):
+            text = render_reader_rows(rows)
+            cards, _, _, _ = card_membership(text)
+            with self.subTest(scopes=scopes):
+                self.assertEqual([kind for kind, _ in cards], ["subproof"] * scopes)
+                self.assertEqual(text.count(CONTRADICTION_SEED_PROSE), scopes)
+                self.assertEqual(text.count(READER_PROSE["task formulation"]), givens)
+                self.assertEqual(text.count(READER_PROSE["contradiction"]), scopes)

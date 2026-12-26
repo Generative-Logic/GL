@@ -185,7 +185,10 @@ void HashburstDumpReader::writeAdmissionMap(std::ofstream& f, const Memory& body
                     for (const int32_t rId : v.remainingArgs) f << body.valueInterner.decode(rId) << " ";
                     f << "} maxDepth=" << v.standardMaxAdmissionDepth
                       << " maxSec=" << v.standardMaxSecondaryNumber
-                      << " flag=" << v.flag << "\n";
+                      << " flag=" << v.flag
+                      // Whether goal back tracking filed the value (maintainer's
+                      // order 2026-12-09, Rule 14; D-1015).
+                      << " goalBacktrack=" << (v.goalBacktrack ? 1 : 0) << "\n";
                 }
             }
         }
@@ -501,26 +504,6 @@ void HashburstDumpReader::writeEquivalenceClassesMap(std::ofstream& f, const Mem
                         std::sort(pairRows.begin(), pairRows.end());
                         for (const auto& row : pairRows) f << row << "\n";
                     }
-                    // Per-class equalityOriginMap (user-directed Rule-14
-                    // extension): decoded + key-sorted derived view, same
-                    // row format as exprOriginMap — the class-side origin
-                    // record rides the LB's originInterner space (D-131),
-                    // so the same decoder applies.
-                    f << "      equalityOriginMap ("
-                      << ec.equalityOriginMap.size() << "):\n";
-                    const auto originRows = decodeOriginMapSorted(
-                        ec.equalityOriginMap, body.originInterner);
-                    for (const auto& row : originRows) {
-                        f << "      " << row.first.first
-                          << " | v=" << row.first.second << "\n";
-                        for (const auto& [tag, deps] : row.second) {
-                            f << "        <- " << tag;
-                            for (const auto& d : deps)
-                                f << " | " << d.original
-                                  << " (v=" << d.validityName << ")";
-                            f << "\n";
-                        }
-                    }
                 }
             }
         }
@@ -551,21 +534,8 @@ void HashburstDumpReader::writeIntegrationPrepared(std::ofstream& f, const Memor
             writePackedTemplateSection("integrationPrepared", body.integrationPrepared);
             writePackedTemplateSection("integrationPreparedMarker",
                                        body.integrationPreparedMarker);
-            f << "-- integrationStartIntMap (" << body.integrationStartIntMap.count() << "):\n";
-            {
-                std::vector<std::pair<std::string, int>> stiRows;
-                stiRows.reserve(body.integrationStartIntMap.count());
-                for (int32_t i = 1; i <= body.integrationStartIntMap.count(); ++i) {
-                    stiRows.emplace_back(
-                        std::string(body.templateInterner.decode(
-                            body.integrationStartIntMap.keyAt(i))),
-                        body.integrationStartIntMap.valueAt(i));
-                }
-                std::sort(stiRows.begin(), stiRows.end());
-                for (const auto& [expr, sti] : stiRows) {
-                    f << "  " << expr << " | startInt=" << sti << "\n";
-                }
-            }
+            // integrationStartIntMap retired (Rule 14 format stub preserved).
+            f << "-- integrationStartIntMap (0):\n";
         }
 
 /// @brief Write the expanded implications trace section.
@@ -956,7 +926,10 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                     for (const int32_t rId : v.remainingArgs) f << valIn.decode(rId) << " ";
                     f << "} maxDepth=" << v.standardMaxAdmissionDepth
                       << " maxSec=" << v.standardMaxSecondaryNumber
-                      << " flag=" << (v.flag ? 1 : 0) << "\n";
+                      << " flag=" << (v.flag ? 1 : 0)
+                      // Whether goal back tracking filed the value (maintainer's
+                      // order 2026-12-09, Rule 14; D-1015).
+                      << " goalBacktrack=" << (v.goalBacktrack ? 1 : 0) << "\n";
                 }
             }
 
@@ -1148,40 +1121,9 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                     }
                 }
             }
-            // Parked or-cohorts — the maintainer-designed admission-based
-            // ordis section (approved with the plan; new section appended in
-            // the EXTENDED block, the sacred sections untouched). Derived
-            // view (Rule 14): decoded lex-sorted, mirroring rejectedMap.
-            f << "-- " << tag << ".rejectedMapOrdis ("
-              << hm.rejectedMapOrdis.count() << "):\n";
-            std::vector<std::pair<std::pair<std::string, std::string>,
-                                  RejectedOrdisValueSet>> rmoRows;
-            rmoRows.reserve(hm.rejectedMapOrdis.count());
-            for (int32_t id = 1; id <= hm.rejectedMapOrdis.count(); ++id) {
-                const int64_t pk = hm.rejectedMapOrdis.keyAt(id);
-                rmoRows.emplace_back(decodeTemplateKey(pk, ti, nm),
-                                     rejectedOrdisRecordsAt(
-                                         hm.rejectedMapOrdis, pk, valIn));
-            }
-            std::sort(rmoRows.begin(), rmoRows.end(),
-                      [](const std::pair<std::pair<std::string, std::string>,
-                                         RejectedOrdisValueSet>& a,
-                         const std::pair<std::pair<std::string, std::string>,
-                                         RejectedOrdisValueSet>& b) {
-                          return a.first < b.first;
-                      });
-            for (const auto& [tv, values] : rmoRows) {
-                f << "  key=" << tv.first << " | v=" << tv.second
-                  << " | entries=" << values.size() << "\n";
-                int vi = 0;
-                for (const auto& v : values) {
-                    f << "    [" << vi++ << "] or=" << valIn.decode(v.orStatement)
-                      << " | levels={";
-                    bool first = true;
-                    for (int lv : v.levels) { if (!first) f << ","; f << lv; first = false; }
-                    f << "}\n";
-                }
-            }
+            // The retired rejectedMapOrdis container was removed in Exp 1;
+            // the literal empty section keeps the Rule-14 row format unchanged.
+            f << "-- " << tag << ".rejectedMapOrdis (0):\n";
             // Ordis2 park index — the rejected half of the
             // D-267 (maintainer-approved appended
             // section in the EXTENDED block, the sacred sections untouched).
@@ -1220,8 +1162,8 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
             // Ordis2 demand map — the admission half of the
             // D-267 (maintainer-approved appended
             // section in the EXTENDED block, the sacred sections untouched).
-            // Derived view (Rule 14): decoded lex-sorted, mirroring
-            // rejectedMapOrdis; sourceImplId decodes via the RULE interner.
+            // Derived view (Rule 14): decoded lex-sorted;
+            // sourceImplId decodes via the RULE interner.
             f << "-- " << tag << ".admissionMapOrdis2 ("
               << hm.admissionMapOrdis2.count() << "):\n";
             std::vector<std::pair<std::pair<std::string, std::string>,
@@ -1295,47 +1237,10 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                 }
             }
 
-            // Derived views: decoded names lex-sorted. DELIBERATE order
-            // change vs the historical raw hash-iteration print of the
-            // string sets — user-approved 2026-06-11 with the cache
-            // migration (content unchanged; the one sanctioned byte
-            // difference of D-132).
-            // Decoded names, lex-sorted, read off the cold key column
-            // (D-172).
-            auto writeColdTemplateIdSet = [&](const char* name,
-                                              const TypedColdSet<NameId>& c) {
-                f << "-- " << tag << "." << name << " (" << c.count() << "):\n";
-                std::vector<std::string> names;
-                names.reserve(c.count());
-                for (int32_t i = 1; i <= c.count(); ++i)
-                    names.push_back(ti.decode(c.keyAt(i)));
-                std::sort(names.begin(), names.end());
-                for (const auto& n : names) f << "  " << n << "\n";
-            };
-            writeColdTemplateIdSet("varsInAdmissionMapKeys", hm.varsInAdmissionMapKeys);
-            writeColdTemplateIdSet("varsInAdmissionMapIntegrationKeys", hm.varsInAdmissionMapIntegrationKeys);
-
-            f << "-- " << tag << ".admissionStatusMap ("
-              << hm.admissionStatusMap.count() << "):\n";
-            {
-                // Derived view (Rule 14): decoded lex-sorted.
-                std::vector<std::pair<std::pair<std::string, std::string>, bool>> stRows;
-                stRows.reserve(hm.admissionStatusMap.count());
-                for (int32_t id = 1; id <= hm.admissionStatusMap.count(); ++id) {
-                    const int64_t pk = hm.admissionStatusMap.keyAt(id);
-                    stRows.emplace_back(decodeTemplateKey(pk, ti, nm),
-                                        hm.admissionStatusMap.valueAt(id) != 0);
-                }
-                std::sort(stRows.begin(), stRows.end(),
-                          [](const std::pair<std::pair<std::string, std::string>, bool>& a,
-                             const std::pair<std::pair<std::string, std::string>, bool>& b) {
-                              return a.first < b.first;
-                          });
-                for (const auto& [tv, status] : stRows) {
-                    f << "  " << tv.first << " | v=" << tv.second
-                      << " | status=" << (status ? 1 : 0) << "\n";
-                }
-            }
+            // Retired in Exp 1/Exp 2; empty lines keep the Rule-14 row format unchanged.
+            f << "-- " << tag << ".varsInAdmissionMapKeys (0):\n";
+            f << "-- " << tag << ".varsInAdmissionMapIntegrationKeys (0):\n";
+            f << "-- " << tag << ".admissionStatusMap (0):\n";
             // Section contract: decoded names in lexicographic order
             // (Rule-14 byte format); sourced from the id set, which carries
             // the full membership.

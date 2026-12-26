@@ -1,0 +1,17 @@
+(shiftLeft[N,+,i0,n,c,P,Q₁])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,P̃,Q̃](shiftLeft[N,+,i0,ñ,k̃,P̃,Q̃])(>[j̃,Q̃₁](shiftLeft[N,+,i0,ñ,j̃,Q̃,Q̃₁])(>[c̃](in3[k̃,j̃,c̃,+])(shiftLeft[N,+,i0,ñ,c̃,P̃,Q̃₁])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[m,m₁,c,+])	main	(shiftLeft[N,+,i0,n,m,P,Q])	main	(shiftLeft[N,+,i0,n,m₁,Q,Q₁])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](shiftLeft[N,+,i0,n,k,P,Q])(>[j,Q₁](shiftLeft[N,+,i0,n,j,Q,Q₁])(>[c](in3[k,j,c,+])(shiftLeft[N,+,i0,n,c,P,Q₁])))))	main	theorem
+(shiftLeft[N,+,i0,n,m,P,Q])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,q̃,P̃,Q̃](bsStage[N,+,i0,i1,ñ,k̃,q̃,P̃,Q̃])(>[](strictOrder[N,+,q̃,i2])(>[c̃](in3[q̃,k̃,c̃,*])(shiftLeft[N,+,i0,ñ,c̃,P̃,Q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(bsStage[N,+,i0,i1,n,k,q,P,Q])	main	(in3[q,k,m,*])	main	(strictOrder[N,+,q,i2])	main
+(bsStage[N,+,i0,i1,n,k,q,P,Q])	main	disintegration	(&(&(bsStage[N,+,i0,i1,n,k,q,P,Q])(strictOrder[N,+,q,i2]))(in3[q,k,m,*]))	main
+(strictOrder[N,+,q,i2])	main	disintegration	(&(&(bsStage[N,+,i0,i1,n,k,q,P,Q])(strictOrder[N,+,q,i2]))(in3[q,k,m,*]))	main
+(in3[q,k,m,*])	main	disintegration	(&(&(bsStage[N,+,i0,i1,n,k,q,P,Q])(strictOrder[N,+,q,i2]))(in3[q,k,m,*]))	main
+(&(&(bsStage[N,+,i0,i1,n,k,q,P,Q])(strictOrder[N,+,q,i2]))(in3[q,k,m,*]))	main	expansion	(bsStageBy[N,+,*,i0,i1,i2,n,k,q,m,P,Q])	main
+(shiftLeft[N,+,i0,n,m₁,Q,Q₁])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,k̃,q̃,P̃,Q̃](bsStage[N,+,i0,i1,ñ,k̃,q̃,P̃,Q̃])(>[](strictOrder[N,+,q̃,i2])(>[c̃](in3[q̃,k̃,c̃,*])(shiftLeft[N,+,i0,ñ,c̃,P̃,Q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(bsStage[N,+,i0,i1,n,j,q₁,Q,Q₁])	main	(in3[q₁,j,m₁,*])	main	(strictOrder[N,+,q₁,i2])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,q,P,Q](bsStage[N,+,i0,i1,n,k,q,P,Q])(>[](strictOrder[N,+,q,i2])(>[c](in3[q,k,c,*])(shiftLeft[N,+,i0,n,c,P,Q])))))	main	theorem
+(bsStage[N,+,i0,i1,n,j,q₁,Q,Q₁])	main	disintegration	(&(&(bsStage[N,+,i0,i1,n,j,q₁,Q,Q₁])(strictOrder[N,+,q₁,i2]))(in3[q₁,j,m₁,*]))	main
+(strictOrder[N,+,q₁,i2])	main	disintegration	(&(&(bsStage[N,+,i0,i1,n,j,q₁,Q,Q₁])(strictOrder[N,+,q₁,i2]))(in3[q₁,j,m₁,*]))	main
+(in3[q₁,j,m₁,*])	main	disintegration	(&(&(bsStage[N,+,i0,i1,n,j,q₁,Q,Q₁])(strictOrder[N,+,q₁,i2]))(in3[q₁,j,m₁,*]))	main
+(&(&(bsStage[N,+,i0,i1,n,j,q₁,Q,Q₁])(strictOrder[N,+,q₁,i2]))(in3[q₁,j,m₁,*]))	main	expansion	(bsStageBy[N,+,*,i0,i1,i2,n,j,q₁,m₁,Q,Q₁])	main
+(in3[m,m₁,c,+])	main	task formulation
+(bsStageBy[N,+,*,i0,i1,i2,n,j,q₁,m₁,Q,Q₁])	main	task formulation
+(bsStageBy[N,+,*,i0,i1,i2,n,k,q,m,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

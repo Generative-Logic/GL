@@ -13,8 +13,7 @@
 /// Coverage for `gl::AdmissionMemory::drainAdmissionKeysAlgebra`:
 ///   - symbol existence + signature (`void(gl::Memory&)`);
 ///   - behavioral: a freshly-staged `AdmissionKeyAlgebraRecord` replays all
-///     four writes (admissionMap insert, admissionStatusMap = false,
-///     varsInAdmissionMapKeys population skipping "marker", revisitRejected2);
+///     the algebra drain writes (admissionMap insert with flag/status bit, revisitRejected2);
 ///   - the commutative twin of a demand (`gl::commutedDemandAtomScratch`)
 ///     and its filing by the drain (D-681).
 /// `revisitRejected2` is a no-op for keys absent from `rejectedMap`, so the
@@ -29,6 +28,11 @@
 #include <vector>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "admission_memory_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
+#include "integration_instruction_fixture.hpp"
+#include "rejected_source_replay_fixture.hpp"
+#include "integration_processor_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -79,19 +83,11 @@ TEST(admission_reshuffle, drain_replays_writes_and_honors_consumed_gate) {
     ASSERT_TRUE(admVals.count(
         gl::stagedToIdValue(value, ((m).valueInterner))) == static_cast<std::size_t>(1));
 
-    // admissionStatusMap[key] == false (cold find returns a pointer; nullptr on
-    // a miss, so the probe inserts no spurious entry).
-    const uint8_t* itStatus = ((((m).overallHashMemory)).admissionStatusMap).find(keyPk);
-    ASSERT_TRUE(itStatus != nullptr);
-    ASSERT_TRUE(*itStatus == 0);
+    gl::ScratchArena& checkArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    ASSERT_FALSE(gl::admissionKeyHasRecursionStatus(
+        m.overallHashMemory.admissionMap, keyPk, checkArena));
 
-    // varsInAdmissionMapKeys was populated from the key's args, never "marker".
-    ASSERT_FALSE(((((m).overallHashMemory)).varsInAdmissionMapKeys).empty());
-    {
-        const gl::NameId markerId = ((m).templateInterner).lookup("marker");
-        ASSERT_TRUE(markerId == 0
-                    || !((((m).overallHashMemory)).varsInAdmissionMapKeys).contains(markerId));
-    }
+
 
     // Release the views before the pages die (the production clear point).
     ((m).admissionKeysAlgebra).clear();
@@ -289,12 +285,10 @@ TEST(admission_reshuffle, deferred_ancestor_admission_drain_replays_and_skips_di
 
     // The drain replayed both records, then sealed + freed + reset the page set.
     ASSERT_FALSE(ea.deferredAncestorPages.has_value());
-    // Live ancestor received the admission seed — varsInAdmissionMapKeys was
-    // populated from the minted key's args (the same write the reshuffle test
-    // checks), proving updateAdmissionMap ran against `live`.
-    ASSERT_FALSE(((((live).overallHashMemory)).varsInAdmissionMapKeys).empty());
+    // Live ancestor received the admission seed, proving updateAdmissionMap ran against `live`.
+    ASSERT_FALSE(((((live).overallHashMemory)).admissionMap).empty());
     // Discharged ancestor was skipped before any write — untouched.
-    ASSERT_TRUE(((((discharged).overallHashMemory)).varsInAdmissionMapKeys).empty());
+    ASSERT_TRUE(((((discharged).overallHashMemory)).admissionMap).empty());
 }
 
 // --- updateAdmissionMap sees premises only, never the head ---
@@ -387,14 +381,13 @@ TEST(property_input_demand, induction_chain_demands_the_unbound_sequence_input) 
 
     const std::string demand = "(sequence[1,4,2,9,marker])";
     ASSERT_TRUE(propertyDemandFiled(ana.body, demand));
-    const uint8_t* status = ((((ana.body).overallHashMemory)).admissionStatusMap).find(
-        propertyDemandKey(ana.body, demand));
-    ASSERT_TRUE(status != nullptr);
-    ASSERT_EQ(static_cast<int>(*status), 1);
+    auto& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(
+        ana.body.overallHashMemory.admissionMap, propertyDemandKey(ana.body, demand), arena));
     // The integration of the marker form was prepared.
-    const gl::NameId tid = ((ana.body).templateInterner).lookup(gl::StrSpan(demand));
-    ASSERT_TRUE(tid != 0);
-    ASSERT_TRUE(((ana.body).integrationStartIntMap).lookup(tid) != 0);
+    const int64_t demandPk = propertyDemandKey(ana.body, demand);
+    ASSERT_TRUE(demandPk != 0);
+    ASSERT_TRUE(((ana.body).integrationPreparedMarker).contains(demandPk));
 }
 
 TEST(property_input_demand, ordinary_chain_keeps_the_d257_skip) {
@@ -411,9 +404,9 @@ TEST(property_input_demand, any_single_free_argument_is_demanded) {
     runPropertyChain(ana, "(sequence[1,4,2,9,11])", { "1", "11", "2", "4" }, true);
     const std::string demand = "(sequence[1,4,2,marker,11])";
     ASSERT_TRUE(propertyDemandFiled(ana.body, demand));
-    const gl::NameId tid = ((ana.body).templateInterner).lookup(gl::StrSpan(demand));
-    ASSERT_TRUE(tid != 0);
-    ASSERT_TRUE(((ana.body).integrationStartIntMap).lookup(tid) != 0);
+    const int64_t demandPk = propertyDemandKey(ana.body, demand);
+    ASSERT_TRUE(demandPk != 0);
+    ASSERT_TRUE(((ana.body).integrationPreparedMarker).contains(demandPk));
     // Two free arguments: no demand.
     runPropertyChain(ana, "(interval[1,4,2,12,13])", { "1", "2", "4" }, true);
     ASSERT_FALSE(propertyDemandFiled(ana.body, "(interval[1,4,2,marker,13])"));
@@ -468,8 +461,13 @@ namespace {
         if (seededStatus >= 0) {
             const int64_t pk = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap),
                 keyText, std::string("main"));
-            ((((m).overallHashMemory)).admissionStatusMap).upsert(pk,
-                static_cast<uint8_t>(seededStatus));
+            gl::AdmissionMapValue seedVal(
+                { m.valueInterner.encode("99"), m.valueInterner.encode("3") },
+                {}, 1, 1, seededStatus == 1, false, seededStatus == 2);
+            gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
+                gl::genScratchArenas().slotCount() - 1);
+            gl::insertAdmissionValue(m.overallHashMemory.admissionMap, pk, seedVal,
+                m.valueInterner, gArena);
         }
         gl::StagedAdmissionValue value;
         const gl::SealedString keyArr[2] = { s("10"), s("3") };
@@ -486,9 +484,11 @@ namespace {
     // The drained template's status, -1 when absent.
     int drainedStatus(gl::Memory& m) {
         const int64_t pk = propertyDemandKey(m, "(in2[10,marker,3])");
-        if (pk == 0) return -1;
-        const uint8_t* status = ((((m).overallHashMemory)).admissionStatusMap).find(pk);
-        return status == nullptr ? -1 : static_cast<int>(*status);
+        if (pk == 0 || m.overallHashMemory.admissionMap.lookup(pk) == 0) return -1;
+        gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
+            gl::genScratchArenas().slotCount() - 1);
+        return gl::admissionKeyHasRecursionStatus(
+            m.overallHashMemory.admissionMap, pk, gArena) ? 1 : 0;
     }
 }
 
@@ -497,6 +497,10 @@ TEST(admission_reshuffle, drain_keeps_an_existing_recursion_status) {
     gl::Memory m;
     drainStatusRecord(ea, m, /*recordFlag=*/false, /*seededStatus=*/1);
     ASSERT_EQ(drainedStatus(m), 1);
+
+    gl::Memory mBit2;
+    drainStatusRecord(ea, mBit2, /*recordFlag=*/false, /*seededStatus=*/2);
+    ASSERT_EQ(drainedStatus(mBit2), 1);
 }
 
 TEST(admission_reshuffle, drain_sets_recursion_status_for_a_recursion_record) {
@@ -544,21 +548,21 @@ namespace {
         auto& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
         gl::insertAdmissionValue(((((mb).overallHashMemory)).admissionMap), key, value,
                                  ((mb).valueInterner), arena);
-        ((((mb).overallHashMemory)).admissionStatusMap).upsert(key, uint8_t(1));
     }
 
     // The status of `templ` at main, -1 when the template has none.
     int recursionDemandStatus(gl::Memory& mb, const std::string& templ) {
         const int64_t pk = propertyDemandKey(mb, templ);
-        if (pk == 0) return -1;
-        const uint8_t* status = ((((mb).overallHashMemory)).admissionStatusMap).find(pk);
-        return status == nullptr ? -1 : static_cast<int>(*status);
+        if (pk == 0 || mb.overallHashMemory.admissionMap.lookup(pk) == 0) return -1;
+        auto& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+        return gl::admissionKeyHasRecursionStatus(
+            mb.overallHashMemory.admissionMap, pk, arena) ? 1 : 0;
     }
 
-    // True iff the integration of `templ` was prepared (its start-int row).
+    // True iff the integration of `templ` was prepared (`integrationPreparedMarker` at `main`).
     bool recursionIntegrationPrepared(gl::Memory& mb, const std::string& templ) {
-        const gl::NameId tid = ((mb).templateInterner).lookup(gl::StrSpan(templ));
-        return tid != 0 && ((mb).integrationStartIntMap).lookup(tid) != 0;
+        const int64_t pk = propertyDemandKey(mb, templ);
+        return pk != 0 && ((mb).integrationPreparedMarker).contains(pk);
     }
 
     // One deposit-door call for `statement` at main; `inductionAllowed` is
@@ -671,15 +675,15 @@ TEST(recursion_propagation, operator_output_binding_of_a_hidden_argument_witness
 TEST(recursion_propagation, only_the_operator_output_probe_leaves_an_entry) {
     gl::tests::ProverFixture ana(std::string("FTA"));
     ana.parameters.trackHistory = false;
-    const int32_t before = ((((ana.body).overallHashMemory)).admissionStatusMap).count();
+    const int32_t before = ((((ana.body).overallHashMemory)).admissionMap).count();
     arriveAtRecursion(ana, "(sequence[1,4,2,9,20])");
-    ASSERT_EQ(((((ana.body).overallHashMemory)).admissionStatusMap).count(), before);
+    ASSERT_EQ(((((ana.body).overallHashMemory)).admissionMap).count(), before);
     ASSERT_EQ(propertyDemandKey(ana.body, "(sequence[1,4,2,9,marker])"), 0);
-    // An unmatched operator statement keeps the historical default-false entry
-    // of its output probe; its other probes leave nothing.
+    // Unmatched operator probes write no spurious admissionMap entries (Exp 2
+    // retired the dummy-0 admissionStatusMap miss writes).
     arriveAtRecursion(ana, "(in2[9,20,3])");
-    ASSERT_EQ(recursionDemandStatus(ana.body, "(in2[9,marker,3])"), 0);
-    ASSERT_EQ(((((ana.body).overallHashMemory)).admissionStatusMap).count(), before + 1);
+    ASSERT_EQ(propertyDemandKey(ana.body, "(in2[9,marker,3])"), 0);
+    ASSERT_EQ(((((ana.body).overallHashMemory)).admissionMap).count(), before);
     ASSERT_EQ(propertyDemandKey(ana.body, "(in2[marker,20,3])"), 0);
 }
 
@@ -901,7 +905,7 @@ TEST(two_marker_hypothesis, classify_chain_element_kinds) {
     gl::tests::ProverFixture ea(std::string("FTA"));
     std::vector<std::string> unbound;
 
-    // primeFactorSeq (inputs k, P, output n) is an operator: the marker route
+    // primeFactorSeq (input P, free param k, output n) is an operator: the marker route
     // with one unbound argument, two-unbound with two, inside or outside a
     // recursion-owned chain; an operator has no fully bound premise route.
     const std::vector<std::string> anchorRec = { "1", "2", "3", "4", "5", "6", "7", "u_rec" };
@@ -1049,6 +1053,77 @@ TEST(admission_reshuffle, goal_admission_block_is_the_first_block_sharing_a_digi
     ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(gl::StrSpan(theorem), lone, digits, digitN) == nullptr);
 }
 
+TEST(admission_reshuffle, goal_admission_block_ignores_anchor_constants_in_climb) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    gl::Memory root, anchor, owner, fermat, child, unanchored;
+    anchor.parentMemory = &root;
+    anchor.setExprKey("(AnchorFTA[1,2,3,4,5,6,7,8])");
+    owner.parentMemory = &anchor;
+    owner.setExprKey("(strictOrder[1,4,9,10])");
+    fermat.parentMemory = &owner;
+    fermat.setExprKey("(fermat[1,2,3,4,5,6,7,10,12])");
+    child.parentMemory = &fermat;
+    child.setExprKey("(in2[rec0,10,3])");
+    unanchored.parentMemory = &root;
+    unanchored.anchorContext = &anchor;
+    unanchored.setExprKey("(fermat[1,2,3,4,5,6,7,10,12])");
+
+    gl::StrSpan digits[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+    int32_t digitN = 0;
+
+    // A pure-anchor-digit goal whose last argument is also an anchor argument
+    // skips non-anchor blocks repeating anchor constant `2` (`fermat`, `child`)
+    // and climbs to `&anchor`.
+    const std::string anchorGoal1 = "(in2[2,repl_lev_3_0,3])";
+    const std::string anchorGoal2 = "(in2[2,repl_lev_4_0,3])";
+    // A pure-anchor-digit goal whose last argument is a local/non-anchor name
+    // skips `fermat` AND `&anchor`, returning nullptr.
+    const std::string anchorGoalLocal = "(in2[2,repl_lev_5_0,int_0_lev_5_24])";
+    // A mixed-digit (`climbN == 1`, `digitN == 2`: `2` and `repl_lev_3_0`)
+    // goal with an unowned witness returns nullptr after climbing the chain.
+    const std::string anchorGoalOrder = "(preorder[1,4,2,repl_lev_3_0])";
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(anchorGoal1), fermat, digits, digitN) == &anchor);
+    ASSERT_EQ(digitN, 1);
+    ASSERT_EQ(digits[0].toStdString(), std::string("2"));
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(anchorGoal1), anchor, digits, digitN) == &anchor);
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(anchorGoal2), child, digits, digitN) == &anchor);
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(anchorGoalLocal), child, digits, digitN) == nullptr);
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(anchorGoalOrder), fermat, digits, digitN) == nullptr);
+    ASSERT_EQ(digitN, 2);
+    // An expression without any `(1)` input digits returns nullptr immediately (`digitN == 0`).
+    const std::string noDigitGoal = "(EnumerationSet1[9,10])";
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(noDigitGoal), fermat, digits, digitN) == nullptr);
+    ASSERT_EQ(digitN, 0);
+    // Without an `(Anchor*[...])` block on the `parentMemory` chain, even an
+    // anchor-last-argument goal returns nullptr.
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(anchorGoal1), unanchored, digits, digitN) == nullptr);
+
+    // A mixed goal skips `fermat` (which repeats anchor constant `2` only) and
+    // climbs to `owner` (which introduced `9`), while preserving `2` in `digits`
+    // so `goalSeedFixedArguments` keeps both inputs fixed and leaves `10` open.
+    const std::string mixedGoal = "(in3[2,9,10,4])";
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(
+        gl::StrSpan(mixedGoal), fermat, digits, digitN) == &owner);
+    ASSERT_EQ(digitN, 2);
+    ASSERT_EQ(digits[0].toStdString(), std::string("2"));
+    ASSERT_EQ(digits[1].toStdString(), std::string("9"));
+
+    gl::StrSpan fixed[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+    const int32_t fixedN = ea.admissionMemory.goalSeedFixedArguments(
+        gl::StrSpan(mixedGoal), digits, digitN, false, fixed);
+    ASSERT_EQ(fixedN, 3);
+    ASSERT_EQ(fixed[0].toStdString(), std::string("2"));
+    ASSERT_EQ(fixed[1].toStdString(), std::string("4"));
+    ASSERT_EQ(fixed[2].toStdString(), std::string("9"));
+}
+
 TEST(admission_reshuffle, grid_build_ancestor_admission_drain_replays_without_a_steward) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory live;
@@ -1082,10 +1157,10 @@ TEST(admission_reshuffle, grid_build_ancestor_admission_drain_replays_without_a_
     ea.admissionMemory.drainGridBuildAncestorAdmissions();
     // Replayed without a steward, then closed.
     ASSERT_FALSE(ea.deferredAncestorPages.has_value());
-    ASSERT_FALSE(live.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ASSERT_FALSE(live.overallHashMemory.admissionMap.empty());
     ASSERT_TRUE(live.hasWork);
     // A discharged ancestor is skipped before any write.
-    ASSERT_TRUE(discharged.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ASSERT_TRUE(discharged.overallHashMemory.admissionMap.empty());
 }
 
 TEST(admission_reshuffle, seed_task_defers_a_goal_admission_outside_its_blocks) {
@@ -1106,9 +1181,9 @@ TEST(admission_reshuffle, seed_task_defers_a_goal_admission_outside_its_blocks) 
     ea.admissionMemory.updateAdmissionMap3(gl::StrSpan(goal), leaf, 3, 3, true);
     gl::WorkerContext::setSeedTaskBlocks(nullptr, nullptr);
     ASSERT_EQ(ea.deferredAncestorPages->recordCount(), 1);
-    ASSERT_TRUE(owner.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ASSERT_TRUE(owner.overallHashMemory.admissionMap.empty());
     ea.admissionMemory.drainGridBuildAncestorAdmissions();
-    ASSERT_FALSE(owner.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ASSERT_FALSE(owner.overallHashMemory.admissionMap.empty());
     // The task holds the owner too: the write stays inline.
     gl::Memory heldRoot, heldOwner, heldLeaf;
     heldOwner.parentMemory = &heldRoot;
@@ -1120,7 +1195,7 @@ TEST(admission_reshuffle, seed_task_defers_a_goal_admission_outside_its_blocks) 
     ea.admissionMemory.updateAdmissionMap3(gl::StrSpan(goal), heldLeaf, 3, 3, true);
     gl::WorkerContext::setSeedTaskBlocks(nullptr, nullptr);
     ASSERT_EQ(ea.deferredAncestorPages->recordCount(), 0);
-    ASSERT_FALSE(heldOwner.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ASSERT_FALSE(heldOwner.overallHashMemory.admissionMap.empty());
     ea.admissionMemory.drainGridBuildAncestorAdmissions();
     ASSERT_FALSE(ea.deferredAncestorPages.has_value());
 }
@@ -1134,10 +1209,18 @@ TEST(commutative_demand, twin_exchanges_the_inputs_of_a_declared_operator) {
     gl::GlobalMemoryManager m;
     m.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
     gl::ScratchArena a; a.bind(&m);
-    ce::CoreExpressionConfig in3;
-    in3.arity = 4; in3.inputIndices = { 0, 1 }; in3.outputIndices = { 2 };
-    ce::CoreExpressionConfig in2;
-    in2.arity = 3; in2.inputIndices = { 0 }; in2.outputIndices = { 1 };
+    const int32_t in3Inputs[2] = { 0, 1 };
+    const int32_t in3Outputs[1] = { 2 };
+    gl::StaticCoreConfig in3;
+    in3.arity = 4;
+    in3.inputIndices = gl::StaticSpan<int32_t>{ in3Inputs, 2 };
+    in3.outputIndices = gl::StaticSpan<int32_t>{ in3Outputs, 1 };
+    const int32_t in2Inputs[1] = { 0 };
+    const int32_t in2Outputs[1] = { 1 };
+    gl::StaticCoreConfig in2;
+    in2.arity = 3;
+    in2.inputIndices = gl::StaticSpan<int32_t>{ in2Inputs, 1 };
+    in2.outputIndices = gl::StaticSpan<int32_t>{ in2Outputs, 1 };
     // AnchorFTA[N,i0,s,+,*,i1,i2,id]: + is anchor position 4, * position 5.
     const std::string anchorText = "(AnchorFTA[1,2,3,4,5,6,7,8])";
     gl::StrSpan anchor[16];
@@ -1146,7 +1229,7 @@ TEST(commutative_demand, twin_exchanges_the_inputs_of_a_declared_operator) {
     const int16_t plus[1] = { 4 };
     const int16_t both[2] = { 4, 5 };
     std::string out;
-    const auto twinOf = [&](const std::string& atom, const ce::CoreExpressionConfig* cfg,
+    const auto twinOf = [&](const std::string& atom, const gl::StaticCoreConfig* cfg,
                             const int16_t* positions, int32_t positionN, int32_t anchorCount) {
         gl::ScratchScope scope(a);
         gl::ScratchString twin;
@@ -1204,9 +1287,10 @@ TEST(commutative_demand, drain_files_the_twin_under_the_same_value) {
         if (m.overallHashMemory.admissionMap.lookup(pk) == 0) return false;
         const gl::AdmissionValueSet values =
             gl::admissionRecordsAt(m.overallHashMemory.admissionMap, pk, m.valueInterner);
-        const uint8_t* status = m.overallHashMemory.admissionStatusMap.find(pk);
+        gl::ScratchArena& arena = gl::genScratchArenas().forSlot(
+            gl::genScratchArenas().slotCount() - 1);
         return values.count(gl::stagedToIdValue(value, m.valueInterner)) == 1
-            && status != nullptr && *status == 0;
+            && !gl::admissionKeyHasRecursionStatus(m.overallHashMemory.admissionMap, pk, arena);
     };
 
     // ? + 7 = 8 over the declared + files 7 + ? = 8 too, same value.
@@ -1231,4 +1315,1256 @@ TEST(commutative_demand, drain_files_the_twin_under_the_same_value) {
     pages.seal();
     pages.freePages();
 }
+
+TEST(admission_reshuffle, bit2_status_commit_strips_on_advance_and_propagates_from_mixed_key) {
+    gl::tests::ProverFixture ana(std::string("FTA"));
+    ana.parameters.trackHistory = false;
+    gl::Memory& mb = ana.body;
+    mb.level = 1;
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+
+    // (a) updateAdmissionMap with recursionStatus = true stores bit 2; isAdmitted
+    // commit mints productsOfRecursionIds and clears bit 2 on the advanced chain.
+    const std::string chainStr0 = "(in2[21,1,3])";
+    const std::string chainStr1 = "(in2[1,2,3])";
+    const std::string demandStr = "(in2[21,marker,3])";
+    const gl::StrSpan chainA[2] = { gl::StrSpan(chainStr0), gl::StrSpan(chainStr1) };
+    const gl::StrSpan fixedA[2] = { gl::StrSpan("21", 2), gl::StrSpan("3", 1) };
+    ana.admissionMemory.updateAdmissionMap(mb, chainA, 2, fixedA, 2, 1, 2, 0, gl::StrSpan("main", 4), true);
+
+    const int64_t demandPk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, demandStr, "main");
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(mb.overallHashMemory.admissionMap, demandPk, arena));
+    const int32_t demandRunId = mb.overallHashMemory.admissionMap.lookup(demandPk);
+    int32_t bl = 0;
+    const char* bp = mb.overallHashMemory.admissionMap.peekRecordBytes(demandRunId, 0, bl, arena);
+    ASSERT_EQ(gl::AdmissionValueBlobView(bp, bl).flagByte(), gl::kAdmissionRecursionStatusFlag);
+
+    const std::string expr = "(in2[21,12,3])";
+    ASSERT_TRUE(gl::tests::AdmissionMemoryFixture::isAdmitted(
+        ana.admissionMemory, mb, gl::StrSpan(expr), gl::StrSpan("12", 2),
+        gl::StrSpan(demandStr), gl::StrSpan("main", 4), nullptr, false));
+    ASSERT_FALSE(mb.overallHashMemory.productsOfRecursionIds.contains(mb.nameMap.encode("12")));
+
+    ASSERT_TRUE(gl::tests::AdmissionMemoryFixture::isAdmitted(
+        ana.admissionMemory, mb, gl::StrSpan(expr), gl::StrSpan("12", 2),
+        gl::StrSpan(demandStr), gl::StrSpan("main", 4), nullptr, true));
+    ASSERT_TRUE(mb.overallHashMemory.productsOfRecursionIds.contains(mb.nameMap.encode("12")));
+    int64_t advPk = 0;
+    ASSERT_TRUE(gl::lookupTemplateKey(mb.templateInterner, mb.nameMap, "(in2[12,marker,3])", "main", advPk));
+    const int32_t advRunId = mb.overallHashMemory.admissionMap.lookup(advPk);
+    ASSERT_TRUE(advRunId != 0);
+    ASSERT_FALSE(gl::admissionKeyHasRecursionStatus(mb.overallHashMemory.admissionMap, advPk, arena));
+    bp = mb.overallHashMemory.admissionMap.peekRecordBytes(advRunId, 0, bl, arena);
+    ASSERT_EQ(gl::AdmissionValueBlobView(bp, bl).flagByte(), uint8_t(0));
+
+    // (b) updateAdmissionMapRecursion refuses an ordinary-only {0} key and
+    // propagates bit 2 when deriving from an ordinary value inside a mixed {0, 4} key.
+    const int64_t ordPk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(in2[20,marker,3])", "main");
+    gl::AdmissionMapValue ordVal(
+        { mb.valueInterner.encode("(in2[20,10,3])"), mb.valueInterner.encode("(in2[10,12,3])") },
+        { mb.valueInterner.encode("20"), mb.valueInterner.encode("3") },
+        2, 2, false, false, false);
+    gl::insertAdmissionValue(mb.overallHashMemory.admissionMap, ordPk, ordVal, mb.valueInterner, arena);
+
+    ana.admissionMemory.updateAdmissionMapRecursion(gl::StrSpan("(in2[20,11,3])", 14), mb, gl::StrSpan("main", 4), true);
+    int64_t derivedPk = 0;
+    ASSERT_FALSE(gl::lookupTemplateKey(mb.templateInterner, mb.nameMap, "(in2[11,marker,3])", "main", derivedPk)
+        && mb.overallHashMemory.admissionMap.lookup(derivedPk) != 0);
+
+    gl::AdmissionMapValue statusVal({ mb.valueInterner.encode("(in2[20,99,3])") },
+        { mb.valueInterner.encode("20"), mb.valueInterner.encode("3") },
+        2, 2, false, false, true);
+    gl::insertAdmissionValue(mb.overallHashMemory.admissionMap, ordPk, statusVal, mb.valueInterner, arena);
+
+    ana.admissionMemory.updateAdmissionMapRecursion(gl::StrSpan("(in2[20,11,3])", 14), mb, gl::StrSpan("main", 4), true);
+    ASSERT_TRUE(gl::lookupTemplateKey(mb.templateInterner, mb.nameMap, "(in2[11,marker,3])", "main", derivedPk));
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(mb.overallHashMemory.admissionMap, derivedPk, arena));
+    const int32_t derivedRunId = mb.overallHashMemory.admissionMap.lookup(derivedPk);
+    bp = mb.overallHashMemory.admissionMap.peekRecordBytes(derivedRunId, 0, bl, arena);
+    ASSERT_EQ(gl::AdmissionValueBlobView(bp, bl).flagByte(), gl::kAdmissionRecursionStatusFlag);
+}
+
+TEST(admission_reshuffle, apply_eq_class_to_admission_map_preserves_bit2_status_including_mixed_anchor_refusal) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& m = ea.body;
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+
+    // (1) Key-changed mixed {0, 4} where the bit-2 row hits Anchor refusal:
+    // surviving ordinary row is promoted to bit 2 so K' retains recursion status.
+    const int64_t oldPk = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(in2[it_5_lev_1_2,marker,3])", "main");
+    gl::AdmissionMapValue plainVal(
+        { m.valueInterner.encode("(in2[it_5_lev_1_2,7,3])") }, {}, 1, 1, false, false, false);
+    gl::AdmissionMapValue anchorStatusVal(
+        { m.valueInterner.encode("(AnchorPeano[it_5_lev_1_2,1,2,3,4,5])") }, {}, 1, 1, false, false, true);
+    gl::insertAdmissionValue(m.overallHashMemory.admissionMap, oldPk, plainVal, m.valueInterner, arena);
+    gl::insertAdmissionValue(m.overallHashMemory.admissionMap, oldPk, anchorStatusVal, m.valueInterner, arena);
+
+    // (2) Unchanged key with mixed {0, 4} where the bit-2 row is Anchor-guarded
+    // (!keyChanged preserves the Anchor row verbatim with bit 2 intact).
+    const int64_t keepPk = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(in2[9,marker,3])", "main");
+    gl::AdmissionMapValue keepRewriteVal(
+        { m.valueInterner.encode("(in2[it_5_lev_1_2,8,3])") }, {}, 1, 1, false, false, false);
+    gl::insertAdmissionValue(m.overallHashMemory.admissionMap, keepPk, keepRewriteVal, m.valueInterner, arena);
+    gl::insertAdmissionValue(m.overallHashMemory.admissionMap, keepPk, anchorStatusVal, m.valueInterner, arena);
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "it_0_lev_1_2", "it_5_lev_1_2" }, m.nameMap);
+    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMap(cls, m, gl::StrSpan("main", 4));
+
+    ASSERT_EQ(m.overallHashMemory.admissionMap.lookup(oldPk), 0);
+    int64_t newPk = 0;
+    ASSERT_TRUE(gl::lookupTemplateKey(m.templateInterner, m.nameMap,
+        "(in2[it_0_lev_1_2,marker,3])", "main", newPk));
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(m.overallHashMemory.admissionMap, newPk, arena));
+    const int32_t newRunId = m.overallHashMemory.admissionMap.lookup(newPk);
+    ASSERT_EQ(m.overallHashMemory.admissionMap.runLen(newRunId), 1);
+    int32_t bl = 0;
+    const char* bp = m.overallHashMemory.admissionMap.peekRecordBytes(newRunId, 0, bl, arena);
+    ASSERT_EQ(gl::AdmissionValueBlobView(bp, bl).flagByte(), gl::kAdmissionRecursionStatusFlag);
+
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(m.overallHashMemory.admissionMap, keepPk, arena));
+    const int32_t keepRunId = m.overallHashMemory.admissionMap.lookup(keepPk);
+    ASSERT_EQ(m.overallHashMemory.admissionMap.runLen(keepRunId), 2);
+}
+
+// The goal back tracking bit rides the equivalence-class re-key like the other
+// bits: a key with only a flagged value keeps it under the representative's
+// key, and a flagged value promoted to carry the key's recursion status (its
+// status row refused at the anchor) keeps the flag beside the status bit.
+TEST(admission_reshuffle, apply_eq_class_to_admission_map_carries_the_goal_backtrack_bit) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& m = ea.body;
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    auto& map = m.overallHashMemory.admissionMap;
+
+    const int64_t flaggedPk = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(in3[it_5_lev_1_2,2,marker,4])", "main");
+    gl::insertAdmissionIdsBlob(map, flaggedPk, 1, 1, gl::kAdmissionGoalBacktrackFlag, nullptr, 0, nullptr, 0,
+        m.valueInterner, arena);
+
+    const int64_t promotedPk = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(in2[it_5_lev_1_2,marker,3])", "main");
+    gl::insertAdmissionIdsBlob(map, promotedPk, 1, 1, gl::kAdmissionGoalBacktrackFlag, nullptr, 0, nullptr, 0,
+        m.valueInterner, arena);
+    gl::AdmissionMapValue anchorStatusVal(
+        { m.valueInterner.encode("(AnchorPeano[it_5_lev_1_2,1,2,3,4,5])") }, {}, 1, 1, false, false, true);
+    gl::insertAdmissionValue(map, promotedPk, anchorStatusVal, m.valueInterner, arena);
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "it_0_lev_1_2", "it_5_lev_1_2" }, m.nameMap);
+    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMap(cls, m, gl::StrSpan("main", 4));
+
+    // The flag byte of the key's one value; 255 when the key is not interned
+    // or does not hold exactly one value.
+    const auto onlyValueFlags = [&](const char* text) -> uint8_t {
+        int64_t pk = 0;
+        if (!gl::lookupTemplateKey(m.templateInterner, m.nameMap, text, "main", pk)) return 255;
+        const int32_t run = map.lookup(pk);
+        if (run == 0 || map.runLen(run) != 1) return 255;
+        int32_t bl = 0;
+        const char* bp = map.peekRecordBytes(run, 0, bl, arena);
+        return gl::AdmissionValueBlobView(bp, bl).flagByte();
+    };
+    ASSERT_EQ(map.lookup(flaggedPk), 0);
+    ASSERT_EQ(onlyValueFlags("(in3[it_0_lev_1_2,2,marker,4])"), gl::kAdmissionGoalBacktrackFlag);
+    ASSERT_EQ(map.lookup(promotedPk), 0);
+    ASSERT_EQ(onlyValueFlags("(in2[it_0_lev_1_2,marker,3])"),
+        static_cast<uint8_t>(gl::kAdmissionGoalBacktrackFlag | gl::kAdmissionRecursionStatusFlag));
+    int64_t newPk = 0;
+    ASSERT_TRUE(gl::lookupTemplateKey(m.templateInterner, m.nameMap, "(in3[it_0_lev_1_2,2,marker,4])", "main", newPk));
+    ASSERT_TRUE(gl::admissionKeyOnlyGoalBacktrack(map, newPk, arena));
+}
+
+TEST(admission_reshuffle, exp21_route3_and_admission_helpers_contract) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& mb = ea.body;
+    mb.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::ScratchScope strScope(strings);
+    gl::ScratchScope genScope(arena);
+    const auto sp = [](const char* lit) {
+        return gl::StrSpan(lit, static_cast<int32_t>(std::char_traits<char>::length(lit)));
+    };
+
+    // 1. gl::buildAtomWithArgsScratch: nullptr argPrefixes, mixed argPrefixes, and 1-argument edge case.
+    const gl::StrSpan args3[3] = { sp("14"), sp("marker"), sp("10") };
+    const gl::ScratchString plain3 = gl::buildAtomWithArgsScratch(
+        strings, sp("(in3["), args3, 3, sp(",4])"));
+    ASSERT_EQ(plain3.toStdString(), std::string("(in3[14,marker,10,4])"));
+
+    const gl::StrSpan mixedArgs[3] = { sp("14"), sp("marker1"), sp("marker2") };
+    const gl::StrSpan mixedPrefixes[3] = { sp("u_"), gl::StrSpan(), gl::StrSpan() };
+    const gl::ScratchString mixed3 = gl::buildAtomWithArgsScratch(
+        strings, sp("!(in3["), mixedArgs, 3, sp("])"), mixedPrefixes);
+    ASSERT_EQ(mixed3.toStdString(), std::string("!(in3[u_14,marker1,marker2])"));
+
+    const gl::StrSpan singleArg[1] = { sp("7") };
+    const gl::ScratchString oneArg = gl::buildAtomWithArgsScratch(
+        strings, sp("(P["), singleArg, 1, sp("])"));
+    ASSERT_EQ(oneArg.toStdString(), std::string("(P[7])"));
+
+    // 2. AdmissionMemory::twoDistinctOpenArguments: 0, 1, 2 distinct, 2 identical, 3 open arguments.
+    gl::StrSpan open[2];
+    ASSERT_FALSE(gl::AdmissionMemory::twoDistinctOpenArguments(sp("(P[u_1,u_2])"), open));
+    ASSERT_FALSE(gl::AdmissionMemory::twoDistinctOpenArguments(sp("(P[u_1,x])"), open));
+    ASSERT_TRUE(gl::AdmissionMemory::twoDistinctOpenArguments(sp("(P[u_1,x,y,u_2])"), open));
+    ASSERT_EQ(open[0].toStdString(), std::string("x"));
+    ASSERT_EQ(open[1].toStdString(), std::string("y"));
+    ASSERT_FALSE(gl::AdmissionMemory::twoDistinctOpenArguments(sp("(P[x,u_1,x])"), open));
+    ASSERT_FALSE(gl::AdmissionMemory::twoDistinctOpenArguments(sp("(P[x,x,y])"), open));
+    ASSERT_FALSE(gl::AdmissionMemory::twoDistinctOpenArguments(sp("(P[x,y,z])"), open));
+
+    // 3. AdmissionMemory::sortedSpansContain: empty, first/middle/last match, miss.
+    ASSERT_FALSE(gl::AdmissionMemory::sortedSpansContain(nullptr, 0, sp("a")));
+    const gl::StrSpan sorted[3] = { sp("alpha"), sp("beta"), sp("gamma") };
+    ASSERT_TRUE(gl::AdmissionMemory::sortedSpansContain(sorted, 3, sp("alpha")));
+    ASSERT_TRUE(gl::AdmissionMemory::sortedSpansContain(sorted, 3, sp("beta")));
+    ASSERT_TRUE(gl::AdmissionMemory::sortedSpansContain(sorted, 3, sp("gamma")));
+    ASSERT_FALSE(gl::AdmissionMemory::sortedSpansContain(sorted, 3, sp("bet")));
+
+    // 4. AdmissionMemory::copyTemplateKeyScratch and openInductionScopeScratch survive later mints.
+    const gl::NameId mainId = mb.nameMap.encode("main");
+    const gl::StrSpan chain[1] = { sp("(in2[12,marker,13])") };
+    const gl::StrSpan witnesses[1] = { sp("w1") };
+    gl::ScratchString openedCopy;
+    const gl::NameId indScope = gl::AdmissionMemory::openInductionScopeScratch(
+        mb, mainId, chain, 1, witnesses, 1, strings, openedCopy);
+    ASSERT_TRUE(indScope != 0);
+    const std::string expectedScope = mb.nameMap.decodeView(indScope).toStdString();
+    for (int i = 0; i < 64; ++i) {
+        mb.nameMap.encode("mint_stress_" + std::to_string(i));
+    }
+    ASSERT_EQ(openedCopy.toStdString(), expectedScope);
+
+    const int64_t pk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(in[marker,u_12])", "main");
+    const gl::ScratchString copiedKey = gl::AdmissionMemory::copyTemplateKeyScratch(mb, pk, strings);
+    for (int i = 0; i < 64; ++i) {
+        gl::mintTemplateKey(mb.templateInterner, mb.nameMap,
+            "(in[marker,u_" + std::to_string(100 + i) + "])", "main");
+    }
+    ASSERT_EQ(copiedKey.toStdString(), std::string("(in[marker,u_12])"));
+
+    // 5. AdmissionMemory::resolveVisibleIntegrationDemands: knownScope=0, unregistered, ineligible, and valid match.
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<int64_t> out(&arena, &dirty);
+    ASSERT_EQ(ea.admissionMemory.resolveVisibleIntegrationDemands(
+        mb, sp("(in[marker,12])"), sp("main"), true, false, out, arena, 0), 0);
+    ASSERT_EQ(out.size(), 0);
+    ASSERT_EQ(ea.admissionMemory.resolveVisibleIntegrationDemands(
+        mb, sp("(in[marker,12])"), sp("missing_scope_xyz"), true, false, out, arena), 0);
+    ASSERT_EQ(out.size(), 0);
+    ASSERT_EQ(ea.admissionMemory.resolveVisibleIntegrationDemands(
+        mb, sp("(in[12,marker])"), sp("main"), true, true, out, arena), 0);
+    ASSERT_EQ(out.size(), 0);
+
+    gl::WorkInstruction wi(&arena);
+    const int32_t mark = wi.elemMark();
+    wi.addElement(sp("(in[marker,u_12])"));
+    wi.commitEntity(sp("existence"), sp("(ex_exp21[12])"), sp(""), 1, mark);
+    wi.setMarkedGoal(sp("(goal_exp21[u_12])"));
+    wi.setGoal(sp("(goal_exp21[u_12])"));
+    gl::ArenaIntegrationMap aim(&arena, &mb.valueInterner);
+    aim.buildFromCold(mb.overallHashMemory.admissionMapIntegration, pk);
+    const int32_t entryIdx = aim.findOrEmplaceWork(wi, mb.valueInterner);
+    const int32_t skipMarkId = mb.valueInterner.encode("refused:src_exp21");
+    aim.insertValue(entryIdx, skipMarkId);
+    aim.writeToCold(mb.overallHashMemory.admissionMapIntegration, pk);
+    mb.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    const gl::NameId resolved = ea.admissionMemory.resolveVisibleIntegrationDemands(
+        mb, sp("(in[marker,12])"), sp("main"), true, true, out, arena);
+    ASSERT_EQ(resolved, mainId);
+    ASSERT_EQ(out.size(), 1);
+    ASSERT_EQ(out[0], pk);
+    gl::PagedVector<int64_t> uncheckedOut(&arena, &dirty);
+    ASSERT_EQ(ea.admissionMemory.resolveVisibleIntegrationDemands(
+        mb, sp("(in[marker,12])"), sp("main"), false, false, uncheckedOut, arena, mainId), mainId);
+    ASSERT_EQ(uncheckedOut.size(), 1);
+
+    // 6. Direct route3BaseGatesRefuse, route3ColdRunAdmits, double-marker scan, existence walks, and hypothesis walk.
+    const int32_t savedAuxyId = mb.recursionAuxyImplId;
+    mb.recursionAuxyImplId = mb.ruleInterner.encode(sp("(>[](in[u_x,u_12])(in[u_x,u_13]))"));
+    const gl::IntegrationForbiddenSets emptyForbidden;
+    const gl::StrSpan linkedHit[1] = { sp("12") };
+    const gl::StrSpan linkedMiss[1] = { sp("15") };
+    ASSERT_TRUE(ea.admissionMemory.route3BaseGatesRefuse(
+        mb, mainId, emptyForbidden, gl::StrSpan(), sp("[12]"), false, false, linkedHit, 1, nullptr));
+    ASSERT_FALSE(ea.admissionMemory.route3BaseGatesRefuse(
+        mb, mainId, emptyForbidden, gl::StrSpan(), sp("[12]"), false, false, linkedMiss, 1, nullptr));
+    ASSERT_FALSE(ea.admissionMemory.route3ColdRunAdmits(
+        mb, pk, mainId, skipMarkId, false, false, false, nullptr, 0, nullptr));
+    ASSERT_TRUE(ea.admissionMemory.route3ColdRunAdmits(
+        mb, pk, mainId, 0, false, false, false, nullptr, 0, nullptr));
+
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["preorder_exp21"] =
+        gl::LogicalEntity("existence", { "(in[w1,u_1])", "(in3[u_3,w1,u_4,u_2])" },
+            "(preorder_exp21[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    const gl::StrSpan boundElems[3] = {
+        sp("(preorder_exp21[1,2,12,13])"),
+        sp("(preorder_exp21[1,2,12,open])"),
+        sp("(in[12,13])")
+    };
+    const gl::StrSpan fixedSorted[4] = { sp("1"), sp("12"), sp("13"), sp("2") };
+    std::vector<std::string> collectedDemands;
+    ea.admissionMemory.forEachBoundHypothesisDemand(mb, boundElems, 3, fixedSorted, 4, [&](gl::StrSpan elem) {
+        collectedDemands.push_back(elem.toStdString());
+    });
+    ASSERT_EQ(collectedDemands.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(collectedDemands[0], std::string("(preorder_exp21[1,2,12,13])"));
+    mb.recursionAuxyImplId = savedAuxyId;
+
+    const int64_t dmPk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap,
+        "(in3[marker1,u_7,marker2,4])", "main");
+    mb.overallHashMemory.admissionMapIntegrationDouble.mint(dmPk);
+    int32_t dmHits = 0;
+    ASSERT_TRUE(gl::AdmissionMemory::forEachVisibleDoubleMarkerKey(
+        mb, sp("(in3[1,7,2,4])"), mainId, [&](int64_t foundPk, gl::StrSpan) {
+            if (foundPk == dmPk) { ++dmHits; return true; }
+            return false;
+        }));
+    ASSERT_EQ(dmHits, 1);
+
+    gl::WorkInstruction walkWi(&arena);
+    const int32_t e0 = walkWi.elemMark();
+    walkWi.addElement(sp("(in[marker,u_12])"));
+    walkWi.addElement(sp("(sub_ex[u_12])"));
+    walkWi.commitEntity(sp("existence"), sp("(top_ex[u_12])"), sp(""), 1, e0);
+    const int32_t e1 = walkWi.elemMark();
+    walkWi.addElement(sp("(filler[u_12])"));
+    walkWi.commitEntity(sp("existence"), sp("(sub_ex[u_12])"), sp(""), 1, e1);
+    std::vector<std::string> fillers;
+    gl::AdmissionMemory::forEachBesideExistenceFiller(
+        walkWi, 0, sp("(in[marker,u_12])"), [&](int32_t, gl::StrSpan filler) {
+            fillers.push_back(filler.toStdString());
+            return false;
+        });
+    ASSERT_EQ(fillers.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(fillers[0], std::string("(filler[u_12])"));
+    std::vector<std::string> enclosing;
+    gl::AdmissionMemory::forEachEnclosingInstructionText(
+        walkWi, 0, sp("(in[marker,u_12])"), true, [&](int32_t, gl::StrSpan text) {
+            enclosing.push_back(text.toStdString());
+            return false;
+        });
+    ASSERT_EQ(enclosing.size(), static_cast<std::size_t>(2));
+}
+
+TEST(admission_reshuffle, exp22_integration_and_disintegration_helpers_contract) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& mb = ea.body;
+    mb.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    const gl::NameId mainId = mb.nameMap.encode("main");
+    const gl::NameId subId = mb.nameMap.encodePush(mainId, "sub_exp22");
+    const std::string subScope = mb.nameMap.decode(subId);
+    const gl::NameId singletonScope = mb.nameMap.encodePush(mainId, "solo_exp22");
+    const std::string soloScope = mb.nameMap.decode(singletonScope);
+    const auto sp = [](const char* lit) {
+        return gl::StrSpan(lit, static_cast<int32_t>(std::char_traits<char>::length(lit)));
+    };
+
+    // 1. DisintegrationProcessor::variableHasMultiMemberClass: unregistered scope/var,
+    // empty registered scope (initializes canonical scope), singleton class, multi-member class.
+    ASSERT_FALSE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("12"), sp("missing_scope_exp22"), false));
+    ASSERT_FALSE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("unregistered_var_exp22"), sp("main"), false));
+    ASSERT_FALSE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("12"), sp("main"), false));
+    ASSERT_EQ(mb.canonicalEquivalenceClassesMap.lookup(subId), 0);
+    ASSERT_FALSE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("12"), gl::StrSpan(subScope), false));
+    ASSERT_NE(mb.canonicalEquivalenceClassesMap.lookup(subId), 0);
+
+    gl::EquivalenceClass singleton;
+    singleton.setMembersFromNames({ "solo_var_exp22" }, mb.nameMap);
+    mb.canonicalEquivalenceClassesMap.assignRun(singletonScope, { singleton });
+    ASSERT_FALSE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("solo_var_exp22"), gl::StrSpan(soloScope), false));
+
+    const gl::NameId pairScope = mb.nameMap.encodePush(mainId, "pair_exp22");
+    const std::string pairScopeStr = mb.nameMap.decode(pairScope);
+    gl::EquivalenceClass pairCls;
+    pairCls.setMembersFromNames({ "alpha_exp22", "beta_exp22" }, mb.nameMap);
+    mb.assignClassesById(pairScope, { pairCls });
+    ASSERT_TRUE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("alpha_exp22"), gl::StrSpan(pairScopeStr), false));
+    ASSERT_TRUE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("beta_exp22"), gl::StrSpan(pairScopeStr), true));
+    ASSERT_FALSE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("solo_var_exp22"), gl::StrSpan(pairScopeStr), true));
+
+    // 2. DisintegrationProcessor::depositVariableCopyEquality: prefixed u_12 and bare 15.
+    const int lvl1[1] = { 1 };
+    ea.disintegrationProcessor.depositVariableCopyEquality(mb, sp("u_12"), sp("main"), lvl1, 1);
+    ASSERT_TRUE(gl::lookupStatementFlags(mb.intKnownStatements, mb.nameMap, "(=[12,12_copy])", "main") != nullptr);
+    ASSERT_TRUE(ea.disintegrationProcessor.variableHasMultiMemberClass(
+        mb, sp("12"), sp("main"), true));
+
+    const int lvl12[2] = { 1, 2 };
+    ea.disintegrationProcessor.depositVariableCopyEquality(mb, sp("15"), sp("main"), lvl12, 2);
+    ASSERT_TRUE(gl::lookupStatementFlags(mb.intKnownStatements, mb.nameMap, "(=[15,15_copy])", "main") != nullptr);
+    const int32_t lvId15 = gl::lookupStatementLevels(mb.intStatementLevelsMap, mb.nameMap, sp("(=[15,15_copy])"), sp("main"));
+    ASSERT_NE(lvId15, 0);
+    int lvOut[8] = {};
+    ASSERT_EQ(gl::coldIntRunNonNegAt(mb.intStatementLevelsMap, lvId15, lvOut, 8), 2);
+
+    // 3. IntegrationProcessor::forEachRepeatedSpan: empty, unique, triple once, two distinct repeats, early stop.
+    ASSERT_TRUE(gl::IntegrationProcessor::forEachRepeatedSpan(nullptr, 0, [](gl::StrSpan) { return false; }));
+    const gl::StrSpan unique3[3] = { sp("a"), sp("b"), sp("c") };
+    int32_t repeatVisits = 0;
+    ASSERT_TRUE(gl::IntegrationProcessor::forEachRepeatedSpan(unique3, 3, [&](gl::StrSpan) {
+        ++repeatVisits;
+        return true;
+    }));
+    ASSERT_EQ(repeatVisits, 0);
+
+    const gl::StrSpan tripleAndPair[6] = { sp("x"), sp("y"), sp("x"), sp("z"), sp("x"), sp("y") };
+    std::vector<std::string> repeatedTokens;
+    ASSERT_TRUE(gl::IntegrationProcessor::forEachRepeatedSpan(tripleAndPair, 6, [&](gl::StrSpan s) {
+        repeatedTokens.push_back(s.toStdString());
+        return true;
+    }));
+    ASSERT_EQ(repeatedTokens.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(repeatedTokens[0], std::string("x"));
+    ASSERT_EQ(repeatedTokens[1], std::string("y"));
+
+    int32_t stopAfterFirst = 0;
+    ASSERT_FALSE(gl::IntegrationProcessor::forEachRepeatedSpan(tripleAndPair, 6, [&](gl::StrSpan) {
+        ++stopAfterFirst;
+        return false;
+    }));
+    ASSERT_EQ(stopAfterFirst, 1);
+
+    // 4. CanonicalTemplateMatcher::templatePresentAtScopeOrMain: miss, main visible at child & unregistered, child only at child.
+    ASSERT_FALSE(ea.canonicalTemplates.templatePresentAtScopeOrMain(
+        mb, mb.integrationPrepared, mb.lbMemory.canonicalUses.preparedMatches,
+        sp("(P_exp22[1,2])"), gl::StrSpan(subScope)));
+    mb.integrationPrepared.mint(gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(P_exp22[1,2])", "main"));
+    ASSERT_TRUE(ea.canonicalTemplates.templatePresentAtScopeOrMain(
+        mb, mb.integrationPrepared, mb.lbMemory.canonicalUses.preparedMatches,
+        sp("(P_exp22[1,2])"), gl::StrSpan(subScope)));
+    ASSERT_TRUE(ea.canonicalTemplates.templatePresentAtScopeOrMain(
+        mb, mb.integrationPrepared, mb.lbMemory.canonicalUses.preparedMatches,
+        sp("(P_exp22[1,2])"), sp("unregistered_scope_exp22")));
+    mb.integrationPrepared.mint(gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(Q_exp22[3,4])", subScope));
+    ASSERT_TRUE(ea.canonicalTemplates.templatePresentAtScopeOrMain(
+        mb, mb.integrationPrepared, mb.lbMemory.canonicalUses.preparedMatches,
+        sp("(Q_exp22[3,4])"), gl::StrSpan(subScope)));
+    ASSERT_FALSE(ea.canonicalTemplates.templatePresentAtScopeOrMain(
+        mb, mb.integrationPrepared, mb.lbMemory.canonicalUses.preparedMatches,
+        sp("(Q_exp22[3,4])"), sp("main")));
+    // Canonical equivalence at child pairScope matches a "main"-minted template via target forwarding.
+    mb.integrationPrepared.mint(gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(R_exp22[alpha_exp22])", "main"));
+    ASSERT_TRUE(ea.canonicalTemplates.templatePresentAtScopeOrMain(
+        mb, mb.integrationPrepared, mb.lbMemory.canonicalUses.preparedMatches,
+        sp("(R_exp22[beta_exp22])"), gl::StrSpan(pairScopeStr)));
+
+    // 5. CanonicalTemplateMatcher::shapePrefixSpan, knownStatementShapeLabel, anyKnownStatementOfShapeAtOrAbove.
+    ASSERT_TRUE(gl::equalSpans(gl::CanonicalTemplateMatcher::shapePrefixSpan(sp("(in2[12,13,3])")), sp("(in2")));
+    ASSERT_TRUE(gl::equalSpans(gl::CanonicalTemplateMatcher::shapePrefixSpan(sp("bare_atom")), sp("bare_atom")));
+    ASSERT_EQ(ea.canonicalTemplates.knownStatementShapeLabel(mb, sp("(in9_exp22[1,2])")), 0);
+    const gl::NameId kMainStmt = mb.nameMap.encode("(in9_exp22[1,2])");
+    const gl::NameId kSubStmt = mb.nameMap.encode("(in9_exp22[3,4])");
+    const gl::NameId kSiblingStmt = mb.nameMap.encode("(in9_exp22[7,8])");
+    gl::upsertStatementKey(mb.intKnownStatements, gl::packStatementKey(kMainStmt, mainId), false);
+    gl::upsertStatementKey(mb.intKnownStatements, gl::packStatementKey(kSubStmt, subId), false);
+    gl::upsertStatementKey(mb.intKnownStatements, gl::packStatementKey(kSiblingStmt, pairScope), false);
+    ASSERT_EQ(ea.canonicalTemplates.knownStatementShapeLabel(mb, sp("(in9_exp22[9,9])"), false), 0);
+    const int32_t shapeLabel = ea.canonicalTemplates.knownStatementShapeLabel(mb, sp("(in9_exp22[9,9])"));
+    ASSERT_TRUE(shapeLabel > 0);
+    ASSERT_EQ(ea.canonicalTemplates.knownStatementShapeLabel(mb, sp("(in9_exp22[5,6])"), false), shapeLabel);
+
+    std::vector<std::string> visitedStmts;
+    ASSERT_FALSE(gl::CanonicalTemplateMatcher::anyKnownStatementOfShapeAtOrAbove(
+        mb, shapeLabel, subId, [&](gl::StrSpan stmt) {
+            visitedStmts.push_back(stmt.toStdString());
+            return false;
+        }));
+    ASSERT_EQ(visitedStmts.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(visitedStmts[0], std::string("(in9_exp22[1,2])"));
+    ASSERT_EQ(visitedStmts[1], std::string("(in9_exp22[3,4])"));
+
+    int32_t earlyVisits = 0;
+    ASSERT_TRUE(gl::CanonicalTemplateMatcher::anyKnownStatementOfShapeAtOrAbove(
+        mb, shapeLabel, subId, [&](gl::StrSpan stmt) {
+            ++earlyVisits;
+            return gl::equalSpans(stmt, sp("(in9_exp22[1,2])"));
+        }));
+    ASSERT_EQ(earlyVisits, 1);
+
+    // 6. gl::forEachSubproofParkKey: empty store no-op, no-drop keep, mixed-category pop & scope copy.
+    int32_t emptyParkVisits = 0;
+    gl::forEachSubproofParkKey(mb, gl::ImplicationSubproofs::kJointParkCategory,
+        [&](gl::StatementKey, gl::ScratchArena&, gl::ScratchArena&, auto&&) { ++emptyParkVisits; });
+    ASSERT_EQ(emptyParkVisits, 0);
+
+    gl::ScratchArena& genArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::ScratchScope parkArenaScope(genArena);
+    const int64_t parkPk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(in[12,13])", subScope);
+    gl::ArenaIntegrationMap parkInit(&genArena, &mb.valueInterner);
+    gl::WorkInstruction wiJoint(&genArena);
+    const int32_t mJoint = wiJoint.elemMark();
+    wiJoint.addElement(sp("(in[u_1,u_2])"));
+    wiJoint.commitEntity(sp(gl::ImplicationSubproofs::kJointParkCategory), sp("(in[u_1,u_2])"), sp(""), 2, mJoint);
+    wiJoint.setMarkedGoal(sp("(goal_exp22[12])"));
+    wiJoint.setGoal(sp("(goal_exp22[12])"));
+    gl::WorkInstruction wiKeep(&genArena);
+    const int32_t mKeep = wiKeep.elemMark();
+    wiKeep.addElement(sp("(in[u_3,u_4])"));
+    wiKeep.commitEntity(sp("keep_exp22"), sp("(in[u_3,u_4])"), sp(""), 2, mKeep);
+    wiKeep.setMarkedGoal(sp("(goal_exp22[12])"));
+    wiKeep.setGoal(sp("(goal_exp22[12])"));
+    parkInit.findOrEmplaceWork(wiJoint, mb.valueInterner);
+    parkInit.findOrEmplaceWork(wiKeep, mb.valueInterner);
+    parkInit.writeToCold(mb.overallHashMemory.rejectedMapSubproof, parkPk);
+
+    int32_t noDropVisits = 0;
+    gl::forEachSubproofParkKey(mb, gl::ImplicationSubproofs::kJointParkCategory,
+        [&](gl::StatementKey, gl::ScratchArena&, gl::ScratchArena&, auto&& rewriteCategory) {
+            ++noDropVisits;
+            gl::ScratchString unusedScope;
+            ASSERT_FALSE(rewriteCategory([](const gl::WorkInstruction&) { return true; }, unusedScope));
+        });
+    ASSERT_EQ(noDropVisits, 1);
+
+    std::string copiedScope;
+    gl::forEachSubproofParkKey(mb, gl::ImplicationSubproofs::kJointParkCategory,
+        [&](gl::StatementKey key, gl::ScratchArena&, gl::ScratchArena&, auto&& rewriteCategory) {
+            ASSERT_EQ(key.validity, subId);
+            gl::ScratchString outScope;
+            ASSERT_TRUE(rewriteCategory([](const gl::WorkInstruction&) { return false; }, outScope));
+            copiedScope = outScope.toStdString();
+        });
+    ASSERT_EQ(copiedScope, subScope);
+    const gl::IntegrationEntryMap remainingParks = gl::admissionIntegrationRecordsAt(
+        mb.overallHashMemory.rejectedMapSubproof, parkPk, mb.valueInterner);
+    ASSERT_EQ(remainingParks.size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE(gl::equalSpans(
+        mb.valueInterner.decodeView(remainingParks.begin()->first.data.front().category),
+        sp("keep_exp22")));
+}
+
+TEST(admission_reshuffle, exp24_leaf_helpers_builder_and_demand_built_contract) {
+    auto sp = [](const char* s) { return gl::StrSpan(s, static_cast<int32_t>(std::strlen(s))); };
+
+    // 1. Leaf span helpers in witness_names.hpp.
+    ASSERT_TRUE(gl::equalSpans(gl::stripUPrefixSpan(sp("u_alpha")), sp("alpha")));
+    ASSERT_TRUE(gl::equalSpans(gl::stripUPrefixSpan(sp("beta")), sp("beta")));
+    ASSERT_TRUE(gl::equalSpans(gl::stripUPrefixSpan(sp("u_")), sp("")));
+    ASSERT_TRUE(gl::isDecimalSpan(sp("0")));
+    ASSERT_TRUE(gl::isDecimalSpan(sp("42")));
+    ASSERT_FALSE(gl::isDecimalSpan(sp("")));
+    ASSERT_FALSE(gl::isDecimalSpan(sp("4a")));
+
+    const gl::StrSpan hay[3] = { sp("x"), sp("y"), sp("z") };
+    ASSERT_FALSE(gl::spanListContains(nullptr, 0, sp("x")));
+    ASSERT_TRUE(gl::spanListContains(hay, 3, sp("y")));
+    ASSERT_FALSE(gl::spanListContains(hay, 3, sp("w")));
+
+    const gl::StrReplacement pairs[2] = { { sp("k1"), sp("v1") }, { sp("k2"), sp("v2") } };
+    ASSERT_FALSE(gl::replacementPairsContainKey(nullptr, 0, sp("k1")));
+    ASSERT_TRUE(gl::replacementPairsContainKey(pairs, 2, sp("k2")));
+    ASSERT_FALSE(gl::replacementPairsContainKey(pairs, 2, sp("k3")));
+
+    gl::StrSpan dupArr[5] = { sp("b"), sp("a"), sp("b"), sp("c"), sp("a") };
+    ASSERT_EQ(gl::sortUniqueSpans(dupArr, 5), 3);
+    ASSERT_EQ(dupArr[0].toStdString(), std::string("a"));
+    ASSERT_EQ(dupArr[1].toStdString(), std::string("b"));
+    ASSERT_EQ(dupArr[2].toStdString(), std::string("c"));
+    ASSERT_EQ(gl::sortUniqueSpans(nullptr, 0), 0);
+
+    gl::StrSpan sortedSp[4];
+    int32_t sortedSpN = 0;
+    gl::insertSortedUniqueSpan(sortedSp, sortedSpN, 4, sp("c"), "cap");
+    gl::insertSortedUniqueSpan(sortedSp, sortedSpN, 4, sp("a"), "cap");
+    gl::insertSortedUniqueSpan(sortedSp, sortedSpN, 4, sp("c"), "cap");
+    gl::insertSortedUniqueSpan(sortedSp, sortedSpN, 4, sp("b"), "cap");
+    ASSERT_EQ(sortedSpN, 3);
+    ASSERT_TRUE(gl::sortedSpansContain(sortedSp, sortedSpN, sp("b")));
+    ASSERT_FALSE(gl::sortedSpansContain(sortedSp, sortedSpN, sp("d")));
+
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchScope scope(strings);
+    ASSERT_EQ(gl::workerScratchSlot(4), 3u);
+    ASSERT_TRUE(gl::equalSpans(gl::CanonicalTemplateMatcher::shapePrefixSpan(sp("op[1,2]")), sp("op")));
+    ASSERT_TRUE(gl::equalSpans(gl::CanonicalTemplateMatcher::shapePrefixSpan(sp("bare")), sp("bare")));
+    ASSERT_TRUE(gl::StrSpan(gl::concatScratch(strings, { sp("") })).empty());
+    const gl::StrSpan catParts[3] = { sp("ab"), sp(""), sp("cde") };
+    ASSERT_EQ(gl::StrSpan(gl::concatScratch(strings, catParts, 3)).toStdString(), std::string("abcde"));
+    ASSERT_EQ(gl::StrSpan(gl::uPrefixScratch(strings, sp("foo"))).toStdString(), std::string("u_foo"));
+    ASSERT_TRUE(gl::StrSpan(gl::buildAtomWithArgsScratch(strings, sp(""), nullptr, 0, sp(""))).empty());
+    const gl::StrSpan singleArg[1] = { sp("x") };
+    const gl::StrSpan singlePref[1] = { sp("u_") };
+    ASSERT_EQ(gl::StrSpan(gl::buildAtomWithArgsScratch(strings, sp("(f["), singleArg, 1, sp("])"), singlePref)).toStdString(),
+              std::string("(f[u_x])"));
+    const gl::StrSpan atomArgs[2] = { sp("pi_lev_0_1"), sp("pi_lev_0_2") };
+    ASSERT_EQ(gl::StrSpan(gl::buildAtomWithArgsScratch(strings, sp("!(>["), atomArgs, 2, sp("]"))).toStdString(),
+              std::string("!(>[pi_lev_0_1,pi_lev_0_2]"));
+
+    // 2. DemandBuiltRule::clearTemplates, appendTrigger, appendWitness, populate(..., resetTemplates=false), bindDemandBuiltEntityArgs, groundOrParameters, demandBuiltStrongCopy.
+    gl::DemandBuiltRule dbr;
+    ASSERT_TRUE(dbr.appendTrigger(sp("(p[1])"), gl::DemandBuiltTrigger::CaseDemand, true, true));
+    ASSERT_TRUE(dbr.appendTrigger(sp("(p[1])"), gl::DemandBuiltTrigger::CaseDemand, true, true));
+    ASSERT_EQ(dbr.triggerCount, 1);
+    ASSERT_TRUE(dbr.appendTrigger(sp("(p[1])"), gl::DemandBuiltTrigger::CaseDemand, false, true));
+    ASSERT_EQ(dbr.triggerCount, 2);
+    ASSERT_TRUE(dbr.appendTrigger(sp("(p[1])"), gl::DemandBuiltTrigger::Goal, true, true));
+    ASSERT_EQ(dbr.triggerCount, 3);
+    dbr.appendWitness(sp("(w[1,marker])"));
+    ASSERT_EQ(dbr.witnessCount, 1);
+    ASSERT_EQ(dbr.witnessSpan(0).toStdString(), std::string("(w[1,marker])"));
+
+    const std::string huge(gl::kDemandBuiltTriggerTextCap, 'z');
+    ASSERT_FALSE(dbr.appendTrigger(gl::StrSpan(huge), gl::DemandBuiltTrigger::CaseDemand, false, false));
+    gl::DemandBuiltRule capRule;
+    for (int32_t k = 0; k < gl::kDemandBuiltTriggerCap; ++k)
+        ASSERT_TRUE(capRule.appendTrigger(sp("a"), gl::DemandBuiltTrigger::CaseDemand, false, false));
+    ASSERT_FALSE(capRule.appendTrigger(sp("a"), gl::DemandBuiltTrigger::CaseDemand, false, false));
+
+    gl::ParsedImplicationChain<gl::kDemandBuiltPremiseCap, gl::kDemandBuiltBoundCap> chain;
+    ASSERT_TRUE(chain.parse(sp("(>[x](p[x])(q[x]))")));
+    gl::populateDemandBuiltRuleCommon(chain, sp("(q[x])"), gl::DemandBuiltKind::OrHead, nullptr, nullptr, dbr, false);
+    ASSERT_EQ(dbr.triggerCount, 3);
+    ASSERT_EQ(dbr.witnessCount, 1);
+    dbr.clearTemplates();
+    ASSERT_EQ(dbr.triggerCount, 0);
+    ASSERT_EQ(dbr.triggersLength, 0);
+    ASSERT_EQ(dbr.witnessCount, 0);
+    ASSERT_EQ(dbr.witnessLength, 0);
+
+    static constexpr char kLeSig[] = "(f[u_1,u_2])";
+    gl::StaticLogicalEntity le;
+    le.signature = gl::StrSpan(kLeSig, static_cast<int32_t>(sizeof(kLeSig) - 1));
+    gl::StrSpan entParams[gl::ExecutionParameters::MAX_ARITY];
+    gl::StrSpan entArgs[gl::ExecutionParameters::MAX_ARITY];
+    int32_t entParamN = 0;
+    ASSERT_TRUE(gl::bindDemandBuiltEntityArgs(le, sp("(f[a,b])"), entParams, entArgs, entParamN));
+    ASSERT_EQ(entParamN, 2);
+    ASSERT_EQ(entArgs[1].toStdString(), std::string("b"));
+    ASSERT_FALSE(gl::bindDemandBuiltEntityArgs(le, sp("(f[a])"), entParams, entArgs, entParamN));
+
+    char groundBuf[64];
+    const int32_t groundLen = gl::groundOrParameters(sp("(rel[u_2,u_1,u_foo,u_])"), sp("(or2[A,B])"), groundBuf, static_cast<int32_t>(sizeof(groundBuf)));
+    ASSERT_EQ(std::string(groundBuf, groundLen), std::string("(rel[B,A,u_foo,u_])"));
+
+    gl::ParsedImplicationChain<gl::kDemandBuiltPremiseCap, gl::kDemandBuiltBoundCap> strongChain;
+    ASSERT_TRUE(strongChain.parse(sp("(>[1,3](in[1,S])(p[1,3]))")));
+    gl::DemandBuiltRule strongRule;
+    gl::populateDemandBuiltRuleCommon(strongChain, sp("(p[1,3])"), gl::DemandBuiltKind::OrHead, nullptr, nullptr, strongRule);
+    char strongBuf[128];
+    const int32_t strongLen = gl::demandBuiltStrongCopy(strongRule, 0, sp("3"), strongBuf, static_cast<int32_t>(sizeof(strongBuf)));
+    ASSERT_EQ(std::string(strongBuf, strongLen), std::string("(>[4](in[u_3,S])(p[u_3,4]))"));
+
+    // 3. IntegrationInstructionBuilder helpers & analyzeDemandBuiltRule on FTA definitions.
+    gl::tests::ProverFixture fx("FTA");
+    const gl::StrSpan prem[1] = { sp("(in[u_x,u_S])") };
+    const gl::ScratchString collapsed = gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegrationScratch(
+        fx.integrationBuilder, strings, prem, 1, sp("(p[u_x])"));
+    ASSERT_EQ(gl::StrSpan(collapsed).toStdString(), std::string("(>[](in[u_x,u_S])(p[u_x]))"));
+
+    const gl::StrSpan piPrem[1] = { sp("(in[pi_lev_1_0,u_S])") };
+    const gl::ScratchString keptPi = gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegrationScratch(
+        fx.integrationBuilder, strings, piPrem, 1, sp("(p[pi_lev_1_0])"));
+    ASSERT_EQ(gl::StrSpan(keptPi).toStdString(), std::string("(>[pi_lev_1_0](in[pi_lev_1_0,u_S])(p[pi_lev_1_0]))"));
+
+    const gl::StrSpan noPrem[1] = { sp("(in[1,2])") };
+    const gl::ScratchString emptyBinder = gl::tests::IntegrationInstructionFixture::reconstructImplicationForIntegrationScratch(
+        fx.integrationBuilder, strings, noPrem, 1, sp("(p[1,2])"));
+    ASSERT_EQ(gl::StrSpan(emptyBinder).toStdString(), std::string("(>[](in[1,2])(p[1,2]))"));
+
+    gl::StrSpan unchOut[gl::ExecutionParameters::MAX_KEY_SLOTS];
+    const gl::StrSpan unchPrem[1] = { sp("(q[u_z,u_a])") };
+    ASSERT_EQ(fx.integrationBuilder.collectUnchangeables(sp("(h[u_b,u_a])"), unchPrem, 1, unchOut, gl::ExecutionParameters::MAX_KEY_SLOTS), 3);
+    ASSERT_EQ(unchOut[0].toStdString(), std::string("a"));
+    ASSERT_EQ(unchOut[1].toStdString(), std::string("b"));
+    ASSERT_EQ(unchOut[2].toStdString(), std::string("z"));
+
+    const gl::LogicalEntity* bez1 = fx.definitions.compiledEntity(sp("bez1"));
+    ASSERT_TRUE(bez1 != nullptr && bez1->integrationImplications.size() > 5u);
+    {
+        gl::Memory mbLev;
+        mbLev.level = 3;
+        gl::StrSpan expPrems[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+        gl::StrSpan expHead;
+        const int32_t premN3 = fx.integrationBuilder.expandIntegrationCompactScratch(strings,
+            gl::StrSpan(bez1->integrationImplications[5].compact), mbLev, expPrems,
+            gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, expHead);
+        ASSERT_TRUE(premN3 > 0);
+        bool sawLev3 = false;
+        for (int32_t p = 0; p < premN3 && !sawLev3; ++p)
+            sawLev3 = gl::containsSpan(expPrems[p], sp("pi_lev_3_"));
+        ASSERT_TRUE(sawLev3);
+
+        mbLev.level = -1;
+        const int32_t premNeg = fx.integrationBuilder.expandIntegrationCompactScratch(strings,
+            gl::StrSpan(bez1->integrationImplications[5].compact), mbLev, expPrems,
+            gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, expHead);
+        ASSERT_EQ(premNeg, premN3);
+        bool sawNeg = false;
+        for (int32_t p = 0; p < premNeg && !sawNeg; ++p)
+            sawNeg = gl::containsSpan(expPrems[p], sp("pi_lev__"));
+        ASSERT_TRUE(sawNeg);
+    }
+    const gl::StrSpan anchorArgs[1] = { sp("A") };
+    gl::DemandBuiltRule rejectedDbr;
+    ASSERT_FALSE(gl::analyzeDemandBuiltRule(sp("(>[1](Anchor[1])(not_an_entity[1]))"),
+        sp("(c[A])"), fx.definitions, sp("Anchor"), anchorArgs, 1, rejectedDbr));
+
+    const gl::StrSpan exChain[2] = { sp("(op[1,pi_lev_0_3])"), sp("(eq[pi_lev_0_3,2])") };
+    bool hasPi = false;
+    const gl::ScratchString expandedEx = fx.integrationBuilder.expandSignatureForIntegrationScratch(
+        strings, sp("existence"), exChain, 2, sp("(h[1,2])"), &hasPi);
+    ASSERT_TRUE(hasPi);
+    ASSERT_TRUE(gl::startsWithSpan(gl::StrSpan(expandedEx), "!(>[pi_lev_0_3]", 15));
+}
+
+TEST(admission_reshuffle, exp25_replay_and_contradiction_helpers_contract) {
+    const auto sp = [](const char* s) { return gl::StrSpan(s, static_cast<int32_t>(std::strlen(s))); };
+
+    // 1. gl::allocScratchArray<T>: zero-count base pointer, alignment, and optional zero-fill.
+    gl::ScratchArena& gen = gl::workerGenScratch();
+    gl::ScratchScope genFrame(gen);
+    int64_t* emptyArr = gl::allocScratchArray<int64_t>(gen, 0, true);
+    ASSERT_TRUE(emptyArr != nullptr);
+    ASSERT_EQ(reinterpret_cast<std::uintptr_t>(emptyArr) % alignof(int64_t), static_cast<std::uintptr_t>(0));
+    int32_t* uninitArr = gl::allocScratchArray<int32_t>(gen, 3);
+    ASSERT_TRUE(uninitArr != nullptr);
+    ASSERT_EQ(reinterpret_cast<std::uintptr_t>(uninitArr) % alignof(int32_t), static_cast<std::uintptr_t>(0));
+    int64_t* zeroArr = gl::allocScratchArray<int64_t>(gen, 4, true);
+    ASSERT_EQ(reinterpret_cast<std::uintptr_t>(zeroArr) % alignof(int64_t), static_cast<std::uintptr_t>(0));
+    for (int32_t i = 0; i < 4; ++i) ASSERT_EQ(zeroArr[i], int64_t{0});
+
+    // 2. gl::sortTemplateKeysDecoded: empty, single-element, template+scope tie-break, and statements=true.
+    gl::tests::ProverFixture fx("FTA");
+    gl::Memory& m = fx.body;
+    const gl::NameId scopeA = m.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("branch_a"));
+    const gl::NameId scopeB = m.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("branch_b"));
+    const gl::NameId tBeta = m.templateInterner.encode(sp("(p[2,marker])"));
+    const gl::NameId tAlpha = m.templateInterner.encode(sp("(p[1,marker])"));
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<int64_t> unsorted(&gen, &dirty);
+    gl::PagedVector<int64_t> ordered(&gen, &dirty);
+    gl::sortTemplateKeysDecoded(m, gen, unsorted, ordered);
+    ASSERT_EQ(ordered.size(), 0);
+
+    const int64_t kBeta = gl::packStatementKey(tBeta, scopeA);
+    unsorted.push_back(kBeta);
+    gl::sortTemplateKeysDecoded(m, gen, unsorted, ordered);
+    ASSERT_EQ(ordered.size(), 1);
+    ASSERT_EQ(ordered[0], kBeta);
+
+    ordered.clear();
+    const int64_t kAlphaB = gl::packStatementKey(tAlpha, scopeB);
+    const int64_t kAlphaA = gl::packStatementKey(tAlpha, scopeA);
+    unsorted.push_back(kAlphaB);
+    unsorted.push_back(kAlphaA);
+    gl::sortTemplateKeysDecoded(m, gen, unsorted, ordered);
+    ASSERT_EQ(ordered.size(), 3);
+    ASSERT_EQ(ordered[0], kAlphaA);
+    ASSERT_EQ(ordered[1], kAlphaB);
+    ASSERT_EQ(ordered[2], kBeta);
+
+    gl::PagedVector<int64_t> stmtOrdered(&gen, &dirty);
+    const gl::NameId sZ = m.nameMap.encode(sp("(q[z])"));
+    const gl::NameId sA = m.nameMap.encode(sp("(q[a])"));
+    const int64_t stmtKeys[2] = { gl::packStatementKey(sZ, scopeA), gl::packStatementKey(sA, scopeB) };
+    gl::sortTemplateKeysDecoded(m, gen, 2, [&](int32_t i) { return stmtKeys[i]; }, stmtOrdered, true);
+    ASSERT_EQ(stmtOrdered.size(), 2);
+    ASSERT_EQ(stmtOrdered[0], stmtKeys[1]);
+    ASSERT_EQ(stmtOrdered[1], stmtKeys[0]);
+
+    // 3. RejectedSourceReplay helpers: activeReplayMail, maxOriginsCap, selectRejectedMap, forEachSortedWake,
+    //    deferred wakes, and non-empty descendant/wildcard integration-park wakes (3-arg and 4-arg overloads).
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    ASSERT_EQ(&gl::tests::RejectedSourceReplayFixture::activeReplayMail(m), &m.sameIterationInternalMail);
+    m.replayMailDuringAbsorb = &m.nextIterationInternalMail;
+    ASSERT_EQ(&gl::tests::RejectedSourceReplayFixture::activeReplayMail(m), &m.nextIterationInternalMail);
+    m.replayMailDuringAbsorb = nullptr;
+
+    ASSERT_EQ(gl::tests::RejectedSourceReplayFixture::maxOriginsCap(fx.rejectedSourceReplay),
+              fx.parameters.max_origin_per_expr);
+    fx.parameters.compressor_mode = true;
+    ASSERT_EQ(gl::tests::RejectedSourceReplayFixture::maxOriginsCap(fx.rejectedSourceReplay),
+              fx.parameters.compressor_max_origins_per_expr);
+    fx.parameters.compressor_mode = false;
+
+    ASSERT_EQ(&gl::tests::RejectedSourceReplayFixture::selectRejectedMap<false>(m), &m.overallHashMemory.rejectedMap);
+    ASSERT_EQ(&gl::tests::RejectedSourceReplayFixture::selectRejectedMap<true>(m),
+              &m.overallHashMemory.rejectedMapIntegration);
+
+    int32_t zeroVisits = 0;
+    gl::tests::RejectedSourceReplayFixture::forEachSortedWake(m, gen, strings, 0,
+        [&](int32_t) { return sp(""); }, [&](int32_t) { return gl::NameId{0}; },
+        [&](int32_t, gl::StrSpan, gl::StrSpan) { ++zeroVisits; });
+    ASSERT_EQ(zeroVisits, 0);
+
+    const gl::StrSpan wakeTexts[3] = { sp("(p[u_2,marker])"), sp("(p[u_1,marker])"), sp("(p[u_1,marker])") };
+    const gl::NameId wakeScopes[3] = { scopeA, scopeB, scopeA };
+    std::vector<std::pair<std::string, std::string>> visitedWakes;
+    gl::tests::RejectedSourceReplayFixture::forEachSortedWake(m, gen, strings, 3,
+        [&](int32_t i) { return wakeTexts[i]; }, [&](int32_t i) { return wakeScopes[i]; },
+        [&](int32_t, gl::StrSpan text, gl::StrSpan scope) {
+            visitedWakes.emplace_back(text.toStdString(), scope.toStdString());
+        }, true);
+    const std::string expectedScopeA = m.nameMap.decode(scopeA);
+    const std::string expectedScopeB = m.nameMap.decode(scopeB);
+    ASSERT_TRUE(expectedScopeA < expectedScopeB);
+    ASSERT_EQ(visitedWakes.size(), static_cast<std::size_t>(3));
+    ASSERT_EQ(visitedWakes[0].first, std::string("(p[1,marker])"));
+    ASSERT_EQ(visitedWakes[0].second, expectedScopeA);
+    ASSERT_EQ(visitedWakes[1].first, std::string("(p[1,marker])"));
+    ASSERT_EQ(visitedWakes[1].second, expectedScopeB);
+    ASSERT_EQ(visitedWakes[2].first, std::string("(p[2,marker])"));
+    ASSERT_EQ(visitedWakes[2].second, expectedScopeA);
+
+    m.lbMemory.canonicalUses.deferWakes = true;
+    ASSERT_TRUE(gl::tests::RejectedSourceReplayFixture::queueCanonicalWake(
+        fx.rejectedSourceReplay, m, sp("(p[1,marker])"), sp("main"), 1));
+    ASSERT_EQ(m.lbMemory.canonicalUses.wakeKinds.count(), 1);
+    fx.rejectedSourceReplay.drainCanonicalWakes(m);
+    ASSERT_FALSE(m.lbMemory.canonicalUses.deferWakes);
+    ASSERT_EQ(m.lbMemory.canonicalUses.wakeKinds.count(), 0);
+
+    gl::PagedVector<int64_t> emptyParks(&gen, &dirty);
+    fx.rejectedSourceReplay.wakeDescendantIntegrationParks(m, sp("(p[1,marker])"), sp("main"));
+    fx.rejectedSourceReplay.wakeDescendantIntegrationParks(m, sp("(p[1,marker])"), sp("main"), emptyParks);
+    fx.rejectedSourceReplay.wakeWildcardIntegrationParks(m, sp("(p[1,marker])"), sp("main"));
+    fx.rejectedSourceReplay.wakeWildcardIntegrationParks(m, sp("(p[1,marker])"), sp("main"), emptyParks);
+
+    const gl::NameId catcherScope = m.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("is_(in3[marker1,marker2,u_9,u_5])_int_1_int_2"));
+    const gl::NameId servedScope = m.nameMap.encodePush(catcherScope, sp("ordis_(or1[5,6])_((in[5,6]))"));
+    const std::string servedSpelling = m.nameMap.decode(servedScope);
+    const std::string branchASpelling = m.nameMap.decode(scopeA);
+    const int lvZero[1] = { 0 };
+    fx.rejectedSources.updateRejectedMapIntegration(
+        sp("(p[1,marker])"), sp("(e[1])"), 0, 1, lvZero, 1, m.overallHashMemory, m, gl::StrSpan(servedSpelling));
+    fx.rejectedSources.updateRejectedMapIntegration(
+        sp("(q[9,marker])"), sp("(e[9])"), 0, 1, lvZero, 1, m.overallHashMemory, m, gl::StrSpan(servedSpelling));
+    fx.rejectedSources.updateRejectedMapIntegration(
+        sp("(p[2,marker])"), sp("(e[2])"), 0, 1, lvZero, 1, m.overallHashMemory, m, sp("main"));
+
+    m.lbMemory.canonicalUses.deferWakes = true;
+    const int64_t expectedServedWake = gl::packStatementKey(m.templateInterner.encode(sp("(p[1,marker])")), servedScope);
+    const int64_t wrongPredWake = gl::packStatementKey(m.templateInterner.encode(sp("(q[9,marker])")), servedScope);
+    fx.rejectedSourceReplay.wakeDescendantIntegrationParks(m, sp("(p[99,marker])"), sp("main"));
+    ASSERT_TRUE(m.lbMemory.canonicalUses.wakeKinds.find(expectedServedWake) != nullptr);
+    ASSERT_TRUE(m.lbMemory.canonicalUses.wakeKinds.find(wrongPredWake) == nullptr);
+    m.lbMemory.canonicalUses.wakeKinds.resetToFresh();
+
+    gl::PagedVector<int64_t> preServed(&gen, &dirty);
+    preServed.push_back(expectedServedWake);
+    fx.rejectedSourceReplay.wakeDescendantIntegrationParks(m, sp("(p[99,marker])"), sp("main"), preServed);
+    ASSERT_TRUE(m.lbMemory.canonicalUses.wakeKinds.find(expectedServedWake) != nullptr);
+    m.lbMemory.canonicalUses.wakeKinds.resetToFresh();
+
+    const gl::NameId mainP2 = m.templateInterner.encode(sp("(p[2,marker])"));
+    const int64_t mainP2Key = gl::packStatementKey(mainP2, gl::NameMap::MAIN_ID);
+    const int64_t expectedWildcardWake = gl::packStatementKey(mainP2, scopeA);
+    fx.rejectedSourceReplay.wakeWildcardIntegrationParks(m, sp("(p[pi_,marker])"), gl::StrSpan(branchASpelling));
+    ASSERT_TRUE(m.lbMemory.canonicalUses.wakeKinds.find(expectedWildcardWake) != nullptr);
+    m.lbMemory.canonicalUses.wakeKinds.resetToFresh();
+
+    gl::PagedVector<int64_t> preVisible(&gen, &dirty);
+    preVisible.push_back(mainP2Key);
+    fx.rejectedSourceReplay.wakeWildcardIntegrationParks(m, sp("(p[pi_,marker])"), gl::StrSpan(branchASpelling), preVisible);
+    ASSERT_TRUE(m.lbMemory.canonicalUses.wakeKinds.find(expectedWildcardWake) != nullptr);
+    m.lbMemory.canonicalUses.wakeKinds.resetToFresh();
+    m.lbMemory.canonicalUses.deferWakes = false;
+
+    // 4. ContradictionDemand: drain with duplicate-argument compound prepares the sorted-unique unchangeables key.
+    m.level = 1;
+    m.startInt = 0;
+    m.startIntPi = 0;
+    gl::ImplicationSubproofs::stageContradictionDemand(m, sp("(minimum[1,4,1,9])"), scopeA);
+    m.lbMemory.contradictionScopes.insert(static_cast<int64_t>(scopeA), 0);
+    fx.contradictionDemand.drainContradictionDemands(m);
+    ASSERT_EQ(m.pendingContradictionDemands.size(), 0);
+    ASSERT_TRUE(m.integrationPreparedMarker.count() > 0);
+    gl::StrSpan contraArgs[4] = { sp("9"), sp("1"), sp("4"), sp("1") };
+    ASSERT_EQ(gl::sortUniqueSpans(contraArgs, 4), 3);
+    ASSERT_EQ(contraArgs[0].toStdString(), std::string("1"));
+    ASSERT_EQ(contraArgs[1].toStdString(), std::string("4"));
+    ASSERT_EQ(contraArgs[2].toStdString(), std::string("9"));
+    const gl::NameId preparedTemplate = m.templateInterner.lookup(sp("(minimum[1,4,1,9])"));
+    ASSERT_NE(preparedTemplate, 0);
+    ASSERT_TRUE(m.integrationPreparedMarker.contains(gl::packStatementKey(preparedTemplate, scopeA)));
+}
+
+TEST(admission_reshuffle, exp27_mark_arg_exact_arg_and_helpers_contract) {
+    auto sp = [](const char* s) { return gl::StrSpan(s, static_cast<int32_t>(std::strlen(s))); };
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchArena& gen = gl::workerGenScratch();
+
+    // 1. gl::markArgScratch: single/repeated replacement, absent token, boundary safety, and cursor rewind.
+    const gl::ArenaOffset sMark = strings.cursor();
+    {
+        gl::ScratchScope scope(strings);
+        ASSERT_EQ(gl::StrSpan(gl::markArgScratch(strings, sp("(P[a,b,a])"), sp("a"))).toStdString(),
+            std::string("(P[marker,b,marker])"));
+        ASSERT_EQ(gl::StrSpan(gl::markArgScratch(strings, sp("(P[a,ab])"), sp("a"))).toStdString(),
+            std::string("(P[marker,ab])"));
+        ASSERT_EQ(gl::StrSpan(gl::markArgScratch(strings, sp("(P[x,y])"), sp("z"))).toStdString(),
+            std::string("(P[x,y])"));
+    }
+    ASSERT_EQ(strings.cursor(), sMark);
+
+    // 2. gl::exprHasExactArg: exact match on positive and negated atoms without u_-stripping (unlike namesArgument).
+    ASSERT_TRUE(gl::exprHasExactArg(sp("(P[a,b])"), sp("a")));
+    ASSERT_TRUE(gl::exprHasExactArg(sp("!(P[u_1,2])"), sp("u_1")));
+    ASSERT_FALSE(gl::exprHasExactArg(sp("(P[u_1,2])"), sp("1")));
+    ASSERT_FALSE(gl::exprHasExactArg(sp("(P[1,2])"), sp("u_1")));
+    ASSERT_FALSE(gl::exprHasExactArg(sp("(P[1,2])"), sp("P")));
+    ASSERT_FALSE(gl::exprHasExactArg(sp("(c)"), sp("c")));
+
+    // gl::exprHoldsMarker: a demand text has a marker among its arguments, positive or negated; a name that
+    // only contains the word, the predicate's own name and a marker-free expression do not count.
+    ASSERT_TRUE(gl::exprHoldsMarker(sp("(P[a,marker])")));
+    ASSERT_TRUE(gl::exprHoldsMarker(sp("!(P[marker,b])")));
+    ASSERT_TRUE(gl::exprHoldsMarker(sp("(P[marker1,marker2])")));
+    ASSERT_TRUE(gl::exprHoldsMarker(sp("(P[a,marker2])")));
+    ASSERT_FALSE(gl::exprHoldsMarker(sp("(P[a,b])")));
+    ASSERT_FALSE(gl::exprHoldsMarker(sp("(P[a,marker_copy])")));
+    ASSERT_FALSE(gl::exprHoldsMarker(sp("(P[u_marker,b])")));
+    ASSERT_FALSE(gl::exprHoldsMarker(sp("(marker[a,b])")));
+    ASSERT_FALSE(gl::exprHoldsMarker(sp("(c)")));
+
+    // 3. ScopedExistenceIdCache backed by gl::allocScratchArray: inactive versus active lifetime and cleanup.
+    gl::Memory mb;
+    const gl::ArenaOffset gMark = gen.cursor();
+    {
+        gl::ScopedExistenceIdCache disabledCache(mb, gen, /*requireUnbound=*/true, /*enable=*/false);
+        ASSERT_TRUE(mb.existenceIdCache == nullptr);
+        ASSERT_EQ(gen.cursor(), gMark);
+    }
+    ASSERT_EQ(gen.cursor(), gMark);
+    {
+        gl::ScopedExistenceIdCache activeCache(mb, gen, /*requireUnbound=*/true, /*enable=*/true);
+        ASSERT_TRUE(mb.existenceIdCache != nullptr);
+        ASSERT_TRUE(activeCache.cache.keys != nullptr);
+        ASSERT_TRUE(activeCache.cache.ids != nullptr);
+        ASSERT_EQ(activeCache.cache.keys[0], 0);
+        ASSERT_EQ(activeCache.cache.keys[gl::Memory::CanonicalExistenceIdCache::kSlots - 1], 0);
+        ASSERT_TRUE(gen.cursor() > gMark);
+    }
+    ASSERT_TRUE(mb.existenceIdCache == nullptr);
+    ASSERT_EQ(gen.cursor(), gMark);
+
+    // 4. IntegrationProcessor::spanSetContains delegates to gl::sortedSpansContain.
+    const gl::StrSpan sorted[3] = { sp("1"), sp("4"), sp("9") };
+    ASSERT_FALSE(gl::tests::IntegrationProcessorFixture::spanSetContains(sorted, 0, sp("1")));
+    ASSERT_TRUE(gl::tests::IntegrationProcessorFixture::spanSetContains(sorted, 1, sp("1")));
+    ASSERT_TRUE(gl::tests::IntegrationProcessorFixture::spanSetContains(sorted, 3, sp("4")));
+    ASSERT_FALSE(gl::tests::IntegrationProcessorFixture::spanSetContains(sorted, 3, sp("5")));
+}
+
+TEST(admission_reshuffle, has_recursion_admission_status_latch_tracks_zero_one_and_clear) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory m;
+    ASSERT_FALSE(m.lbMemory.hasRecursionAdmissionStatus);
+    drainStatusRecord(ea, m, /*recordFlag=*/false, /*seededStatus=*/0);
+    ASSERT_FALSE(m.lbMemory.hasRecursionAdmissionStatus);
+    // Statement deposit skips DOOR_ADMISSION_RECURSION when latch is false and
+    // admissionMap has no recursion-owned or bit-2 status entries.
+    const int levels[] = {0};
+    const int32_t beforeCount = m.overallHashMemory.admissionMap.count();
+    const int32_t beforeEntries = m.overallHashMemory.admissionMap.inner().blobCount();
+    ea.statementMemory.addExprToMemoryBlock(gl::StrSpan("(in2[10,20,3])"), m,
+        0, 1, levels, 1, gl::TransientOrigin{true, gl::OriginTag::taskFormulation, nullptr, 0},
+        -1, -1, gl::StrSpan("main", 4), false);
+    ASSERT_EQ(m.overallHashMemory.admissionMap.count(), beforeCount);
+    ASSERT_EQ(m.overallHashMemory.admissionMap.inner().blobCount(), beforeEntries);
+    ASSERT_FALSE(m.lbMemory.hasRecursionAdmissionStatus);
+    ASSERT_EQ(m.lbMemory.admissionStatusCheckedCount, beforeCount);
+    ASSERT_EQ(m.lbMemory.admissionStatusCheckedEntries, beforeEntries);
+
+    // Direct new-key status-1 insert is caught by the watermark on next deposit.
+    const int64_t newRecPk = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(in2[marker,10,3])", "main");
+    auto& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::insertAdmissionValue(m.overallHashMemory.admissionMap, newRecPk,
+        gl::AdmissionMapValue({ m.valueInterner.encode("10"), m.valueInterner.encode("3") },
+            {}, 1, 1, /*flag_=*/true, /*inductionHypothesis_=*/false, /*recursionStatus_=*/false),
+        m.valueInterner, gArena);
+    ea.statementMemory.addExprToMemoryBlock(gl::StrSpan("(in2[10,21,3])"), m,
+        0, 1, levels, 1, gl::TransientOrigin{true, gl::OriginTag::taskFormulation, nullptr, 0},
+        -1, -1, gl::StrSpan("main", 4), false);
+    ASSERT_TRUE(m.lbMemory.hasRecursionAdmissionStatus);
+
+    m.lbMemory.clearDischargeableContainers();
+    ASSERT_FALSE(m.lbMemory.hasRecursionAdmissionStatus);
+    ASSERT_EQ(m.lbMemory.admissionStatusCheckedCount, -1);
+    ASSERT_EQ(m.lbMemory.admissionStatusCheckedEntries, -1);
+    drainStatusRecord(ea, m, /*recordFlag=*/true, /*seededStatus=*/-1);
+    ASSERT_TRUE(m.lbMemory.hasRecursionAdmissionStatus);
+    m.dischargeStatementContent(gArena);
+    ASSERT_FALSE(m.lbMemory.hasRecursionAdmissionStatus);
+}
+
+TEST(admission_memory_cluster3a, scratch_atom_walk_and_queue_helpers) {
+    using Fixture = gl::tests::AdmissionMemoryFixture;
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory mb;
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchArena& gen = gl::workerGenScratch();
+    gl::ScratchScope strScope(strings);
+    gl::ScratchScope genScope(gen);
+
+    // copySpanScratch & copyNameIdScratch
+    const std::string sampleText = "(in2[10,20,3])";
+    const gl::ScratchString emptyCopy = Fixture::copySpanScratch(strings, gl::StrSpan());
+    ASSERT_EQ(gl::StrSpan(emptyCopy).len, 0);
+    const gl::ScratchString copied = Fixture::copySpanScratch(strings, gl::StrSpan(sampleText));
+    ASSERT_TRUE(gl::equalSpans(gl::StrSpan(copied), gl::StrSpan(sampleText)));
+    const gl::NameId mainId = mb.nameMap.encode("main");
+    const gl::ScratchString mainCopy = Fixture::copyNameIdScratch(mb.nameMap, mainId, strings);
+    ASSERT_TRUE(gl::equalSpans(gl::StrSpan(mainCopy), gl::StrSpan("main", 4)));
+
+    // isPositiveFlatParenAtom
+    const std::string flatAtom = "(in[x,1])";
+    const std::string nestedParen = "(p[(q[x])])";
+    const std::string noCloseBracket = "(in[x,1)";
+    const std::string shortAtom = "()";
+    ASSERT_TRUE(Fixture::isPositiveFlatParenAtom(gl::StrSpan(flatAtom)));
+    ASSERT_FALSE(Fixture::isPositiveFlatParenAtom(gl::StrSpan(nestedParen)));
+    ASSERT_FALSE(Fixture::isPositiveFlatParenAtom(gl::StrSpan(noCloseBracket)));
+    ASSERT_FALSE(Fixture::isPositiveFlatParenAtom(gl::StrSpan(shortAtom)));
+
+    // findUniqueArgumentPosition (0, 1, 2 occurrences)
+    const std::string twoOcc = "(p[x,y,x])";
+    const std::string tokX = "x";
+    const std::string tokY = "y";
+    const std::string tokZ = "z";
+    gl::StrSpan args[gl::ExecutionParameters::MAX_ARITY];
+    int32_t argN = 0;
+    ASSERT_EQ(Fixture::findUniqueArgumentPosition(gl::StrSpan(twoOcc), gl::StrSpan(tokY), args, argN), 1);
+    ASSERT_EQ(argN, 3);
+    ASSERT_EQ(Fixture::findUniqueArgumentPosition(gl::StrSpan(twoOcc), gl::StrSpan(tokX), args, argN), -1);
+    ASSERT_EQ(Fixture::findUniqueArgumentPosition(gl::StrSpan(twoOcc), gl::StrSpan(tokZ), args, argN), -1);
+
+    // allArgumentsInSpanList (empty allowed, all-in, mixed)
+    const gl::StrSpan allowed[2] = { gl::StrSpan(tokX), gl::StrSpan(tokY) };
+    const gl::StrSpan allIn[2] = { gl::StrSpan(tokY), gl::StrSpan(tokX) };
+    const gl::StrSpan mixed[2] = { gl::StrSpan(tokX), gl::StrSpan(tokZ) };
+    ASSERT_FALSE(Fixture::allArgumentsInSpanList(allIn, 2, allowed, 0));
+    ASSERT_TRUE(Fixture::allArgumentsInSpanList(allIn, 2, allowed, 2));
+    ASSERT_FALSE(Fixture::allArgumentsInSpanList(mixed, 2, allowed, 2));
+
+    // isAdmissionLabelOrPlaceholder
+    const std::string m0 = "marker";
+    const std::string m1 = "marker1";
+    const std::string m2 = "marker2";
+    const std::string pi = "pi_7";
+    ASSERT_TRUE(Fixture::isAdmissionLabelOrPlaceholder(gl::StrSpan(m0)));
+    ASSERT_TRUE(Fixture::isAdmissionLabelOrPlaceholder(gl::StrSpan(m1)));
+    ASSERT_TRUE(Fixture::isAdmissionLabelOrPlaceholder(gl::StrSpan(m2)));
+    ASSERT_TRUE(Fixture::isAdmissionLabelOrPlaceholder(gl::StrSpan(pi)));
+    ASSERT_FALSE(Fixture::isAdmissionLabelOrPlaceholder(gl::StrSpan(tokX)));
+
+    // chooseFreeSmallDigit (empty, partial, full)
+    const std::string d1 = "1", d2 = "2", d3 = "3", d4 = "4";
+    const gl::StrSpan firstTwo[2] = { gl::StrSpan(d1), gl::StrSpan(d2) };
+    const gl::StrSpan allFour[4] = { gl::StrSpan(d1), gl::StrSpan(d2), gl::StrSpan(d3), gl::StrSpan(d4) };
+    ASSERT_TRUE(gl::equalSpans(Fixture::chooseFreeSmallDigit(nullptr, 0), gl::StrSpan(d1)));
+    ASSERT_TRUE(gl::equalSpans(Fixture::chooseFreeSmallDigit(firstTwo, 2), gl::StrSpan(d3)));
+    ASSERT_TRUE(Fixture::chooseFreeSmallDigit(allFour, 4).empty());
+
+    // walkInstructionAndSubtree (nested and, walked, skipA before descent, early stop, nullptr walked)
+    const std::string rootSig = "(root[u_1])";
+    const std::string subSig = "(andSub[u_1])";
+    const std::string leafA = "(leafA[u_1])";
+    const std::string leafB = "(leafB[u_1])";
+    const std::string leafC = "(leafC[u_1])";
+    gl::WorkInstruction wi(&gen);
+    const int32_t e0 = wi.elemMark();
+    wi.addElement(gl::StrSpan(subSig));
+    wi.addElement(gl::StrSpan(leafA));
+    wi.commitEntity(gl::StrSpan("existence", 9), gl::StrSpan(rootSig), gl::StrSpan(), 1, e0);
+    const int32_t e1 = wi.elemMark();
+    wi.addElement(gl::StrSpan(leafB));
+    wi.addElement(gl::StrSpan(leafC));
+    wi.commitEntity(gl::StrSpan("and", 3), gl::StrSpan(subSig), gl::StrSpan(), 1, e1);
+    bool walked[gl::ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+    int32_t seenCount = 0;
+    ASSERT_FALSE((Fixture::walkInstructionAndSubtree<false, true, false>(wi, 0, walked, 0, gl::StrSpan(), gl::StrSpan(),
+        [&](gl::StrSpan) { ++seenCount; return false; })));
+    ASSERT_EQ(seenCount, 3);
+    // Skipping subSig via skipA or skipB prevents descent into leafB and leafC.
+    bool walkedSkip[gl::ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+    int32_t skipCount = 0;
+    ASSERT_FALSE((Fixture::walkInstructionAndSubtree<false, true, true>(wi, 0, walkedSkip, 0, gl::StrSpan(subSig), gl::StrSpan(),
+        [&](gl::StrSpan) { ++skipCount; return false; })));
+    ASSERT_EQ(skipCount, 1);
+    bool walkedSkipB[gl::ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+    int32_t skipBCount = 0;
+    ASSERT_FALSE((Fixture::walkInstructionAndSubtree<false, true, true>(wi, 0, walkedSkipB, 0, gl::StrSpan(), gl::StrSpan(subSig),
+        [&](gl::StrSpan) { ++skipBCount; return false; })));
+    ASSERT_EQ(skipBCount, 1);
+    // Shared DAG child deduplication when HasWalked=true versus duplicate visit when HasWalked=false.
+    gl::WorkInstruction wiDag(&gen);
+    const int32_t dagMark0 = wiDag.elemMark();
+    wiDag.addElement(gl::StrSpan(subSig));
+    wiDag.addElement(gl::StrSpan(subSig));
+    wiDag.addElement(gl::StrSpan(leafA));
+    wiDag.commitEntity(gl::StrSpan("existence", 9), gl::StrSpan(rootSig), gl::StrSpan(), 1, dagMark0);
+    const int32_t dagMark1 = wiDag.elemMark();
+    wiDag.addElement(gl::StrSpan(leafB));
+    wiDag.commitEntity(gl::StrSpan("and", 3), gl::StrSpan(subSig), gl::StrSpan(), 1, dagMark1);
+    bool walkedDag[gl::ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+    int32_t dagWalkedCount = 0;
+    ASSERT_FALSE((Fixture::walkInstructionAndSubtree<false, true, false>(wiDag, 0, walkedDag, 0, gl::StrSpan(), gl::StrSpan(),
+        [&](gl::StrSpan) { ++dagWalkedCount; return false; })));
+    ASSERT_EQ(dagWalkedCount, 2);
+    int32_t dagUnwalkedCount = 0;
+    ASSERT_FALSE((Fixture::walkInstructionAndSubtree<false, false, false>(wiDag, 0, nullptr, 0, gl::StrSpan(), gl::StrSpan(),
+        [&](gl::StrSpan) { ++dagUnwalkedCount; return false; })));
+    ASSERT_EQ(dagUnwalkedCount, 3);
+    // HasWalked=false + early stop on leafB returns true.
+    ASSERT_TRUE((Fixture::walkInstructionAndSubtree<false, false, false>(wi, 0, nullptr, 0, gl::StrSpan(), gl::StrSpan(),
+        [&](gl::StrSpan element) { return gl::equalSpans(element, gl::StrSpan(leafB)); })));
+    // VisitAndNodes=true matches nested "and" signatures ahead of descent (instructionEntityNames contract).
+    ASSERT_TRUE((Fixture::walkInstructionAndSubtree<true, false, false>(wi, 0, nullptr, 0, gl::StrSpan(), gl::StrSpan(),
+        [&](gl::StrSpan element) { return gl::equalSpans(element, gl::StrSpan(subSig)); })));
+    ASSERT_FALSE((Fixture::walkInstructionAndSubtree<false, false, false>(wi, 0, nullptr, 0, gl::StrSpan(), gl::StrSpan(),
+        [&](gl::StrSpan element) { return gl::equalSpans(element, gl::StrSpan(subSig)); })));
+    ASSERT_TRUE(gl::AdmissionMemory::instructionEntityNames(wi, 0, gl::StrSpan(subSig)));
+    ASSERT_TRUE(gl::AdmissionMemory::instructionEntityNames(wi, 0, gl::StrSpan(leafC)));
+    ASSERT_FALSE(gl::AdmissionMemory::instructionEntityNames(wi, 0, gl::StrSpan("(missing[u_1])", 14)));
+}
+
+TEST(admission_memory_cluster3a, demand_gates_blob_ops_shots_and_anchor_helpers) {
+    using Fixture = gl::tests::AdmissionMemoryFixture;
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory mb;
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchArena& gen = gl::workerGenScratch();
+    gl::ScratchScope strScope(strings);
+    gl::ScratchScope genScope(gen);
+
+    const gl::NameId mainId = mb.nameMap.encode("main");
+    const std::string mainName = "main";
+    const std::string missingScope = "missing_scope_cluster3a";
+    const gl::NameId childId = mb.nameMap.encodePush(mainId, "cluster3a_child");
+
+    // resolveAlgebraAdmissionScopes
+    gl::NameId ownerScope = 0;
+    gl::NameId comparisonScope = 0;
+    ASSERT_FALSE(Fixture::resolveAlgebraAdmissionScopes(mb, gl::StrSpan(missingScope), ownerScope, comparisonScope));
+    ASSERT_TRUE(Fixture::resolveAlgebraAdmissionScopes(mb, gl::StrSpan(mainName), ownerScope, comparisonScope));
+    ASSERT_EQ(ownerScope, mainId);
+    ASSERT_EQ(comparisonScope, mainId);
+    comparisonScope = childId;
+    ASSERT_TRUE(Fixture::resolveAlgebraAdmissionScopes(mb, gl::StrSpan(mainName), ownerScope, comparisonScope));
+    ASSERT_EQ(ownerScope, mainId);
+    ASSERT_EQ(comparisonScope, childId);
+
+    // prepareIntegrationDemandContext & selectedIntegrationKeyAdmitsGates
+    const std::string markedAtom = "(in2[1,marker,3])";
+    gl::ScratchString renamedMarked;
+    Fixture::IntegrationDemandContext ctx;
+    ASSERT_FALSE(Fixture::prepareIntegrationDemandContext(ea.admissionMemory, mb,
+        gl::StrSpan(markedAtom), gl::StrSpan(missingScope), 0, nullptr, strings, renamedMarked, ctx));
+    ASSERT_TRUE(Fixture::prepareIntegrationDemandContext(ea.admissionMemory, mb,
+        gl::StrSpan(markedAtom), gl::StrSpan(mainName), 0, nullptr, strings, renamedMarked, ctx));
+    ASSERT_EQ(ctx.scopeId, mainId);
+    ASSERT_FALSE(ctx.gate);
+    const int64_t absentPk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap,
+        gl::StrSpan(renamedMarked), gl::StrSpan(mainName));
+    ASSERT_FALSE(Fixture::selectedIntegrationKeyAdmitsGates(
+        ea.admissionMemory, mb, absentPk, ctx, nullptr, 0, nullptr));
+
+    // Populate absentPk so selectedIntegrationKeyAdmitsGates flips from false to true.
+    gl::ArenaIntegrationMap mapBuilder(&gen, &mb.valueInterner);
+    gl::WorkInstruction seedWi(&gen);
+    const int32_t seedMark = seedWi.elemMark();
+    seedWi.addElement(gl::StrSpan("(in[marker,1])", 13));
+    seedWi.commitEntity(gl::StrSpan("existence", 9), gl::StrSpan(markedAtom), gl::StrSpan(), 1, seedMark);
+    seedWi.setMarkedGoal(gl::StrSpan(markedAtom));
+    seedWi.setGoal(gl::StrSpan(markedAtom));
+    mapBuilder.buildFromCold(mb.overallHashMemory.admissionMapIntegration, absentPk);
+    mapBuilder.findOrEmplaceWork(seedWi, mb.valueInterner);
+    mapBuilder.writeToCold(mb.overallHashMemory.admissionMapIntegration, absentPk);
+    ASSERT_TRUE(Fixture::selectedIntegrationKeyAdmitsGates(
+        ea.admissionMemory, mb, absentPk, ctx, nullptr, 0, nullptr));
+
+    // insertAdmissionBlobAndTrack (flags=0 leaves recursion latch false; recursion flag latches it; duplicate returns false)
+    const int64_t admPk = gl::mintTemplateKey(mb.templateInterner, mb.nameMap,
+        gl::StrSpan(markedAtom), gl::StrSpan(mainName));
+    const int32_t keyIds[1] = { mb.valueInterner.encode("(in2[1,2,3])") };
+    const int32_t remIds[1] = { mb.valueInterner.encode("1") };
+    ASSERT_FALSE(mb.lbMemory.hasRecursionAdmissionStatus);
+    ASSERT_TRUE(Fixture::insertAdmissionBlobAndTrack(mb, admPk, 2, 1,
+        uint8_t(0), keyIds, 1, remIds, 1, gen));
+    ASSERT_FALSE(mb.lbMemory.hasRecursionAdmissionStatus);
+    ASSERT_TRUE(Fixture::insertAdmissionBlobAndTrack(mb, admPk, 2, 1,
+        gl::kAdmissionRecursionFlag, keyIds, 1, remIds, 1, gen));
+    ASSERT_TRUE(mb.lbMemory.hasRecursionAdmissionStatus);
+    ASSERT_FALSE(Fixture::insertAdmissionBlobAndTrack(mb, admPk, 2, 1,
+        gl::kAdmissionRecursionFlag, keyIds, 1, remIds, 1, gen));
+
+    // resolveConfiguredTwoInputOp
+    const std::string in3Core = "in3";
+    const auto slots = Fixture::resolveConfiguredTwoInputOp(ea.admissionMemory, gl::StrSpan(in3Core));
+    ASSERT_EQ(slots.in0, 0);
+    ASSERT_EQ(slots.in1, 1);
+    ASSERT_EQ(slots.outIdx, 2);
+    ASSERT_EQ(slots.opSlot, 3);
+
+    // serveGoalShotsRange (empty range [2,1], marked in2 shot [1,1], and synthetic implication shot [2,2])
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["zzimpl_c3a"] =
+        gl::LogicalEntity("implication",
+            { "(in2[u_1,u_2,u_3])", "(in2[u_2,u_4,u_3])" },
+            "(zzimpl_c3a[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    mb.lbMemory.goalShots.mint(gl::packInt32Pair(
+        mb.valueInterner.encode(markedAtom), static_cast<int32_t>(mainId)));
+    const std::string implShot = "(zzimpl_c3a[1,2,3,4])";
+    const int32_t implShotId = mb.valueInterner.encode(implShot);
+    const int64_t implShotKey = gl::packInt32Pair(implShotId, static_cast<int32_t>(childId));
+    mb.lbMemory.goalShots.mint(implShotKey);
+    ASSERT_EQ(mb.lbMemory.goalShots.count(), 2);
+    const gl::ArenaOffset beforeShotCursor = strings.cursor();
+    const int64_t beforeShotBytes = strings.usedBytes();
+    Fixture::serveGoalShotsRange(ea.admissionMemory, mb, 2, 1, strings);
+    ASSERT_EQ(mb.lbMemory.goalNearMisses.count(), 0);
+    ASSERT_EQ(strings.cursor(), beforeShotCursor);
+    ASSERT_EQ(strings.usedBytes(), beforeShotBytes);
+    Fixture::serveGoalShotsRange(ea.admissionMemory, mb, 1, 1, strings);
+    ASSERT_EQ(mb.lbMemory.goalNearMisses.count(), 0);
+    ASSERT_EQ(mb.lbMemory.goalNearMisses.lookup(implShotKey), 0);
+    ASSERT_EQ(strings.cursor(), beforeShotCursor);
+    ASSERT_EQ(strings.usedBytes(), beforeShotBytes);
+    Fixture::serveGoalShotsRange(ea.admissionMemory, mb, 2, 2, strings);
+    ASSERT_EQ(mb.lbMemory.goalNearMisses.count(), 1);
+    ASSERT_TRUE(mb.lbMemory.goalNearMisses.lookup(implShotKey) != 0);
+    ASSERT_EQ(strings.cursor(), beforeShotCursor);
+    ASSERT_EQ(strings.usedBytes(), beforeShotBytes);
+
+    // isAnchorArgumentAtScope (literal anchor, non-anchor, canonical equality to anchor)
+    const gl::StrSpan anchorName = ea.anchorInfo.nameSpan();
+    const std::string anchorKey = "(" + std::string(anchorName.ptr, static_cast<std::size_t>(anchorName.len)) + "[1,2,3])";
+    mb.setExprKey(anchorKey);
+    gl::StrSpan anchorArgs[gl::ExecutionParameters::MAX_ARITY];
+    const int32_t anchorN = gl::ScopeSyntax::anchorArgumentSpans(
+        mb, anchorName, anchorArgs, gl::ExecutionParameters::MAX_ARITY);
+    ASSERT_EQ(anchorN, 3);
+    const std::string firstAnchor(anchorArgs[0].ptr, static_cast<std::size_t>(anchorArgs[0].len));
+    const std::string nonAnchor = "zzzCluster3aToken";
+    ASSERT_TRUE(Fixture::isAnchorArgumentAtScope(ea.admissionMemory, mb, gl::StrSpan(firstAnchor), mainId));
+    ASSERT_FALSE(Fixture::isAnchorArgumentAtScope(ea.admissionMemory, mb, gl::StrSpan(nonAnchor), mainId));
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ firstAnchor, nonAnchor }, mb.nameMap);
+    const std::vector<char> blob = gl::serializeEquivalenceClass(cls);
+    const int32_t blobLen = static_cast<int32_t>(blob.size());
+    mb.equivalenceClassesMap.inner().assignRun(childId, blob.data(), &blobLen, 1);
+    ea.canonicalizer.initializeCanonicalScope(mb, childId);
+    ea.canonicalizer.rebuildCanonicalScope(mb, childId);
+    ASSERT_TRUE(Fixture::isAnchorArgumentAtScope(ea.admissionMemory, mb, gl::StrSpan(nonAnchor), childId));
+    // Precomputed-anchor path skips literal check and resolves canonical equivalence to anchor.
+    ASSERT_FALSE(Fixture::isAnchorArgumentAtScope(ea.admissionMemory, mb, gl::StrSpan(nonAnchor), mainId, anchorArgs, anchorN));
+    ASSERT_TRUE(Fixture::isAnchorArgumentAtScope(ea.admissionMemory, mb, gl::StrSpan(nonAnchor), childId, anchorArgs, anchorN));
+}
+
+
 

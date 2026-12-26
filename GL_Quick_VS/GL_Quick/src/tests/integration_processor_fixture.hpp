@@ -9,7 +9,6 @@
 #include <utility>
 namespace gl::tests {
 struct IntegrationProcessorFixture {
-template<class Owner, class... Args> static decltype(auto) sortOriginalChainIndex(Owner& target, Args&&... args) { return target.sortOriginalChainIndex(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) spanSetContains(Args&&... args) { return IntegrationProcessor::spanSetContains(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) witnessDoublesAsArgument(Owner& target, Args&&... args) { return target.witnessDoublesAsArgument(std::forward<Args>(args)...); }
 };

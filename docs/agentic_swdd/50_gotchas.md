@@ -615,6 +615,8 @@ See [I-3](30_invariants.md#i-3).
 
 **Fix.** Keep `max_values_for_uncomb_def_sets + max_values_for_def_sets ≤ 3`.
 
+**Narrowed by [D-911](40_decisions.md#d-911).** The anchor step builds its maps from the slot domains and reads no table; `run` builds the `createMapAnchor` table only in a batch whose template addon has a qualifying operator (IncubatorPeano1 and IncubatorPeano2 among the incubators of run `main`). The sizing tension applies to those batches only; the shipped configs exceed the old bound of 3 and run normally ([OPEN-8](10_pipeline/02_conjecturer.md#open-questions)).
+
 ---
 
 <a id="g-31"></a>
@@ -679,7 +681,7 @@ A lookup using the wrong form silently misses. `isAdmittedIntegration` at `logic
 
 **Manifestation.** The hashburst dump shows a `rejectedMap` (or `rejectedMapIntegration`) entry and an `admissionMap` entry with the SAME marker template, and nothing ever revives — the LB derives everything except the parked product. Check the validity halves: the park sits at one scope (`v=main`), the demand at another (`v=main_boundary_ordis_…`). D1 Step 14 was this shape.
 
-**Cause.** Every rendezvous is a packed `(templateId, validityId)` key match. Since `D-341` the wake also walks the demand scope's strict ANCESTORS (a park above the demand is released into the demand's scope and kept), so the surviving mismatches are: the demand strictly BELOW the park arriving FIRST and the park committed later (the park-side D-243 probe is exact; no child index), sibling scopes (never comparable — correct), and the two or-head parks (`rejectedMapOrdis` / `rejectedMapOrdis2`, still exact by design, [I-178](30_invariants.md#i-178)).
+**Cause.** Every rendezvous is a packed `(templateId, validityId)` key match. Since `D-341` the wake also walks the demand scope's strict ANCESTORS (a park above the demand is released into the demand's scope and kept), so the surviving mismatches are: the demand strictly BELOW the park arriving FIRST and the park committed later (the park-side D-243 probe is exact; no child index), sibling scopes (never comparable — correct), and the or-head park (`rejectedMapOrdis2`, exact by design; `rejectedMapOrdis` retired in Exp 1).
 
 **Detection.** Grep the dump for the template text and compare the `v=` halves of every hit; note which section appeared first (the section of the earlier ENTRY/EXIT number).
 
@@ -1264,7 +1266,7 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-83"></a>
 ## G-83 — reading the shared permutation table by `operator[]` plants an empty entry
 
-**Status (2026-11-30):** RETIRED — the shared permutation table `allPermutationsAna` is removed; the install reads the premise-count bound `sizeAllPermutationsAna` directly, so there is no table to plant an entry in, and the test `integration_implications.compiling_a_long_rule_leaves_the_permutation_table` went with it ([D-904](40_decisions.md#d-904)). The text below is history.
+**Status (2026-11-30):** RETIRED — the shared permutation table `allPermutationsAna` is removed; the install read the premise-count bound `sizeAllPermutationsAna` directly, so there is no table to plant an entry in, and the test `integration_implications.compiling_a_long_rule_leaves_the_permutation_table` went with it ([D-904](40_decisions.md#d-904)). Since 2026-12-07 that bound is removed too: every copy gets its head record ([D-1034](40_decisions.md#d-1034)). The text below is history.
 
 **Manifests.** `addToHashMemory: a premise of an installed copy was never encoded` while installing a rule with more premises than `sizeAllPermutationsAna` (first seen on a nine-premise flat integration rule of `sequence` in the Gauss compressor, run `g3_int2_full_03`).
 
@@ -1325,13 +1327,22 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-89"></a>
 ## G-89 — a gate added to the split's admission but not to the replay check of its parks
 
-**Manifests.** A block that never goes quiescent: it adds no statement, its own internal mail wakes it, and its integration preparation counter (`startIntPi`) rises by one in each absorb. Seen four times, last in rung 1.8 of ENT1 (strong step blocks on a and b, from burst 17, 38.9 s per run).
+**Manifests.** A block that never goes quiescent: it adds no statement, its own internal mail wakes it, and its integration preparation counter (`startIntPi`) rises by one in each absorb. Seen five times: in rung 1.8 of ENT1 (strong step blocks on a and b, from burst 17, 38.9 s per run) and in ENT2 with row PAR3 (a weak step block, case below).
 
 **Cause.** The split decides whether a witness may be named; the replay check (`RejectedSourceReplay::queueParkedExistence`) decides whether a parked source is woken. Until D-726 each computed the decision itself, so a gate added to the split's admission (D-529's witness-link gate, D-602's connected keys, D-661's batches without admission, I-302's route-5-only slots, D-723's `_if_` gate) left the replay check waking a source the split refuses again; the split parks it, the rendezvous at its end wakes it, and the next absorb repeats.
 
-**Check.** `prover.double_marker_only_park_wakes_only_through_route_five`, `prover.strong_demand_wakes_no_source_parked_below_an_if_scope`, `prover.class_change_that_removes_the_algebra_input_reopens_routes_three_and_four`.
+**Check.** `prover.double_marker_only_park_wakes_only_through_route_five`, `prover.strong_demand_wakes_no_source_parked_below_an_if_scope`, `prover.class_change_that_removes_the_algebra_input_reopens_routes_three_and_four`, `witness_link_gate.blocked_nested_slot_closes_the_demand_for_its_source`.
 
-**Fix.** Add every new admission gate or route restriction inside `AdmissionMemory::slotConstituentRoute` or `AdmissionMemory::originalInductionGates`, which both sides call; a property of the slot that the replay check cannot recompute from the park key and source goes onto the park record (as `kRejectedFlagDoubleMarkerOnly` does), and the park rewrite of a class change must keep that record true or drop it where the property ends (`EquivalenceAdmissionRewriter::rewriteParkedExistences`) ([I-384](30_invariants.md#i-384)).
+**Fix.** Add every new admission gate or route restriction inside `AdmissionMemory::slotConstituentRoute` or `AdmissionMemory::originalInductionGates`, which both sides call; a property of the slot that the replay check cannot recompute from the park key and source goes onto the park record (as `kRejectedFlagDoubleMarkerOnly` does), and the park rewrite of a class change must keep that record true or drop it where the property ends (`EquivalenceAdmissionRewriter::rewriteParkedExistences`) ([I-384](30_invariants.md#i-384)). A scope gate that refuses all minting (restricted scopes, step-head scopes) sits in front of the route decision on both sides through `ScopeSyntax::mintsNoWitness` ([D-1014](40_decisions.md#d-1014)).
+
+**Case: a slot blocked by its enclosing slot (ENT2, row PAR3, 2026-12-04).**
+- *Symptom.* The weak step block `(in2[rec0,9,3]) <-!(odd[1,3,5,7,9]) <- (in[9,1]) <- (AnchorFTA[1,2,3,4,5,6,7,8]) <- root` was swept in every burst and added no statement (ENT2 prover 832.68 s). In one burst `RejectedSourceReplay::queueParkedExistence` queued 383 replays, all through route 3 (`AdmissionMemory::integrationDemandOpen`).
+- *Cause.* In the replayed split the slot under the park key found route 3 but ended blocked: a slot enclosing it was not admitted and filled no level of the instruction ([D-482](40_decisions.md#d-482)). The parks loop of `DisintegrationProcessor::disintegrateExpr2` skipped the blocked slot, so it wrote no park, no refusal mark and no completed receipt, and an older park record of the same source under the key stayed. Every later rendezvous on the key asked the replay check again; the check saw an instruction without a refusal mark of the source and answered "demanded". It could not know that no instruction under the key admits the slot while its enclosing slot is not admitted.
+- *Fix.* In an induction step block the split records its answer with the refusal mark of [D-529](40_decisions.md#d-529): for an integration slot that ends blocked, `AdmissionMemory::markBlockedSlotRefusals` marks every instruction under each key the slot would park under ([D-1021](40_decisions.md#d-1021)). The replay check reads the marks unchanged; an instruction filed later carries none and wakes the source.
+
+**Suspected fragility.**
+- A slot that ends blocked while the replay check answers through another route than 3 (the admission set, a double-marker key, a marked premise group, a step value) records nothing: those routes read no refusal mark, so an older park of its source under the key can still be woken and blocked again in every burst.
+- Outside induction step blocks a blocked slot records nothing either: the replay check there is the plain probe and reads no mark, so the same loop is possible in any block where a slot ends blocked under a key that holds an older park of its source.
 
 <a id="g-90"></a>
 ## G-90 — a loop over the changed-class delta that keeps each snapshot's straddle copy

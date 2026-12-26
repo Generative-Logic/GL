@@ -4,7 +4,7 @@
 # Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
-"""The run's two books from its branches' views: sections, one numbering, the up-to-date rule, the tree picture."""
+"""The run's per-branch proof books: independent 0..N-1 numbering, book_title, sibling links, up-to-date rule, and tree figure."""
 import json
 import os
 import tempfile
@@ -12,12 +12,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import run_tree
 import tree_books
 from generate_full_proof_graph import BookPart
 
-# The tree: IncubatorA, then A; A forks into the tips B and C.
-BATCHES = [{"name": "IncubatorA", "config": "IncubatorA"}, {"name": "A", "config": "A", "parent": "IncubatorA"},
-           {"name": "B", "config": "B", "parent": "A"}, {"name": "C", "config": "Cconfig", "parent": "A"}]
+# The tree: IncubatorA, then A; A forks into the tips B (custom book_title) and C (default title).
+BATCHES = [
+    {"name": "IncubatorA", "config": "IncubatorA"},
+    {"name": "A", "config": "A", "parent": "IncubatorA"},
+    {"name": "B", "config": "B", "parent": "A", "book_title": "Branch B Book"},
+    {"name": "C", "config": "Cconfig", "parent": "A"},
+]
 ROWS = {"IncubatorA": ["(i1)", "(i2)"], "A": ["(a1)", "(a2)", "(a3)"], "B": ["(b1)"], "C": ["(c1)", "(c2)"]}
 
 
@@ -74,80 +79,100 @@ class TreeBooksTest(unittest.TestCase):
 
     def plans(self):
         states = tree_books.branch_states(self.tree.run, BATCHES)
-        return states, {family: tree_books.book_plan(self.tree.run, BATCHES, family, states, self.tree.configs)
-                        for family in tree_books.FAMILIES}
+        return states, tree_books._all_branch_plans(self.tree.run, BATCHES, states, self.tree.configs)
 
     def test_families_and_lean_folders(self):
         self.assertEqual([tree_books.family_of(b["name"]) for b in BATCHES], ["incubator", "main", "main", "main"])
+        # Every branch keeps its Lean export under `lean_export/` inside its own book directory.
         self.assertEqual(tree_books.lean_folder(BATCHES, "B"), "lean_export")
-        self.assertEqual(tree_books.lean_folder(BATCHES, "C"), "lean_export_C")
+        self.assertEqual(tree_books.lean_folder(BATCHES, "C"), "lean_export")
         with self.assertRaisesRegex(AssertionError, "A is no tip"):
             tree_books.lean_folder(BATCHES, "A")
 
-    def test_one_numbering_across_the_tree_with_each_section_rendered_once(self):
+    def test_each_branch_book_has_contiguous_numbering_and_independent_sections(self):
         states, plans = self.plans()
         self.assertEqual([state["reason"] for state in states], ["", ""])
-        main = plans["main"]
-        self.assertEqual([(s["batch"], s["source"], s["start"], s["count"]) for s in main["sections"]],
-                         [("A", "B", 0, 3), ("B", "B", 3, 1), ("C", "C", 4, 2)])
-        self.assertEqual(main["total"], 6)
-        # Each branch's graph maps its rows by (batch, position in the batch's section).
-        self.assertEqual(main["numbers"], {"B": [0, 1, 2, 3], "C": [0, 1, 2, 4, 5]})
-        self.assertEqual(main["rows"]["C"], ["A", "A", "A", "C", "C"])
-        self.assertEqual(main["sections"][2]["config"], "Cconfig")
-        self.assertEqual(main["sections"][0]["anchor"], "AnchorPeano")
-        incubator = plans["incubator"]
-        self.assertEqual([(s["batch"], s["source"]) for s in incubator["sections"]], [("IncubatorA", "B")])
-        self.assertEqual(list(incubator["graphs"]), ["B"])
-        self.assertEqual(main["left_out"], {})
+        plan_b, plan_c = plans[("B", "main")], plans[("C", "main")]
+        self.assertEqual([(s["batch"], s["start"], s["count"]) for s in plan_b["sections"]],
+                         [("A", 0, 3), ("B", 3, 1)])
+        self.assertEqual([(s["batch"], s["start"], s["count"]) for s in plan_c["sections"]],
+                         [("A", 0, 3), ("C", 3, 2)])
+        self.assertEqual((plan_b["title"], plan_c["title"]), ("Branch B Book", "C"))
+        self.assertEqual(plan_b["numbers"], (0, 1, 2, 3))
+        self.assertEqual(plan_c["numbers"], (0, 1, 2, 3, 4))
+        self.assertEqual(plan_c["rows"], ("A", "A", "A", "C", "C"))
+        self.assertEqual(plan_c["sections"][1]["config"], "Cconfig")
+        self.assertEqual(plan_b["sections"][0]["anchor"], "AnchorPeano")
+        # Branch C shares B's processed incubator graph without duplicating processing.
+        self.assertEqual([(s["batch"], s["count"]) for s in plans[("B", "incubator")]["sections"]],
+                         [("IncubatorA", 2)])
+        self.assertEqual(plans[("C", "incubator")]["proc_dir"], self.tree.run / "proof_graphs/B/incubator/processed_proof_graph")
+
+    def test_shared_sections_may_differ_across_independent_branch_books(self):
+        self.tree.view("C", rows={"A": ["(a1)", "(a3)", "(a2)"]})
+        states, plans = self.plans()
+        self.assertEqual(plans[("B", "main")]["total"], 4)
+        self.assertEqual(plans[("C", "main")]["total"], 5)
+        self.assertNotEqual(tree_books._section_rows(states[0], "main")[:3],
+                            tree_books._section_rows(states[1], "main")[:3])
 
     def test_the_plan_reads_the_anchors_from_the_config_folder_it_is_given(self):
-        # The GUI serves every run from one process, whose GL_CONFIG_DIR names no run's configs.
         other = self.tree.run / "other_configs"
         other.mkdir()
         (other / "ConfigA.json").write_text(json.dumps({"anchor_name": "AnchorGauss"}), encoding="utf-8")
         for name in ("B", "C"):
             (other / f"Config{name}.json").write_text(json.dumps({}), encoding="utf-8")
         states = tree_books.branch_states(self.tree.run, BATCHES)
-        plan = tree_books.book_plan(self.tree.run, BATCHES, "main", states, other)
-        self.assertEqual([(s["batch"], s["anchor"]) for s in plan["sections"]], [("A", "AnchorGauss"), ("B", ""), ("C", "")])
-        self.assertEqual(plan["numbers"], self.plans()[1]["main"]["numbers"])
+        plan = tree_books.book_plan(self.tree.run, BATCHES, "C", "main", states, other)
+        self.assertEqual([(s["batch"], s["anchor"]) for s in plan["sections"]], [("A", "AnchorGauss"), ("C", "")])
         with self.assertRaises(FileNotFoundError):
-            tree_books.book_plan(self.tree.run, BATCHES, "main", states, self.tree.run / "no_configs")
+            tree_books.book_plan(self.tree.run, BATCHES, "C", "main", states, self.tree.run / "no_configs")
 
-    def test_a_shared_section_must_be_identical_in_every_branch(self):
-        self.tree.view("C", rows={"A": ["(a1)", "(a3)", "(a2)"]})
-        states = tree_books.branch_states(self.tree.run, BATCHES)
-        with self.assertRaisesRegex(AssertionError, "the section A differs between the graphs of branches B and C"):
-            tree_books.book_plan(self.tree.run, BATCHES, "main", states, self.tree.configs)
-
-    def test_a_branch_built_on_an_earlier_precursor_is_left_out_and_greyed(self):
-        # A runs again with other outputs: C is rebuilt on it, B still names the earlier A.
+    def test_stale_branch_is_greyed_and_omitted_from_sibling_links(self):
+        # A runs again: C is rebuilt on it, while B still records the earlier A.
         self.tree.record("A", ["IncubatorA"], "id-A2")
         self.tree.record("C", ["IncubatorA", "A"], "id-C2")
         self.tree.view("C", incubator=True)
         states, plans = self.plans()
         self.assertEqual([state["reason"] for state in states], ["B was built on an earlier A", ""])
-        main = plans["main"]
-        self.assertEqual([(s["batch"], s["source"], s["start"]) for s in main["sections"]], [("A", "C", 0), ("C", "C", 3)])
-        self.assertEqual(main["left_out"], {"B": "out of date: B was built on an earlier A; run branch B"})
-        self.assertEqual(plans["incubator"]["sections"][0]["source"], "C")
-        figure = tree_books.tree_figure(BATCHES, plans, "main", self.tree.run / "full_proof_graph",
-                                        self.tree.run / "incubator/full_proof_graph")
+        self.assertIsNone(plans[("B", "main")])
+        self.assertEqual([(s["batch"], s["start"]) for s in plans[("C", "main")]["sections"]], [("A", 0), ("C", 3)])
+        bar = tree_books.sibling_books_bar(BATCHES, "C", states, "main",
+                                           run_tree.book_dir(self.tree.run, "C", "main"), self.tree.run, plans)
+        self.assertIn("<a class='book-library-link' href='../index.html'>Library</a>", bar)
+        self.assertIn("<span class='book-sibling stale' title='B was built on an earlier A'>Branch B Book</span>", bar)
+        self.assertIn("<span class='book-sibling current' aria-current='page'>C</span>", bar)
+        self.assertIn("href='incubator/index.html'", bar)
+        inc_bar = tree_books.sibling_books_bar(BATCHES, "C", states, "incubator",
+                                               run_tree.book_dir(self.tree.run, "C", "incubator"), self.tree.run, plans)
+        self.assertIn("<a class='book-library-link' href='../../index.html'>Library</a>", inc_bar)
+        figure = tree_books.tree_figure(BATCHES, "C", states, "main",
+                                        run_tree.book_dir(self.tree.run, "C", "main"), self.tree.run, plans)
         self.assertIn("<g class='tree-node left-out' data-batch='B'><title>B: out of date: B was built on an earlier A; "
                       "run branch B</title>", figure)
         self.assertNotIn("#section-B", figure)
         self.assertIn("href='#section-C'", figure)
-        self.assertIn("href='../incubator/full_proof_graph/index.html#section-IncubatorA'", figure)
+        self.assertIn("href='incubator/index.html#section-IncubatorA'", figure)
         self.assertIn("left out: B (B was built on an earlier A)", tree_books.books_line(states))
+
+    def test_inter_book_links_connect_up_to_date_sibling_branches(self):
+        states, plans = self.plans()
+        out_b = run_tree.book_dir(self.tree.run, "B", "main")
+        bar_b = tree_books.sibling_books_bar(BATCHES, "B", states, "main", out_b, self.tree.run, plans)
+        self.assertIn("<span class='book-sibling current' aria-current='page'>Branch B Book</span>", bar_b)
+        self.assertIn("href='../C/index.html'>C</a>", bar_b)
+        figure_b = tree_books.tree_figure(BATCHES, "B", states, "main", out_b, self.tree.run, plans)
+        self.assertIn("href='../C/index.html#section-C'", figure_b)
+        self.assertIn("href='#section-A'", figure_b)
+        self.assertIn("href='#section-B'", figure_b)
 
     def test_a_view_processed_from_other_records_keeps_its_branch_out(self):
         self.tree.record("B", ["IncubatorA", "A"], "id-B2")
         states, plans = self.plans()
         self.assertEqual(states[0]["reason"], "its proof graphs were not processed from its current batches")
         self.assertEqual(states[1]["reason"], "")
-        # No current view holds the incubator graph now: its batch is left out with the reason.
-        self.assertIn("IncubatorA", plans["incubator"]["left_out"])
+        self.assertIsNone(plans[("B", "main")])
+        self.assertIsNotNone(plans[("C", "incubator")])
         self.assertEqual(tree_books.books_line(states),
                          "\n[books] The run's proof books show branch C; left out: B (its proof graphs were not "
                          "processed from its current batches)")
@@ -168,36 +193,97 @@ class TreeBooksTest(unittest.TestCase):
         self.assertIn("no chapters", tree_books.section_heading(
             {"batch": "B", "config": "B", "anchor": "", "start": 7, "count": 0}, 1))
 
-    def test_writing_a_book_renders_each_section_once_and_the_index_last(self):
-        book = self.tree.run / "full_proof_graph"
-        for kept in ("lean_export", "lean_export_C", "lean_export_Gone"):
-            (book / kept).mkdir(parents=True)
-        (book / "lean_export" / "kernel_check.log").write_text("exit 0\n", encoding="utf-8")
-        (book / "chapter9.html").write_text("old", encoding="utf-8")
+    def test_writing_books_renders_each_branch_preserving_lean_and_incubator_folders(self):
+        book_b = run_tree.book_dir(self.tree.run, "B", "main")
+        book_c = run_tree.book_dir(self.tree.run, "C", "main")
+        (book_b / "lean_export").mkdir(parents=True)
+        (book_b / "lean_export" / "kernel_check.log").write_text("exit 0\n", encoding="utf-8")
+        (book_c / "lean_export").mkdir(parents=True)
+        (book_c / "lean_export" / "kernel_check.log").write_text("$ lake build\n", encoding="utf-8")
+        (book_b / "incubator").mkdir(parents=True)
+        (book_b / "incubator" / "kept.html").write_text("inc", encoding="utf-8")
+        (book_b / "chapter9.html").write_text("old", encoding="utf-8")
         parts = []
 
         def render(config, proc_dir, out_dir, sibling_graphs, lean_kernel_check_running, part):
-            parts.append((Path(proc_dir).parent.name, part, sibling_graphs, lean_kernel_check_running))
+            parts.append((Path(out_dir), Path(proc_dir).parent.name, part, sibling_graphs, lean_kernel_check_running))
             return {"entries": {part.numbers[row]: [f"<li>{part.numbers[row]}.</li>"] for row in part.rows},
                     "definitions": {}, "popups": {}, "lean": []}
 
         with patch.object(tree_books.generate_full_proof_graph, "generate_proof_graph_pages", side_effect=render), \
                 patch.object(tree_books.generate_full_proof_graph, "tree_used_by",
                              side_effect=lambda config, proc_dir, numbers: {numbers[0]: {numbers[-1]}}):
-            summary = tree_books.write_book("config", self.tree.run, BATCHES, "main", running="C")
-        self.assertEqual(summary, {"sections": [("A", 3), ("B", 1), ("C", 2)], "chapters": 6, "left_out": {}})
-        self.assertEqual(sorted(p.name for p in book.iterdir()), ["lean_export", "lean_export_C"])
-        (b, part_b, siblings, running_b), (c, part_c, _, running_c) = parts
-        self.assertEqual((b, c, running_b, running_c), ("B", "C", False, True))
+            summary = tree_books.write_books("config", self.tree.run, BATCHES, "main", running="C")
+        self.assertEqual(summary["books"]["B"],
+                         {"tip": "B", "title": "Branch B Book", "sections": [("A", 3), ("B", 1)], "chapters": 4})
+        self.assertEqual(summary["books"]["C"],
+                         {"tip": "C", "title": "C", "sections": [("A", 3), ("C", 2)], "chapters": 5})
+        self.assertEqual(summary["chapters"], 9)
+        self.assertEqual(summary["left_out"], {})
+        self.assertEqual(sorted(p.name for p in book_b.iterdir()), ["incubator", "lean_export"])
+        (out_b, src_b, part_b, sibs_b, run_b), (out_c, src_c, part_c, _sibs_c, run_c) = parts
+        self.assertEqual((out_b, out_c, src_b, src_c, run_b, run_c), (book_b, book_c, "B", "C", False, True))
         self.assertIsInstance(part_b, BookPart)
-        self.assertEqual((sorted(part_b.rows), sorted(part_c.rows)), ([0, 1, 2, 3], [3, 4]))
-        self.assertEqual((part_b.lean_folder, part_c.lean_folder), ("lean_export", None))
-        self.assertEqual(part_b.used_by, {0: {3, 5}})
-        self.assertIsNone(part_b.index)
-        self.assertEqual([s["batch"] for s in part_c.index["sections"]], ["A", "B", "C"])
-        self.assertEqual(sorted(part_c.index["entries"]), [0, 1, 2, 3])
+        self.assertEqual((sorted(part_b.rows), sorted(part_c.rows)), ([0, 1, 2, 3], [0, 1, 2, 3, 4]))
+        self.assertEqual((part_b.lean_folder, part_c.lean_folder), ("lean_export", "lean_export"))
+        self.assertEqual(part_b.used_by, {0: {3}})
+        self.assertEqual(part_b.index["title"], "Branch B Book")
+        self.assertIn("href='../C/index.html'", part_b.index["siblings"])
+        self.assertEqual([s["batch"] for s in part_c.index["sections"]], ["A", "C"])
         self.assertIn("book-tree-picture", part_c.index["figure"])
-        self.assertEqual([(Path(s["proc_dir"]).parent.parent.name, s["numbers"]) for s in siblings], [("B", [0, 1])])
+        self.assertEqual([(Path(s["proc_dir"]).parent.parent.name, s["numbers"]) for s in sibs_b], [("B", (0, 1))])
+        library = run_tree.library_file(self.tree.run)
+        self.assertTrue(library.is_file())
+        self.assertTrue((run_tree.books_dir(self.tree.run) / "gl-logo.png").is_file())
+        self.assertTrue((run_tree.books_dir(self.tree.run) / "favicon.png").is_file())
+        library_html = library.read_text(encoding="utf-8")
+        self.assertIn("<h1>Proof Library</h1>", library_html)
+        self.assertIn("href='B/index.html'", library_html)
+        self.assertIn("href='C/index.html'", library_html)
+        self.assertIn("href='B/incubator/index.html'", library_html)
+        self.assertEqual(library_html.count("Lean 4 verified"), 2)
+
+    def test_write_library_lists_up_to_date_and_stale_branches(self):
+        self.tree.record("A", ["IncubatorA"], "id-A2")
+        self.tree.record("C", ["IncubatorA", "A"], "id-C2")
+        self.tree.view("C", incubator=True)
+        library = tree_books.write_library(self.tree.run, BATCHES)
+        self.assertEqual(library, run_tree.library_file(self.tree.run))
+        text = library.read_text(encoding="utf-8")
+        self.assertIn("1 of 2 proof books available", text)
+        self.assertIn("<article class='library-book stale' data-tip='B'>", text)
+        self.assertIn("Out of date: B was built on an earlier A", text)
+        self.assertIn("href='C/index.html#section-C'", text)
+        self.assertIn("href='C/incubator/index.html#section-IncubatorA'", text)
+
+    def test_lean_verified_checks_missing_failed_multi_exit_and_running_logs(self):
+        book_dir = run_tree.book_dir(self.tree.run, "B", "main")
+        lean_dir = book_dir / tree_books.LEAN_FOLDER
+        log = lean_dir / "kernel_check.log"
+        self.assertFalse(tree_books._lean_verified(book_dir))
+        self.assertFalse(tree_books._lean_verified(book_dir, running=True))
+        lean_dir.mkdir(parents=True)
+        log.write_text("$ lake build\n", encoding="utf-8")
+        self.assertFalse(tree_books._lean_verified(book_dir, running=False))
+        self.assertTrue(tree_books._lean_verified(book_dir, running=True))
+        log.write_text("$ lake build\nexit 0\n", encoding="utf-8")
+        self.assertTrue(tree_books._lean_verified(book_dir))
+        log.write_text("$ lake build\nexit 0\n$ lean\nexit 0\n", encoding="utf-8")
+        self.assertTrue(tree_books._lean_verified(book_dir))
+        log.write_text("$ lake build\nexit 0\n$ lean\nexit 1\n", encoding="utf-8")
+        self.assertFalse(tree_books._lean_verified(book_dir))
+        self.assertFalse(tree_books._lean_verified(book_dir, running=True))
+
+    def test_chapter_span_and_include_library_flag(self):
+        self.assertEqual(tree_books._chapter_span({"start": 0, "count": 0}), "no chapters")
+        self.assertEqual(tree_books._chapter_span({"start": 5, "count": 1}), "chapter 5")
+        self.assertEqual(tree_books._chapter_span({"start": 0, "count": 4}), "chapters 0–3")
+        with patch.object(tree_books.generate_full_proof_graph, "generate_proof_graph_pages",
+                          return_value={"entries": {}, "definitions": {}, "popups": {}, "lean": []}), \
+                patch.object(tree_books.generate_full_proof_graph, "tree_used_by", return_value={}):
+            summary = tree_books.write_books("config", self.tree.run, BATCHES, "incubator", include_library=False)
+        self.assertEqual(summary["family"], "incubator")
+        self.assertFalse(run_tree.library_file(self.tree.run).exists())
 
     def test_the_command_line_names_a_run(self):
         with self.assertRaisesRegex(AssertionError, "usage"):

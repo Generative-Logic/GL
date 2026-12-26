@@ -328,7 +328,7 @@ Canonical indentation convention (as seen in definition files):
 - `(>[...]` opens a line with its bound variables; its premise and its conclusion follow on lines of their own, one tab deeper.
 - The `)` that closes a conjunction or an implication stands on a line of its own, at the indentation of the line that opened it; an atom, negated or not, stays on one line (a short compound occasionally does too).
 
-Supplied conjectures files follow the same convention (`fta.conjectures`, `peano.conjectures`). The MPL editor's Lay out lays a definition or conjectures file out so (`mpl_check.lay_out`, `mpl_check.layout_lines`), and `.scripts/gui_mpl_editor.py --conjectures … --lay-out` types a text in that layout key by key into the editor, whose Enter indents by the open brackets.
+Supplied conjectures files follow the same convention (`fta.conjectures`, `fta2.conjectures`; former `peano.conjectures` is retired). The MPL editor's Lay out lays a definition or conjectures file out so (`mpl_check.lay_out`, `mpl_check.layout_lines`), and `.scripts/gui_mpl_editor.py --conjectures … --lay-out` types a text in that layout key by key into the editor, whose Enter indents by the open brackets.
 
 ---
 

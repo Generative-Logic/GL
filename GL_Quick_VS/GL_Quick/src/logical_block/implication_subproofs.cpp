@@ -5,7 +5,10 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "implication_subproofs.hpp"
+#include "admission_memory.hpp"
 #include "scope_lifecycle.hpp"
+#include "scope_syntax.hpp"
+#include <algorithm>
 namespace gl {
 /// @brief Bind inputs for implication subproofs.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -17,8 +20,9 @@ namespace gl {
 /// @param equivalenceQueries Borrowed EquivalenceQueries interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay interface (the replay of a promoted trial's source); must outlive this component.
+/// @param admissionMemory Borrowed AdmissionMemory interface (the served test of a candidate's part); must outlive this component.
 /// @return None; construction binds the supplied references.
-ImplicationSubproofs::ImplicationSubproofs(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, EquivalenceQueries& equivalenceQueries, StatementMemory& statementMemory, RejectedSourceReplay& rejectedSourceReplay) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), definitions(definitions), integrationBuilder(integrationBuilder), parameters(parameters), equivalenceQueries(equivalenceQueries), statementMemory(statementMemory), rejectedSourceReplay(rejectedSourceReplay) {}
+ImplicationSubproofs::ImplicationSubproofs(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, EquivalenceQueries& equivalenceQueries, StatementMemory& statementMemory, RejectedSourceReplay& rejectedSourceReplay, AdmissionMemory& admissionMemory) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), definitions(definitions), integrationBuilder(integrationBuilder), parameters(parameters), equivalenceQueries(equivalenceQueries), statementMemory(statementMemory), rejectedSourceReplay(rejectedSourceReplay), admissionMemory(admissionMemory) {}
 
 /// @brief Test whether distinct implication inputs coincide without an equality premise.
 ///
@@ -42,9 +46,7 @@ bool ImplicationSubproofs::hasForbiddenEqualInputs(StrSpan signature, NameId sco
     if (count < 2) return false;
 
     canonicalizer.initializeCanonicalScope(body, scope);
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-    ScratchArena& arena = genScratchArenas().forSlot(slot);
+    ScratchArena& arena = workerGenScratch();
     ScratchScope frame(arena);
     NameId names[ExecutionParameters::MAX_ARITY]{};
     int32_t classes[ExecutionParameters::MAX_ARITY]{};
@@ -62,24 +64,24 @@ bool ImplicationSubproofs::hasForbiddenEqualInputs(StrSpan signature, NameId sco
         }
     }
 
-    const LogicalEntity* definition = nullptr;
+    const StaticLogicalEntity* definition = nullptr;
     StrSpan formal[ExecutionParameters::MAX_ARITY];
     for (int32_t a = 0; a < count; ++a) {
         for (int32_t b = a + 1; b < count; ++b) {
             if (!equalSpans(actual[a], actual[b])
                 && (classes[a] == 0 || classes[a] != classes[b])) continue;
             if (definition == nullptr) {
-                definition = definitions.compiledEntity(extractExpressionSpan(signature));
-                assert(definition != nullptr && definition->category == "implication");
+                definition = definitions.staticImage().compiledEntity(extractExpressionSpan(signature));
+                assert(definition != nullptr && definition->category == EntityCategory::Implication);
                 assert(definition->elements.size() >= 2);
-                const int32_t formalCount = getArgsSpans(StrSpan(definition->signature), formal,
+                const int32_t formalCount = getArgsSpans(definition->signature, formal,
                     ExecutionParameters::MAX_ARITY);
                 assert(formalCount == count && definition->arity == count);
             }
             if (equalSpans(formal[a], formal[b])) continue;
             bool allowed = false;
-            for (std::size_t p = 0; p + 1 < definition->elements.size() && !allowed; ++p) {
-                const StrSpan premise(definition->elements[p]);
+            for (int32_t p = 0; p + 1 < definition->elements.size() && !allowed; ++p) {
+                const StrSpan premise = definition->elements[p];
                 if (!startsWithSpan(premise, "(=[", 3)) continue;
                 StrSpan pair[2];
                 const int32_t pairCount = getArgsSpans(premise, pair, 2);
@@ -120,9 +122,7 @@ bool ImplicationSubproofs::hasBuiltOnListedArgument(StrSpan signature, NameId sc
     if (!anyListed) return false;
 
     canonicalizer.initializeCanonicalScope(body, scope);
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-    ScratchArena& arena = genScratchArenas().forSlot(slot);
+    ScratchArena& arena = workerGenScratch();
     ScratchScope frame(arena);
     const int32_t bucket = body.canonicalEquivalenceClassesMap.lookup(scope);
     for (int32_t i = 0; i < count; ++i) {
@@ -165,37 +165,19 @@ bool ImplicationSubproofs::hasBuiltOnListedArgument(StrSpan signature, NameId sc
 /// @invariant Closed scopes and descendants of an already queued root are skipped.
 /// @see hasForbiddenEqualInputs; retireSettledImplicationSubproofs.
 void ImplicationSubproofs::retireEqualInputImplicationSubproofs(Memory& body) {
-    if (body.recursionAuxyImplId == 0) return;
-    const int32_t count = body.integrationPrepared.count();
-    if (count == 0) return;
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-    ScratchArena& arena = scratchArenas().forSlot(slot);
+    if (body.recursionAuxyImplId == 0 || body.integrationPrepared.count() == 0) return;
+    ScratchArena& arena = workerStringScratch();
     ScratchScope frame(arena);
-    for (int32_t i = 1; i <= count; ++i) {
-        ScratchScope candidateFrame(arena);
-        StrSpan payloadView, parentView;
-        decodeTemplateKeyView(body.integrationPrepared.decode(i), body.templateInterner, body.nameMap,
-            payloadView, parentView);
-        const StrSpan bare = gl::ScopeSyntax::stripSubproofPrefixView(payloadView);
-        if (!startsWithSpan(bare, "(implication", 12)) continue;
-        const ScratchString signature = ScratchString::copyFrom(arena, bare.ptr, bare.len);
-        const int32_t length = parentView.len + static_cast<int32_t>(NameMap::BOUNDARY_LEN) + payloadView.len;
-        char* scopeText = arena.allocBytes(length);
-        std::memcpy(scopeText, parentView.ptr, parentView.len);
-        std::memcpy(scopeText + parentView.len, NameMap::BOUNDARY_STR, NameMap::BOUNDARY_LEN);
-        std::memcpy(scopeText + parentView.len + NameMap::BOUNDARY_LEN, payloadView.ptr, payloadView.len);
-        const NameId scope = body.nameMap.lookup(StrSpan(scopeText, length));
-        if (scope == 0) continue;
-        bool closed = false;
-        for (NameId current = scope; current != 0 && !closed; current = body.nameMap.parentOf(current))
-            closed = body.intValidityNamesToFilter.contains(current) || body.pendingWipeScopes.contains(current);
-        if (closed) continue;
-        if (hasForbiddenEqualInputs(StrSpan(signature), scope, body)) {
-            RT_SCOPE_HERE("RETIRE_EQUAL_INPUT_SUBPROOF_HIT");
-            body.pendingWipeScopes.mint(scope);
-        }
-    }
+    forEachPreparedImplicationSubproof(body, arena, /*wantOpen=*/true, /*bareOnly=*/false,
+        [&](NameId scope, NameId, StrSpan bare, StrSpan, StrSpan) {
+            ScratchScope candidateFrame(arena);
+            const ScratchString signature = ScratchString::copyFrom(arena, bare.ptr, bare.len);
+            if (hasForbiddenEqualInputs(StrSpan(signature), scope, body)) {
+                RT_SCOPE_HERE("RETIRE_EQUAL_INPUT_SUBPROOF_HIT");
+                body.pendingWipeScopes.mint(scope);
+            }
+            return true;
+        });
 }
 
 /// @brief Retire the open induction scopes whose admitted names all equal
@@ -226,13 +208,9 @@ void ImplicationSubproofs::retireEqualInputImplicationSubproofs(Memory& body) {
 ///      Memory::settleInductionTrees.
 void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
     if (body.lbMemory.inductionEats.count() == 0) return;
-    const unsigned gSlot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-    ScratchArena& gArena = genScratchArenas().forSlot(gSlot);
+    ScratchArena& gArena = workerGenScratch();
     ScratchScope gFrame(gArena);
-    const unsigned sSlot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-    ScratchArena& sArena = scratchArenas().forSlot(sSlot);
+    ScratchArena& sArena = workerStringScratch();
     ScratchScope sFrame(sArena);
     // The strong step's chains (sum and product,
     // D-566): a scope one of them opened carries
@@ -251,10 +229,7 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
     const int32_t nameHighWater = body.nameMap.nameCount();
     for (NameId id = 1; id <= nameHighWater; ++id) {
         if (body.nameMap.parentOf(id) == 0 || !gl::ScopeSyntax::isInductionScope(body.nameMap, id)) continue;
-        bool closed = false;
-        for (NameId scope = id; scope != 0 && !closed; scope = body.nameMap.parentOf(scope))
-            closed = body.intValidityNamesToFilter.contains(scope) || body.pendingWipeScopes.contains(scope);
-        if (closed || body.inductionTreeSettled(id)) continue;
+        if (scopeClosedOrQueued(body, id) || body.inductionTreeSettled(id)) continue;
         ScratchScope candidateFrame(sArena);
         const StrSpan payloadView = body.nameMap.decodeSubView(body.nameMap.stackBack(id));
         const StrSpan payload(ScratchString::copyFrom(sArena, payloadView.ptr, payloadView.len));
@@ -298,6 +273,254 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
     }
 }
 
+/// @brief Classify how one and of an integration instruction ties a
+///        candidate to the part it was tried for.
+///
+/// @details
+/// A candidate is tried for a part: an and of an integration instruction
+/// whose signature holds the candidate. @p candidateToken is the
+/// candidate's spelling in @p andSignature: `marker` in a stored, marked
+/// instruction, `u_<candidate>` in a rewritten one. Without the token the
+/// and is no tie. Otherwise the tie is superseded when the signature with
+/// the token as `marker` is served at @p scopeId
+/// (`AdmissionMemory::instructionGoalServed`: one open position, uniquely
+/// definable, a version known at the scope or an ancestor) and the
+/// signature with the candidate is not known there up to the scope's
+/// classes (`EquivalenceQueries::elementKnownAtOrAbove`): the part already
+/// has a value, and it is not the candidate. A token at two positions, or
+/// at a position that is not uniquely definable, is never served, so the
+/// tie stays open. Nothing is recorded or derived.
+///
+/// @param andSignature   The and's signature, `u_` prefixed.
+/// @param candidateToken The candidate's spelling in @p andSignature.
+/// @param candidate      The candidate's name (no `u_`).
+/// @param scopeId        The scope of the candidate's subproof (registered).
+/// @param body           The owning block.
+/// @return `None`, `Open` or `Superseded`.
+/// @invariant Mints nothing into the name map; the texts ride the string
+///            scratch tier, rewound on return.
+/// @see candidateSupersededAtOpening, findSupersededCandidates,
+///      AdmissionMemory::instructionGoalServed,
+///      EquivalenceQueries::elementKnownAtOrAbove.
+CandidateTie ImplicationSubproofs::candidateTieOf(StrSpan andSignature, StrSpan candidateToken,
+        StrSpan candidate, NameId scopeId, Memory& body) {
+    assert(scopeId != 0 && candidateToken.len > 0 && candidate.len > 0
+        && "candidateTieOf: a registered scope and a named candidate");
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    const int32_t argN = getArgsSpans(andSignature, args, ExecutionParameters::MAX_ARITY);
+    bool holds = false;
+    for (int32_t i = 0; i < argN && !holds; ++i) holds = equalSpans(args[i], candidateToken);
+    if (!holds) return CandidateTie::None;
+    RT_SCOPE_HERE("SUPERSEDED_CANDIDATE_TEST");
+    ScratchArena& strings = workerStringScratch();
+    ScratchScope frame(strings);
+    const StrReplacement asMarker[1] = { { candidateToken, StrSpan("marker", 6) } };
+    const ScratchString markedU = replaceKeysScratch(strings, andSignature, asMarker, 1);
+    const ScratchString marked = gl::DefinitionExpansion::removeUPrefixScratch(strings, StrSpan(markedU));
+    const StrReplacement asCandidate[1] = { { candidateToken, candidate } };
+    const ScratchString valuedU = replaceKeysScratch(strings, andSignature, asCandidate, 1);
+    const ScratchString valued = gl::DefinitionExpansion::removeUPrefixScratch(strings, StrSpan(valuedU));
+    if (!admissionMemory.instructionGoalServed(body, StrSpan(marked), scopeId)) return CandidateTie::Open;
+    return equivalenceQueries.elementKnownAtOrAbove(StrSpan(valued), scopeId, body)
+        ? CandidateTie::Open : CandidateTie::Superseded;
+}
+
+/// @brief Whether a continuation's candidate is superseded for an
+///        implication about to be opened.
+///
+/// @details
+/// The ands of @p wi that list the implication entity @p entity
+/// (`isParentAndOf`) and hold the candidate as `u_<candidate>` are its ties
+/// (`candidateTieOf`). The candidate is superseded when it has a tie and
+/// every tie is superseded; one open tie keeps it.
+///
+/// @param wi        The rewritten instruction (the fill's `marker` written
+///                  `u_<candidate>`); read only.
+/// @param entity    Index of the implication entity in @p wi.
+/// @param candidate The name the fill wrote for the marker (no `u_`).
+/// @param scopeId   The opening scope (registered).
+/// @param body      The owning block.
+/// @return True iff the candidate has a tie and every tie is superseded.
+/// @invariant Mints nothing into the name map.
+/// @see openImplicationSubproof, candidateTieOf.
+bool ImplicationSubproofs::candidateSupersededAtOpening(const WorkInstruction& wi, int32_t entity,
+        StrSpan candidate, NameId scopeId, Memory& body) {
+    assert(entity >= 0 && entity < wi.entityCount() && candidate.len > 0
+        && "candidateSupersededAtOpening: an implication entity and a named candidate");
+    ScratchArena& strings = workerStringScratch();
+    ScratchScope frame(strings);
+    const ScratchString token = concatScratch(strings, { StrSpan("u_", 2), candidate });
+    const ScratchString name = ScratchString::copyFrom(strings, candidate.ptr, candidate.len);
+    int32_t ties = 0;
+    for (int32_t p = 0; p < wi.entityCount(); ++p) {
+        if (!isParentAndOf(wi, p, wi.signature(entity))) continue;
+        const CandidateTie tie = candidateTieOf(wi.signature(p), StrSpan(token), StrSpan(name), scopeId, body);
+        if (tie == CandidateTie::None) continue;
+        if (tie == CandidateTie::Open) return false;
+        ++ties;
+    }
+    return ties > 0;
+}
+
+/// @brief Find, among open bare implication subproofs, the candidates whose
+///        parts already have another value.
+///
+/// @details
+/// A subproof's tie to its candidate lives in the stored integration
+/// instruction the candidate filled: the fill wrote the candidate into that
+/// record's payload (`AdmissionMemory::continueIntegrationInstruction`).
+/// The argument names of the payloads @p payloads that are fill values
+/// (`ValueInterner::lookup`, non-minting) are looked for in the value run of
+/// every record of `admissionMapIntegration` owned at a subproof's parent or
+/// at an ancestor of it (`ArenaIntegrationMap::peekColdEntryHeaderAndHasValue`).
+/// A record holding one is loaded. Only an implication entity that holds
+/// `marker` can tie: its signature, with `marker` read as that name and
+/// `u_` stripped, is compared with the payloads of the subproofs that hold
+/// the name. Equal to a payload, it ties that subproof to each and listing
+/// the entity (`isParentAndOf`, classified by `candidateTieOf` with the
+/// token `marker` at the subproof's parent). Not equal, but with the
+/// payload's core (the same text once every argument is dropped: the
+/// payload in another spelling), it counts as an open tie, so the subproof
+/// is kept. A subproof is superseded when it has a tie and every tie is
+/// superseded.
+///
+/// @param body       The owning block (resident).
+/// @param payloads   The subproofs' bare payloads, on storage stable across
+///                   the call.
+/// @param parents    The subproofs' parent scopes.
+/// @param count      Number of subproofs.
+/// @param superseded Receives, per subproof, whether it is superseded.
+/// @return Nothing.
+/// @invariant Mints nothing into the name map; heap-free: the records and
+///            texts ride the scratch tiers, rewound on return.
+/// @see retireSettledImplicationSubproofs, candidateTieOf.
+void ImplicationSubproofs::findSupersededCandidates(Memory& body, const StrSpan* payloads,
+        const NameId* parents, int32_t count, bool* superseded) {
+    assert(count >= 0 && (count == 0 || (payloads != nullptr && parents != nullptr && superseded != nullptr))
+        && "findSupersededCandidates: arrays for every subproof");
+    for (int32_t k = 0; k < count; ++k) superseded[k] = false;
+    const auto& records = body.overallHashMemory.admissionMapIntegration;
+    if (count == 0 || records.count() == 0) return;
+    RT_SCOPE_HERE("RETIRE_SUPERSEDED_CANDIDATE_SCAN");
+    ScratchArena& gArena = workerGenScratch();
+    ScratchScope gFrame(gArena);
+    ScratchArena& sArena = workerStringScratch();
+    ScratchScope sFrame(sArena);
+    // The payloads' argument names that are fill values somewhere.
+    int32_t* names = allocScratchArray<int32_t>(gArena, count * ExecutionParameters::MAX_ARITY);
+    int32_t nameN = 0;
+    for (int32_t k = 0; k < count; ++k) {
+        StrSpan args[ExecutionParameters::MAX_ARITY];
+        const int32_t argN = getArgsSpans(payloads[k], args, ExecutionParameters::MAX_ARITY);
+        for (int32_t a = 0; a < argN; ++a) {
+            const int32_t id = body.valueInterner.lookup(args[a]);
+            if (id == 0) continue;
+            bool seen = false;
+            for (int32_t j = 0; j < nameN && !seen; ++j) seen = names[j] == id;
+            if (!seen) names[nameN++] = id;
+        }
+    }
+    if (nameN == 0) return;
+    int32_t* ties = allocScratchArray<int32_t>(gArena, count, true);
+    bool* open = allocScratchArray<bool>(gArena, count, true);
+    bool* hit = allocScratchArray<bool>(gArena, nameN, true);
+    const StrSpan marker("marker", 6);
+    // The core of a text: the text with every argument dropped, so the
+    // predicates, connectives, negations, brackets and commas stay.
+    const auto coreOf = [&](StrSpan text) -> StrSpan {
+        char* out = sArena.allocBytes(text.len > 0 ? text.len : 1);
+        int32_t n = 0;
+        int32_t depth = 0;
+        for (int32_t i = 0; i < text.len; ++i) {
+            const char c = text.ptr[i];
+            if (c == '[') ++depth;
+            else if (c == ']') --depth;
+            else if (depth > 0 && c != ',') continue;
+            out[n++] = c;
+        }
+        return StrSpan(out, n);
+    };
+    // Per subproof, its payload's core and which names its payload holds.
+    StrSpan* payloadCores = allocScratchArray<StrSpan>(gArena, count);
+    bool* holdsName = allocScratchArray<bool>(gArena, count * nameN, true);
+    for (int32_t k = 0; k < count; ++k) {
+        payloadCores[k] = coreOf(payloads[k]);
+        StrSpan args[ExecutionParameters::MAX_ARITY];
+        const int32_t argN = getArgsSpans(payloads[k], args, ExecutionParameters::MAX_ARITY);
+        for (int32_t a = 0; a < argN; ++a) {
+            const int32_t id = body.valueInterner.lookup(args[a]);
+            for (int32_t j = 0; j < nameN && id != 0; ++j)
+                if (names[j] == id) holdsName[k * nameN + j] = true;
+        }
+    }
+    const int32_t keyN = records.count();
+    for (int32_t id = 1; id <= keyN; ++id) {
+        const int64_t pk = records.keyAt(id);
+        const NameId owner = Codec<StatementKey>::decode(pk).validity;
+        bool visible = false;
+        for (int32_t k = 0; k < count && !visible; ++k)
+            visible = owner == parents[k] || body.nameMap.isStrictAncestor(owner, parents[k]);
+        if (!visible) continue;
+        const int32_t runId = records.lookup(pk);
+        assert(runId != 0 && "findSupersededCandidates: a listed key has its run");
+        const int32_t runN = records.runLen(runId);
+        for (int32_t r = 0; r < runN; ++r) {
+            ScratchScope recordFrame(gArena);
+            int32_t length = 0;
+            const char* bytes = records.peekRecordBytes(runId, r, length, gArena);
+            bool any = false;
+            for (int32_t j = 0; j < nameN; ++j) {
+                int32_t goalId = 0;
+                int32_t pathVarsId = 0;
+                IntegrationForbiddenSets forbidden;
+                bool has = false;
+                ArenaIntegrationMap::peekColdEntryHeaderAndHasValue(bytes, length, goalId, pathVarsId, forbidden,
+                    names[j], has);
+                hit[j] = has;
+                any = any || has;
+            }
+            if (!any) continue;
+            WorkInstruction wi(&gArena);
+            ArenaIntegrationMap::loadColdBlobInto(bytes, length, wi, body.valueInterner);
+            for (int32_t j = 0; j < nameN; ++j) {
+                if (!hit[j]) continue;
+                ScratchScope nameFrame(sArena);
+                const StrSpan valueView = body.valueInterner.decodeView(names[j]);
+                const ScratchString value = ScratchString::copyFrom(sArena, valueView.ptr, valueView.len);
+                const StrReplacement fill[1] = { { marker, StrSpan(value) } };
+                for (int32_t e = 0; e < wi.entityCount(); ++e) {
+                    if (!equalSpans(wi.category(e), StrSpan("implication", 11))) continue;
+                    ScratchScope textFrame(sArena);
+                    const ScratchString filledU = replaceKeysScratch(sArena, wi.signature(e), fill, 1);
+                    // An entity without `marker` does not depend on the fill.
+                    if (equalSpans(StrSpan(filledU), wi.signature(e))) continue;
+                    const ScratchString filled = gl::DefinitionExpansion::removeUPrefixScratch(sArena, StrSpan(filledU));
+                    StrSpan filledCore;
+                    for (int32_t k = 0; k < count; ++k) {
+                        if (open[k] || !holdsName[k * nameN + j]) continue;
+                        if (owner != parents[k] && !body.nameMap.isStrictAncestor(owner, parents[k])) continue;
+                        if (!equalSpans(StrSpan(filled), payloads[k])) {
+                            // The payload's core in another spelling: the
+                            // tie may be this one, so it counts as open.
+                            if (filledCore.ptr == nullptr) filledCore = coreOf(StrSpan(filled));
+                            if (equalSpans(filledCore, payloadCores[k])) open[k] = true;
+                            continue;
+                        }
+                        for (int32_t p = 0; p < wi.entityCount() && !open[k]; ++p) {
+                            if (!isParentAndOf(wi, p, wi.signature(e))) continue;
+                            const CandidateTie tie = candidateTieOf(wi.signature(p), marker, StrSpan(value),
+                                parents[k], body);
+                            if (tie == CandidateTie::Open) open[k] = true;
+                            else if (tie == CandidateTie::Superseded) ++ties[k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (int32_t k = 0; k < count; ++k) superseded[k] = ties[k] > 0 && !open[k];
+}
+
 /// @brief End-of-burst retirement of settled implication subproofs —
 ///        a subproof whose implication is already known or refuted at
 ///        its parent is wiped, and of two subproofs whose implications
@@ -308,13 +531,15 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
 /// payload — `prepareIntegrationCore2` Case A scopes opened by an
 /// arriving statement (admission and marker replays) or nested below
 /// another scope — and the goal-driven ones (`<goal>_subproof_`
-/// payloads, whose implication follows the prefix). The prepared key
+/// payloads, whose implication follows the prefix), covering both numbered
+/// `(implication...` payloads and configured single-implication definitions
+/// (`subset`, `primeseq`, `ordered`). The prepared key
 /// at the parent names the payload; the scope is
 /// `<parent>_boundary_<payload>`, found by a non-minting lookup. A
 /// scope in `intValidityNamesToFilter` (already wiped) or queued on
 /// `pendingWipeScopes`, itself or through an ancestor, is not open.
 ///
-/// Four retirements, all queued on `pendingWipeScopes` so this
+/// Five retirements, all queued on `pendingWipeScopes` so this
 /// burst's wipe drain removes them:
 /// 0. Settled goals: in a block whose own goals are all proved
 ///    (`ownGoalsSettled`), every open candidate, bare or goal-driven —
@@ -328,7 +553,7 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
 ///    (`UnaryIntegrationProcessor::publishSubproofCompact`), and the
 ///    goal uses the compact directly. Otherwise a goal-driven subproof
 ///    follows its goal's lifecycle: disproof cleanup relies on each
-///    goal owning its own copy, so steps 2 and 3 skip it.
+///    goal owning its own copy, so steps 2 to 4 skip it.
 /// 2. Refuted: outside a primed contradiction block, the negated
 ///    payload is known at the parent scope or an ancestor, literally
 ///    or through the parent's complete classes
@@ -340,7 +565,14 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
 ///    never above it (D-532). A primed
 ///    block keeps its subproofs: its parent is meant to be
 ///    inconsistent.
-/// 3. Collapse: open candidates under one parent whose payloads have
+/// 3. Superseded candidate: outside the goal-driven ones and outside a
+///    primed contradiction block, a subproof opened for a candidate whose
+///    part already has another value (`findSupersededCandidates`): every
+///    and of the stored instruction the candidate filled that lists the
+///    implication and holds the candidate has, at the candidate's
+///    uniquely definable position, a value known at the parent that is
+///    not class-equal to the candidate.
+/// 4. Collapse: open candidates under one parent whose payloads have
 ///    the same canonical form at the parent (`canonicalFormAtScope`)
 ///    are one case; the KEEPER is the one with the most statements in
 ///    its scope and nested scopes (`scopeSubtreeStatementCount`),
@@ -369,61 +601,29 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
 /// @invariant A scope is queued at most once over the LB's lifetime.
 /// @see retireDuplicateOrCohorts — the OR-cohort twin;
 ///      compactKnownUpToEquality; elementKnownAtOrAbove;
-///      scopeSubtreeStatementCount; retireSubproofReductios — the
-///      reductio scopes of the retired subproofs.
+///      scopeSubtreeStatementCount; findSupersededCandidates;
+///      retireSubproofReductios — the reductio scopes of the retired
+///      subproofs.
 void ImplicationSubproofs::retireSettledImplicationSubproofs(Memory& body) {
-    const int32_t keyN = body.integrationPrepared.count();
-    if (keyN == 0) return;
+    if (body.integrationPrepared.count() == 0) return;
 
-    const unsigned gSlot = (gl::WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : genScratchArenas().slotCount() - 1;
-    ScratchArena& gArena = genScratchArenas().forSlot(gSlot);
+    ScratchArena& gArena = workerGenScratch();
     const ArenaOffset gMark = gArena.cursor();
-    const unsigned sSlot = (gl::WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : scratchArenas().slotCount() - 1;
-    ScratchArena& sArena = scratchArenas().forSlot(sSlot);
+    ScratchArena& sArena = workerStringScratch();
     ScratchScope sweepStrings(sArena);
-
-    // A scope is open unless it or an ancestor is wiped (the filter holds
-    // every wiped scope) or already queued for this burst's wipe.
-    const auto closedOrQueued = [&](NameId scope) {
-        for (NameId s = scope; s != 0; s = body.nameMap.parentOf(s))
-            if (body.intValidityNamesToFilter.contains(s)
-                || body.pendingWipeScopes.contains(s)) return true;
-        return false;
-    };
 
     struct Candidate { NameId scope; NameId parent; StrSpan payload; StrSpan parentName; StrSpan canonical; bool goalDriven; };
     DirtyState dirty = DirtyState::Clean;
     PagedVector<Candidate> open(&gArena, &dirty);
-    for (int32_t id = 1; id <= keyN; ++id) {
-        const int64_t key = body.integrationPrepared.decode(id);
-        StrSpan payloadView, parentView;
-        decodeTemplateKeyView(key, body.templateInterner, body.nameMap, payloadView, parentView);
-        // Implication payloads only, bare or behind their goal's
-        // `<goal>_subproof_` prefix; every other prepared template is no
-        // subproof.
-        const StrSpan bareView = gl::ScopeSyntax::stripSubproofPrefixView(payloadView);
-        if (!startsWithSpan(bareView, "(implication", 12)) continue;
-        const int32_t boundaryLen = static_cast<int32_t>(NameMap::BOUNDARY_LEN);
-        const int32_t nameLen = parentView.len + boundaryLen + payloadView.len;
-        char* nameBuf = sArena.allocBytes(nameLen);
-        std::memcpy(nameBuf, parentView.ptr, static_cast<std::size_t>(parentView.len));
-        std::memcpy(nameBuf + parentView.len, NameMap::BOUNDARY_STR, NameMap::BOUNDARY_LEN);
-        std::memcpy(nameBuf + parentView.len + boundaryLen, payloadView.ptr,
-                    static_cast<std::size_t>(payloadView.len));
-        // A prepared implication template whose scope was never pushed is an
-        // integration expression, not a Case A subproof.
-        const NameId scope = body.nameMap.lookup(StrSpan(nameBuf, nameLen));
-        if (scope == 0 || closedOrQueued(scope)) continue;
-        const StatementKey sk = Codec<StatementKey>::decode(key);
-        const ScratchString payload = ScratchString::copyFrom(sArena, bareView.ptr, bareView.len);
-        const ScratchString parentName = ScratchString::copyFrom(sArena, parentView.ptr, parentView.len);
-        open.push_back(Candidate{ scope, sk.validity, StrSpan(payload), StrSpan(parentName), StrSpan(),
-                                  bareView.len != payloadView.len });
-    }
+    forEachPreparedImplicationSubproof(body, sArena, /*wantOpen=*/true, /*bareOnly=*/false,
+        [&](NameId scope, NameId parent, StrSpan bareView, StrSpan payloadView, StrSpan parentView) {
+            const ScratchString payload = ScratchString::copyFrom(sArena, bareView.ptr, bareView.len);
+            const ScratchString parentName = ScratchString::copyFrom(sArena, parentView.ptr, parentView.len);
+            open.push_back(Candidate{ scope, parent, StrSpan(payload), StrSpan(parentName), StrSpan(),
+                                      bareView.len != payloadView.len });
+            return true;
+        },
+        &this->definitions);
     if (open.empty()) { gArena.popTo(gMark); return; }
 
     // 0. Settled goals: no goal of the block is left, every candidate goes.
@@ -455,22 +655,59 @@ void ImplicationSubproofs::retireSettledImplicationSubproofs(Memory& body) {
         }
         alive.push_back(i);
     }
-    if (alive.size() < 2) { gArena.popTo(gMark); return; }
+    if (alive.empty()) { gArena.popTo(gMark); return; }
 
-    // 3. Collapse: equal canonical payloads under one parent form one group.
-    for (int32_t a = 0; a < alive.size(); ++a) {
-        Candidate c = open[alive[a]];
+    // 3. Superseded: the part a candidate was tried for already has another
+    // value at the candidate's uniquely definable position.
+    const int32_t testedN = alive.size();
+    StrSpan* testedPayloads = allocScratchArray<StrSpan>(gArena, testedN);
+    NameId* testedParents = allocScratchArray<NameId>(gArena, testedN);
+    bool* superseded = allocScratchArray<bool>(gArena, testedN, true);
+    for (int32_t a = 0; a < testedN; ++a) {
+        testedPayloads[a] = open[alive[a]].payload;
+        testedParents[a] = open[alive[a]].parent;
+    }
+    // A primed contradiction block keeps them, as for the refuted reason:
+    // two different objects satisfying one uniquely defined part is a route
+    // to the contradiction it is primed for.
+    if (!body.primedForContradiction) {
+        findSupersededCandidates(body, testedPayloads, testedParents, testedN, superseded);
+    } else {
+#if RT_MEASUREMENT
+        findSupersededCandidates(body, testedPayloads, testedParents, testedN, superseded);
+        for (int32_t a = 0; a < testedN; ++a) {
+            if (superseded[a]) {
+                RT_SCOPE_HERE("RETIRE_SUPERSEDED_PRIMED_EXEMPT");
+            }
+            superseded[a] = false;
+        }
+#endif
+    }
+    PagedVector<int32_t> remaining(&gArena, &dirty);
+    for (int32_t a = 0; a < testedN; ++a) {
+        if (!superseded[a]) {
+            remaining.push_back(alive[a]);
+            continue;
+        }
+        RT_SCOPE_HERE("RETIRE_SUPERSEDED_CANDIDATE_SUBPROOF_HIT");
+        body.pendingWipeScopes.mint(open[alive[a]].scope);
+    }
+    if (remaining.size() < 2) { gArena.popTo(gMark); return; }
+
+    // 4. Collapse: equal canonical payloads under one parent form one group.
+    for (int32_t a = 0; a < remaining.size(); ++a) {
+        Candidate c = open[remaining[a]];
         int lvRun[256];
         int32_t lvN = 0;
         const CanonicalForm form = canonicalizer.canonicalFormAtScope(c.payload, c.parentName, body,
                                                         sArena, lvRun, lvN, 256);
         c.canonical = form.text;
-        open.setAt(alive[a], c);
+        open.setAt(remaining[a], c);
     }
-    const int32_t aliveN = alive.size();
+    const int32_t aliveN = remaining.size();
     int32_t* order = reinterpret_cast<int32_t*>(gArena.resolve(gArena.alloc(
         aliveN * static_cast<int32_t>(sizeof(int32_t)), static_cast<int32_t>(alignof(int32_t)))));
-    for (int32_t a = 0; a < aliveN; ++a) order[a] = alive[a];
+    for (int32_t a = 0; a < aliveN; ++a) order[a] = remaining[a];
     std::sort(order, order + aliveN, [&](int32_t x, int32_t y) {
         const Candidate& l = open[x];
         const Candidate& r = open[y];
@@ -563,52 +800,25 @@ bool ImplicationSubproofs::ownGoalsSettled(const Memory& body) {
 ///      retireSettledImplicationSubproofs;
 ///      GoalProcessor::dischargeContradictionScopes.
 void ImplicationSubproofs::retireSubproofReductios(Memory& body) {
-    if (body.primedForContradiction) return;
-    const int32_t keyN = body.integrationPrepared.count();
-    if (keyN == 0) return;
+    if (body.primedForContradiction || body.integrationPrepared.count() == 0) return;
 
-    const unsigned sSlot = (gl::WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : scratchArenas().slotCount() - 1;
-    ScratchArena& sArena = scratchArenas().forSlot(sSlot);
+    ScratchArena& sArena = workerStringScratch();
     ScratchScope sweepStrings(sArena);
 
-    // A scope is open unless it or an ancestor is wiped or already queued.
-    const auto closedOrQueued = [&](NameId scope) {
-        for (NameId s = scope; s != 0; s = body.nameMap.parentOf(s))
-            if (body.intValidityNamesToFilter.contains(s)
-                || body.pendingWipeScopes.contains(s)) return true;
-        return false;
-    };
     const StrSpan reductioPrefix("contradiction_!", 15);
-    const int32_t boundaryLen = static_cast<int32_t>(NameMap::BOUNDARY_LEN);
-    for (int32_t id = 1; id <= keyN; ++id) {
-        ScratchScope keyStrings(sArena);
-        StrSpan payloadView, parentView;
-        decodeTemplateKeyView(body.integrationPrepared.decode(id), body.templateInterner,
-            body.nameMap, payloadView, parentView);
-        if (!startsWithSpan(payloadView, "(implication", 12)) continue;
-        const int32_t subproofLen = parentView.len + boundaryLen + payloadView.len;
-        char* subproofName = sArena.allocBytes(subproofLen);
-        std::memcpy(subproofName, parentView.ptr, static_cast<std::size_t>(parentView.len));
-        std::memcpy(subproofName + parentView.len, NameMap::BOUNDARY_STR, NameMap::BOUNDARY_LEN);
-        std::memcpy(subproofName + parentView.len + boundaryLen, payloadView.ptr,
-                    static_cast<std::size_t>(payloadView.len));
-        const NameId subproof = body.nameMap.lookup(StrSpan(subproofName, subproofLen));
-        if (subproof == 0 || !closedOrQueued(subproof)) continue;
-        const int32_t reductioLen = subproofLen + reductioPrefix.len;
-        char* reductioName = sArena.allocBytes(reductioLen);
-        std::memcpy(reductioName, subproofName,
-                    static_cast<std::size_t>(parentView.len + boundaryLen));
-        std::memcpy(reductioName + parentView.len + boundaryLen, reductioPrefix.ptr,
-                    static_cast<std::size_t>(reductioPrefix.len));
-        std::memcpy(reductioName + parentView.len + boundaryLen + reductioPrefix.len,
-                    payloadView.ptr, static_cast<std::size_t>(payloadView.len));
-        const NameId reductio = body.nameMap.lookup(StrSpan(reductioName, reductioLen));
-        if (reductio == 0 || closedOrQueued(reductio)) continue;
-        RT_SCOPE_HERE("RETIRE_SUBPROOF_REDUCTIO_HIT");
-        body.pendingWipeScopes.mint(reductio);
-    }
+    const StrSpan boundary(NameMap::BOUNDARY_STR, static_cast<int32_t>(NameMap::BOUNDARY_LEN));
+    forEachPreparedImplicationSubproof(body, sArena, /*wantOpen=*/false, /*bareOnly=*/true,
+        [&](NameId, NameId, StrSpan, StrSpan payloadView, StrSpan parentView) {
+            ScratchScope keyStrings(sArena);
+            const ScratchString reductioName = concatScratch(sArena, {
+                parentView, boundary, reductioPrefix, payloadView
+            });
+            const NameId reductio = body.nameMap.lookup(StrSpan(reductioName));
+            if (reductio == 0 || scopeClosedOrQueued(body, reductio)) return true;
+            RT_SCOPE_HERE("RETIRE_SUBPROOF_REDUCTIO_HIT");
+            body.pendingWipeScopes.mint(reductio);
+            return true;
+        });
 }
 
 /// @brief Count runtime statements in one scope and every scope nested below

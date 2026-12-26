@@ -1,0 +1,45 @@
+(mac[+,*,z,t,x,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p̃,d̃,ũ,ẽ](mac[+,*,p̃,d̃,ũ,ẽ])(>[d̃₁,ũ₁,ẽ₁](mac[+,*,ũ,d̃₁,ũ₁,ẽ₁])(>[c̃,ẽ₂](mac[+,*,ẽ,d̃₁,c̃,ẽ₂])(>[](in3[d̃,ũ₁,c̃,*])(mac[+,*,p̃,d̃,ẽ₁,ẽ₂]))))))	main	(AnchorFTA[N,0_copy,s,+,*,i1,i2,id])	main	(in3[t,b,c,*])	main	(mac[+,*,z,t,u,e])	main	(mac[+,*,u,d,b,x])	main	(mac[+,*,e,d,c,y])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[d₁,u₁,e₁](mac[+,*,u,d₁,u₁,e₁])(>[c,e₂](mac[+,*,e,d₁,c,e₂])(>[](in3[d,u₁,c,*])(mac[+,*,p,d,e₁,e₂]))))))	main	theorem
+(AnchorFTA[N,0_copy,s,+,*,i1,i2,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[t,b,c,*])	main	implication	(>[ỹ](in2[k,ỹ,U])(>[z̃](in2[j,z̃,U])(>[t̃](in2[k₁,t̃,U])(in3[t̃,ỹ,z̃,*]))))	main	(in2[k,b,U])	main	(in2[j,c,U])	main	(in2[k₁,t,U])	main
+(mac[+,*,e,d,c,y])	main	equality1	(mac[+,*,e,d₁,c,e₁])	main	(=[d₁,d])	main	(=[e₁,y])	main
+(=[d₁,d])	main	symmetry of equality	(=[d,d₁])	main
+(=[d,d₁])	main	implication	(>[ỹ](in2[k,ỹ,P])(>[z̃](in2[j,z̃,P₁])(=[ỹ,z̃])))	main	(in2[k,d,P])	main	(in2[j,d₁,P₁])	main
+(mac[+,*,u,d,b,x])	main	equality1	(mac[+,*,u,d,b,e₂])	main	(=[e₂,x])	main
+(>[ỹ](in2[k,ỹ,U])(>[z̃](in2[j,z̃,U])(>[t̃](in2[k₁,t̃,U])(in3[t̃,ỹ,z̃,*]))))	main	expansion	(implication7996[k,U,j,k₁,*])	main
+(implication7996[k,U,j,k₁,*])	main	disintegration	(&(implication7995[k,P,j,P₁])(implication7996[k,U,j,k₁,*]))	main
+(>[ỹ](in2[k,ỹ,P])(>[z̃](in2[j,z̃,P₁])(=[ỹ,z̃])))	main	expansion	(implication7995[k,P,j,P₁])	main
+(implication7995[k,P,j,P₁])	main	disintegration	(&(implication7995[k,P,j,P₁])(implication7996[k,U,j,k₁,*]))	main
+(&(implication7995[k,P,j,P₁])(implication7996[k,U,j,k₁,*]))	main	expansion	(shlCell[*,k,j,k₁,U,P,P₁])	main
+(mac[+,*,z,t,u,e])	main	implication	(>[x̃](placeVal[N,s,+,*,i0,r₁,U,P₁,x̃])(>[ỹ](placeVal[N,s,+,*,i0,r,U,P,ỹ])(>[z̃](in2[k₁,z̃,U])(mac[+,*,z,z̃,ỹ,x̃]))))	main	(in2[k₁,t,U])	main	(placeVal[N,s,+,*,i0,r₁,U,P₁,e])	main	(placeVal[N,s,+,*,i0,r,U,P,u])	main
+(in2[j,c,U])	main	disintegration	!(>[c](in2[j,c,U])!(existence71[+,*,e,d₁,c,y]))	main
+(mac[+,*,e,d₁,c,e₁])	main	disintegration	!(>[e₁](mac[+,*,e,d₁,c,e₁])!(=[e₁,y]))	main
+(=[e₁,y])	main	disintegration	!(>[e₁](mac[+,*,e,d₁,c,e₁])!(=[e₁,y]))	main
+(in2[j,d₁,P₁])	main	disintegration	!(>[d₁](in2[j,d₁,P₁])!(existence72[j,U,+,*,e,d₁,y]))	main
+!(>[e₁](mac[+,*,e,d₁,c,e₁])!(=[e₁,y]))	main	expansion	(existence71[+,*,e,d₁,c,y])	main
+(existence71[+,*,e,d₁,c,y])	main	disintegration	!(>[c](in2[j,c,U])!(existence71[+,*,e,d₁,c,y]))	main
+!(>[c](in2[j,c,U])!(existence71[+,*,e,d₁,c,y]))	main	expansion	(existence72[j,U,+,*,e,d₁,y])	main
+(existence72[j,U,+,*,e,d₁,y])	main	disintegration	!(>[d₁](in2[j,d₁,P₁])!(existence72[j,U,+,*,e,d₁,y]))	main
+!(>[d₁](in2[j,d₁,P₁])!(existence72[j,U,+,*,e,d₁,y]))	main	expansion	(existence73[j,P₁,U,+,*,e,y])	main
+(existence73[j,P₁,U,+,*,e,y])	main	disintegration	!(>[e](placeVal[N,s,+,*,i0,r₁,U,P₁,e])!(existence73[j,P₁,U,+,*,e,y]))	main
+(placeVal[N,s,+,*,i0,r₁,U,P₁,e])	main	disintegration	!(>[e](placeVal[N,s,+,*,i0,r₁,U,P₁,e])!(existence73[j,P₁,U,+,*,e,y]))	main
+!(>[e](placeVal[N,s,+,*,i0,r₁,U,P₁,e])!(existence73[j,P₁,U,+,*,e,y]))	main	expansion	(valStep[N,s,+,*,i0,r₁,j,U,P₁,y])	main
+(in2[k,b,U])	main	disintegration	!(>[b](in2[k,b,U])!(existence71[+,*,u,d,b,x]))	main
+(in2[k,d,P])	main	disintegration	!(>[d](in2[k,d,P])!(existence72[k,U,+,*,u,d,x]))	main
+(mac[+,*,u,d,b,e₂])	main	disintegration	!(>[e₂](mac[+,*,u,d,b,e₂])!(=[e₂,x]))	main
+(=[e₂,x])	main	disintegration	!(>[e₂](mac[+,*,u,d,b,e₂])!(=[e₂,x]))	main
+!(>[e₂](mac[+,*,u,d,b,e₂])!(=[e₂,x]))	main	expansion	(existence71[+,*,u,d,b,x])	main
+(existence71[+,*,u,d,b,x])	main	disintegration	!(>[b](in2[k,b,U])!(existence71[+,*,u,d,b,x]))	main
+!(>[b](in2[k,b,U])!(existence71[+,*,u,d,b,x]))	main	expansion	(existence72[k,U,+,*,u,d,x])	main
+(existence72[k,U,+,*,u,d,x])	main	disintegration	!(>[d](in2[k,d,P])!(existence72[k,U,+,*,u,d,x]))	main
+!(>[d](in2[k,d,P])!(existence72[k,U,+,*,u,d,x]))	main	expansion	(existence73[k,P,U,+,*,u,x])	main
+(existence73[k,P,U,+,*,u,x])	main	disintegration	!(>[u](placeVal[N,s,+,*,i0,r,U,P,u])!(existence73[k,P,U,+,*,u,x]))	main
+(placeVal[N,s,+,*,i0,r,U,P,u])	main	disintegration	!(>[u](placeVal[N,s,+,*,i0,r,U,P,u])!(existence73[k,P,U,+,*,u,x]))	main
+!(>[u](placeVal[N,s,+,*,i0,r,U,P,u])!(existence73[k,P,U,+,*,u,x]))	main	expansion	(valStep[N,s,+,*,i0,r,k,U,P,x])	main
+(>[x̃](placeVal[N,s,+,*,i0,r₁,U,P₁,x̃])(>[ỹ](placeVal[N,s,+,*,i0,r,U,P,ỹ])(>[z̃](in2[k₁,z̃,U])(mac[+,*,z,z̃,ỹ,x̃]))))	main	expansion	(shrEq[N,s,+,*,i0,r,r₁,k₁,z,U,P₁,P])	main
+(in2[k₁,t,U])	main	task formulation
+(shlCell[*,k,j,k₁,U,P,P₁])	main	task formulation
+(shrEq[N,s,+,*,i0,r,r₁,k₁,z,U,P₁,P])	main	task formulation
+(valStep[N,s,+,*,i0,r₁,j,U,P₁,y])	main	task formulation
+(valStep[N,s,+,*,i0,r,k,U,P,x])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

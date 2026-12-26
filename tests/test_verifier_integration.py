@@ -396,6 +396,63 @@ def test_validity_name_head_mismatch_with_target():
 
 
 @register
+def test_validity_name_head_of_neither_of_two_expansions():
+    """Two expansions of one compact with different bound names (the
+    parent block's repl_lev_3_*, the base block's repl_lev_4_*); the
+    validity-name row cites a head that neither expansion has."""
+    state = make_state_with_binaries(("Peano",))
+    compact = "(shlInv[1,3,4,5])"
+    parent = make_proof_line(
+        "(>[repl_lev_3_0](in3[5,1,repl_lev_3_0,4])"
+        "(>[repl_lev_3_1](in2[1,repl_lev_3_1,3])"
+        "(in3[repl_lev_3_1,repl_lev_3_0,1,5])))_integration_goal",
+        "main", "expansion for integration",
+        compact + "_integration_goal", "main",
+    )
+    base = make_proof_line(
+        "(>[repl_lev_4_0](in3[5,1,repl_lev_4_0,4])"
+        "(>[repl_lev_4_1](in2[1,repl_lev_4_1,3])"
+        "(in3[repl_lev_4_1,repl_lev_4_0,1,5])))_integration_goal",
+        "main", "expansion for integration",
+        compact + "_integration_goal", "main",
+    )
+    line = make_proof_line(
+        compact, "main", "validity name",
+        "(in3[repl_lev_4_1,repl_lev_3_0,1,5])", "main",   # mixes both levels
+    )
+    assert_failure(check_validity_name, line, [parent, base, line], state)
+
+
+@register
+def test_validity_name_head_of_an_expansion_in_another_namespace():
+    """Expansion E1 of the compact at ``main`` (head with repl_lev_3_*),
+    expansion E2 at ``main_boundary_K`` (head with repl_lev_4_*); the
+    validity-name row at ``main`` cites the head of E2. Only expansion
+    rows in the row's own namespace are candidates, so it fails."""
+    state = make_state_with_binaries(("Peano",))
+    compact = "(shlInv[1,3,4,5])"
+    at_main = make_proof_line(
+        "(>[repl_lev_3_0](in3[5,1,repl_lev_3_0,4])"
+        "(>[repl_lev_3_1](in2[1,repl_lev_3_1,3])"
+        "(in3[repl_lev_3_1,repl_lev_3_0,1,5])))_integration_goal",
+        "main", "expansion for integration",
+        compact + "_integration_goal", "main",
+    )
+    elsewhere = make_proof_line(
+        "(>[repl_lev_4_0](in3[5,1,repl_lev_4_0,4])"
+        "(>[repl_lev_4_1](in2[1,repl_lev_4_1,3])"
+        "(in3[repl_lev_4_1,repl_lev_4_0,1,5])))_integration_goal",
+        "main_boundary_K", "expansion for integration",
+        compact + "_integration_goal", "main_boundary_K",
+    )
+    line = make_proof_line(
+        compact, "main", "validity name",
+        "(in3[repl_lev_4_1,repl_lev_4_0,1,5])", "main",
+    )
+    assert_failure(check_validity_name, line, [at_main, elsewhere, line], state)
+
+
+@register
 def test_validity_name_impl_name_mismatch_after_strip():
     """Chapter row has impl_name '(other_name)'; line.expression is
     '(some_impl_name)' — they differ after stripping integration_goal."""

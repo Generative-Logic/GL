@@ -1,0 +1,15 @@
+(shrInv[1,3,4,5,2,9,15,10,14,11,12,13])	main	induction scope	(shrInv[1,3,4,5,2,9,15,10,14,11,12,13])	main_boundary_if_(preorder[1,4,rec,9])(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])(shrInv[1,3,4,5,2,9,2,10,14,11,12,13])_shot_(shrInv[1,3,4,5,2,9,rec,10,14,11,12,13])
+(shrInv[1,3,4,5,2,9,15,10,14,11,12,13])	main_boundary_if_(preorder[1,4,rec,9])(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])(shrInv[1,3,4,5,2,9,2,10,14,11,12,13])_shot_(shrInv[1,3,4,5,2,9,rec,10,14,11,12,13])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](shifterR[1,3,4,5,2,6,7,9,10,11,12,13])(>[14,15](in2[14,15,3])(>[16](shrInv[1,3,4,5,2,9,14,10,16,11,12,13])(shrInv[1,3,4,5,2,9,15,10,16,11,12,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[rec,15,3])	main	(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])	main	(shrInv[1,3,4,5,2,9,rec,10,14,11,12,13])	main_boundary_if_(preorder[1,4,rec,9])(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])(shrInv[1,3,4,5,2,9,2,10,14,11,12,13])_shot_(shrInv[1,3,4,5,2,9,rec,10,14,11,12,13])
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](shifterR[1,3,4,5,2,6,7,9,10,11,12,13])(>[14,15](in2[14,15,3])(>[16](shrInv[1,3,4,5,2,9,14,10,16,11,12,13])(shrInv[1,3,4,5,2,9,15,10,16,11,12,13])))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in2[rec,15,3])	main	recursion
+(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])	main	task formulation
+(shrInv[1,3,4,5,2,9,rec,10,14,11,12,13])	main_boundary_if_(preorder[1,4,rec,9])(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])(shrInv[1,3,4,5,2,9,2,10,14,11,12,13])_shot_(shrInv[1,3,4,5,2,9,rec,10,14,11,12,13])	implication	(>[9,10,11,12,13](shifterR[u_1,u_3,u_4,u_5,u_2,u_6,u_7,9,10,11,12,13])(>[14](shrInv[u_1,u_3,u_4,u_5,u_2,9,u_2,10,14,11,12,13])(>[](preorder[u_1,u_4,u_rec,9])(shrInv[u_1,u_3,u_4,u_5,u_2,9,u_rec,10,14,11,12,13]))))	main	(preorder[1,4,rec,9])	main	(shifterR[1,3,4,5,2,6,7,9,10,11,12,13])	main	(shrInv[1,3,4,5,2,9,2,10,14,11,12,13])	main
+(>[9,10,11,12,13](shifterR[u_1,u_3,u_4,u_5,u_2,u_6,u_7,9,10,11,12,13])(>[14](shrInv[u_1,u_3,u_4,u_5,u_2,9,u_2,10,14,11,12,13])(>[](preorder[u_1,u_4,u_rec,9])(shrInv[u_1,u_3,u_4,u_5,u_2,9,u_rec,10,14,11,12,13]))))	main	recursion
+(preorder[1,4,rec,9])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[9](preorder[1,4,8,9])(preorder[1,4,7,9]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(preorder[1,4,15,9])	main	(preorder[1,4,rec,15])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,15,9])	main	task formulation
+(preorder[1,4,rec,15])	main	disintegration	(&(preorder[1,4,rec,15])!(=[rec,15]))	main
+(&(preorder[1,4,rec,15])!(=[rec,15]))	main	expansion	(strictOrder[1,4,rec,15])	main
+(strictOrder[1,4,rec,15])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[rec,15,3])	main
+(shrInv[1,3,4,5,2,9,2,10,14,11,12,13])	main	task formulation

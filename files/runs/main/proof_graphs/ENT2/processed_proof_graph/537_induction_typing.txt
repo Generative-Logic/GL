@@ -1,0 +1,7 @@
+(in[n,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main	expansion	(interval[N,+,i0,n,X])	main
+(interval[N,+,i0,n,X])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[Q,X,N]))	main
+!(>[X](interval[N,+,i0,n,X])!(fXY[Q,X,N]))	main	expansion	(sequence[N,+,i0,n,Q])	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(&(&(sequence[N,+,i0,n,Q])(in[a,N]))(in2[i0,i1,Q]))(implication7251[Q,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,n,Q])(in[a,N]))(in2[i0,i1,Q]))(implication7251[Q,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,n,Q])	main
+(powSeq[N,s,+,i0,i1,a,n,Q])	main	task formulation

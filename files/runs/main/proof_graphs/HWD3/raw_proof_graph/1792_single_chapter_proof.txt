@@ -1,0 +1,11 @@
+(faY[1,2,6,9,10,13,15])	main	implication	(>[pi_lev_5_6](in[pi_lev_5_6,u_1])(>[pi_lev_5_7](xorGate[u_2,u_6,u_9,u_10,pi_lev_5_7])(>[pi_lev_5_8](andGate[u_2,u_6,u_9,u_10,pi_lev_5_8])(>[pi_lev_5_9](andGate[u_2,u_6,pi_lev_5_7,u_13,pi_lev_5_9])(>[](xorGate[u_2,u_6,pi_lev_5_7,u_13,u_15])(>[](orGate[u_2,u_6,pi_lev_5_8,pi_lev_5_9,pi_lev_5_6])(faY[u_1,u_2,u_6,u_9,u_10,u_13,u_15])))))))	main	(andGate[2,6,11,13,14])	main	(andGate[2,6,9,10,12])	main	(in[force_lev_5_0,1])	main	(orGate[2,6,12,14,force_lev_5_0])	main	(xorGate[2,6,11,13,15])	main	(xorGate[2,6,9,10,11])	main
+(>[pi_lev_5_6](in[pi_lev_5_6,u_1])(>[pi_lev_5_7](xorGate[u_2,u_6,u_9,u_10,pi_lev_5_7])(>[pi_lev_5_8](andGate[u_2,u_6,u_9,u_10,pi_lev_5_8])(>[pi_lev_5_9](andGate[u_2,u_6,pi_lev_5_7,u_13,pi_lev_5_9])(>[](xorGate[u_2,u_6,pi_lev_5_7,u_13,u_15])(>[](orGate[u_2,u_6,pi_lev_5_8,pi_lev_5_9,pi_lev_5_6])(faY[u_1,u_2,u_6,u_9,u_10,u_13,u_15])))))))	main	expansion	(implication19959[1,2,6,9,10,13,15])	main
+(implication19959[1,2,6,9,10,13,15])	main	reformulation for integration flattened	(faY[1,2,6,9,10,13,15])_integration_goal	main
+(andGate[2,6,11,13,14])	main	task formulation
+(andGate[2,6,9,10,12])	main	task formulation
+(in[force_lev_5_0,1])	main	disintegration	!(>[force_lev_5_0](in[force_lev_5_0,1])!(orGate[2,6,12,14,force_lev_5_0]))	main
+!(>[force_lev_5_0](in[force_lev_5_0,1])!(orGate[2,6,12,14,force_lev_5_0]))	main	expansion	(orOut[1,2,6,12,14])	main
+(orOut[1,2,6,12,14])	main	task formulation
+(orGate[2,6,12,14,force_lev_5_0])	main	disintegration	!(>[force_lev_5_0](in[force_lev_5_0,1])!(orGate[2,6,12,14,force_lev_5_0]))	main
+(xorGate[2,6,11,13,15])	main	task formulation
+(xorGate[2,6,9,10,11])	main	task formulation

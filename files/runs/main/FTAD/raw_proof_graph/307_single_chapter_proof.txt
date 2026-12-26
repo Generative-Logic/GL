@@ -1,0 +1,8 @@
+(preorder[1,4,11,10])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,6,8,5])(preorder[1,4,8,7])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[10,6,11,5])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[10,6,11,5])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[6,7,8,5])(in3[7,6,8,5])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[6,10,11,5])	main
+(in3[6,10,11,5])	main	equality1	(in3[9,10,11,5])	main	(=[9,6])	main
+(in3[9,10,11,5])	main	task formulation
+(=[9,6])	main	symmetry of equality	(=[6,9])	main
+(=[6,9])	main	task formulation

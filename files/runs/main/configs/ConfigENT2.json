@@ -1188,7 +1188,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": [],
@@ -1243,7 +1243,6 @@
     "short_mpl": "(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])",
     "max_count_per_conjecture": 0,
     "input_args": [
-      "k",
       "P"
     ],
     "output_args": [
@@ -1253,53 +1252,6 @@
       "P",
       "n"
     ],
-    "max_size_expression_building": 5,
-    "max_size_expression_finished": 5
-  },
-  "hasPrimeFactorization": {
-    "arity": 8,
-    "definition_sets": {
-      "1": [
-        "P(1)",
-        false
-      ],
-      "2": [
-        "P(x(1)(1))",
-        false
-      ],
-      "3": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "4": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "5": [
-        "(1)",
-        false
-      ],
-      "6": [
-        "(1)",
-        false
-      ],
-      "7": [
-        "(1)",
-        false
-      ],
-      "8": [
-        "(1)",
-        true
-      ]
-    },
-    "full_mpl": "hasPrimeFactorization.mpl",
-    "short_mpl": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,n])",
-    "max_count_per_conjecture": 0,
-    "input_args": [
-      "n"
-    ],
-    "output_args": [],
-    "uniquely_definable": [],
     "max_size_expression_building": 5,
     "max_size_expression_finished": 5
   },
@@ -1805,6 +1757,356 @@
       "p"
     ]
   },
+  "oddFree": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "oddFree.mpl",
+    "short_mpl": "(oddFree[s,*,i2,m])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "m"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "even": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "even.mpl",
+    "short_mpl": "(even[N,*,i2,n])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "odd": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "odd.mpl",
+    "short_mpl": "(odd[N,s,*,i2,n])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "fermat": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "fermat.mpl",
+    "short_mpl": "(fermat[N,i0,s,+,*,i1,i2,n,f])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "f"
+    ],
+    "uniquely_definable": [
+      "f"
+    ]
+  },
+  "primeFactor": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "primeFactor.mpl",
+    "short_mpl": "(primeFactor[N,+,*,i1,i2,p,n])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "p",
+      "n"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "no_induction": [
+      "N",
+      "+",
+      "*",
+      "i1",
+      "i2",
+      "p",
+      "n"
+    ]
+  },
+  "sqLe": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sqLe.mpl",
+    "short_mpl": "(sqLe[N,+,*,p,n])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "p",
+      "n"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "no_induction": [
+      "N",
+      "+",
+      "*",
+      "p",
+      "n"
+    ]
+  },
+  "factSeq": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "factSeq.mpl",
+    "short_mpl": "(factSeq[N,s,+,i0,i1,n,P])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "P"
+    ],
+    "uniquely_definable": [
+      "P"
+    ],
+    "no_induction": [
+      "N",
+      "s",
+      "+",
+      "i0",
+      "i1",
+      "n",
+      "P"
+    ]
+  },
+  "factorial": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "factorial.mpl",
+    "short_mpl": "(factorial[N,i0,s,+,*,i1,n,p])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "p"
+    ],
+    "uniquely_definable": [
+      "p"
+    ],
+    "no_induction": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1",
+      "p"
+    ]
+  },
   "patterns_to_exclude": [],
   "slot_values": {},
   "uniform_slots": {},
@@ -1880,17 +2182,14 @@
   "prover_parameters": {
     "maxIterationNumberProof": 200,
     "max_origin_per_expr": 30,
-    "max_partition_size": 1,
     "mirror_refutation": true,
-    "sizeAllPermutationsAna": 8,
     "strong_induction": true,
     "try_contradiction_negated_head": true,
-    "allow_multiplication": false,
     "compressor_max_origins_per_expr": 30,
     "debug": false,
     "inductionMaxAdmissionDepth": 1,
     "inductionMaxSecondaryNumber": 2,
-    "maxIterationNumberVariable": 1,
+    "maxIterationNumberVariable": 3,
     "maxLenHypoKey": 2,
     "maxNumberFilteredStatements": 16384,
     "maxNumberSecondaryVariables": 2,

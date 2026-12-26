@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -179,12 +180,14 @@ namespace gl {
     /// batches into an independent newest-first chain, so a commit never shifts
     /// another LB's bytes. Rolling retirement clears the column between windows.
     struct BlobRef {
-        /// @brief Byte offset of the blob in `mailBlobPool`.
+        /// @brief Byte offset of the blob in `mailBlobChunks[chunk]`.
         std::uint32_t start;
         /// @brief Blob length in bytes.
         std::uint32_t len;
         /// @brief Index in `mailRefs` of this LB's previous batch, or -1 for its first.
         std::int32_t prev;
+        /// @brief Chunk index in `mailBlobChunks`.
+        std::int32_t chunk;
     };
 
     /// @brief The head of one LB's batch chain — its newest ref and its count.
@@ -275,25 +278,52 @@ namespace gl {
     /// @see Codec<Mail> (memory.hpp) — the batch blob codec.
     /// @see docs/agentic_swdd/20_core_concepts/03_mail_system.md
     struct MailLog {
-        /// @brief Bind the five cold containers to the mail arena.
+        /// @brief Default maximum byte capacity of one `mailBlobChunks` slab (1 GiB, strictly `< INT32_MAX`).
+        static constexpr std::int32_t kDefaultMaxBlobChunkBytes = 1 << 30;
+
+        /// @brief Bind the cold containers and chunked blob pool to the mail arena.
         ///
         /// @details
-        /// All five draw their pages from `arena` (the `Prover`-owned
+        /// All containers draw their pages from `arena` (the `Prover`-owned
         /// `mailArena` on the never-deloaded mail pool). `dirty` is the mail dirty
         /// flag, present only to satisfy the container constructors — it is NEVER
-        /// read (these containers produce no deload image).
+        /// read (these containers produce no deload image). Initializes
+        /// `mailBlobChunks` with one empty chunk capped at @p maxBlobChunkBytes
+        /// so full-history batches with dormant blocks never overflow
+        /// `PagedVector`'s signed 32-bit element count.
         ///
-        /// @param arena The mail arena (on `mailMemory()`).
-        /// @param dirty The mail dirty flag (never consulted).
-        explicit MailLog(LbArena* arena, DirtyState* dirty)
-            : mailBlobPool(arena, dirty),
+        /// @param arena             The mail arena (on `mailMemory()`).
+        /// @param dirty             The mail dirty flag (never consulted).
+        /// @param maxBlobChunkBytes Maximum bytes allowed in a single blob chunk (`> 0`).
+        explicit MailLog(LbArena* arena, DirtyState* dirty,
+                         std::int32_t maxBlobChunkBytes = kDefaultMaxBlobChunkBytes)
+            : blobArena_(arena),
+              blobDirty_(dirty),
+              maxBlobChunkBytes_(maxBlobChunkBytes),
               mailRefs(arena, dirty),
               mailHeads(arena, dirty),
               mailEdges(arena, dirty),
-              mailCursor(arena, dirty) {}
+              mailCursor(arena, dirty),
+              mailProducers(arena, dirty) {
+            assert(arena != nullptr && dirty != nullptr && maxBlobChunkBytes > 0
+                && "MailLog: invalid arena, dirty flag, or maxBlobChunkBytes");
+            mailBlobChunks.emplace_back(blobArena_, blobDirty_);
+        }
 
-        /// Append-only bytes of the currently retained `Codec<Mail>` blobs.
-        PagedVector<char> mailBlobPool;
+        /// Owning mail arena for dynamically appended blob chunks.
+        LbArena* blobArena_ = nullptr;
+
+        /// Owning mail dirty flag for dynamically appended blob chunks.
+        DirtyState* blobDirty_ = nullptr;
+
+        /// Per-chunk byte ceiling (strictly `< INT32_MAX` by default).
+        std::int32_t maxBlobChunkBytes_ = kDefaultMaxBlobChunkBytes;
+
+        /// Append-only chunks of the currently retained `Codec<Mail>` blobs.
+        std::deque<PagedVector<char>> mailBlobChunks;
+
+        /// Total logical blob bytes currently retained across all chunks.
+        std::uint64_t retainedBlobBytes_ = 0;
 
         /// Refs for the retained window; each LB has a newest-first chain.
         PagedVector<BlobRef> mailRefs;
@@ -306,6 +336,9 @@ namespace gl {
 
         /// (recipient, ancestor) edge → count of batches already ingested.
         TypedColdMap<CursorKey, int32_t> mailCursor;
+
+        /// Logic-block keys that appear as an ancestor in at least one registered edge.
+        ColdHashSet<PodKeyStore<int64_t>> mailProducers;
 
         /// Total logical bytes committed during this execution batch. Counts
         /// each serialized mail blob plus its one `BlobRef`; routing indexes are
@@ -343,12 +376,75 @@ namespace gl {
                     reinterpret_cast<std::uintptr_t>(ancestor)) };
         }
 
-        /// @brief Record an LB's ancestor list and pre-create its cursor cells.
+        /// @brief Select or allocate the tail chunk that can hold a blob of @p blobLen bytes.
+        ///
+        /// @details
+        /// Ensures every appended `Codec<Mail>` blob sits contiguously in the logical
+        /// space of a single `PagedVector<char>` chunk whose total size never exceeds
+        /// `maxBlobChunkBytes_`. Asserts that @p blobLen itself fits inside one chunk.
+        ///
+        /// @param blobLen  Serialized blob byte length.
+        /// @param outChunk Receives the zero-based index into `mailBlobChunks`.
+        /// @return Reference to the destination chunk.
+        /// @invariant Called at single-threaded commit seams only.
+        PagedVector<char>& blobChunkForAppend(std::size_t blobLen, std::int32_t& outChunk) {
+            assert(blobLen <= static_cast<std::size_t>(maxBlobChunkBytes_)
+                && "MailLog::blobChunkForAppend: single blob exceeds maxBlobChunkBytes_");
+            if (mailBlobChunks.empty()
+                || mailBlobChunks.back().size()
+                       > maxBlobChunkBytes_ - static_cast<std::int32_t>(blobLen)) {
+                mailBlobChunks.emplace_back(blobArena_, blobDirty_);
+            }
+            outChunk = static_cast<std::int32_t>(mailBlobChunks.size()) - 1;
+            return mailBlobChunks.back();
+        }
+
+        /// @brief Query whether any registered recipient pulls from @p lb.
+        ///
+        /// @details
+        /// Checks `mailProducers`, populated by `registerLb` for every ancestor edge.
+        /// Because no logic block is born after `buildGrid`, a logic block with no
+        /// registered readers can safely drop its outgoing mailbox without staging
+        /// or committing it to `MailLog`.
+        ///
+        /// @param lb Candidate producing logic block.
+        /// @return `true` iff @p lb appears as an ancestor of at least one registered block.
+        bool hasReaders(const Memory* lb) const {
+            return mailProducers.lookup(lbKey(lb)) != 0;
+        }
+
+        /// @brief Total live bytes across all chunks in `mailBlobChunks`.
+        ///
+        /// @details Sums `PagedVector::liveBytes()` over every allocated chunk for
+        /// memory-census snapshots.
+        ///
+        /// @return Live bytes held by `mailBlobChunks`.
+        std::int64_t blobPoolLiveBytes() const {
+            std::int64_t total = 0;
+            for (const PagedVector<char>& chunk : mailBlobChunks) {
+                total += chunk.liveBytes();
+            }
+            return total;
+        }
+
+        /// @brief Query whether zero serialized blob bytes are currently retained.
+        ///
+        /// @details Reads `retainedBlobBytes_`, which tracks exact logical bytes across
+        /// all chunks in `mailBlobChunks`.
+        ///
+        /// @return `true` iff no blob bytes are retained.
+        bool blobPoolEmpty() const {
+            return retainedBlobBytes_ == 0;
+        }
+
+        /// @brief Record an LB's ancestor list, mark each ancestor as having a
+        ///        reader, and pre-create its cursor cells.
         ///
         /// @details
         /// Called once per LB at grid build, single-threaded. `mailEdges` gets the
         /// recipient's whole ancestor run (appended consecutively — `appendToTail`
-        /// only ever sees this brand-new-or-current-last key), and `mailCursor`
+        /// only ever sees this brand-new-or-current-last key), `mailProducers`
+        /// records every ancestor key, and `mailCursor`
         /// gets a zeroed cell per (recipient, ancestor) edge. Pre-creating every
         /// cell is what lets the later parallel pull advance with a non-minting
         /// lookup + a disjoint no-dirty write — never an insert / rehash. The root
@@ -361,7 +457,9 @@ namespace gl {
                         const std::vector<const Memory*>& ancestors) {
             const int64_t r = lbKey(lb);
             for (const Memory* anc : ancestors) {
-                mailEdges.appendToTail(r, lbKey(anc));
+                const int64_t ak = lbKey(anc);
+                mailEdges.appendToTail(r, ak);
+                mailProducers.mint(ak);
                 mailCursor.insert(edgeKey(lb, anc), 0);
             }
         }
@@ -403,22 +501,23 @@ namespace gl {
         /// @invariant Called at single-threaded seams only.
         /// @see commit, appendDetachedBlob.
         void commitBlob(const Memory* lb, const std::vector<char>& bytes) {
-            const std::uint32_t start =
-                static_cast<std::uint32_t>(mailBlobPool.size());
-            mailBlobPool.appendRun(bytes.data(),
-                                   static_cast<int32_t>(bytes.size()));
+            std::int32_t chunkIdx = 0;
+            PagedVector<char>& pool = blobChunkForAppend(bytes.size(), chunkIdx);
+            const std::uint32_t start = static_cast<std::uint32_t>(pool.size());
+            pool.appendRun(bytes.data(), static_cast<std::int32_t>(bytes.size()));
+            retainedBlobBytes_ += static_cast<std::uint64_t>(bytes.size());
             const int64_t k = lbKey(lb);
             const MailHead* h = mailHeads.find(k);
             const std::int32_t prev = (h != nullptr) ? h->lastRef : -1;
             const std::int32_t cnt = (h != nullptr) ? h->count : 0;
             const std::int32_t refIdx = mailRefs.size();
             mailRefs.push_back(BlobRef{
-                start, static_cast<std::uint32_t>(bytes.size()), prev });
+                start, static_cast<std::uint32_t>(bytes.size()), prev, chunkIdx });
             mailHeads.upsert(k, MailHead{ refIdx, cnt + 1 });
             totalCommittedHistoryBytes +=
                 static_cast<std::uint64_t>(bytes.size()) + sizeof(BlobRef);
             const std::uint64_t retained =
-                static_cast<std::uint64_t>(mailBlobPool.size())
+                retainedBlobBytes_
                 + static_cast<std::uint64_t>(mailRefs.size()) * sizeof(BlobRef);
             if (retained > peakRetainedHistoryBytes)
                 peakRetainedHistoryBytes = retained;
@@ -464,42 +563,45 @@ namespace gl {
         /// @see readBlobInto, SharedFactStore::divert.
         BlobRef appendDetachedBlob(const std::vector<char>& bytes) {
             assert(!bytes.empty() && "MailLog::appendDetachedBlob: an empty blob");
-            const std::uint32_t start =
-                static_cast<std::uint32_t>(mailBlobPool.size());
-            mailBlobPool.appendRun(bytes.data(),
-                                   static_cast<int32_t>(bytes.size()));
+            std::int32_t chunkIdx = 0;
+            PagedVector<char>& pool = blobChunkForAppend(bytes.size(), chunkIdx);
+            const std::uint32_t start = static_cast<std::uint32_t>(pool.size());
+            pool.appendRun(bytes.data(), static_cast<std::int32_t>(bytes.size()));
+            retainedBlobBytes_ += static_cast<std::uint64_t>(bytes.size());
             totalCommittedHistoryBytes += static_cast<std::uint64_t>(bytes.size());
             const std::uint64_t retained =
-                static_cast<std::uint64_t>(mailBlobPool.size())
+                retainedBlobBytes_
                 + static_cast<std::uint64_t>(mailRefs.size()) * sizeof(BlobRef);
             if (retained > peakRetainedHistoryBytes)
                 peakRetainedHistoryBytes = retained;
-            return BlobRef{ start, static_cast<std::uint32_t>(bytes.size()), -1 };
+            return BlobRef{ start, static_cast<std::uint32_t>(bytes.size()), -1, chunkIdx };
         }
 
-        /// @brief Reassemble and decode one blob from the (possibly page-straddling)
-        ///        blob pool.
+        /// @brief Reassemble and decode one blob from the specified (possibly
+        ///        page-straddling) blob chunk.
         ///
         /// @details
-        /// `mailBlobPool` is a contiguous virtual byte space whose physical pages
-        /// may split a blob, so the bytes are copied span-by-span (`contiguousRun`)
+        /// Reads from `mailBlobChunks[chunk]` span-by-span (`contiguousRun`)
         /// into a local buffer before `Codec<Mail>::deserialize`. A pure read of
-        /// the frozen pool — safe to call concurrently from the parallel pull. The
-        /// transient `Mail` is heap, lives only across the immediate
-        /// `mergeBatchInto`, and is discarded; the persistent storage stays on the
-        /// pool. The straddle path is exercised by the forced-small-page test.
+        /// the frozen pool — safe to call concurrently from the parallel pull.
         ///
-        /// @param start Byte offset of the blob in `mailBlobPool`.
+        /// @param chunk Chunk index in `mailBlobChunks`.
+        /// @param start Byte offset of the blob in that chunk.
         /// @param len   Blob length in bytes.
         /// @return The decoded batch (statements + exprOriginMap only).
-        Mail readBlob(std::uint32_t start, std::uint32_t len) const {
+        Mail readBlob(std::int32_t chunk, std::uint32_t start, std::uint32_t len) const {
+            assert(chunk >= 0 && static_cast<std::size_t>(chunk) < mailBlobChunks.size()
+                && "MailLog::readBlob: chunk out of range");
+            const PagedVector<char>& pool = mailBlobChunks[static_cast<std::size_t>(chunk)];
+            assert(static_cast<std::int64_t>(start) + static_cast<std::int64_t>(len) <= pool.size()
+                && "MailLog::readBlob: blob range out of bounds");
             std::vector<char> buf;
             buf.reserve(len);
             std::int32_t i = static_cast<std::int32_t>(start);
             const std::int32_t endByte = static_cast<std::int32_t>(start + len);
             while (i < endByte) {
                 std::int32_t runLen = 0;
-                const char* p = mailBlobPool.contiguousRun(i, runLen);
+                const char* p = pool.contiguousRun(i, runLen);
                 const std::int32_t take =
                     (runLen < endByte - i) ? runLen : (endByte - i);
                 buf.insert(buf.end(), p, p + take);
@@ -509,27 +611,47 @@ namespace gl {
                                             static_cast<int32_t>(buf.size()));
         }
 
-        /// @brief Decode one blob STRAIGHT into a `RoutingColdMail` inbox, reading
-        ///        it pool-native — the `readBlob` + `mergeBatchInto(const Mail&,
-        ///        RoutingColdMail&)` fusion, 0% heap and with no reassembly buffer.
+        /// @brief Reassemble and decode one blob from chunk 0.
         ///
-        /// @details Forwards to the pool-cursor
-        /// `Codec<Mail>::deserializeInto(mailBlobPool, start, len, inbox)`, which
-        /// reads each field straight off the (possibly page-straddling) blob pool
-        /// via a `PoolMailSource` and routes each decoded statement / origin
-        /// through the `RoutingColdMail` write doors — NO `std::vector<char>`
-        /// span-by-span reassembly and NO transient heap `Mail`. A pure read of
-        /// the frozen pool (safe under the parallel pull); the result equals
-        /// `mergeBatchInto(readBlob(start, len), inbox)` byte-for-byte (the page
-        /// straddle is reproduced by the cursor rather than a buffer copy — twin
-        /// `deserialize_into_pool_matches_char`).
+        /// @details Convenience overload forwarding to `readBlob(0, start, len)`.
         ///
-        /// @param start Byte offset of the blob in `mailBlobPool`.
+        /// @param start Byte offset of the blob in chunk 0.
+        /// @param len   Blob length in bytes.
+        /// @return The decoded batch (statements + exprOriginMap only).
+        Mail readBlob(std::uint32_t start, std::uint32_t len) const {
+            return readBlob(0, start, len);
+        }
+
+        /// @brief Decode one blob from the specified chunk STRAIGHT into a
+        ///        `RoutingColdMail` inbox, reading it pool-native (0% heap).
+        ///
+        /// @details Forwards to
+        /// `Codec<Mail>::deserializeInto(mailBlobChunks[chunk], start, len, inbox)`.
+        ///
+        /// @param chunk Chunk index in `mailBlobChunks`.
+        /// @param start Byte offset of the blob in that chunk.
+        /// @param len   Blob length in bytes.
+        /// @param inbox The receiver's `mailIn` (a `RoutingColdMail`), folded in place.
+        void readBlobInto(std::int32_t chunk, std::uint32_t start, std::uint32_t len,
+                          RoutingColdMail& inbox) const {
+            assert(chunk >= 0 && static_cast<std::size_t>(chunk) < mailBlobChunks.size()
+                && "MailLog::readBlobInto: chunk out of range");
+            const PagedVector<char>& pool = mailBlobChunks[static_cast<std::size_t>(chunk)];
+            assert(static_cast<std::int64_t>(start) + static_cast<std::int64_t>(len) <= pool.size()
+                && "MailLog::readBlobInto: blob range out of bounds");
+            Codec<Mail>::deserializeInto(pool, start, len, inbox);
+        }
+
+        /// @brief Decode one blob from chunk 0 straight into a `RoutingColdMail` inbox.
+        ///
+        /// @details Convenience overload forwarding to `readBlobInto(0, start, len, inbox)`.
+        ///
+        /// @param start Byte offset of the blob in chunk 0.
         /// @param len   Blob length in bytes.
         /// @param inbox The receiver's `mailIn` (a `RoutingColdMail`), folded in place.
         void readBlobInto(std::uint32_t start, std::uint32_t len,
                           RoutingColdMail& inbox) const {
-            Codec<Mail>::deserializeInto(mailBlobPool, start, len, inbox);
+            readBlobInto(0, start, len, inbox);
         }
 
         /// @brief Ingest every un-seen ancestor batch into a receiver's routing
@@ -584,7 +706,7 @@ namespace gl {
                     assert(ref >= 0
                         && "MailLog::pull: ref chain underran the batch count");
                     const BlobRef br = mailRefs[ref];
-                    readBlobInto(br.start, br.len, inbox);
+                    readBlobInto(br.chunk, br.start, br.len, inbox);
                     ref = br.prev;
                 }
                 if (n != c) mailCursor.setValueAtRelaxed(ck, n);
@@ -631,7 +753,7 @@ namespace gl {
                     assert(ref >= 0
                         && "MailLog::pull: ref chain underran the batch count");
                     const BlobRef br = mailRefs[ref];
-                    const Mail batch = readBlob(br.start, br.len);
+                    const Mail batch = readBlob(br.chunk, br.start, br.len);
                     mergeBatchInto(batch, inbox);
                     ref = br.prev;
                 }
@@ -663,9 +785,14 @@ namespace gl {
         /// @see Prover::proveKernel for the post-phase-3 call site.
         std::uint64_t retireDeliveredBatches() {
             const std::uint64_t retiredBytes =
-                static_cast<std::uint64_t>(mailBlobPool.size())
+                retainedBlobBytes_
                 + static_cast<std::uint64_t>(mailRefs.size()) * sizeof(BlobRef);
-            mailBlobPool.clear();
+            for (PagedVector<char>& chunk : mailBlobChunks) {
+                chunk.clear();
+            }
+            mailBlobChunks.clear();
+            mailBlobChunks.emplace_back(blobArena_, blobDirty_);
+            retainedBlobBytes_ = 0;
             mailRefs.clear();
             for (std::int32_t id = 1; id <= mailHeads.count(); ++id) {
                 const MailHead head = mailHeads.valueAt(id);
@@ -733,22 +860,28 @@ namespace gl {
         /// counters deliberately survive so `run_modes::fullRun` can print the
         /// completed batch's measurement after grid teardown.
         void clear() {
-            mailBlobPool.clear();
+            for (PagedVector<char>& chunk : mailBlobChunks) {
+                chunk.clear();
+            }
+            mailBlobChunks.clear();
+            mailBlobChunks.emplace_back(blobArena_, blobDirty_);
+            retainedBlobBytes_ = 0;
             mailRefs.clear();
             mailHeads.resetToFresh();
             mailEdges.resetToFresh();
             mailCursor.resetToFresh();
+            mailProducers.resetToFresh();
         }
 
-        /// @brief Whether the log holds nothing — no blobs, refs, heads, edges, or
-        ///        cursors.
+        /// @brief Whether the log holds nothing — no blobs, refs, heads, edges,
+        ///        cursors, or producers.
         ///
-        /// @return `true` when all five cold containers are empty (the
+        /// @return `true` when all containers are empty (the
         ///         post-`clear` / pre-registration state).
         bool empty() const {
-            return mailBlobPool.empty() && mailRefs.empty()
+            return blobPoolEmpty() && mailRefs.empty()
                 && mailHeads.empty() && mailEdges.empty()
-                && mailCursor.empty();
+                && mailCursor.empty() && mailProducers.empty();
         }
     };
 

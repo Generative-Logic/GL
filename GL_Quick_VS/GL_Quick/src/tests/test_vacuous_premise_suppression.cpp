@@ -16,6 +16,7 @@
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "scope_lifecycle_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -126,4 +127,25 @@ TEST(vacuous_premise_suppression, has_contradicted_ancestor_walk) {
     ASSERT_TRUE(gl::StatementKnowledge::hasContradictedAncestor(contraNeg));    // parent
     ASSERT_FALSE(gl::StatementKnowledge::hasContradictedAncestor(((*(innerLB)).parentMemory)));
     ASSERT_FALSE(gl::StatementKnowledge::hasContradictedAncestor(&ea.body));    // root untouched
+}
+
+TEST(vacuous_premise_suppression, deactivate_descendants_walks_multi_level_subtree) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorPeano[1,2,3,4,5,6])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* innerLB = innerOf(ea);
+    gl::Memory* contraPos = ea.simpleMapStore.findChild(innerLB, "__contradiction__(=[7,8])");
+    gl::Memory* contraNeg = ea.simpleMapStore.findChild(innerLB, "__contradiction__!(=[7,8])");
+    ASSERT_TRUE(contraPos != nullptr && contraNeg != nullptr);
+    ASSERT_TRUE(anchorLB->isActive && innerLB->isActive && contraPos->isActive && contraNeg->isActive);
+
+    gl::tests::ScopeLifecycleFixture::deactivateDescendantsOf(ea.scopeLifecycle, anchorLB);
+
+    ASSERT_TRUE(anchorLB->isActive);
+    ASSERT_FALSE(innerLB->isActive);
+    ASSERT_FALSE(contraPos->isActive);
+    ASSERT_FALSE(contraNeg->isActive);
+    ASSERT_EQ(contraPos->contradictionTheoremId, 0);
+    ASSERT_EQ(contraNeg->contradictionTheoremId, 0);
 }

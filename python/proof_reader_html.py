@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from proof_reader import (reader_plan, expanded_rows, reader_metrics, repeated_rows, displayed, schedule_nodes,
                           prepared_parts, given_units)
-from proof_hierarchy import resolved_dependencies, resolved_citations, theorem_alpha_keys
+from proof_hierarchy import resolved_citations, theorem_alpha_keys
 from proof_export.mpl import Atom, Conjunction, Implication, Negation, parse_mpl, to_mpl
 from visu_helpers import display_token, _HTML
 from common_proof_view import common_view_plan, common_source, mode_link_attributes, anchor_given
@@ -437,6 +437,7 @@ READER_PROSE = {
     "equality2": "Obtained by combining the cited equalities.",
     "symmetry of equality": "The cited equality is reversed.",
     "symmetry of inequality": "The cited inequality is reversed.",
+    "equality contraposition": "Obtained by equality contraposition.",
     "contradiction": "The cited expressions contradict each other.",
     "vacuous truth": "The implication follows because its premises are contradictory.",
     "contraposition": "Obtained by contraposition.",
@@ -472,11 +473,13 @@ def contradiction_seeds(rows):
     seed as its fifth field with its namespace as the sixth; the seed is a
     ``task formulation`` row at ``main``. A scope-carrying row has exactly four
     cited fields and refutes the assumption of the marked child scope named by
-    its second field: for a ``contradiction_<!S>`` payload the row proves
-    ``!S`` and the seed ``S`` is a ``task formulation`` row of that child
-    scope; an ``ordis_`` payload refutes an OR case, whose assumption has its
-    own case reading and is no seed. A seed is an assumption to be refuted, so
-    its reading must not say that it is given.
+    its second field: for a ``contradiction_<P>`` payload the row proves the
+    product ``P`` and the seed, a ``task formulation`` row of that child
+    scope, is the negation of ``P`` with a double negation cancelled (``S``
+    for ``P = !S``, ``!P`` for a positive ``P``,
+    D-1014); an ``ordis_`` payload refutes an OR case,
+    whose assumption has its own case reading and is no seed. A seed is an
+    assumption to be refuted, so its reading must not say that it is given.
 
     @param rows Complete processed proof section.
     @return Set of ``(expression, namespace)`` pairs of the seeds.
@@ -527,36 +530,37 @@ def complete_caption(row, readable, contradiction_seed=False, citation_urls=None
     """
     assert not contradiction_seed or row[2] == "task formulation", f"Contradiction seed with tag {row[2]}"
     expression = row[0].removesuffix("_integration_goal")
-    reading = readable.formula(expression)
     if row[0].endswith("_integration_goal"):
-        return f"<span class='rf-label rf-target-label reader-prose'>TO PROVE:</span>{reading}"
-    result = f"<span class='rf-label rf-reads-label'>READS:</span>{reading}"
+        return f"<span class='rf-label rf-target-label reader-prose'>TO PROVE:</span>{readable.formula(expression)}"
     if row[2] == "implication":
         result = readable.rule_application(
             row[0], row[3], row[5::2], citation_urls=citation_urls, include_result=True,
             common_citation_urls=common_citation_urls)
-    elif row[2] in ("expansion", "expansion for integration"):
-        assert len(row) == 5, "An unfolding requires exactly one recorded source"
-        source = row[3].removesuffix("_integration_goal")
-        source_reading = readable.formula(source)
-        source_data = (f' data-source-expression="{html.escape(source, quote=True)}"'
-                       f' data-source-namespace="{html.escape(row[4], quote=True)}"')
-        if citation_urls is not None:
-            assert len(citation_urls) == 1, "An unfolding requires one citation destination"
-            if citation_urls[0]:
-                source_reading = (
-                    f'<a class="common-source-link expansion-source-link"'
-                    f' href="{html.escape(citation_urls[0], quote=True)}"'
-                    + (mode_link_attributes(citation_urls[0], common_citation_urls[0]) if common_citation_urls is not None else '')
-                    + f'>{source_reading}</a>')
-        result = (f'<span class="definition-unfolding"{source_data}>'
-                  '<span class="rf-label">UNFOLDING:</span>'
-                  + source_reading + '</span>' + result)
-    elif row[2] in ("reformulated from", "incubator back reformulation"):
-        result += (
-            "<br><span class='rf-label'>REFORMULATED FROM:</span>"
-            + readable.formula(row[3].removesuffix("_integration_goal"))
-        )
+    else:
+        reading = readable.formula(expression)
+        result = f"<span class='rf-label rf-reads-label'>READS:</span>{reading}"
+        if row[2] in ("expansion", "expansion for integration"):
+            assert len(row) == 5, "An unfolding requires exactly one recorded source"
+            source = row[3].removesuffix("_integration_goal")
+            source_reading = readable.formula(source)
+            source_data = (f' data-source-expression="{html.escape(source, quote=True)}"'
+                           f' data-source-namespace="{html.escape(row[4], quote=True)}"')
+            if citation_urls is not None:
+                assert len(citation_urls) == 1, "An unfolding requires one citation destination"
+                if citation_urls[0]:
+                    source_reading = (
+                        f'<a class="common-source-link expansion-source-link"'
+                        f' href="{html.escape(citation_urls[0], quote=True)}"'
+                        + (mode_link_attributes(citation_urls[0], common_citation_urls[0]) if common_citation_urls is not None else '')
+                        + f'>{source_reading}</a>')
+            result = (f'<span class="definition-unfolding"{source_data}>'
+                      '<span class="rf-label">UNFOLDING:</span>'
+                      + source_reading + '</span>' + result)
+        elif row[2] in ("reformulated from", "incubator back reformulation"):
+            result += (
+                "<br><span class='rf-label'>REFORMULATED FROM:</span>"
+                + readable.formula(row[3].removesuffix("_integration_goal"))
+            )
     if row[2].startswith("reformulation for integration"):
         prose = "The construction is established from the cited components."
     elif contradiction_seed:
@@ -1365,14 +1369,21 @@ def render_reader_proof(rows, prefix, generator, known_theorems, known_theorem_k
     """
     if known_theorem_keys is None:
         known_theorem_keys = theorem_alpha_keys(known_theorems)
-    edges = resolved_dependencies(rows, known_theorems, known_theorem_keys)
+    citation_sources = resolved_citations(rows, known_theorems, known_theorem_keys)
+    edges = {
+        (source, consumer)
+        for consumer, citations in citation_sources.items()
+        for kind, source in citations
+        if kind == "local"
+    }
     plan = reader_plan(rows, edges)
     order = expanded_rows(plan)
     assert order == list(
         range(len(rows) - 1, -1, -1)
     ), "HTML tree differs from processed order"
     readable = generator._readable_form_for_render
-    citation_sources = resolved_citations(rows, known_theorems, known_theorem_keys)
+    cached_mpl_clickable = getattr(generator, "_mpl_clickable_html", None)
+    local_mpl_cache = {}
     row_indices = {(row[0], row[1]): index for index, row in enumerate(rows)}
     seeds = contradiction_seeds(rows)
     public = {}
@@ -1641,14 +1652,23 @@ def render_reader_proof(rows, prefix, generator, known_theorems, known_theorem_k
         @param witness Optional free witness name to emphasize in the visible MPL only.
         @return Escaped interactive MPL span.
         """
+        if witness is None:
+            if cached_mpl_clickable is not None:
+                return cached_mpl_clickable(expression)
+            cached = local_mpl_cache.get(expression)
+            if cached is not None:
+                return cached
         escaped = html.escape(expression, quote=True)
         parts = html.escape(generator._extract_expr_parts(expression), quote=True)
         shown = (generator._strip_i_prefix(witness_mpl_html(expression, witness)) if witness is not None
                  else html.escape(generator._strip_i_prefix(expression)))
-        return (
+        rendered = (
             f'<span class="clickable" data-text="{escaped}" data-parts="{parts}">'
             f"{shown}</span>"
         )
+        if witness is None:
+            local_mpl_cache[expression] = rendered
+        return rendered
 
     def leaf(index, receipt=False):
         """

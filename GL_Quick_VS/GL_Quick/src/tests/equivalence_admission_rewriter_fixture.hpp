@@ -9,7 +9,9 @@
 #include <utility>
 namespace gl::tests {
 struct EquivalenceAdmissionRewriterFixture {
-template<class Owner, class... Args> static decltype(auto) applyEquivalenceClassToRejectedOrdisCore(Owner& target, Args&&... args) { return target.applyEquivalenceClassToRejectedOrdisCore(std::forward<Args>(args)...); }
 template<bool Integration, class Owner, class... Args> static decltype(auto) rewriteParkedExistences(Owner& target, Args&&... args) { return target.template rewriteParkedExistences<Integration>(std::forward<Args>(args)...); }
+template<class Owner> using RewriteContext = typename Owner::RewriteContext;
+template<class Owner, class... Args> static void collectAndSortTemplateKeys(Args&&... args) { Owner::collectAndSortTemplateKeys(std::forward<Args>(args)...); }
+template<class MapT, class ClassT, class InspectFn, class DrainFn, class Owner> static void rekeyTemplateColdMap(Owner& target, MapT& map, const ClassT& clss, gl::Memory& mb, gl::StrSpan validityName, const gl::TypedColdSet<int64_t>* selected, bool buildSubIndex, bool buildAugIndex, bool skipNonParenOrAnchor, InspectFn&& inspectAndStage, DrainFn&& drainStaged) { target.rekeyTemplateColdMap(map, clss, mb, validityName, selected, buildSubIndex, buildAugIndex, skipNonParenOrAnchor, std::forward<InspectFn>(inspectAndStage), std::forward<DrainFn>(drainStaged)); }
 };
 }

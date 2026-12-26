@@ -34,6 +34,7 @@
 #include <vector>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -193,9 +194,10 @@ TEST(axed_anchor_exception, the_grid_build_copies_the_anchor_only_in_a_hash_batc
         ea.structuralCompiler.compileConjecture(conjecture);
         std::vector<std::string> conjectures{ conjecture };
         std::unordered_map<std::string, std::string> mapping;
+        std::vector<uint16_t> stratumLevels;
         ea.proofGridBuilder.prepareBatch(conjectures, mapping, ea.orTheoremBuilder,
             ea.globalDependencies, ea.blockMailProcessor, ea.dormantLogicBlocksAtGridBuild,
-            ea.rollingMailHistoryEnabled);
+            ea.rollingMailHistoryEnabled, stratumLevels);
         gl::Memory* anchorLB = ea.simpleMapStore.findChild(
             &ea.body, "(AnchorPeano[1,2,3,4,5,6])");
         ASSERT_TRUE(anchorLB != nullptr);
@@ -412,4 +414,103 @@ TEST(axed_anchor_exception, register_axed_anchor_mints_and_registers_on_request)
     ASSERT_TRUE(axedHas(block, "x6"));
     ASSERT_TRUE(knownAtMain(block, "(AnchorPeano[1,x2,3,4,5,x6])"));
     ASSERT_EQ(block.intEncodedStatements.size(), before + 1);
+}
+
+TEST(axed_anchor_exception,
+     collect_goal_assumption_args_unfolds_conjunction_implication_or_and_skips_existentials) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+
+    std::set<std::string> primeOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs("(prime[1,4,5,6,7,9])", primeOut);
+    ASSERT_TRUE(primeOut.count("6") == 1);
+    ASSERT_TRUE(primeOut.count("7") == 0);
+    ASSERT_TRUE(primeOut.count("2") == 0);
+
+    std::set<std::string> preorderOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs("(preorder[1,4,6,9])", preorderOut);
+    ASSERT_TRUE(preorderOut.empty());
+
+    const std::string compiledExistential =
+        ea.structuralCompiler.compileExpression("!(>[10](in[10,1])!(in3[10,7,9,5]))");
+    std::set<std::string> existOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs(compiledExistential, existOut);
+    ASSERT_TRUE(existOut.empty());
+
+    std::set<std::string> atomicOrNegOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs("(=[6,9])", atomicOrNegOut);
+    ea.proofGridBuilder.collectGoalAssumptionArgs("!(prime[1,4,5,6,7,9])", atomicOrNegOut);
+    ASSERT_TRUE(atomicOrNegOut.empty());
+
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions);
+    compiled["orAliasTarget"] = gl::LogicalEntity(
+        "or", {"(=[u_1,u_2])", "(preorder[u_1,u_2,7,9])"},
+        "(orAliasTarget[u_1,u_2])", 2);
+    compiled["andSingleAlias"] = gl::LogicalEntity(
+        "and", {"(orAliasTarget[u_1,u_2])"},
+        "(andSingleAlias[u_1,u_2])", 2);
+    compiled["impInnerTest"] = gl::LogicalEntity(
+        "implication", {"(preorder[1,4,u_1,u_2])", "(preorder[1,4,u_2,u_1])"},
+        "(impInnerTest[u_1,u_2])", 2);
+    compiled["impOuterTest"] = gl::LogicalEntity(
+        "implication", {"(preorder[1,4,u_1,u_2])", "(impInnerTest[u_2,u_3])"},
+        "(impOuterTest[u_1,u_2,u_3])", 3);
+
+    std::set<std::string> orOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs("(orAliasTarget[6,8])", orOut);
+    ASSERT_EQ(orOut, (std::set<std::string>{"6", "8"}));
+    ASSERT_EQ(orOut.count("7"), 0U);
+    ASSERT_EQ(orOut.count("9"), 0U);
+
+    std::set<std::string> aliasOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs("(andSingleAlias[6,8])", aliasOut);
+    ASSERT_EQ(aliasOut, (std::set<std::string>{"6", "8"}));
+    ASSERT_EQ(aliasOut.count("7"), 0U);
+
+    std::set<std::string> nestedImpOut;
+    ea.proofGridBuilder.collectGoalAssumptionArgs("(impOuterTest[2,6,8])", nestedImpOut);
+    ASSERT_EQ(nestedImpOut, (std::set<std::string>{"2", "6", "8"}));
+}
+
+TEST(axed_anchor_exception,
+     prehandle_copies_goal_assumption_slots_without_touching_existentials_or_leaking_to_descendants) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const char* conjParent =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9](in[9,1])(prime[1,4,5,6,7,9])))";
+    const char* conjChild =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9](in[9,1])(>[10](in[10,1])(preorder[1,4,6,9]))))";
+    const char* conjRec =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+        "(>[9](in[9,1])(>[11](in2[11,9,3])(=[9,9]))))";
+
+    ea.proofGridBuilder.addTheoremToMemory(std::string(conjParent), ea.body, 0, false,
+        ea.globalDependencies);
+    ea.proofGridBuilder.addTheoremToMemory(std::string(conjChild), ea.body, 0, false,
+        ea.globalDependencies);
+    ea.proofGridBuilder.addTheoremToMemory(std::string(conjRec), ea.body, 0, false,
+        ea.globalDependencies);
+
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* parentLB = ea.simpleMapStore.findChild(anchorLB, "(in[9,1])");
+    ASSERT_TRUE(parentLB != nullptr);
+    gl::Memory* mode0ChildLB = ea.simpleMapStore.findChild(parentLB, "(in[10,1])");
+    ASSERT_TRUE(mode0ChildLB != nullptr);
+    gl::Memory* mode1RecLB = ea.simpleMapStore.findChild(parentLB, "(in2[11,9,3])");
+    ASSERT_TRUE(mode1RecLB != nullptr);
+    mode1RecLB->isPartOfRecursion = true;
+
+    ea.proofGridBuilder.prehandleAnchor(&ea.body);
+
+    ASSERT_TRUE(knownAtMain(*parentLB, "(AnchorFTA[1,2,3,4,5,x6,7,8])"));
+    ASSERT_TRUE(axedHas(*parentLB, "x6"));
+    ASSERT_FALSE(axedHasX7(*parentLB));
+    ASSERT_FALSE(axedHas(*parentLB, "x2"));
+
+    ASSERT_FALSE(knownAtMain(*mode0ChildLB, "(AnchorFTA[1,2,3,4,5,x6,7,8])"));
+    ASSERT_TRUE(axedHas(*mode0ChildLB, "x6"));
+
+    ASSERT_FALSE(knownAtMain(*mode1RecLB, "(AnchorFTA[1,2,3,4,5,x6,7,8])"));
+    ASSERT_TRUE(axedHas(*mode1RecLB, "x6"));
 }

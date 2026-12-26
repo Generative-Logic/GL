@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <iterator>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -177,6 +178,37 @@ namespace gl {
         fileSize_ = newSize;
     }
 
+    /// @brief Truncate the file's logical size down to `newSize`.
+    ///
+    /// @details
+    /// Called after slab coalescing retracts the allocator's high-water below
+    /// the chunk-rounded file end. Truncates the underlying OS file and credits
+    /// the released bytes back to `DeloadDiskBudget`. Asserts
+    /// `0 <= newSize <= fileSize()`, that the file is open, and that the OS
+    /// truncation succeeded (Rule 19). Calling with `newSize == fileSize()` is a
+    /// no-op. Under `mutex_`.
+    ///
+    /// @param newSize Target logical size in bytes; `0 <= newSize <= fileSize()`.
+    /// @return Nothing.
+    void PositionedFile::shrink(int64_t newSize) {
+        assert(newSize >= 0 && "extent shrink size must be non-negative");
+        std::lock_guard<std::mutex> guard(mutex_);
+        assert(open_ && "shrink on a closed extent file");
+        assert(newSize <= fileSize_ && "extent shrink must not grow");
+        if (newSize == fileSize_) return;
+        LARGE_INTEGER li;
+        li.QuadPart = newSize;
+        const BOOL sk = SetFilePointerEx(
+            static_cast<HANDLE>(primaryHandle_), li, nullptr, FILE_BEGIN);
+        assert(sk && "extent shrink SetFilePointerEx failed");
+        (void)sk;
+        const BOOL ek = SetEndOfFile(static_cast<HANDLE>(primaryHandle_));
+        assert(ek && "extent shrink SetEndOfFile failed");
+        (void)ek;
+        deloadDiskBudget().accountResize(fileSize_, newSize);
+        fileSize_ = newSize;
+    }
+
     void PositionedFile::writeAt(int64_t offset, const void* buf, int64_t len) {
         assert(offset >= 0);
         assert(len >= 0);
@@ -297,6 +329,31 @@ namespace gl {
         fileSize_ = newSize;
     }
 
+    /// @brief Truncate the file's logical size down to `newSize`.
+    ///
+    /// @details
+    /// Called after slab coalescing retracts the allocator's high-water below
+    /// the chunk-rounded file end. Truncates the underlying OS file and credits
+    /// the released bytes back to `DeloadDiskBudget`. Asserts
+    /// `0 <= newSize <= fileSize()`, that the file is open, and that the OS
+    /// truncation succeeded (Rule 19). Calling with `newSize == fileSize()` is a
+    /// no-op. Under `mutex_`.
+    ///
+    /// @param newSize Target logical size in bytes; `0 <= newSize <= fileSize()`.
+    /// @return Nothing.
+    void PositionedFile::shrink(int64_t newSize) {
+        assert(newSize >= 0 && "extent shrink size must be non-negative");
+        std::lock_guard<std::mutex> guard(mutex_);
+        assert(open_ && "shrink on a closed extent file");
+        assert(newSize <= fileSize_ && "extent shrink must not grow");
+        if (newSize == fileSize_) return;
+        const int r = ::ftruncate(fd_, static_cast<off_t>(newSize));
+        assert(r == 0 && "extent shrink ftruncate failed");
+        (void)r;
+        deloadDiskBudget().accountResize(fileSize_, newSize);
+        fileSize_ = newSize;
+    }
+
     void PositionedFile::writeAt(int64_t offset, const void* buf, int64_t len) {
         assert(offset >= 0);
         assert(len >= 0);
@@ -381,7 +438,8 @@ namespace gl {
         blockBytes_ = blockBytes;
         highWater_ = 0;
         allocatedBytes_ = 0;
-        freeLists_.clear();
+        freeByOffset_.clear();
+        freeBySize_.clear();
     }
 
     int64_t ExtentAllocator::classBytesFor(int64_t bytes) const {
@@ -390,17 +448,32 @@ namespace gl {
         return blockBytes_ << k;
     }
 
+    /// @brief Allocate the smallest slab that holds `bytes` (see the declaration).
+    ///
+    /// @param bytes The image size to hold (header + payload); >= 0.
+    /// @return The slab's offset and its class capacity.
     SlabAllocation ExtentAllocator::allocSlab(int64_t bytes) {
         std::lock_guard<std::mutex> guard(mutex_);
         const int k = classIndexFor(bytes);
         const int64_t classBytes = blockBytes_ << k;
-        if (static_cast<int>(freeLists_.size()) <= k)
-            freeLists_.resize(static_cast<std::size_t>(k) + 1);
-        int64_t offset;
-        std::vector<int64_t>& list = freeLists_[static_cast<std::size_t>(k)];
-        if (!list.empty()) {
-            offset = list.back();
-            list.pop_back();
+        int64_t offset = 0;
+        auto it = freeBySize_.lower_bound(std::make_pair(classBytes, int64_t{ 0 }));
+        if (it != freeBySize_.end()) {
+            const int64_t spanBytes = it->first;
+            offset = it->second;
+            freeBySize_.erase(it);
+            const std::size_t erased = freeByOffset_.erase(offset);
+            assert(erased == 1 && "extent freeByOffset_ out of sync on alloc");
+            (void)erased;
+            if (spanBytes > classBytes) {
+                const int64_t remOffset = offset + classBytes;
+                const int64_t remBytes = spanBytes - classBytes;
+                const bool insOff = freeByOffset_.emplace(remOffset, remBytes).second;
+                const bool insSize = freeBySize_.emplace(remBytes, remOffset).second;
+                assert(insOff && insSize && "extent remainder insertion conflict");
+                (void)insOff;
+                (void)insSize;
+            }
         } else {
             offset = highWater_;
             highWater_ += classBytes;
@@ -409,24 +482,76 @@ namespace gl {
         return SlabAllocation{ offset, classBytes };
     }
 
+    /// @brief Return a slab, coalesce adjacent free spans, and retract the
+    ///        trailing high-water when freed (see the declaration).
+    ///
+    /// @param offset     The slab offset returned by `allocSlab`.
+    /// @param classBytes The slab's class capacity (from the allocation).
+    /// @return Nothing.
     void ExtentAllocator::freeSlab(int64_t offset, int64_t classBytes) {
         std::lock_guard<std::mutex> guard(mutex_);
-        assert(offset >= 0 && offset < highWater_
+        assert(blockBytes_ > 0 && "ExtentAllocator not initialized");
+        assert(offset >= 0 && offset % blockBytes_ == 0
+            && "extent freeSlab offset invalid");
+        (void)indexForClassBytes(classBytes);
+        assert(classBytes <= highWater_ && offset <= highWater_ - classBytes
             && "extent freeSlab offset out of range");
-        const int k = indexForClassBytes(classBytes);
-        if (static_cast<int>(freeLists_.size()) <= k)
-            freeLists_.resize(static_cast<std::size_t>(k) + 1);
-        freeLists_[static_cast<std::size_t>(k)].push_back(offset);
         assert(allocatedBytes_ >= classBytes
             && "extent freeSlab double-free / accounting underflow");
+        int64_t start = offset;
+        int64_t end = offset + classBytes;
+        auto next = freeByOffset_.lower_bound(start);
+        if (next != freeByOffset_.end()) {
+            assert(end <= next->first
+                && "extent freeSlab double-free / overlap with right free span");
+            if (end == next->first) {
+                end += next->second;
+                const std::size_t erased =
+                    freeBySize_.erase(std::make_pair(next->second, next->first));
+                assert(erased == 1 && "extent freeBySize_ out of sync on right merge");
+                (void)erased;
+                next = freeByOffset_.erase(next);
+            }
+        }
+        if (next != freeByOffset_.begin()) {
+            auto prev = std::prev(next);
+            assert(prev->first + prev->second <= start
+                && "extent freeSlab double-free / overlap with left free span");
+            if (prev->first + prev->second == start) {
+                start = prev->first;
+                const std::size_t erased =
+                    freeBySize_.erase(std::make_pair(prev->second, prev->first));
+                assert(erased == 1 && "extent freeBySize_ out of sync on left merge");
+                (void)erased;
+                freeByOffset_.erase(prev);
+            }
+        }
+        if (end == highWater_) {
+            highWater_ = start;
+        } else {
+            const int64_t span = end - start;
+            const bool insOff = freeByOffset_.emplace(start, span).second;
+            const bool insSize = freeBySize_.emplace(span, start).second;
+            assert(insOff && insSize && "extent free span insertion conflict");
+            (void)insOff;
+            (void)insSize;
+        }
         allocatedBytes_ -= classBytes;
+        assert(((allocatedBytes_ != 0)
+                || (highWater_ == 0 && freeByOffset_.empty() && freeBySize_.empty()))
+            && "extent accounting leak on zero allocatedBytes");
     }
 
+    /// @brief Clear all free spans and reset the high-water to 0 (see the
+    ///        declaration).
+    ///
+    /// @return Nothing.
     void ExtentAllocator::reset() {
         std::lock_guard<std::mutex> guard(mutex_);
         highWater_ = 0;
         allocatedBytes_ = 0;
-        freeLists_.clear();
+        freeByOffset_.clear();
+        freeBySize_.clear();
     }
 
     int64_t ExtentAllocator::allocatedBytes() const {

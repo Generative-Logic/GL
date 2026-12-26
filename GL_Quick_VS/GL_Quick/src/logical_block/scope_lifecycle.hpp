@@ -15,8 +15,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +30,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +38,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -61,8 +56,10 @@
 #include "../proof/worker_context.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
+#include "../memory_infra/static_stage_vector.hpp"
 #include "../memory_infra/steward.hpp"
 #include "../memory_infra/lb_store.hpp"
+#include "../memory_infra/arena_stack.hpp"
 #include "../mail_log.hpp"
 #include "../simple_map_store.hpp"
 #include "../memory_infra/or_implication_match_index.hpp"
@@ -86,6 +83,8 @@
 #include <vector>
 namespace gl {
 class AnchorScopeQueries;
+class AdmissionMemory;
+class TheoremPublisher;
 namespace tests { struct ScopeLifecycleFixture; }
 /// @brief Scope Lifecycle operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
@@ -98,14 +97,14 @@ public:
 /// @param deactivationSweepOwed Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param globalDependencies Borrowed Dependencies interface or state; must outlive this component.
-/// @param pendingSubtreeDeactivations Borrowed std::vector interface or state; must outlive this component.
+/// @param pendingSubtreeDeactivations Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param pendingSubtreeDeactivationsMutex Borrowed std::mutex interface or state; must outlive this component.
-/// @param pendingTwinDeactivations Borrowed std::vector interface or state; must outlive this component.
+/// @param pendingTwinDeactivations Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param pendingTwinDeactivationsMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
 /// @param anchorScopeQueries Borrowed AnchorScopeQueries interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-ScopeLifecycle(Memory& body, bool& deactivationSweepOwed, const CompiledDefinitionRegistry& definitions, Dependencies& globalDependencies, std::vector<Memory*>& pendingSubtreeDeactivations, std::mutex& pendingSubtreeDeactivationsMutex, std::vector<Memory*>& pendingTwinDeactivations, std::mutex& pendingTwinDeactivationsMutex, SimpleMapStore& simpleMapStore, AnchorScopeQueries& anchorScopeQueries);
+ScopeLifecycle(Memory& body, bool& deactivationSweepOwed, const CompiledDefinitionRegistry& definitions, Dependencies& globalDependencies, StaticStageVector<Memory*>& pendingSubtreeDeactivations, std::mutex& pendingSubtreeDeactivationsMutex, StaticStageVector<Memory*>& pendingTwinDeactivations, std::mutex& pendingTwinDeactivationsMutex, SimpleMapStore& simpleMapStore, AnchorScopeQueries& anchorScopeQueries);
 
 private:
 /// @brief Stage one contradiction LB for post-join deactivation.
@@ -167,10 +166,12 @@ public:
         /// @details
         /// Runs single-threaded in `proveKernel`'s collector, directly after
         /// `drainUpdateGlobalSingleChapter`, so every firing/closure of the
-        /// iteration has staged its twins first. An already-inactive twin
-        /// (it fired on its own before its counterpart's stage drained) is a
-        /// defined no-op — deactivation is idempotent and commutative, so no
-        /// ordering work is needed. Clears the staging vector.
+        /// iteration has staged its twins first. An already-inactive,
+        /// unparked twin (it fired on its own before its counterpart's stage
+        /// drained) is a defined no-op — deactivation is idempotent and
+        /// commutative, so no ordering work is needed. A stratum-parked twin
+        /// has `pendingStratumActivation` cleared so it never wakes later.
+        /// Clears the staging vector.
 void drainPendingTwinDeactivations();
 
 public:
@@ -193,15 +194,16 @@ private:
         ///        is not touched).
         ///
         /// @details
-        /// Recursive walk over the LB tree's routing edges
+        /// Iterative depth-first walk over the LB tree's routing edges
         /// (`simpleMapStore.forEachChild` — deterministic decoded-key
-        /// order). Each still-active descendant is deactivated and its
-        /// pre-built contradiction theorem cleared, mirroring
+        /// order). Each active or stratum-parked descendant is deactivated,
+        /// its `pendingStratumActivation` and `stepReductioAuxyIndex` cleared,
+        /// and its pre-built contradiction theorem cleared, mirroring
         /// `drainPendingTwinDeactivations`' flip contract:
         /// `dischargedForever` stays untouched, so no barrier assert can
         /// fire for a descendant that never re-enters an active snapshot.
-        /// Already-inactive descendants are recursed through regardless —
-        /// their own children may still be active.
+        /// Already-inactive descendants are traversed regardless —
+        /// their own children may still be active or parked.
         ///
         /// @param node The subtree root whose descendants are deactivated.
 void deactivateDescendantsOf(Memory* node);
@@ -266,9 +268,10 @@ public:
 /// are cached pre-teardown via `cachedProofStacks`.
 ///
 /// The closing tree-wide prune is owed (`deactivationSweepOwed`), not run
-/// here: `proveKernel` settles it with one `deactivateRecursively` sweep
-/// after the iteration's theorem drains
-/// (D-451).
+/// here: `ProofBarrier::finish` settles it with one `deactivateRecursively`
+/// sweep after `MemorySteward::quiesce()` and before discharging
+/// `allActive` (D-451); `OrTheoremBuilder::constructOrTheoremsInRun` settles
+/// its own companion retirements.
 ///
 /// @param theorem Theorem text identifying the per-theorem LBs.
 /// @param root    Root sentinel from which to walk.
@@ -396,7 +399,7 @@ public:
 ///            before the barrier's discharge loop.
 /// @see retryWaitingPromotions, ProofBarrier::settleStepWins.
 StepWinEvent settleStepClosure(Memory& stepBlock, MemorySteward& steward,
-                               const std::vector<std::tuple<int, uint64_t, int>>& closures);
+                               const StaticStageVector<UpdateGlobalTuple>& closures);
 
 public:
 /// @brief Re-queue every winning triad's promotion that waits for its
@@ -455,6 +458,23 @@ public:
 UselessStepEvent switchOffUselessStep(Memory& stepBlock);
 
 public:
+/// @brief Name the triad of a weak step block carrying a usefulness test.
+///
+/// @details
+/// Reads the step block's triad from `Dependencies::stepBlockOriginal`, its
+/// conjecture from `Dependencies::originalAuxyMap` and its induction variable
+/// from `Dependencies::originalInductionVariableMap`. Changes nothing:
+/// `switchedOff` stays `false`. The barrier's diagnostics lines for the test
+/// (`[STEP-USELESS]`, `[STEP-USEFULNESS-END]`, `[HYPOTHESIS-RETIRED]`) name
+/// the step with it.
+///
+/// @param stepBlock A weak step block (a weak triad's step, asserted).
+/// @return The conjecture and the induction variable of the triad.
+/// @invariant Reads only.
+/// @see switchOffUselessStep, ProofBarrier::settleUselessSteps.
+UselessStepEvent describeUsefulnessStep(const Memory& stepBlock) const;
+
+public:
 /// @brief Count the block's goals at the `main` scope.
 ///
 /// @details
@@ -477,9 +497,10 @@ private:
 /// `__contradiction__` + the negated head) and the step block of every
 /// other triad of the conjecture are switched off with the flip contract of
 /// `drainPendingTwinDeactivations` (`isActive` false,
-/// `contradictionTheoremId` cleared, `dischargedForever` untouched). So is
+/// `pendingStratumActivation` false, `contradictionTheoremId` cleared,
+/// `dischargedForever` untouched). So is every child of those blocks and
 /// every other triad's zero block that an earlier uncovered step woke; the
-/// parked ones stay parked, since their step blocks can no longer close.
+/// parked zero blocks stay parked, since their step blocks can no longer close.
 /// Absent contradiction blocks are the contracted no-twin case.
 ///
 /// @param conjecture The conjecture expression of the win.
@@ -489,15 +510,29 @@ private:
 ///            under the goal block (asserted).
 int retireStepWinSiblings(const std::string& conjecture, const StepWinRecord& win);
 
+public:
+/// @brief Resolve parked weak steps from the current checker publications.
+///
+/// @details Ordinary cancellation takes priority. A surviving step wakes
+/// when each guard has a current first-class proof of a matching batch row.
+///
+/// @param admissionMemory Replays a woken step's held seed admissions.
+/// @param publisher The current batch's theorem publication registry.
+/// @param proofBurstNumber The completed proof burst, or zero during setup.
+/// @return Nothing.
+/// @invariant Runs single-threaded after ordinary proof and retirement drains.
+/// @see retireStepWinSiblings, TheoremPublisher::refreshTransferProofs.
+void settleWeakTransfers(AdmissionMemory& admissionMemory, TheoremPublisher& publisher, int proofBurstNumber);
+
 private:
 
 Memory& body;
 bool& deactivationSweepOwed;
 const CompiledDefinitionRegistry& definitions;
 Dependencies& globalDependencies;
-std::vector<Memory*>& pendingSubtreeDeactivations;
+StaticStageVector<Memory*>& pendingSubtreeDeactivations;
 std::mutex& pendingSubtreeDeactivationsMutex;
-std::vector<Memory*>& pendingTwinDeactivations;
+StaticStageVector<Memory*>& pendingTwinDeactivations;
 std::mutex& pendingTwinDeactivationsMutex;
 SimpleMapStore& simpleMapStore;
 AnchorScopeQueries& anchorScopeQueries;
@@ -593,16 +628,20 @@ inline void ScopeLifecycle::stageContradictionSiblingTwin(Memory& contraLB,
         /// @details
         /// Runs single-threaded in `proveKernel`'s collector, directly after
         /// `drainUpdateGlobalSingleChapter`, so every firing/closure of the
-        /// iteration has staged its twins first. An already-inactive twin
-        /// (it fired on its own before its counterpart's stage drained) is a
-        /// defined no-op — deactivation is idempotent and commutative, so no
-        /// ordering work is needed. Clears the staging vector.
+        /// iteration has staged its twins first. An already-inactive,
+        /// unparked twin (it fired on its own before its counterpart's stage
+        /// drained) is a defined no-op — deactivation is idempotent and
+        /// commutative, so no ordering work is needed. A stratum-parked twin
+        /// has `pendingStratumActivation` cleared so it never wakes later.
+        /// Clears the staging vector.
 inline void ScopeLifecycle::drainPendingTwinDeactivations() {
             std::lock_guard<std::mutex> lock(this->pendingTwinDeactivationsMutex);
-            for (Memory* twin : this->pendingTwinDeactivations) {
-                if (!twin->isActive) continue;
+            for (int32_t i = 0; i < this->pendingTwinDeactivations.size(); ++i) {
+                Memory* twin = this->pendingTwinDeactivations[i];
+                if (!twin->isActive && !twin->pendingStratumActivation) continue;
                 twin->contradictionTheoremId = 0;
                 twin->isActive = false;
+                twin->pendingStratumActivation = false;
             }
             this->pendingTwinDeactivations.clear();
         }
@@ -628,26 +667,40 @@ inline void ScopeLifecycle::stageSubtreeDeactivation(Memory* root) {
         ///        is not touched).
         ///
         /// @details
-        /// Recursive walk over the LB tree's routing edges
+        /// Iterative depth-first walk over the LB tree's routing edges
         /// (`simpleMapStore.forEachChild` — deterministic decoded-key
-        /// order). Each still-active descendant is deactivated and its
-        /// pre-built contradiction theorem cleared, mirroring
+        /// order). Each active or stratum-parked descendant is deactivated,
+        /// its `pendingStratumActivation` and `stepReductioAuxyIndex` cleared,
+        /// and its pre-built contradiction theorem cleared, mirroring
         /// `drainPendingTwinDeactivations`' flip contract:
         /// `dischargedForever` stays untouched, so no barrier assert can
         /// fire for a descendant that never re-enters an active snapshot.
-        /// Already-inactive descendants are recursed through regardless —
-        /// their own children may still be active.
+        /// Already-inactive descendants are traversed regardless —
+        /// their own children may still be active or parked.
         ///
         /// @param node The subtree root whose descendants are deactivated.
 inline void ScopeLifecycle::deactivateDescendantsOf(Memory* node) {
-            simpleMapStore.forEachChild(node,
-                [&](const StrSpan& /*key*/, Memory* child) {
-                    if (child->isActive) {
-                        child->contradictionTheoremId = 0;
-                        child->isActive = false;
-                    }
-                    deactivateDescendantsOf(child);
-                });
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchScope frame(arena);
+            ArenaStack<Memory*> stack(arena);
+            stack.push(node);
+            while (!stack.empty()) {
+                Memory* cur = stack.back();
+                stack.pop();
+                if (cur != node && (cur->isActive || cur->pendingStratumActivation)) {
+                    cur->contradictionTheoremId = 0;
+                    cur->stepReductioAuxyIndex = -1;
+                    cur->isActive = false;
+                    cur->pendingStratumActivation = false;
+                }
+                simpleMapStore.forEachChild(cur,
+                    [&](const StrSpan& /*key*/, Memory* child) {
+                        stack.push(child);
+                    });
+            }
         }
 
 /// @brief Post-join drain: deactivate the subtree of every staged
@@ -662,8 +715,8 @@ inline void ScopeLifecycle::deactivateDescendantsOf(Memory* node) {
         /// vector.
 inline void ScopeLifecycle::drainSubtreeDeactivations() {
             std::lock_guard<std::mutex> lock(this->pendingSubtreeDeactivationsMutex);
-            for (Memory* root : this->pendingSubtreeDeactivations) {
-                deactivateDescendantsOf(root);
+            for (int32_t i = 0; i < this->pendingSubtreeDeactivations.size(); ++i) {
+                deactivateDescendantsOf(this->pendingSubtreeDeactivations[i]);
             }
             this->pendingSubtreeDeactivations.clear();
         }

@@ -28,6 +28,7 @@
 #include "compiled_definition_fixture.hpp"
 #include "integration_processor_fixture.hpp"
 #include "canonical_test_helpers.hpp"
+#include "rejected_source_replay_fixture.hpp"
 #include "../logical_block/scope_syntax.hpp"
 #include "../prover.hpp"
 #include "../compiler.hpp"
@@ -106,6 +107,24 @@ namespace {
                     "(existence93[u_1,u_2,u_3,u_4,u_5])", 5);
             analyzer.supportingRuleCompiler.compileDisintegrationPackages();
             source = "(existence93[1,2,3,4,5])";
+        }
+
+        /// @brief Make the source `existence94[1,2,3,4,5]`: a witness `v`
+        ///        with `in[v,u_1]` and the nested existence `existence95`,
+        ///        whose witness `w` has the route-3 constituent
+        ///        `in3[u_2,u_3,w,u_4]` and the fact `in2[v,w,u_5]` relating it
+        ///        to `v`. Every argument keeps one definition set (`u_5` is a
+        ///        function), as the typing of an induction step block
+        ///        requires.
+        void defineTypedNestedSource() {
+            gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["existence94"] =
+                gl::LogicalEntity("existence", {"(in[v,u_1])", "(existence95[v,u_2,u_3,u_4,u_5])"},
+                    "(existence94[u_1,u_2,u_3,u_4,u_5])", 5);
+            gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["existence95"] =
+                gl::LogicalEntity("existence", {"(in3[u_2,u_3,w,u_4])", "(in2[u_1,w,u_5])"},
+                    "(existence95[u_1,u_2,u_3,u_4,u_5])", 5);
+            analyzer.supportingRuleCompiler.compileDisintegrationPackages();
+            source = "(existence94[1,2,3,4,5])";
         }
 
         /// @brief Mint the scope `<parent>_boundary_<payload>` and initialize
@@ -320,6 +339,7 @@ namespace {
             &gl::CompiledDefinitionFixture::orCounter(analyzer.definitions) };
         for (int* counter : counters) *counter = std::max(*counter, 1000);
         for (const std::string& name : names) analyzer.integrationRuleCompiler.compileIntegrationImplications(name);
+        gl::CompiledDefinitionFixture::sync(analyzer.definitions);
     }
 
     /// @brief File the instruction of `instructionEntities` under @p key at
@@ -530,13 +550,11 @@ TEST(integration_trial, trial_scope_prepares_no_integration) {
     analyzer.integrationProcessor.prepareIntegration(gl::StrSpan(expression), run, 1, memory,
         gl::StrSpan(trial), gl::StrSpan());
     ASSERT_EQ(memory.integrationPreparedMarker.count(), 0);
-    ASSERT_EQ(memory.integrationStartIntMap.count(), 0);
     ASSERT_EQ(memory.nameMap.stackSize(), names);
 
     analyzer.integrationProcessor.prepareIntegration(gl::StrSpan(expression), run, 1, memory,
         sp("main"), gl::StrSpan());
     ASSERT_TRUE(memory.integrationPreparedMarker.count() != 0);
-    ASSERT_TRUE(memory.integrationStartIntMap.count() != 0);
 }
 
 // A fresh preparation records an explicit original goal first, else the goal
@@ -577,14 +595,12 @@ TEST(integration_trial, known_goal_prepares_no_integration) {
     analyzer.integrationProcessor.prepareIntegration(gl::StrSpan(known), run, 1, memory,
         gl::StrSpan(child), gl::StrSpan());
     ASSERT_EQ(memory.integrationPreparedMarker.count(), 0);
-    ASSERT_EQ(memory.integrationStartIntMap.count(), 0);
     ASSERT_EQ(memory.nameMap.stackSize(), names);
 
     const std::string unknown = "(in[c,N])";
     analyzer.integrationProcessor.prepareIntegration(gl::StrSpan(unknown), run, 1, memory,
         sp("main"), gl::StrSpan());
     ASSERT_TRUE(memory.integrationPreparedMarker.count() != 0);
-    ASSERT_TRUE(memory.integrationStartIntMap.count() != 0);
 }
 
 // An element of a fully fixed existence part known at the scope or an
@@ -683,61 +699,6 @@ TEST(integration_trial, element_of_known_existence_counts_class_members) {
     ASSERT_FALSE(processor.partOfKnownExistence(wi, 3, memory, sp("main"), strings));
 }
 
-// A full validity name is recognised as a sentinel scope, or a scope below
-// one, by the boundary token plus the sentinel prefix; hypothesis, trial and
-// ordinary scopes, and the sentinel's former name, are not.
-TEST(integration_trial, hypothetical_sentinel_names_are_recognised) {
-    using gl::ScopeSyntax;
-    ASSERT_TRUE(ScopeSyntax::namesHypotheticalSentinel(
-        sp("main_boundary_product_of_hypo_disintegration_of_integration_goal_17_(in[a,b])")));
-    ASSERT_TRUE(ScopeSyntax::namesHypotheticalSentinel(
-        sp("main_boundary_product_of_hypo_disintegration_of_integration_goal_17_(in[a,b])_boundary_(implication7[a])")));
-    ASSERT_TRUE(ScopeSyntax::namesHypotheticalSentinel(
-        sp("main_boundary_(implication32[2,11])_boundary_product_of_hypo_disintegration_of_integration_goal_3_(in2[2,x,11])")));
-    ASSERT_FALSE(ScopeSyntax::namesHypotheticalSentinel(sp("main")));
-    ASSERT_FALSE(ScopeSyntax::namesHypotheticalSentinel(sp("main_boundary_integration_int_0_lev_6_119")));
-    ASSERT_FALSE(ScopeSyntax::namesHypotheticalSentinel(sp("main_boundary__var0_x_hypo_(in[x,1])")));
-    ASSERT_FALSE(ScopeSyntax::namesHypotheticalSentinel(sp("main_boundary_hypothetical_disintegration")));
-    ASSERT_FALSE(ScopeSyntax::namesHypotheticalSentinel(
-        sp("product_of_hypo_disintegration_of_integration_goal_17_(in[a,b])")));
-}
-
-// The sentinel scope of a hypothetical disintegration serves only its dry run
-// (D-496): preparing an integration at main
-// opens one numbered sentinel, leaves it queued for the step's wipe and
-// filtered; the wipe removes its class view.
-TEST(integration_trial, sentinel_scope_is_wiped_after_its_dry_run) {
-    gl::tests::ProverFixture analyzer("Peano");
-    gl::Memory memory;
-    memory.nameMap.encode(sp("main"));
-    const std::string expression = "(in[b,N])";
-    const std::string unchangeable = "N";
-    const gl::StrSpan run[1] = { gl::StrSpan(unchangeable) };
-    analyzer.integrationProcessor.prepareIntegration(gl::StrSpan(expression), run, 1, memory,
-        sp("main"), gl::StrSpan());
-
-    static const char prefix[] = "product_of_hypo_disintegration_of_integration_goal_";
-    const int32_t prefixLen = static_cast<int32_t>(sizeof(prefix) - 1);
-    gl::NameId sentinel = 0;
-    int32_t sentinels = 0;
-    for (gl::NameId id = 2; id <= memory.nameMap.nameCount(); ++id) {
-        if (memory.nameMap.stackEmpty(id) || memory.nameMap.parentOf(id) != gl::NameMap::MAIN_ID) continue;
-        const gl::StrSpan payload = memory.nameMap.decodeSubView(memory.nameMap.stackBack(id));
-        if (payload.len > prefixLen && std::memcmp(payload.ptr, prefix, static_cast<size_t>(prefixLen)) == 0) {
-            sentinel = id;
-            ++sentinels;
-        }
-    }
-    ASSERT_EQ(sentinels, 1);
-    ASSERT_TRUE(gl::ScopeSyntax::namesHypotheticalSentinel(gl::StrSpan(memory.nameMap.decode(sentinel))));
-    ASSERT_TRUE(memory.pendingWipeScopes.contains(sentinel));
-    ASSERT_TRUE(memory.intValidityNamesToFilter.lookup(sentinel) != 0);
-    ASSERT_TRUE(memory.canonicalEquivalenceClassesMap.lookup(sentinel) != 0);
-
-    memory.wipeSubtree(sentinel);
-    ASSERT_TRUE(memory.canonicalEquivalenceClassesMap.lookup(sentinel) == 0);
-}
-
 // A construction parked at main never replays into a demanding trial scope;
 // the park stays and a demanding sibling scope receives the replay.
 TEST(integration_trial, parked_existence_never_replays_into_a_trial) {
@@ -756,6 +717,193 @@ TEST(integration_trial, parked_existence_never_replays_into_a_trial) {
     ASSERT_FALSE(f.memory.sameIterationInternalMail.statements_.empty());
 }
 
+namespace {
+    /// @brief The scopes of a block with a step-head scope, for the rule that
+    ///        no witness is minted at or below it
+    ///        (D-1014).
+    struct StepHeadScopes {
+        std::string stepHead;
+        std::string nested;
+        std::string ifScope;
+        std::string nestedIf;
+        std::string sibling;
+    };
+
+    /// @brief Give @p f's block the step-head scope
+    ///        `main_boundary_contradiction_(existence96[5,6,7,8])`, recorded
+    ///        in `Memory::stepHeadContradictionScope` as a step block's setup
+    ///        task records it, with the scopes below it (a nested reductio
+    ///        scope, an `_if_` scope under the step-head scope and one under
+    ///        the nested scope) and a sibling scope under `main`.
+    StepHeadScopes addStepHeadScopes(TrialFixture& f) {
+        StepHeadScopes scopes;
+        scopes.stepHead = f.scope(gl::NameMap::MAIN_ID, "contradiction_(existence96[5,6,7,8])");
+        const gl::NameId stepHeadId = f.memory.nameMap.lookup(gl::StrSpan(scopes.stepHead));
+        f.memory.stepHeadContradictionScope = stepHeadId;
+        scopes.nested = f.scope(stepHeadId, "contradiction_!(in2[5,6,7])");
+        scopes.ifScope = f.scope(stepHeadId, "if_(in[5,6])");
+        scopes.nestedIf = f.scope(f.memory.nameMap.lookup(gl::StrSpan(scopes.nested)), "if_(in[7,6])");
+        scopes.sibling = f.scope(gl::NameMap::MAIN_ID, "child");
+        return scopes;
+    }
+} // namespace
+
+// The scopes that mint no witness (D-1014): a step
+// block's step-head scope and every scope below it (a nested reductio scope,
+// `_if_` scopes under either), and as before every scope at or below an
+// integration trial or the usefulness scope. `main`, a sibling of the
+// step-head scope and a scope below that sibling mint. Without a step-head
+// scope (id 0) the predicate is the restricted-scope predicate on every scope:
+// the contradiction scope's name is not read.
+TEST(step_head_no_witness, step_head_scope_and_descendants_mint_no_witness) {
+    using gl::ScopeSyntax;
+    gl::Memory m;
+    const gl::NameId mainId = m.nameMap.encode(sp("main"));
+    const gl::NameId stepHead = m.nameMap.encodePush(mainId, sp("contradiction_(odd[1,2])"));
+    const gl::NameId nested = m.nameMap.encodePush(stepHead, sp("contradiction_!(even[3,2])"));
+    const gl::NameId ifScope = m.nameMap.encodePush(stepHead, sp("if_(odd[3,2])"));
+    const gl::NameId nestedIf = m.nameMap.encodePush(nested, sp("if_(in[3,1])"));
+    const gl::NameId sibling = m.nameMap.encodePush(mainId, sp("(implication8[a])"));
+    const gl::NameId siblingIf = m.nameMap.encodePush(sibling, sp("if_(in[3,1])"));
+    const gl::NameId trial = m.nameMap.encodePush(mainId, sp("integration_int_0_lev_6_119"));
+    const gl::NameId trialInner = m.nameMap.encodePush(trial, sp("(implication7[a])"));
+    const gl::NameId useful = m.nameMap.encodePush(mainId, sp("is_useful"));
+    const gl::NameId usefulInner = m.nameMap.encodePush(useful, sp("child"));
+    ASSERT_EQ(m.nameMap.decode(useful), std::string(ScopeSyntax::kUsefulnessScopeName));
+
+    for (const gl::NameId scope : { mainId, sibling, siblingIf })
+        ASSERT_FALSE(ScopeSyntax::mintsNoWitness(m.nameMap, scope, stepHead));
+    for (const gl::NameId scope : { stepHead, nested, ifScope, nestedIf, trial, trialInner, useful, usefulInner })
+        ASSERT_TRUE(ScopeSyntax::mintsNoWitness(m.nameMap, scope, stepHead));
+
+    for (const gl::NameId scope : { mainId, stepHead, nested, ifScope, nestedIf, sibling, siblingIf,
+                                    trial, trialInner, useful, usefulInner })
+        ASSERT_EQ(ScopeSyntax::mintsNoWitness(m.nameMap, scope, 0),
+            ScopeSyntax::atOrBelowRestrictedScope(m.nameMap, scope));
+    ASSERT_FALSE(ScopeSyntax::mintsNoWitness(m.nameMap, stepHead, 0));
+    ASSERT_FALSE(ScopeSyntax::mintsNoWitness(m.nameMap, ifScope, 0));
+    ASSERT_TRUE(ScopeSyntax::mintsNoWitness(m.nameMap, trial, 0));
+    ASSERT_TRUE(ScopeSyntax::mintsNoWitness(m.nameMap, usefulInner, 0));
+
+    // A step-head scope is an id, not a name pattern: with the sibling given
+    // as the step-head scope, the contradiction scope mints and the sibling's
+    // `_if_` scope does not.
+    ASSERT_FALSE(ScopeSyntax::mintsNoWitness(m.nameMap, stepHead, sibling));
+    ASSERT_TRUE(ScopeSyntax::mintsNoWitness(m.nameMap, siblingIf, sibling));
+}
+
+// At the step-head scope and below it (a nested reductio scope, `_if_` scopes
+// under the step-head scope and under the nested scope) a disintegration mints
+// no witness under an integration demand, unforced or forced, parks nothing,
+// writes no receipt and opens no integration trial; the unforced expansion
+// counts as complete. The same source split at `main` and at a sibling scope
+// of the same block still mints (D-1014).
+TEST(step_head_no_witness, split_at_or_below_the_step_head_scope_mints_nothing) {
+    for (const bool forced : {false, true}) {
+        TrialFixture f;
+        const StepHeadScopes scopes = addStepHeadScopes(f);
+        for (const std::string& at : { scopes.stepHead, scopes.nested, scopes.ifScope, scopes.nestedIf }) {
+            f.demand(at);
+            gl::DisintProducts output(&f.arena);
+            const bool full = f.disintegrate(at, forced, output);
+            ASSERT_EQ(f.memory.startInt, 0);
+            if (!forced) ASSERT_TRUE(full);
+            output.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
+                ASSERT_FALSE(gl::containsSpan(text, gl::StrSpan("__gl_temporary_witness_", 23)));
+            });
+        }
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMap.empty());
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.empty());
+        ASSERT_TRUE(f.memory.existenceReplays.empty());
+        ASSERT_EQ(f.memory.lbMemory.integrationTrials.count(), 0);
+
+        int32_t before = f.memory.startInt;
+        for (const std::string& at : { std::string("main"), scopes.sibling }) {
+            f.demand(at);
+            gl::DisintProducts output(&f.arena);
+            f.disintegrate(at, forced, output);
+            ASSERT_TRUE(f.memory.startInt > before);
+            before = f.memory.startInt;
+        }
+    }
+}
+
+// A construction parked at `main` is never replayed into the step-head scope
+// nor below it, though each demands it: nothing is mailed, no pending receipt
+// bit is written, the block is not marked as changed in this burst, and the
+// park stays. A demanding sibling scope of the step-head scope receives the
+// replay (D-1014; G-89: the split refuses the same
+// scopes).
+TEST(step_head_no_witness, parked_existence_never_replays_at_or_below_the_step_head_scope) {
+    TrialFixture f;
+    const StepHeadScopes scopes = addStepHeadScopes(f);
+    const int64_t park = f.park();
+    f.memory.mutatedThisBurst = false;
+    for (const std::string& at : { scopes.stepHead, scopes.nested, scopes.ifScope, scopes.nestedIf }) {
+        f.demand(at);
+        f.wake(at);
+        ASSERT_EQ(f.receipt(at), 0);
+    }
+    ASSERT_TRUE(f.memory.sameIterationInternalMail.statements_.empty());
+    ASSERT_TRUE(f.memory.existenceReplays.empty());
+    ASSERT_FALSE(f.memory.mutatedThisBurst);
+    ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.lookup(park) != 0);
+
+    f.demand(scopes.sibling);
+    f.wake(scopes.sibling);
+    ASSERT_FALSE(f.memory.sameIterationInternalMail.statements_.empty());
+    ASSERT_EQ(f.receipt(scopes.sibling) & 8, 8);
+    ASSERT_TRUE(f.memory.mutatedThisBurst);
+}
+
+// Companion D-532 reductio scopes (`contradiction_!(implication<digits>...)`)
+// and their descendants mint no witnesses (forced or unforced), park nothing,
+// and refuse parked-source replays even when `stepHeadContradictionScope == 0`
+// (D-1161).
+TEST(step_head_no_witness, numbered_implication_reductio_mints_no_witness_and_skips_parked_replay) {
+    for (const bool forced : { false, true }) {
+        TrialFixture f;
+        ASSERT_EQ(f.memory.stepHeadContradictionScope, 0);
+        const std::string implReductio = f.scope(gl::NameMap::MAIN_ID,
+            "contradiction_!(implication6141[1,5,2,6])");
+        const gl::NameId implId = f.memory.nameMap.lookup(gl::StrSpan(implReductio));
+        const std::string implChild = f.scope(implId, "(implication7000[1])");
+        const std::string implIf = f.scope(implId, "if_(in[5,6])");
+        const std::string genuine = f.scope(gl::NameMap::MAIN_ID, "contradiction_!(preorder[1,4,11,9])");
+
+        for (const std::string& at : { implReductio, implChild, implIf }) {
+            f.demand(at);
+            gl::DisintProducts output(&f.arena);
+            const bool full = f.disintegrate(at, forced, output);
+            ASSERT_EQ(f.memory.startInt, 0);
+            if (!forced) ASSERT_TRUE(full);
+            output.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
+                ASSERT_FALSE(gl::containsSpan(text, gl::StrSpan("__gl_temporary_witness_", 23)));
+            });
+        }
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMap.empty());
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.empty());
+        ASSERT_TRUE(f.memory.existenceReplays.empty());
+        ASSERT_EQ(f.memory.lbMemory.integrationTrials.count(), 0);
+
+        const int64_t park = f.park();
+        f.memory.mutatedThisBurst = false;
+        for (const std::string& at : { implReductio, implChild, implIf }) {
+            f.demand(at);
+            f.wake(at);
+            ASSERT_EQ(f.receipt(at), 0);
+        }
+        ASSERT_TRUE(f.memory.sameIterationInternalMail.statements_.empty());
+        ASSERT_FALSE(f.memory.mutatedThisBurst);
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.lookup(park) != 0);
+
+        f.demand(genuine);
+        f.wake(genuine);
+        ASSERT_FALSE(f.memory.sameIterationInternalMail.statements_.empty());
+        ASSERT_EQ(f.receipt(genuine) & 8, 8);
+    }
+}
+
 // A negated numbered conjunction deposited as an integration premise opens
 // its case split at an ordinary scope; inside a trial scope it is a plain
 // fact: no case split opens and nothing parks.
@@ -764,6 +912,7 @@ TEST(integration_trial, no_case_split_opens_inside_a_trial) {
         gl::tests::ProverFixture ea(std::string("Peano"));
         gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["and987"] = gl::LogicalEntity("and",
             {"(in[u_1,u_2])", "!(in[u_2,u_1])"}, "(and987[u_1,u_2])", 2);
+        gl::CompiledDefinitionFixture::sync(ea.definitions);
         ea.body.primedForContradiction = true;
         ea.body.isActive = true;
         ea.body.nameMap.encode(sp("main"));
@@ -782,7 +931,6 @@ TEST(integration_trial, no_case_split_opens_inside_a_trial) {
 
         ASSERT_EQ(ea.body.pendingOrReleases.count(), trial ? 0 : 1);
         ASSERT_EQ(ea.body.orDisjunctCount.empty(), trial);
-        ASSERT_TRUE(ea.body.overallHashMemory.rejectedMapOrdis.empty());
         ASSERT_TRUE(ea.body.overallHashMemory.rejectedMapOrdis2.empty());
         ASSERT_TRUE(gl::lookupStatementFlags(ea.body.intKnownStatements, ea.body.nameMap,
             gl::StrSpan(premise), gl::StrSpan(scope)) != nullptr);
@@ -1596,6 +1744,58 @@ TEST(witness_link_gate, step_block_admission_ignores_the_source_history) {
     }
 }
 
+// In an induction step block a nested witness whose instruction gives its
+// enclosing witness no level, while the enclosing witness has no route of
+// its own, stays blocked (D-482): it parks nothing, and every instruction
+// under its key records the refusal of the source. A park of that source
+// under the key, as an earlier split leaves one, is then no demand for the
+// replay check; an instruction filed later under the key is one again
+// (G-89). Outside step blocks the blocked slot records nothing.
+TEST(witness_link_gate, blocked_nested_slot_closes_the_demand_for_its_source) {
+    using Fixture = gl::tests::RejectedSourceReplayFixture;
+    for (const bool step : { true, false }) {
+        TrialFixture f;
+        f.defineTypedNestedSource();
+        f.memory.recursionAuxyImplId = step ? 1 : 0;
+        fileInstruction(f.memory, kTrialKey, { "(in[u_7,u_1])" });
+        gl::DisintProducts output(&f.arena);
+        f.disintegrate("main", false, output);
+        ASSERT_EQ(f.memory.startInt, 0);
+        const int64_t nestedPark = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+            f.marker, std::string("main"));
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.lookup(nestedPark) == 0);
+        const int64_t enclosingPark = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+            std::string("(existence95[marker,2,3,4,5])"), std::string("main"));
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.lookup(enclosingPark) != 0);
+        const std::vector<std::vector<std::string>> values = instructionPayloads(f.memory, kTrialKey);
+        ASSERT_EQ(values.size(), std::size_t{1});
+        if (!step) {
+            ASSERT_TRUE(values[0].empty());
+            continue;
+        }
+        ASSERT_EQ(values[0].size(), std::size_t{1});
+        ASSERT_EQ(values[0][0], std::string("refused:(existence94[1,2,3,4,5])"));
+
+        // A replay into the park scope copies the source's history, which a
+        // bare park does not have.
+        f.analyzer.parameters.trackHistory = false;
+        ASSERT_EQ(f.park(), nestedPark);
+        const gl::StrSpan main("main", 4);
+        const auto queue = [&] {
+            gl::ScratchScope frame(f.arena);
+            const gl::RejectedRunSnapshot records = gl::snapshotRejectedRun(
+                f.memory.overallHashMemory.rejectedMapIntegration, nestedPark, f.arena);
+            ASSERT_EQ(records.count, 1);
+            Fixture::ReplayVisit visit{gl::StrSpan(f.marker), main, true};
+            return Fixture::queueParkedExistence(f.analyzer.rejectedSourceReplay, f.memory, gl::StrSpan(f.marker),
+                records.views[0], main, main, true, visit);
+        };
+        ASSERT_FALSE(queue());
+        fileInstruction(f.memory, kTrialKey, { "(in[u_8,u_1])" });
+        ASSERT_TRUE(queue());
+    }
+}
+
 // The payloads of an OR case and of an induction (catcher) scope, for the
 // fixture's `scope`.
 static const char* const kOrCasePayload = "ordis_(or1[5,6])_((in[5,6]))";
@@ -1784,7 +1984,7 @@ TEST(two_marker_wildcard, wildcard_key_matches_any_value_at_its_open_argument) {
     // Without the recorded token only the exact text could match.
     ASSERT_FALSE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
     ASSERT_FALSE(visible("(in3[u_2,u_3,marker,u_4])"));
-    f.memory.overallHashMemory.varsInAdmissionMapIntegrationKeys.mint(f.memory.templateInterner.encode(sp("pi_")));
+    f.memory.overallHashMemory.hasWildcardIntegrationKey = true;
     ASSERT_TRUE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
     ASSERT_TRUE(visible("(in3[u_2,u_3,marker,u_4])"));
     ASSERT_TRUE(visible("(in3[u_2,u_9,marker,u_4])"));
@@ -1810,7 +2010,7 @@ TEST(two_marker_wildcard, wildcard_key_wakes_the_parks_it_admits) {
     f.depositLocal();
     ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.lookup(gl::mintTemplateKey(
         f.memory.templateInterner, f.memory.nameMap, f.marker, std::string("main"))) != 0);
-    f.memory.overallHashMemory.varsInAdmissionMapIntegrationKeys.mint(f.memory.templateInterner.encode(sp("pi_")));
+    f.memory.overallHashMemory.hasWildcardIntegrationKey = true;
     const int32_t mailed = f.memory.sameIterationInternalMail.statements_.count();
 
     const std::string other = "(in3[u_7,pi_,marker,u_4])";
@@ -2032,26 +2232,6 @@ namespace {
         return scopes;
     }
 
-    /// @brief The hypothesis scope payload the dry run writes for @p head when
-    ///        exactly @p numbers are (1)-typed: `_var<i>_<x>` over the head's
-    ///        arguments in @p numbers, in the head's argument order, then
-    ///        `_hypo_` and the head.
-    std::string hypothesisSuffix(const std::string& head, const std::set<std::string>& numbers) {
-        std::string payload;
-        int32_t opened = 0;
-        for (const std::string& argument : ce::getArgs(head)) {
-            if (numbers.count(argument) == 0) continue;
-            payload += "_var" + std::to_string(opened++) + "_" + argument;
-        }
-        return payload + "_hypo_" + head;
-    }
-
-    /// @brief Whether @p name ends with @p suffix.
-    bool endsWith(const std::string& name, const std::string& suffix) {
-        return name.size() > suffix.size()
-            && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
-    }
-
     /// @brief The first or entity reachable from @p head's compiled entity
     ///        through compiled elements; its name goes to @p orName.
     const gl::LogicalEntity* orUnder(gl::tests::ProverFixture& analyzer, const std::string& head,
@@ -2092,12 +2272,19 @@ TEST(integration_trial, existence_over_or_goal_is_typed_through_its_parts) {
     ASSERT_TRUE(analyzer.definitions.compiledEntity(core) != nullptr);
     ASSERT_TRUE(analyzer.definitions.coreConfig(core) == nullptr);
 
-    // The parts type the row's numbers a, b, c (9, 10, 11) as (1), so exactly
-    // they open the scope, in the head's argument order; N and the two
-    // operations, typed as a set and as operations, do not.
-    const std::vector<std::string> scopes = hypothesisScopesOfDryRun(analyzer, head);
-    ASSERT_EQ(static_cast<int32_t>(scopes.size()), 1);
-    ASSERT_TRUE(endsWith(scopes[0], hypothesisSuffix(head, { "9", "10", "11" })));
+    // The parts type the row's numbers a, b, c (9, 10, 11) as (1), while N and
+    // the two operations (1, 4, 5) take non-(1) types. Hypothetical scope
+    // creation during prepareIntegration is retired.
+    for (const char* numArg : { "9", "10", "11" }) {
+        ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan(numArg)),
+                                   sp("(1)")));
+    }
+    for (const char* otherArg : { "1", "4", "5" }) {
+        const gl::StrSpan ds = analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan(otherArg));
+        ASSERT_TRUE(ds.len > 0);
+        ASSERT_FALSE(gl::equalSpans(ds, sp("(1)")));
+    }
+    ASSERT_TRUE(hypothesisScopesOfDryRun(analyzer, head).empty());
 }
 
 // A goal variable that no configured statement types is typed through the
@@ -2125,10 +2312,11 @@ TEST(integration_trial, untyped_goal_variable_is_typed_through_the_whole_goal) {
     ASSERT_TRUE(sequenceSet != nullptr);
     ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("10")),
                                gl::StrSpan(sequenceSet->first)));
-
-    const std::vector<std::string> scopes = hypothesisScopesOfDryRun(analyzer, head);
-    ASSERT_EQ(static_cast<int32_t>(scopes.size()), 1);
-    ASSERT_TRUE(endsWith(scopes[0], hypothesisSuffix(head, { "2", "9" })));
+    ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("2")),
+                               sp("(1)")));
+    ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("9")),
+                               sp("(1)")));
+    ASSERT_TRUE(hypothesisScopesOfDryRun(analyzer, head).empty());
 }
 
 // A goal typed through its elements types every input variable through
@@ -2136,8 +2324,7 @@ TEST(integration_trial, untyped_goal_variable_is_typed_through_the_whole_goal) {
 // (1) on both slots, but it only joins (I-267). In sequence(N,+,i0,k,Q) =>
 // exists P: sequence(N,+,i0,k,P) and P = Q, the configured statement
 // (=[P,Q]) of the dry run would type Q as (1); the whole goal types Q through
-// P's sequence slot. Only the numbers i0 and k (2, 9) open hypothesis
-// variables.
+// P's sequence slot. Only the numbers i0 and k (2, 9) are typed as (1).
 TEST(integration_trial, goal_typed_through_its_elements_reads_equality_as_a_join) {
     gl::tests::ProverFixture analyzer("FTA");
     const std::string head = compiledHeadOf(analyzer,
@@ -2154,10 +2341,11 @@ TEST(integration_trial, goal_typed_through_its_elements_reads_equality_as_a_join
     ASSERT_TRUE(sequenceSet != nullptr);
     ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("10")),
                                gl::StrSpan(sequenceSet->first)));
-
-    const std::vector<std::string> scopes = hypothesisScopesOfDryRun(analyzer, head);
-    ASSERT_EQ(static_cast<int32_t>(scopes.size()), 1);
-    ASSERT_TRUE(endsWith(scopes[0], hypothesisSuffix(head, { "2", "9" })));
+    ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("2")),
+                               sp("(1)")));
+    ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("9")),
+                               sp("(1)")));
+    ASSERT_TRUE(hypothesisScopesOfDryRun(analyzer, head).empty());
 }
 
 // An or minted by OrRuleCompiler::findOrMintOrOperator (an or theorem's or, a
@@ -2202,10 +2390,11 @@ TEST(integration_trial, or_from_the_or_mint_site_is_typed_through_its_elements) 
                                gl::StrSpan(plusSet->first)));
     ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan("5")),
                                gl::StrSpan(timesSet->first)));
-
-    const std::vector<std::string> scopes = hypothesisScopesOfDryRun(analyzer, head);
-    ASSERT_EQ(static_cast<int32_t>(scopes.size()), 1);
-    ASSERT_TRUE(endsWith(scopes[0], hypothesisSuffix(head, { "9", "10", "11" })));
+    for (const char* numArg : { "9", "10", "11" }) {
+        ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(head), gl::StrSpan(numArg)),
+                                   sp("(1)")));
+    }
+    ASSERT_TRUE(hypothesisScopesOfDryRun(analyzer, head).empty());
 }
 
 // ScopeTypeResolver::typesThroughElements: a core is typed through its
@@ -2228,7 +2417,7 @@ TEST(integration_trial, types_through_elements_matrix) {
     }
     gl::tests::ProverFixture analyzer("FTA");
     const auto throughElements = [&](const std::string& core) {
-        return gl::ScopeTypeResolver::typesThroughElements(analyzer.definitions.coreConfig(gl::StrSpan(core)));
+        return gl::ScopeTypeResolver::typesThroughElements(analyzer.definitions.staticImage().coreConfig(gl::StrSpan(core)));
     };
 
     // Configurations with slot types keep the slot typing.
@@ -2240,8 +2429,9 @@ TEST(integration_trial, types_through_elements_matrix) {
     // An or of the or-mint site: a config entry without definition sets.
     bool minted = false;
     const std::string mintedOr = analyzer.orRuleCompiler.findOrMintOrOperator(orElements, orArity, &minted, nullptr);
+    analyzer.definitions.syncStaticImage();
     ASSERT_TRUE(minted);
-    ASSERT_TRUE(analyzer.definitions.coreConfig(gl::StrSpan(mintedOr)) != nullptr);
+    ASSERT_TRUE(analyzer.definitions.staticImage().coreConfig(gl::StrSpan(mintedOr)) != nullptr);
     ASSERT_TRUE(throughElements(mintedOr));
 
     // An unnamed predicate of a supplied row: no config entry.
@@ -2252,9 +2442,12 @@ TEST(integration_trial, types_through_elements_matrix) {
     ASSERT_TRUE(gl::ScopeTypeResolver::typesThroughElements(nullptr));
 
     // A generic compact keeps its configured (1) slots and is marked.
-    ce::CoreExpressionConfig generic;
-    generic.definitionSets["1"] = std::make_pair(std::string("(1)"), false);
-    generic.definitionSets["2"] = std::make_pair(std::string("(1)"), false);
+    gl::StaticDefSetEntry genericEntries[2] = {
+        { gl::StrSpan("1", 1), gl::StrSpan("(1)", 3), false },
+        { gl::StrSpan("2", 1), gl::StrSpan("(1)", 3), false }
+    };
+    gl::StaticCoreConfig generic{};
+    generic.definitionSets = gl::StaticSpan<gl::StaticDefSetEntry>{ genericEntries, 2 };
     ASSERT_FALSE(gl::ScopeTypeResolver::typesThroughElements(&generic));
     generic.typedThroughElements = true;
     ASSERT_TRUE(gl::ScopeTypeResolver::typesThroughElements(&generic));
@@ -2300,11 +2493,20 @@ TEST(integration_trial, goal_with_slot_types_reads_equality_as_a_join) {
         cfg.definitionSets[std::to_string(i + 1)] = std::make_pair(ds->first, false);
     }
     gl::CompiledDefinitionFixture::coreExpressionMap(analyzer.definitions)[core.toStdString()] = cfg;
-    ASSERT_FALSE(gl::ScopeTypeResolver::typesThroughElements(analyzer.definitions.coreConfig(core)));
+    analyzer.definitions.syncStaticImage();
+    ASSERT_FALSE(gl::ScopeTypeResolver::typesThroughElements(analyzer.definitions.staticImage().coreConfig(core)));
 
-    const std::vector<std::string> scopes = hypothesisScopesOfDryRun(analyzer, compact);
-    ASSERT_EQ(static_cast<int32_t>(scopes.size()), 1);
-    ASSERT_TRUE(endsWith(scopes[0], hypothesisSuffix(compact, { "9", "10" })));
+    const std::pair<std::string, bool>* appendSeqSet =
+        gl::CompiledDefinitionRegistry::findDefinitionSet(append, 4);
+    ASSERT_TRUE(appendSeqSet != nullptr);
+    ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(compact), gl::StrSpan("9")),
+                               sp("(1)")));
+    ASSERT_TRUE(gl::equalSpans(analyzer.scopeTypes.definitionSetOf(gl::StrSpan(compact), gl::StrSpan("10")),
+                               sp("(1)")));
+    const gl::StrSpan gType = analyzer.scopeTypes.definitionSetOf(gl::StrSpan(compact), gl::StrSpan("12"));
+    ASSERT_TRUE(gl::equalSpans(gType, gl::StrSpan(appendSeqSet->first)));
+    ASSERT_FALSE(gl::equalSpans(gType, sp("(1)")));
+    ASSERT_TRUE(hypothesisScopesOfDryRun(analyzer, compact).empty());
 }
 
 // A compact whose formals only `=` reaches is type-generic: compilation reuse
@@ -2325,7 +2527,7 @@ TEST(integration_trial, equality_only_or_configured_in_the_next_batch_keeps_its_
     ASSERT_TRUE(orEntity != nullptr);
     ASSERT_TRUE(analyzer.definitions.coreConfig(gl::StrSpan(orName)) == nullptr);
     gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(analyzer.structuralCompiler);
-    const ce::CoreExpressionConfig* orConfig = analyzer.definitions.coreConfig(gl::StrSpan(orName));
+    const gl::StaticCoreConfig* orConfig = analyzer.definitions.staticImage().coreConfig(gl::StrSpan(orName));
     ASSERT_TRUE(orConfig != nullptr);
 
     // The or's instance: the two formals of its first equality take P and Q,
@@ -2366,101 +2568,6 @@ TEST(integration_trial, equality_only_or_configured_in_the_next_batch_keeps_its_
                                gl::StrSpan(sequenceSet->first)));
 }
 
-// Multiplication's one-typed scan (ImplicationMultiplier::multiplyImplication)
-// partitions the implication's number variables and identifies each class. A
-// generic compact's configured (1) is only the typing of the compact alone
-// (I-267): beside sequence(N,+,i0,k,P), the or (P = Q or y = k) of that row,
-// configured as the next batch configures it, joins Q to the sequence P. In
-// sequence(N,+,i0,k,P) and (P = Q or y = k) => y in N the copies must
-// identify numbers only: P (11) and Q (10) never share a class with k (9),
-// y (12) or i0 (2), so the sequence slot keeps 10 or 11 and no number slot
-// receives either.
-TEST(integration_trial, multiplication_identifies_no_sequence_through_a_generic_or) {
-    gl::tests::ProverFixture analyzer("FTA");
-    const std::string head = compiledHeadOf(analyzer,
-        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])"
-        "!(>[11](sequence[1,4,2,9,11])(>[12](in[12,1])(&!(=[11,10])!(=[12,9]))))))");
-    std::string orName;
-    const gl::LogicalEntity* orEntity = orUnder(analyzer, head, orName);
-    ASSERT_TRUE(orEntity != nullptr);
-    gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(analyzer.structuralCompiler);
-
-    // The or's instance: the two formals of its first equality take P (11)
-    // and Q (10), the other formals y (12) and k (9).
-    const std::vector<std::string> formals = ce::getArgs(orEntity->signature);
-    std::string firstEquality;
-    for (const std::string& element : orEntity->elements)
-        if (!element.empty() && firstEquality.empty())
-            firstEquality = element[0] == '!' ? element.substr(1) : element;
-    const std::vector<std::string> joined = ce::getArgs(firstEquality);
-    ASSERT_EQ(static_cast<int32_t>(joined.size()), 2);
-    const char* const others[] = { "12", "9" };
-    int32_t nextOther = 0;
-    std::string instance = "(" + orName + "[";
-    for (std::size_t i = 0; i < formals.size(); ++i) {
-        if (i > 0) instance += ",";
-        if (formals[i] == joined[0]) instance += "11";
-        else if (formals[i] == joined[1]) instance += "10";
-        else {
-            ASSERT_TRUE(nextOther < 2);
-            instance += others[nextOther++];
-        }
-    }
-    instance += "])";
-    const std::string implication =
-        "(>[9,10,11,12](sequence[1,4,2,9,11])(>[]" + instance + "(in[12,1])))";
-
-    analyzer.parameters.allow_multiplication = true;
-    gl::ScratchArena& strArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
-    gl::ScratchArena& genArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    gl::ScratchScope sScope(strArena);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::PagedVector<gl::CopyRef> copies(&genArena, &d);
-    analyzer.implicationMultiplier.multiplyImplication(gl::StrSpan(implication), strArena, copies);
-    ASSERT_TRUE(copies.size() > 1);
-    for (int32_t c = 0; c < copies.size(); ++c) {
-        const gl::CopyRef cr = copies[c];
-        const std::string copy(reinterpret_cast<const char*>(strArena.resolve(cr.off)),
-                               static_cast<std::size_t>(cr.len));
-        const std::size_t at = copy.find("(sequence[");
-        ASSERT_TRUE(at != std::string::npos);
-        const std::vector<std::string> sequenceArgs = ce::getArgs(copy.substr(at, copy.find(']', at) + 2 - at));
-        ASSERT_EQ(static_cast<int32_t>(sequenceArgs.size()), 5);
-        ASSERT_TRUE(sequenceArgs[4] == "11" || sequenceArgs[4] == "10");
-        for (int32_t slot = 2; slot <= 3; ++slot)
-            ASSERT_TRUE(sequenceArgs[slot] != "11" && sequenceArgs[slot] != "10");
-        const std::size_t member = copy.find("(in[");
-        ASSERT_TRUE(member != std::string::npos);
-        const std::vector<std::string> memberArgs = ce::getArgs(copy.substr(member, copy.find(']', member) + 2 - member));
-        ASSERT_EQ(static_cast<int32_t>(memberArgs.size()), 2);
-        ASSERT_TRUE(memberArgs[0] != "11" && memberArgs[0] != "10");
-    }
-}
-
-// ImplicationMultiplier::typeExpression types a flat leaf by I-267 and a raw
-// form not at all; typedAsSetOrRelation is true only for a group fixed to a
-// label other than (1). sequence(N,+,i0,k,P) fixes P as a sequence and k as
-// a number; P = Q joins Q to P; a negated leaf is typed like a positive one;
-// the raw existence !(>[x](in[x,N])!(in2[x,w,f])) leaves x, w and f out.
-TEST(integration_trial, multiplication_typing_helpers) {
-    gl::tests::ProverFixture analyzer("FTA");
-    // The table holds spans into the leaves, so they outlive it.
-    const std::vector<std::string> leaves = { "(sequence[1,4,2,9,11])", "!(=[11,10])", "(=[12,13])",
-                                              "!(>[14](in[14,1])!(in2[14,15,16]))" };
-    gl::VarTypeTable types;
-    for (const std::string& leaf : leaves)
-        gl::ImplicationMultiplier::typeExpression(analyzer.definitions, gl::StrSpan(leaf), types);
-    ASSERT_TRUE(gl::ImplicationMultiplier::typedAsSetOrRelation(types, gl::StrSpan("11", 2)));
-    ASSERT_TRUE(gl::ImplicationMultiplier::typedAsSetOrRelation(types, gl::StrSpan("10", 2)));
-    ASSERT_FALSE(gl::ImplicationMultiplier::typedAsSetOrRelation(types, gl::StrSpan("9", 1)));    // fixed (1)
-    ASSERT_FALSE(gl::ImplicationMultiplier::typedAsSetOrRelation(types, gl::StrSpan("12", 2)));   // unfixed
-    // A raw form types nothing, and the scan never asks about its variables:
-    // it reads configured slots only, and a raw form has no configuration.
-    ASSERT_TRUE(types.indexOf(gl::StrSpan("14", 2)) < 0);
-    ASSERT_TRUE(types.indexOf(gl::StrSpan("15", 2)) < 0);
-    ASSERT_TRUE(gl::ImplicationMultiplier::typedAsSetOrRelation(types, gl::StrSpan("1", 1)));     // N
-}
-
 // A compact with one formal only `=` reaches is typed through its elements in
 // context even when other formals are fixed (I-267,
 // StructuralCompiler::extendCoreExpressionMap): the row
@@ -2478,7 +2585,7 @@ TEST(integration_trial, or_with_fixed_and_equality_formals_is_typed_through_its_
     ASSERT_TRUE(orEntity != nullptr);
     ASSERT_TRUE(analyzer.definitions.coreConfig(gl::StrSpan(orName)) == nullptr);
     gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(analyzer.structuralCompiler);
-    const ce::CoreExpressionConfig* orConfig = analyzer.definitions.coreConfig(gl::StrSpan(orName));
+    const gl::StaticCoreConfig* orConfig = analyzer.definitions.staticImage().coreConfig(gl::StrSpan(orName));
     ASSERT_TRUE(orConfig != nullptr);
 
     // The or's instance: the formals of its equality take P (11) and Q (10),
@@ -2519,30 +2626,6 @@ TEST(integration_trial, or_with_fixed_and_equality_formals_is_typed_through_its_
     ASSERT_TRUE(q >= 0);
     ASSERT_TRUE(gl::equalSpans(gl::ScopeTypeResolver::resolvedLabel(analyzer.definitions, table, q),
                                gl::StrSpan(sequenceSet->first)));
-}
-
-// Multiplication's one-typed scan drops a variable the anchor premise makes a
-// set (ImplicationMultiplier::multiplyImplication, both forms): in
-// AnchorFTA(N,...) and 9 = N => s(10) = 10, 9 and N sit only at `=`'s (1)
-// slots, but the anchor fixes N as a set, so 10 alone is one-typed and the
-// input is the only copy.
-TEST(integration_trial, multiplication_types_the_anchor_premises) {
-    gl::tests::ProverFixture analyzer("FTA");
-    analyzer.parameters.allow_multiplication = true;
-    const std::string implication =
-        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](=[9,1])(in2[10,10,3])))";
-    const std::vector<std::string> oracle = analyzer.implicationMultiplier.multiplyImplication(implication);
-    ASSERT_EQ(static_cast<int32_t>(oracle.size()), 1);
-    gl::ScratchArena& strArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
-    gl::ScratchArena& genArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    gl::ScratchScope sScope(strArena);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::PagedVector<gl::CopyRef> copies(&genArena, &d);
-    analyzer.implicationMultiplier.multiplyImplication(gl::StrSpan(implication), strArena, copies);
-    ASSERT_EQ(copies.size(), 1);
-    const gl::CopyRef cr = copies[0];
-    ASSERT_EQ(std::string(reinterpret_cast<const char*>(strArena.resolve(cr.off)), static_cast<std::size_t>(cr.len)),
-              implication);
 }
 
 // The collectors list, in park order, the parks a scope's demand serves and
@@ -2594,4 +2677,853 @@ TEST(ancestor_integration_demand, collected_park_lists_hold_the_served_and_visib
     f.analyzer.rejectedSourceReplay.drainCanonicalWakes(f.memory);
     ASSERT_EQ(f.receipt(served) & 8, 8);
     ASSERT_EQ(f.receipt(unserved) & 8, 0);
+}
+
+// Lookup of parked source canonical identity never mints on miss or caches 0,
+// tracks canonicalUses.version, queueParkedExistence skips already-completed
+// sources before admission probing, and AdmissionMemory duplicate-key wakes
+// coalesce cleanly while preserving every filed demand record and !commit early-out.
+TEST(ancestor_integration_demand, park_replay_precheck_and_visit_cache_preserve_semantics) {
+    TrialFixture f;
+    f.memory.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, gl::NameMap::MAIN_ID);
+
+    // 1. lookupCanonicalExistenceIdOfParked: never mints or caches 0 on un-interned source;
+    // returns exact canonical id once minted and invalidates on canonicalUses.version bump.
+    const int32_t srcValId = f.memory.valueInterner.encode(gl::StrSpan(f.source));
+    ASSERT_EQ(f.memory.nameMap.lookup(gl::StrSpan(f.source)), 0);
+
+    gl::ScratchScope cacheFrame(f.arena);
+    gl::Memory::CanonicalExistenceIdCache cache;
+    cache.keys = reinterpret_cast<int64_t*>(f.arena.resolve(f.arena.alloc(
+        static_cast<int32_t>(sizeof(int64_t) * gl::Memory::CanonicalExistenceIdCache::kSlots),
+        alignof(int64_t))));
+    cache.ids = reinterpret_cast<gl::NameId*>(f.arena.resolve(f.arena.alloc(
+        static_cast<int32_t>(sizeof(gl::NameId) * gl::Memory::CanonicalExistenceIdCache::kSlots),
+        alignof(gl::NameId))));
+    std::memset(cache.keys, 0, sizeof(int64_t) * gl::Memory::CanonicalExistenceIdCache::kSlots);
+    cache.version = f.memory.lbMemory.canonicalUses.version;
+    f.memory.existenceIdCache = &cache;
+
+    ASSERT_EQ(f.analyzer.rejectedSources.lookupCanonicalExistenceIdOfParked(
+        f.memory, srcValId, gl::StrSpan(f.source), gl::NameMap::MAIN_ID), 0);
+    ASSERT_EQ(f.memory.nameMap.lookup(gl::StrSpan(f.source)), 0);
+    const gl::NameId mintedId = f.analyzer.rejectedSources.canonicalExistenceId(
+        f.memory, gl::StrSpan(f.source), gl::NameMap::MAIN_ID);
+    ASSERT_NE(mintedId, 0);
+    ASSERT_EQ(f.analyzer.rejectedSources.lookupCanonicalExistenceIdOfParked(
+        f.memory, srcValId, gl::StrSpan(f.source), gl::NameMap::MAIN_ID), mintedId);
+    // Repeated lookup hits the non-zero cache entry, and version bump invalidates cleanly.
+    ASSERT_EQ(f.analyzer.rejectedSources.lookupCanonicalExistenceIdOfParked(
+        f.memory, srcValId, gl::StrSpan(f.source), gl::NameMap::MAIN_ID), mintedId);
+    ++f.memory.lbMemory.canonicalUses.version;
+    ASSERT_EQ(f.analyzer.rejectedSources.lookupCanonicalExistenceIdOfParked(
+        f.memory, srcValId, gl::StrSpan(f.source), gl::NameMap::MAIN_ID), mintedId);
+    ASSERT_EQ(cache.version, f.memory.lbMemory.canonicalUses.version);
+    f.memory.existenceIdCache = nullptr;
+
+    // 2. Pre-demand completion skip + wake deduplication across duplicate records.
+    f.analyzer.parameters.trackHistory = false;
+    f.park("main");
+    f.memory.recursionAuxyImplId = 0;
+    f.memory.nameMap.encode(sp("(in3[u_2,u_3,marker,u_4])"));
+    fileInstruction(f.memory, "(in3[u_2,u_3,marker,u_4])", { "(in2[u_5,u_6,marker])" });
+    f.demand("main");
+
+    // Pre-mark the canonical source as already completed for construction kind 2 at main.
+    const int64_t receiptKey = gl::packOriginKey(mintedId, gl::NameMap::MAIN_ID);
+    f.memory.existenceReplays.upsert(receiptKey, 2);
+    const int32_t mailBefore = f.memory.sameIterationInternalMail.statements_.count();
+    f.wake("main");
+    ASSERT_EQ(f.memory.sameIterationInternalMail.statements_.count(), mailBefore);
+
+    // Clear the completed bit so the parked source becomes eligible and test two-pass
+    // duplicate-key wake coalescing in drainAdmissionKeysAlgebra & drainAdmissionKeysOrdis2.
+    f.memory.existenceReplays.erase(receiptKey);
+    f.analyzer.rejectedSources.updateRejectedMap(
+        sp("(in3[2,3,marker,4])"), gl::StrSpan(f.source), 0, 1, f.levels, 2,
+        f.memory.overallHashMemory, f.memory, sp("main"));
+    f.analyzer.rejectedSources.updateRejectedMap(
+        sp("(in3[2,3,marker,4])"), gl::StrSpan(f.source), 1, 1, f.levels, 2,
+        f.memory.overallHashMemory, f.memory, sp("main"));
+
+    gl::SealedPageSet pages;
+    pages.bind(&gl::staticMemory());
+    const auto seal = [&pages](const std::string& v) {
+        return gl::SealedString::copyFrom(pages, v.data(), static_cast<int32_t>(v.size()));
+    };
+    const gl::SealedString algElem1[1] = { seal("(in3[2,3,c,4])") };
+    const gl::SealedString algElem2[1] = { seal("(in3[2,3,d,4])") };
+    gl::StagedAdmissionValue av1, av2;
+    av1.key = gl::SealedSpan<gl::SealedString>::copyFrom(pages, algElem1, 1);
+    av2.key = gl::SealedSpan<gl::SealedString>::copyFrom(pages, algElem2, 1);
+    f.memory.admissionKeysAlgebra.push_back(gl::AdmissionKeyAlgebraRecord{
+        gl::SealedExpressionWithValidity{ seal("(in3[2,3,marker,4])"), seal("main") }, av1 });
+    f.memory.admissionKeysAlgebra.push_back(gl::AdmissionKeyAlgebraRecord{
+        gl::SealedExpressionWithValidity{ seal("(in3[2,3,marker,4])"), seal("main") }, av2 });
+
+    const int64_t algPk = gl::mintTemplateKey(
+        f.memory.templateInterner, f.memory.nameMap, std::string("(in3[2,3,marker,4])"), std::string("main"));
+    f.analyzer.admissionMemory.drainAdmissionKeysAlgebra(f.memory);
+    f.memory.admissionKeysAlgebra.clear();
+    // Both admission records under the duplicate key are preserved and !commit returns true.
+    ASSERT_EQ(f.memory.overallHashMemory.admissionMap.runLen(
+        f.memory.overallHashMemory.admissionMap.lookup(algPk)), 2);
+    ASSERT_TRUE(f.analyzer.admissionMemory.isAdmittedIncludingAncestors(
+        f.memory, sp("(in3[2,3,marker,4])"), sp("marker"), sp("(in3[2,3,marker,4])"), sp("main"),
+        nullptr, false));
+    // Re-queued once per receipt (state bits pending = 1 << 2 = 4).
+    ASSERT_EQ(f.receipt("main") & 4, 4);
+
+    // Duplicate Ordis2 records under the same key coalesce to a single wake while filing all blobs.
+    const gl::SealedString ordKey = seal("(preorder[1,4,a,b])");
+    const gl::SealedString ordScope = seal("main");
+    f.memory.admissionKeysOrdis2.push_back(gl::Ordis2DemandRecord{
+        ordKey, ordScope, f.memory.ruleInterner.encode("(>[](dummy1[u_1])(d1[u_1]))"), gl::SealedSpan<int>{} });
+    f.memory.admissionKeysOrdis2.push_back(gl::Ordis2DemandRecord{
+        ordKey, ordScope, f.memory.ruleInterner.encode("(>[](dummy2[u_1])(d2[u_1]))"), gl::SealedSpan<int>{} });
+    const int64_t ordPk = gl::mintTemplateKey(
+        f.memory.templateInterner, f.memory.nameMap, std::string("(preorder[1,4,a,b])"), std::string("main"));
+    f.analyzer.admissionMemory.drainAdmissionKeysOrdis2(f.memory);
+    f.memory.admissionKeysOrdis2.clear();
+    ASSERT_EQ(f.memory.overallHashMemory.admissionMapOrdis2.runLen(
+        f.memory.overallHashMemory.admissionMapOrdis2.lookup(ordPk)), 2);
+
+    pages.seal();
+    pages.freePages();
+}
+
+// Rule-18 direct unit test: production equi-rewriter sets
+// HashMemory::hasWildcardIntegrationKey iff a rewritten integration key carries
+// `pi_`, and clears cleanly on HashMemory::clear() and releaseAllCold().
+TEST(two_marker_wildcard, has_wildcard_flag_tracks_filing_and_resets) {
+    TrialFixture f;
+    ASSERT_FALSE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
+
+    // Rewriting a concrete non-wildcard key leaves the flag false.
+    fileEntities(f.memory, "(in3[u_b,u_3,marker,u_4])",
+                 instructionEntities("(in3[u_b,u_3,marker,u_4])", { "(in2[u_5,u_6,marker])" }, {}));
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, f.memory.nameMap);
+    f.memory.lbMemory.canonicalUses.deferWakes = true;
+    f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapIntegration(
+        cls, f.memory, sp("main"));
+    f.analyzer.rejectedSourceReplay.drainCanonicalWakes(f.memory);
+    ASSERT_FALSE(f.memory.overallHashMemory.hasWildcardIntegrationKey);
+    ASSERT_FALSE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
+
+    // Rewriting an integration key that carries `pi_` raises the flag through production code.
+    fileEntities(f.memory, "(in3[u_b,pi_,marker,u_4])",
+                 instructionEntities("(in3[u_b,pi_,marker,u_4])", { "(in2[u_5,u_6,marker])" }, {}));
+    f.memory.lbMemory.canonicalUses.deferWakes = true;
+    f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapIntegration(
+        cls, f.memory, sp("main"));
+    f.analyzer.rejectedSourceReplay.drainCanonicalWakes(f.memory);
+    ASSERT_TRUE(f.memory.overallHashMemory.hasWildcardIntegrationKey);
+    ASSERT_TRUE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
+
+    f.memory.overallHashMemory.clear();
+    ASSERT_FALSE(f.memory.overallHashMemory.hasWildcardIntegrationKey);
+    ASSERT_FALSE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
+
+    f.memory.overallHashMemory.hasWildcardIntegrationKey = true;
+    f.memory.overallHashMemory.releaseAllCold();
+    ASSERT_FALSE(f.memory.overallHashMemory.hasWildcardIntegrationKey);
+    ASSERT_FALSE(gl::AdmissionMemory::integrationWildcardFiled(f.memory));
+}
+
+// Rule-18 direct unit test: when an equivalence class rekeys an integration
+// demand key (e.g., y2 -> y1), already-known flat statements at the same scope
+// matching the rewritten key are replayed through drainCanonicalWakes even when
+// the statement was already canonical and arrived before the key moved.
+TEST(admission_integration_rewrite, rekeyed_key_replays_matching_known_statements) {
+    TrialFixture f;
+    const gl::NameId y1Id = f.memory.nameMap.encode(sp("y1"));
+    const gl::NameId y2Id = f.memory.nameMap.encode(sp("y2"));
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId orScopeId = f.memory.nameMap.encode(sp("main_or_1"));
+    // Populate complete canonical member snapshot for {y1, y2} -> y1.
+    f.memory.lbMemory.canonicalMemberRepresentatives.upsert(
+        gl::packInt32Pair(y1Id, mainId), gl::packCanonicalMemberRecord(y1Id, 0, false));
+    f.memory.lbMemory.canonicalMemberRepresentatives.upsert(
+        gl::packInt32Pair(y2Id, mainId), gl::packCanonicalMemberRecord(y1Id, 0, false));
+
+    // Known statements present before the key is rekeyed.
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("(in3[w_match,y1,1,5])")), mainId), true, false);
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("(in3[w_other,z9,1,5])")), mainId), true, false);
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("!(in3[w_neg,y1,1,5])")), mainId), true, false);
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("(in3[w_scope,y1,1,5])")), orScopeId), true, false);
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("(in3[w_a,w_b,y1,5])")), mainId), true, false);
+    gl::upsertStatementKey(f.memory.intKnownStatements,
+        gl::packStatementKey(f.memory.nameMap.encode(sp("(in3[w_same,w_same,y1,5])")), mainId), true, false);
+
+    // Demand keys filed under y2 before merge (atomic entities need no compiled definition).
+    fileEntities(f.memory, "(in3[marker,u_y2,u_1,u_5])",
+        { { "atomic", "(in3[marker,u_y2,u_1,u_5])", 4, {} } });
+    fileEntities(f.memory, "(in3[marker,marker,u_y2,u_5])",
+        { { "atomic", "(in3[marker,marker,u_y2,u_5])", 4, {} } });
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "y1", "y2" }, f.memory.nameMap);
+    f.memory.lbMemory.canonicalUses.deferWakes = true;
+    f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapIntegration(
+        cls, f.memory, sp("main"));
+    // Verify queueIntegrationKnownReplay recorded bit 4 on the rekeyed bare key.
+    const int64_t queuedKey = gl::packStatementKey(
+        f.memory.templateInterner.encode(sp("(in3[marker,y1,1,5])")), mainId);
+    const int32_t* wakeBits = f.memory.lbMemory.canonicalUses.wakeKinds.find(queuedKey);
+    ASSERT_TRUE(wakeBits != nullptr && ((*wakeBits) & 4) != 0);
+
+    // Wildcard key filed directly in production `pi_` form (pre-existing
+    // `addMissingUScratch` in the rewriter prefixes `pi_` -> `u_pi_`, tracked
+    // separately in the ledger), with the filed-wildcard flag set as
+    // `prepareIntegrationCore2` sets it.
+    fileEntities(f.memory, "(in3[marker,pi_,u_y1,u_5])",
+        { { "atomic", "(in3[marker,pi_,u_y1,u_5])", 4, {} } });
+    f.memory.overallHashMemory.hasWildcardIntegrationKey = true;
+    f.analyzer.rejectedSourceReplay.queueIntegrationKnownReplay(
+        sp("(in3[marker,pi_,y1,5])"), f.memory, sp("main"));
+
+    f.analyzer.rejectedSourceReplay.drainCanonicalWakes(f.memory);
+
+    const auto readVals = [&](const char* keyText) {
+        int64_t pk = 0;
+        const bool ok = gl::lookupTemplateKey(f.memory.templateInterner, f.memory.nameMap,
+            sp(keyText), sp("main"), pk);
+        ASSERT_TRUE(ok);
+        gl::ScratchArena& arena = gl::genScratchArenas().forSlot(
+            gl::genScratchArenas().slotCount() - 1);
+        gl::ScratchScope scope(arena);
+        gl::ArenaIntegrationMap entries(&arena, &f.memory.valueInterner);
+        entries.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+        int32_t order[4];
+        ASSERT_EQ(entries.sortedIndices(order, 4), 1);
+        int32_t valCount = 0;
+        const int32_t* vals = entries.sortedValueArray(order[0], valCount);
+        std::vector<std::string> out;
+        for (int32_t i = 0; i < valCount; ++i)
+            out.push_back(f.memory.valueInterner.decodeView(vals[i]).toStdString());
+        return out;
+    };
+
+    // Exact key receives w_match only (rejects w_other, w_neg, w_scope).
+    const std::vector<std::string> exactVals = readVals("(in3[marker,u_y1,u_1,u_5])");
+    ASSERT_EQ(exactVals.size(), std::size_t{1});
+    ASSERT_EQ(exactVals[0], "w_match");
+
+    // Repeated-marker key accepts w_same and rejects mismatched (w_a, w_b).
+    const std::vector<std::string> repVals = readVals("(in3[marker,marker,u_y1,u_5])");
+    ASSERT_EQ(repVals.size(), std::size_t{1});
+    ASSERT_EQ(repVals[0], "w_same");
+
+    // Wildcard key matches (w_a, w_b, y1, 5) via pi_ at slot 1; (w_same, w_same, y1, 5)
+    // has both slots marked (`marker, marker`), so it stays on the repeated-marker key.
+    const std::vector<std::string> wildVals = readVals("(in3[marker,pi_,u_y1,u_5])");
+    ASSERT_EQ(wildVals.size(), std::size_t{1});
+    ASSERT_EQ(wildVals[0], "w_a");
+}
+
+// Rule-18 direct unit tests: AdmissionMemory scratch, sorted-span, WorkInstruction
+// traversal, and multi-entry continueIntegrationInstruction incremental updates.
+TEST(admission_memory_helpers, scratch_span_and_instruction_walkers_match_contract) {
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchArena& arena = gl::workerGenScratch();
+    gl::ScratchScope sScope(strings);
+    gl::ScratchScope gScope(arena);
+
+    const gl::ScratchString emptyCat = gl::concatScratch(strings, {});
+    ASSERT_EQ(gl::StrSpan(emptyCat).len, 0);
+    const gl::ScratchString multiCat = gl::concatScratch(
+        strings, { sp("u_"), sp("w"), sp(""), sp("7") });
+    ASSERT_EQ(gl::StrSpan(multiCat).toStdString(), "u_w7");
+    const gl::ScratchString in2 = gl::AdmissionMemory::in2AtomScratch(strings, sp("w1"), sp("marker"), sp("s"));
+    ASSERT_EQ(gl::StrSpan(in2).toStdString(), "(in2[w1,marker,s])");
+
+    ASSERT_EQ(gl::AdmissionMemory::chooseFreeIn2Arg(sp("a"), sp("b")).toStdString(), "1");
+    ASSERT_EQ(gl::AdmissionMemory::chooseFreeIn2Arg(sp("1"), sp("b")).toStdString(), "2");
+    ASSERT_EQ(gl::AdmissionMemory::chooseFreeIn2Arg(sp("2"), sp("1")).toStdString(), "3");
+
+    gl::StrSpan sorted[4];
+    int32_t sortedN = 0;
+    gl::AdmissionMemory::insertSortedUniqueSpan(sorted, sortedN, 4, sp("c"), "cap");
+    gl::AdmissionMemory::insertSortedUniqueSpan(sorted, sortedN, 4, sp("a"), "cap");
+    gl::AdmissionMemory::insertSortedUniqueSpan(sorted, sortedN, 4, sp("c"), "cap");
+    gl::AdmissionMemory::insertSortedUniqueSpan(sorted, sortedN, 4, sp("b"), "cap");
+    gl::AdmissionMemory::insertSortedUniqueSpan(sorted, sortedN, 4, sp("d"), "cap");
+    ASSERT_EQ(sortedN, 4);
+    ASSERT_EQ(sorted[0].toStdString(), "a");
+    ASSERT_EQ(sorted[1].toStdString(), "b");
+    ASSERT_EQ(sorted[2].toStdString(), "c");
+    ASSERT_EQ(sorted[3].toStdString(), "d");
+
+    ASSERT_TRUE(gl::AdmissionMemory::instructionOpenVariable(sp("(in3[u_1,x,u_2,x])")).toStdString() == "x");
+    ASSERT_TRUE(gl::AdmissionMemory::instructionOpenVariable(sp("(in3[u_1,u_2,marker,u_3])")).empty());
+    ASSERT_TRUE(gl::AdmissionMemory::instructionOpenVariable(sp("(in3[u_1,x,y,marker])")).empty());
+
+    const gl::StrSpan facts[2] = { sp("(in2[w1,v0,u0])"), sp("(in[w1,9])") };
+    gl::StrSpan openVar;
+    ASSERT_TRUE(gl::AdmissionMemory::instructionTextFillsFact(
+        strings, sp("(in2[marker,z,u_u0])"), sp("w1"), sp("v0"), facts, 2, &openVar));
+    ASSERT_EQ(openVar.toStdString(), "z");
+    ASSERT_FALSE(gl::AdmissionMemory::instructionTextFillsFact(
+        strings, sp("(in2[marker,z,u_u0])"), sp("w1"), sp("v9"), facts, 2, nullptr));
+    ASSERT_FALSE(gl::AdmissionMemory::instructionTextFillsFact(
+        strings, sp("(in2[marker,u_x,u_u0])"), sp("w1"), sp("v0"), facts, 2, nullptr));
+
+    gl::WorkInstruction wi(&arena);
+    auto add = [&](const char* cat, const char* sig, int32_t arity, std::initializer_list<const char*> elems) {
+        const int32_t mark = wi.elemMark();
+        for (const char* e : elems) wi.addElement(sp(e));
+        wi.commitEntity(sp(cat), sp(sig), sp(""), arity, mark);
+    };
+    add("existence", "(exInner[u_1,marker])", 2, { "(k[u_1,marker])", "(sharedAnd[u_1,x])" });
+    add("and", "(sharedAnd[u_1,x])", 2, { "(p[x])", "(subAnd[x])", "(skipMe[x])" });
+    add("and", "(subAnd[x])", 1, { "(q[x])", "(k[u_1,marker])" });
+    add("and", "(wrapperAnd[u_1,marker])", 2, { "(sharedAnd[u_1,x])", "(sharedAnd[u_1,x])", "(direct[u_1])" });
+    add("existence", "(exOuter[u_1,marker])", 2, { "(exInner[u_1,marker])", "(wrapperAnd[u_1,marker])" });
+
+    ASSERT_EQ(gl::AdmissionMemory::findInstructionEntity(wi, sp("existence"), sp("(exInner[u_1,marker])")), 0);
+    ASSERT_EQ(gl::AdmissionMemory::findInstructionEntity(wi, sp("and"), sp("(exInner[u_1,marker])")), -1);
+    ASSERT_TRUE(gl::AdmissionMemory::instructionEntityNames(wi, 0, sp("(k[u_1,marker])")));
+    ASSERT_TRUE(gl::AdmissionMemory::instructionEntityNames(wi, 4, sp("(q[x])")));
+    ASSERT_FALSE(gl::AdmissionMemory::instructionEntityNames(wi, 0, sp("(missing[x])")));
+    ASSERT_TRUE(gl::AdmissionMemory::instructionTextFillsFact(
+        strings, sp("(in2[marker,z,u_u0])"), sp("w1"), sp("v0"), facts, 2, nullptr));
+
+    std::vector<int32_t> enclosed;
+    const bool stoppedEncl = gl::AdmissionMemory::forEachEnclosingEntity(wi, 0, [&](int32_t idx) {
+        enclosed.push_back(idx);
+        return false;
+    });
+    ASSERT_FALSE(stoppedEncl);
+    ASSERT_EQ(enclosed.size(), 2u);
+    ASSERT_EQ(enclosed[0], 0);
+    ASSERT_EQ(enclosed[1], 4);
+    ASSERT_TRUE(gl::AdmissionMemory::forEachEnclosingEntity(wi, 0, [](int32_t) { return true; }));
+
+    // andSidesOnly=true skips top-level non-and sides and deduplicates shared "and" children.
+    std::vector<std::string> andLeaves;
+    gl::AdmissionMemory::walkInstructionElements(
+        wi, 4, sp("(exInner[u_1,marker])"), sp("(skipMe[x])"), true, false,
+        [&](gl::StrSpan el) {
+            andLeaves.push_back(el.toStdString());
+            return false;
+        });
+    ASSERT_EQ(andLeaves, (std::vector<std::string>{ "(p[x])", "(q[x])", "(k[u_1,marker])", "(direct[u_1])" }));
+
+    // andSidesOnly=false + visitDirectAndSide=true emits top-level sides and direct "and" signatures too.
+    std::vector<std::string> allElems;
+    gl::AdmissionMemory::walkInstructionElements(
+        wi, 0, sp("(k[u_1,marker])"), sp("(skipMe[x])"), false, true,
+        [&](gl::StrSpan el) {
+            allElems.push_back(el.toStdString());
+            return false;
+        });
+    ASSERT_EQ(allElems, (std::vector<std::string>{ "(sharedAnd[u_1,x])", "(p[x])", "(q[x])" }));
+
+    // andSidesOnly=true directly on an "and" entity deduplicates repeated child "and" entities.
+    std::vector<std::string> directAndLeaves;
+    gl::AdmissionMemory::walkInstructionElements(
+        wi, 3, sp("(skipMe[x])"), sp("(q[x])"), true, false,
+        [&](gl::StrSpan el) {
+            directAndLeaves.push_back(el.toStdString());
+            return false;
+        });
+    ASSERT_EQ(directAndLeaves, (std::vector<std::string>{ "(p[x])", "(k[u_1,marker])", "(direct[u_1])" }));
+
+    // Skipping a nested "and" signature skips its entire subtree; returning true halts early.
+    std::vector<std::string> skipAndSubtree;
+    gl::AdmissionMemory::walkInstructionElements(
+        wi, 3, sp("(sharedAnd[u_1,x])"), gl::StrSpan(), true, false,
+        [&](gl::StrSpan el) {
+            skipAndSubtree.push_back(el.toStdString());
+            return false;
+        });
+    ASSERT_EQ(skipAndSubtree, (std::vector<std::string>{ "(direct[u_1])" }));
+
+    // andSidesOnly=false + visitDirectAndSide=false omits "and" signatures while walking their leaves.
+    std::vector<std::string> leavesWithoutAndSig;
+    ASSERT_FALSE(gl::AdmissionMemory::walkInstructionElements(
+        wi, 4, sp("(exInner[u_1,marker])"), sp("(skipMe[x])"), false, false,
+        [&](gl::StrSpan el) {
+            leavesWithoutAndSig.push_back(el.toStdString());
+            return false;
+        }));
+    ASSERT_EQ(leavesWithoutAndSig, (std::vector<std::string>{ "(p[x])", "(q[x])", "(k[u_1,marker])", "(direct[u_1])" }));
+
+    int32_t earlyVisits = 0;
+    ASSERT_TRUE(gl::AdmissionMemory::walkInstructionElements(
+        wi, 3, gl::StrSpan(), gl::StrSpan(), true, false,
+        [&](gl::StrSpan) {
+            ++earlyVisits;
+            return true;
+        }));
+    ASSERT_EQ(earlyVisits, 1);
+}
+
+TEST(admission_memory_helpers, decode_step_hypothesis_and_ordis2_drain_helpers_match_contract) {
+    TrialFixture f;
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchArena& gen = gl::workerGenScratch();
+    gl::ScratchScope sScope(strings);
+    gl::ScratchScope gScope(gen);
+
+    gl::StrSpan var, zero, succ;
+    f.memory.recursionHypothesisId = f.memory.nameMap.encode(sp("(in2[rec,n,s])"));
+    gl::AdmissionMemory::decodeStepHypothesis(f.memory, false, strings, var, zero, succ);
+    // Mint into nameMap after decoding to confirm returned spans live on string scratch (I-3).
+    f.memory.nameMap.encode(sp("unrelated_mint_after_decode_step"));
+    ASSERT_EQ(var.toStdString(), "n");
+    ASSERT_TRUE(zero.empty());
+    ASSERT_EQ(succ.toStdString(), "s");
+
+    f.memory.recursionHypothesisId = f.memory.nameMap.encode(sp("(=[k,0])"));
+    f.memory.inductionSuccessorId = f.memory.nameMap.encode(sp("s_zero"));
+    gl::AdmissionMemory::decodeStepHypothesis(f.memory, true, strings, var, zero, succ);
+    ASSERT_EQ(var.toStdString(), "k");
+    ASSERT_EQ(zero.toStdString(), "0");
+    ASSERT_EQ(succ.toStdString(), "s_zero");
+
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<int64_t> wakePks(&gen, &dirty);
+    gl::ColdHashSet<gl::PodKeyStore<int64_t>> seenPks(&gen, &dirty);
+    const int32_t impl1 = f.memory.ruleInterner.encode("(>[](h1[u_1])(d1[u_1]))");
+    const int32_t impl2 = f.memory.ruleInterner.encode("(>[](h2[u_1])(d2[u_1]))");
+    const int32_t levels[1] = { 2 };
+    const int64_t pk1 = gl::AdmissionMemory::fileOrdis2DemandKey(
+        f.memory, sp("(preorder[1,4,a,b])"), sp("main"), impl1, levels, 1, gen);
+    const int64_t pk1Dup = gl::AdmissionMemory::fileOrdis2DemandKey(
+        f.memory, sp("(preorder[1,4,a,b])"), sp("main"), impl2, nullptr, 0, gen);
+    const int64_t pk2 = gl::AdmissionMemory::fileOrdis2DemandKey(
+        f.memory, sp("(preorder[1,5,a,b])"), sp("main"), impl1, nullptr, 0, gen);
+    ASSERT_EQ(pk1, pk1Dup);
+    ASSERT_EQ(f.memory.overallHashMemory.admissionMapOrdis2.runLen(
+        f.memory.overallHashMemory.admissionMapOrdis2.lookup(pk1)), 2);
+
+    gl::AdmissionMemory::recordUniqueKey(wakePks, seenPks, pk1);
+    gl::AdmissionMemory::recordUniqueKey(wakePks, seenPks, pk1Dup);
+    gl::AdmissionMemory::recordUniqueKey(wakePks, seenPks, pk2);
+    ASSERT_EQ(wakePks.size(), 2);
+    ASSERT_EQ(wakePks[0], pk1);
+    ASSERT_EQ(wakePks[1], pk2);
+
+    std::vector<std::pair<std::string, std::string>> woken;
+    gl::AdmissionMemory::wakeCoalescedTemplateKeys(
+        f.memory, wakePks, strings, [&](gl::StrSpan k, gl::StrSpan sc) {
+            f.memory.nameMap.encode(sp("mint_during_wake_callback"));
+            f.memory.templateInterner.encode(sp("(minted_in_wake[1])"));
+            woken.emplace_back(k.toStdString(), sc.toStdString());
+        });
+    ASSERT_EQ(woken.size(), 2u);
+    ASSERT_EQ(woken[0].first, "(preorder[1,4,a,b])");
+    ASSERT_EQ(woken[0].second, "main");
+    ASSERT_EQ(woken[1].first, "(preorder[1,5,a,b])");
+    ASSERT_EQ(woken[1].second, "main");
+}
+
+TEST(admission_memory_helpers, route3_query_admitting_walk_file_in2_and_continue_match_contract) {
+    TrialFixture f;
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId childId = f.memory.nameMap.encodePush(mainId, sp("(or2[p,q])"));
+    const std::string childScope = f.memory.nameMap.decode(childId);
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, mainId);
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, childId);
+
+    const std::string keyExact = "(in3[u_2,u_3,marker,u_4])";
+    const std::string keyWild = "(in3[u_2,pi_,marker,u_4])";
+    const std::string keyLinked = "(in3[u_2,u_9,marker,u_4])";
+    fileEntities(f.memory, keyExact,
+        { { "atomic", keyExact, 4, {} }, { "atomic", "(in2[u_5,u_6,marker])", 3, {} } },
+        "", "main", "(goalExact[1,2,3])");
+    fileEntities(f.memory, keyWild,
+        { { "atomic", keyWild, 4, {} } },
+        "", "main", "(goalWild[1,2,3])");
+    f.memory.overallHashMemory.hasWildcardIntegrationKey = true;
+    fileEntities(f.memory, keyLinked,
+        { { "atomic", keyLinked, 4, {} } },
+        "[7]", childScope, "(goalLinked[1,2,3])");
+
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchArena& arena = gl::workerGenScratch();
+    gl::ScratchScope sScope(strings);
+    gl::ScratchScope gScope(arena);
+
+    // Query variant walk includes exact + non-marker wildcard positions and halts on true.
+    std::vector<std::string> variants;
+    f.analyzer.admissionMemory.forEachIntegrationQueryVariant(
+        f.memory, sp(keyExact.c_str()), strings, [&](gl::StrSpan q) {
+            variants.push_back(q.toStdString());
+            return false;
+        });
+    ASSERT_EQ(variants.size(), 4u);
+    ASSERT_EQ(variants[0], keyExact);
+    ASSERT_EQ(variants[2], keyWild);
+    int32_t stopCount = 0;
+    ASSERT_TRUE(f.analyzer.admissionMemory.forEachIntegrationQueryVariant(
+        f.memory, sp(keyExact.c_str()), strings, [&](gl::StrSpan) {
+            ++stopCount;
+            return true;
+        }));
+    ASSERT_EQ(stopCount, 1);
+
+    // Demand collection gathers both own scope matches and ancestor owner matches, including wildcards.
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<int64_t> found(&arena, &dirty);
+    f.analyzer.admissionMemory.collectIntegrationDemandMatches(
+        f.memory, sp(keyExact.c_str()), childId, mainId, found, arena);
+    ASSERT_EQ(found.size(), 2);
+
+    // Admitting route instruction walk applies witness-link refusal and honors false early exit.
+    f.memory.recursionAuxyImplId = f.memory.ruleInterner.encode("(>[](h[u_1])(g[u_1]))");
+    const gl::StrSpan linkedArg[1] = { sp("7") };
+    std::vector<std::string> visitedLinked;
+    f.analyzer.admissionMemory.forEachAdmittingRouteInstruction(
+        f.memory, sp("(in3[2,9,marker,4])"), gl::StrSpan(childScope), linkedArg, 1, nullptr,
+        [&](gl::NameId, gl::StrSpan, gl::WorkInstruction& wi, gl::ScratchArena&) {
+            visitedLinked.push_back(wi.goal().toStdString());
+            return true;
+        });
+    ASSERT_TRUE(visitedLinked.empty());
+    std::vector<std::string> visitedLinkedAllowed;
+    f.analyzer.admissionMemory.forEachAdmittingRouteInstruction(
+        f.memory, sp("(in3[2,9,marker,4])"), gl::StrSpan(childScope), nullptr, 0, nullptr,
+        [&](gl::NameId, gl::StrSpan, gl::WorkInstruction& wi, gl::ScratchArena&) {
+            visitedLinkedAllowed.push_back(wi.goal().toStdString());
+            return true;
+        });
+    ASSERT_EQ(visitedLinkedAllowed.size(), 1u);
+    std::vector<std::string> visitedUnlinked;
+    f.analyzer.admissionMemory.forEachAdmittingRouteInstruction(
+        f.memory, sp("(in3[2,3,marker,4])"), sp("main"), nullptr, 0, nullptr,
+        [&](gl::NameId, gl::StrSpan, gl::WorkInstruction& wi, gl::ScratchArena&) {
+            visitedUnlinked.push_back(wi.goal().toStdString());
+            return false;
+        });
+    ASSERT_EQ(visitedUnlinked.size(), 1u);
+
+    // fileIn2Demand handles swapped arguments and both recursionStatus values.
+    gl::CompiledDefinitionFixture::operators(f.analyzer.definitions).insert("in2");
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+    f.analyzer.admissionMemory.fileIn2Demand(
+        f.memory, sp("9"), sp("2"), sp("(in2[9,1,2])"), sp("main"), true);
+    const int64_t in2Pk = gl::mintTemplateKey(
+        f.memory.templateInterner, f.memory.nameMap, std::string("(in2[9,marker,2])"), std::string("main"));
+    ASSERT_NE(f.memory.overallHashMemory.admissionMap.lookup(in2Pk), 0);
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(
+        f.memory.overallHashMemory.admissionMap, in2Pk, arena));
+    f.analyzer.admissionMemory.fileIn2Demand(
+        f.memory, sp("2"), sp("9"), sp("(in2[2,1,9])"), sp("main"), false);
+    const int64_t in2NoRecPk = gl::mintTemplateKey(
+        f.memory.templateInterner, f.memory.nameMap, std::string("(in2[2,marker,9])"), std::string("main"));
+    ASSERT_NE(f.memory.overallHashMemory.admissionMap.lookup(in2NoRecPk), 0);
+    ASSERT_FALSE(gl::admissionKeyHasRecursionStatus(
+        f.memory.overallHashMemory.admissionMap, in2NoRecPk, arena));
+
+    // continueIntegrationInstruction witness path (!fromStatementFill) sets publishedHere,
+    // records one-way witness + size marker, and deduplicates repeat fills cleanly.
+    const int64_t exactPk = gl::mintTemplateKey(
+        f.memory.templateInterner, f.memory.nameMap, keyExact, std::string("main"));
+    gl::ArenaIntegrationMap loaded(&arena, &f.memory.valueInterner);
+    loaded.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, exactPk);
+    gl::WorkInstruction wiSrc(&arena);
+    loaded.loadInstructionInto(0, wiSrc, f.memory.valueInterner);
+    const gl::StrReplacement repl[1] = { { sp("marker"), sp("u_w7") } };
+    gl::InductionScopeSink sink;
+    f.memory.recursionAuxyImplId = 0;
+    f.analyzer.admissionMemory.continueIntegrationInstruction(
+        f.memory, exactPk, wiSrc, sp("w7"), sp(keyExact.c_str()), sp("main"), mainId,
+        false, false, repl, arena, strings, &sink);
+    ASSERT_TRUE(sink.publishedHere);
+    ASSERT_TRUE(f.analyzer.admissionMemory.oneWayWitnessAtScope(f.memory, sp("w7"), mainId));
+    // Repeat fill of the already-seen value is skipped idempotently.
+    sink.publishedHere = false;
+    f.analyzer.admissionMemory.continueIntegrationInstruction(
+        f.memory, exactPk, wiSrc, sp("w7"), sp(keyExact.c_str()), sp("main"), mainId,
+        false, false, repl, arena, strings, &sink);
+    ASSERT_FALSE(sink.publishedHere);
+}
+
+TEST(admission_memory_helpers, update_admission_map_integration_incremental_multi_entry) {
+    TrialFixture f;
+    f.memory.nameMap.encode(sp("(in3[2,3,c,4])"));
+    const std::string key = "(in3[u_2,u_3,marker,u_4])";
+    const std::vector<EntitySpec> entitiesA = {
+        { "atomic", key, 4, {} },
+        { "atomic", "(in2[u_5,u_6,marker])", 3, {} } };
+    const std::vector<EntitySpec> entitiesB = {
+        { "atomic", key, 4, {} },
+        { "atomic", "(in2[u_5,u_7,marker])", 3, {} } };
+    fileEntities(f.memory, key, entitiesA, "", "main", "(goalA[1,2,3])");
+    fileEntities(f.memory, key, entitiesB, "", "main", "(goalB[1,2,3])");
+
+    const int64_t pk = gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, key, "main");
+    f.memory.lbMemory.canonicalUses.integrationDemands.changed(pk);
+    f.analyzer.admissionMemory.updateAdmissionMapIntegration(
+        sp("(in3[2,3,c,4])"), f.memory, sp("main"), 0, 0, true, true, nullptr);
+
+    gl::ScratchArena& arena = gl::workerGenScratch();
+    gl::ScratchScope scope(arena);
+    gl::ArenaIntegrationMap stored(&arena, &f.memory.valueInterner);
+    stored.buildFromCold(f.memory.overallHashMemory.admissionMapIntegration, pk);
+    ASSERT_EQ(stored.entries.size(), 2);
+    const int32_t cId = f.memory.valueInterner.lookup(sp("c"));
+    ASSERT_NE(cId, 0);
+    for (int32_t e = 0; e < stored.entries.size(); ++e) {
+        ASSERT_TRUE(stored.countValue(e, cId));
+    }
+}
+
+namespace {
+    /// @brief A marked goal of the trial key's instruction whose open
+    ///        argument is `in3`'s output (position 3, uniquely definable in
+    ///        Peano), and a version of it (tests only).
+    const std::string kServedTrialGoal = "(in3[2,3,marker,4])";
+    const std::string kServedTrialVersion = "(in3[2,3,c,4])";
+
+    /// @brief Make @p statement known at @p scope, without the statement
+    ///        door (tests only).
+    void knowServedVersion(gl::Memory& m, const std::string& statement, gl::NameId scope) {
+        gl::upsertStatementKey(m.intKnownStatements,
+            gl::packStatementKey(m.nameMap.encode(gl::StrSpan(statement)), scope), true, false);
+    }
+} // namespace
+
+// An OR case reads the demand its owner filed (D-572), and the served gate
+// reads the case's scope: with the goal's version known at `main`, the key
+// owned at `main` is no demand at the case (visibility probe, route-3 probe
+// and commit); without the version it is one there, and the commit admits
+// (the owner's instruction waits for the hypothesis shot).
+TEST(served_instruction, or_case_reads_the_owner_demand_through_the_served_gate) {
+    for (const bool known : { false, true }) {
+        TrialFixture f;
+        const auto id = [&](const std::string& name) { return f.memory.nameMap.lookup(gl::StrSpan(name)); };
+        f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, gl::NameMap::MAIN_ID);
+        const std::string catcher = f.scope(gl::NameMap::MAIN_ID, kCatcherPayload);
+        const std::string served = f.scope(id(catcher), kOrCasePayload);
+        ASSERT_EQ(f.analyzer.admissionMemory.ancestorDemandOwner(f.memory, id(served)), gl::NameMap::MAIN_ID);
+        fileEntities(f.memory, kTrialKey, instructionEntities(kTrialKey, { "(in2[u_5,u_6,marker])" }, {}),
+            std::string(), std::string("main"), kServedTrialGoal);
+        f.memory.lbMemory.canonicalUses.integrationDemands.changed(
+            gl::mintTemplateKey(f.memory.templateInterner, f.memory.nameMap, kTrialKey, std::string("main")));
+        if (known) knowServedVersion(f.memory, kServedTrialVersion, gl::NameMap::MAIN_ID);
+        gl::AdmissionMemory& admission = f.analyzer.admissionMemory;
+        ASSERT_EQ(admission.integrationDemandVisible(f.memory, gl::StrSpan(kTrialKey), gl::StrSpan(served),
+            id(served)), !known);
+        ASSERT_EQ(admission.isAdmittedIntegration(f.memory, sp("(in3[2,3,w,4])"), sp("w"), gl::StrSpan(f.marker),
+            gl::StrSpan(served), false), !known);
+        gl::InductionScopeSink opened;
+        ASSERT_EQ(admission.isAdmittedIntegration(f.memory, sp("(in3[2,3,w,4])"), sp("w"), gl::StrSpan(f.marker),
+            gl::StrSpan(served), true, 0, nullptr, 0, nullptr, &opened), !known);
+    }
+}
+
+// The trial gates read only the instructions the commit would fill
+// (`forEachAdmittingRouteInstruction`): a gated instruction makes the
+// admission a trial, and once its marked goal is served at the scope no
+// instruction matches, so there is no trial.
+TEST(served_instruction, trial_gates_skip_a_served_instruction) {
+    const std::vector<std::string> andSide = { "(and57[u_5,marker])", "(implication58[u_6,marker])",
+                                               "(in2[u_5,x,marker])" };
+    const std::vector<std::string> nested = { "(in2[u_5,u_7,marker])", "(in[u_7,u_1])" };
+    for (const bool known : { false, true }) {
+        TrialFixture f;
+        f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, gl::NameMap::MAIN_ID);
+        fileEntities(f.memory, kTrialKey, instructionEntities(kTrialKey, andSide, nested), std::string(),
+            std::string("main"), kServedTrialGoal);
+        if (known) knowServedVersion(f.memory, kServedTrialVersion, gl::NameMap::MAIN_ID);
+        ASSERT_EQ(f.analyzer.admissionMemory.integrationTrialGates(f.memory, gl::StrSpan(f.marker),
+            sp("main"), sp("w1"), nullptr, 0, nullptr, 0, nullptr), !known);
+    }
+}
+
+namespace {
+    /// @brief Register synthetic relation/property predicates for keyless root-existence
+    ///        fallback unit tests without touching production configs.
+    void registerFallbackPolicyTestEntities(TrialFixture& f, gl::Memory& anchorBlock) {
+        anchorBlock.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+        f.memory.parentMemory = &anchorBlock;
+
+        auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+        auto& cfgMap = gl::CompiledDefinitionFixture::coreExpressionMap(f.analyzer.definitions);
+        auto& cfgNames = gl::CompiledDefinitionFixture::expressionsFromConfig(f.analyzer.definitions);
+
+        compiled["relTwo"] = gl::LogicalEntity(
+            "and", { "(unaryProp[u_1,u_2])" }, "(relTwo[u_1,u_2,u_3])", 3);
+        compiled["unaryProp"] = gl::LogicalEntity(
+            "and", { "(in[u_2,u_1])" }, "(unaryProp[u_1,u_2])", 2);
+        compiled["zeroIn"] = gl::LogicalEntity(
+            "and", { "(in[u_1,1])" }, "(zeroIn[u_1])", 1);
+        compiled["threeIn"] = gl::LogicalEntity(
+            "and", { "(in[u_1,u_2])" }, "(threeIn[u_1,u_2,u_3])", 3);
+        compiled["relNested"] = gl::LogicalEntity(
+            "and", { "(in[u_2,u_1])" }, "(relNested[u_1,u_2,u_3])", 3);
+        compiled["atomicRel"] = gl::LogicalEntity(
+            "atomic", {}, "(atomicRel[u_1,u_2])", 2);
+        compiled["unconfiguredAnd"] = gl::LogicalEntity(
+            "and", { "(in[u_1,1])" }, "(unconfiguredAnd[u_1,u_2])", 2);
+
+        auto addCfg = [&](const std::string& name, int arity, std::vector<int> inputs, bool inCfgNames) {
+            ce::CoreExpressionConfig cfg;
+            cfg.arity = arity;
+            cfg.signature = "(" + name + "[...])";
+            cfg.definition = cfg.signature;
+            cfg.inputIndices = std::move(inputs);
+            cfgMap[name] = std::move(cfg);
+            if (inCfgNames) cfgNames.insert(name);
+        };
+        addCfg("relTwo", 3, { 1, 2 }, true);
+        addCfg("unaryProp", 2, { 1 }, true);
+        addCfg("zeroIn", 1, {}, true);
+        addCfg("threeIn", 3, { 0, 1, 2 }, true);
+        addCfg("relNested", 3, { 1, 2 }, true);
+        addCfg("atomicRel", 2, { 0, 1 }, true);
+        addCfg("unconfiguredAnd", 2, { 0, 1 }, false);
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+    }
+} // namespace
+
+// Rule-18 direct unit test: `AdmissionPolicy::isRelationFallbackIntegrationKeyEligible`
+// and `AdmissionPolicy::isIntegrationDemandLookupEligibleForBlock` accept configured
+// non-atomic 2-input 0-output relations only when the block filed a fallback key,
+// while preserving all I-227 exclusions and `HashMemory` reset semantics.
+TEST(relation_fallback_admission, relation_fallback_and_lookup_gates_match_contract) {
+    gl::Memory anchorBlock;
+    TrialFixture f;
+    registerFallbackPolicyTestEntities(f, anchorBlock);
+    const auto& policy = f.analyzer.admissionPolicy;
+    const gl::StrSpan anchor = sp("AnchorPeano");
+
+    ASSERT_TRUE(policy.isRelationFallbackIntegrationKeyEligible(sp("(relTwo[1,p,9])")));
+    ASSERT_TRUE(policy.isRelationFallbackIntegrationKeyEligible(sp("(relTwo[1,marker,9])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("!(relTwo[1,p,9])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(=[p,9])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(in[p,1])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(in3[2,p,9,4])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(unaryProp[1,p])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(zeroIn[p])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(threeIn[1,p,9])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(atomicRel[p,9])")));
+    ASSERT_FALSE(policy.isRelationFallbackIntegrationKeyEligible(sp("(unconfiguredAnd[p,9])")));
+
+    ASSERT_FALSE(f.memory.overallHashMemory.hasRelationFallbackIntegrationKey);
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(relTwo[1,p,9])"), f.memory, anchor));
+    ASSERT_TRUE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(in3[2,p,9,4])"), f.memory, anchor));
+    ASSERT_TRUE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(=[p,9])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("!(=[p,9])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(in[p,1])"), f.memory, anchor));
+    ASSERT_TRUE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(in[p,9])"), f.memory, anchor));
+
+    f.memory.overallHashMemory.hasRelationFallbackIntegrationKey = true;
+    ASSERT_TRUE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(relTwo[1,p,9])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("!(relTwo[1,p,9])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(in[p,1])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("!(=[p,9])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(atomicRel[p,9])"), f.memory, anchor));
+    ASSERT_FALSE(policy.isIntegrationDemandLookupEligibleForBlock(sp("(unconfiguredAnd[p,9])"), f.memory, anchor));
+
+    f.memory.overallHashMemory.clear();
+    ASSERT_FALSE(f.memory.overallHashMemory.hasRelationFallbackIntegrationKey);
+    f.memory.overallHashMemory.hasRelationFallbackIntegrationKey = true;
+    f.memory.overallHashMemory.releaseAllCold();
+    ASSERT_FALSE(f.memory.overallHashMemory.hasRelationFallbackIntegrationKey);
+}
+
+// Rule-18 direct unit test: `prepareIntegrationCore2NoDrain` files eligible direct
+// 2-input 0-output relation conjuncts ONLY for a fresh keyless root existence
+// goal (ignoring nested non-direct relations and keeping fallback inactive when
+// an ordinary Case C key files), enabling witness admission via `isAdmittedIntegration`.
+TEST(relation_fallback_admission, keyless_root_existence_files_direct_relation_only_and_admits) {
+    auto prepareGoal = [&](gl::Memory& anchorBlock, TrialFixture& f, bool withOrdinaryKey) {
+        registerFallbackPolicyTestEntities(f, anchorBlock);
+        auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+        gl::CompiledDefinitionFixture::expressionsFromConfig(f.analyzer.definitions).insert("in");
+        gl::CompiledDefinitionFixture::expressionsFromConfig(f.analyzer.definitions).insert("in3");
+
+        compiled["rootKeyless"] = gl::LogicalEntity(
+            "existence",
+            withOrdinaryKey
+                ? std::vector<std::string>{ "(in[w,u_1])", "(relTwo[u_1,w,u_2])", "(in3[u_1,w,u_2,1])" }
+                : std::vector<std::string>{ "(in[w,u_1])", "(relTwo[u_1,w,u_2])" },
+            "(rootKeyless[u_1,u_2])", 2);
+        compiled["rootKeyless"].integrationImplications = {
+            { "(implication9910[u_1,u_2])", gl::IntegrationRuleKind::OneLevel, -1 },
+            { "(implication9911[u_1,u_2,u_3])", gl::IntegrationRuleKind::Occupied, -1 }
+        };
+        compiled["implication9910"] = gl::LogicalEntity(
+            "implication",
+            withOrdinaryKey
+                ? std::vector<std::string>{ "(in[w,u_1])", "(relTwo[u_1,w,u_2])", "(in3[u_1,w,u_2,1])", "(rootKeyless[u_1,u_2])" }
+                : std::vector<std::string>{ "(in[w,u_1])", "(relTwo[u_1,w,u_2])", "(rootKeyless[u_1,u_2])" },
+            "(implication9910[u_1,u_2])", 2);
+        compiled["implication9911"] = gl::LogicalEntity(
+            "implication",
+            withOrdinaryKey
+                ? std::vector<std::string>{ "(in[u_3,u_1])", "(relTwo[u_1,u_3,u_2])", "(in3[u_1,u_3,u_2,1])", "(rootKeyless[u_1,u_2])" }
+                : std::vector<std::string>{ "(in[u_3,u_1])", "(relTwo[u_1,u_3,u_2])", "(rootKeyless[u_1,u_2])" },
+            "(implication9911[u_1,u_2,u_3])", 3);
+        gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+
+        gl::WorkInstruction wi(&f.arena);
+        wi.setMarkedGoal(sp("(rootKeyless[1,9])"));
+        wi.setGoal(sp("(rootKeyless[1,9])"));
+        auto addEnt = [&](const char* cat, const char* sig, int arity, std::initializer_list<const char*> elems) {
+            const int32_t m = wi.elemMark();
+            for (const char* e : elems) wi.addElement(sp(e));
+            wi.commitEntity(sp(cat), sp(sig), gl::StrSpan(), arity, m);
+        };
+        if (withOrdinaryKey) {
+            addEnt("existence", "(rootKeyless[u_1,u_9])", 2, { "(in[pi_lev_2_0,u_1])", "(relTwo[u_1,pi_lev_2_0,u_9])", "(in3[u_1,pi_lev_2_0,u_9,u_1])" });
+        } else {
+            addEnt("existence", "(rootKeyless[u_1,u_9])", 2, { "(in[pi_lev_2_0,u_1])", "(relTwo[u_1,pi_lev_2_0,u_9])" });
+        }
+        addEnt("atomic", "(in[pi_lev_2_0,u_1])", 2, {});
+        addEnt("and", "(relTwo[u_1,pi_lev_2_0,u_9])", 3, { "(unaryProp[u_1,pi_lev_2_0])", "(relNested[u_1,pi_lev_2_0,u_9])" });
+        addEnt("and", "(unaryProp[u_1,pi_lev_2_0])", 2, {});
+        addEnt("and", "(relNested[u_1,pi_lev_2_0,u_9])", 3, {});
+        if (withOrdinaryKey) addEnt("atomic", "(in3[u_1,pi_lev_2_0,u_9,u_1])", 4, {});
+
+        f.analyzer.integrationProcessor.prepareIntegrationCore2(
+            wi, nullptr, 0, f.memory, sp("main"), sp("(rootKeyless[1,9])"), false);
+    };
+
+    {
+        gl::Memory anchorBlock;
+        TrialFixture f;
+        prepareGoal(anchorBlock, f, false);
+        ASSERT_TRUE(f.memory.overallHashMemory.hasRelationFallbackIntegrationKey);
+        const auto& ami = f.memory.overallHashMemory.admissionMapIntegration;
+        const int64_t relPk = gl::mintTemplateKey(
+            f.memory.templateInterner, f.memory.nameMap, sp("(relTwo[u_1,marker,u_9])"), sp("main"));
+        const int64_t nestedPk = gl::mintTemplateKey(
+            f.memory.templateInterner, f.memory.nameMap, sp("(relNested[u_1,marker,u_9])"), sp("main"));
+        ASSERT_NE(ami.lookup(relPk), 0);
+        ASSERT_EQ(ami.lookup(nestedPk), 0);
+
+        ASSERT_TRUE(f.analyzer.admissionMemory.isAdmittedIntegration(
+            f.memory, sp("(relTwo[1,p0,9])"), sp("p0"), sp("(relTwo[1,marker,9])"), sp("main"), false));
+        ASSERT_TRUE(f.analyzer.admissionMemory.isAdmittedIntegration(
+            f.memory, sp("(relTwo[1,p0,9])"), sp("p0"), sp("(relTwo[1,marker,9])"), sp("main"), true));
+    }
+
+    {
+        gl::Memory anchorBlock;
+        TrialFixture f;
+        prepareGoal(anchorBlock, f, true);
+        ASSERT_FALSE(f.memory.overallHashMemory.hasRelationFallbackIntegrationKey);
+        const auto& ami = f.memory.overallHashMemory.admissionMapIntegration;
+        const int64_t ordPk = gl::mintTemplateKey(
+            f.memory.templateInterner, f.memory.nameMap, sp("(in3[u_1,marker,u_9,u_1])"), sp("main"));
+        const int64_t relPk = gl::mintTemplateKey(
+            f.memory.templateInterner, f.memory.nameMap, sp("(relTwo[u_1,marker,u_9])"), sp("main"));
+        ASSERT_NE(ami.lookup(ordPk), 0);
+        ASSERT_EQ(ami.lookup(relPk), 0);
+
+        ASSERT_FALSE(f.analyzer.admissionMemory.isAdmittedIntegration(
+            f.memory, sp("(relTwo[1,p0,9])"), sp("p0"), sp("(relTwo[1,marker,9])"), sp("main"), false));
+    }
 }

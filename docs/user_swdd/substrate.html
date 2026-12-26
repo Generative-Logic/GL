@@ -497,12 +497,14 @@ those copies already do: every variable of a rule takes a different value, none 
 name the rule's premises fix, and no fact fills two premises. An equality
 <i>x</i>&nbsp;=&nbsp;<i>x</i> is read from its fact, the facts are read as stored, and a
 complete binding passes the limits a hash request had (one hypothesis scope, the cap on
-generated variables). These are exactly the bindings the hash request search, which the
-join replaced, could meet.
+generated variables). The cap counts values, not names: a second name of a value counts
+once, and a value that a known statement already names as the value of a compound
+operator at known arguments counts as none. Apart from that count, these are the bindings
+the hash request search, which the join replaced, could meet.
 </p>
 <p>
 Outside the incubators, a block whose join was long in the last burst is fired by <b>several cores at once</b>, up to all of them. Its
-work is numbered: each first fact a rule is joined from is one step, and 256 steps
+work is numbered: each first fact a rule is joined from is one step, and 32 steps
 are one chunk. Every core walks the same steps and fires only the chunks it takes from
 one shared counter, so a core held up by a heavy chunk simply takes fewer. Each result
 carries the number of its chunk. When a result closes the block, the results up to that
@@ -512,7 +514,14 @@ chunk are kept, from every core: exactly what one core alone would have produced
 A binding whose result the block <b>already knows</b> is not written down: it would add
 no fact, only one more line of history for a known one. A few known results are still written, because something else reads
 them: the induction hypothesis, the block's anchor, a rule copy guarded by a gate, and
-a result that closes the block.
+a result that closes the block. Across ascending chunks within each worker part, duplicate plain conclusions,
+repeated already-known conclusions, markers, and demands are deduplicated monotonically
+by integer atom identity and per-rule projected variable bindings before formatting strings
+or unpacking 64-bit level bitmasks; upgrades occurring in a later chunk append a fresh
+record in that chunk without mutating earlier-chunk records, keeping split and unsplit runs
+identical under every doom-line cutoff. When a multi-scope block has at most 64 distinct scopes,
+candidate slices, argument-range indexes, and row pre-filters carry 64-bit scope-compatibility bitmasks
+so incompatible rows and scope-empty premises prune in one bitwise operation before variable binding.
 </p>
 <p>
 The block's facts are sorted by name and then by their values in order, so a premise
@@ -607,10 +616,9 @@ start — the pull delivers
 (every payload arrives as a <code>statement</code> — atomic facts route to
 <code>addStatement</code> and compact implication forms <code>(implication&lt;N&gt;[…])</code>
 route to <code>addStatement</code> with <code>status=3</code>, which recovers the rule
-into the rule store without re-disintegration; origins merged; positive 2-arg equality
-origins additionally synced into the matching
-<code>EquivalenceClass.equalityOriginMap</code> so the merge logic doesn't re-derive
-them into cycles), then clears it. <b>An LB's cycle-N execution cannot depend on
+into the rule store without re-disintegration; origins merged directly into
+<code>exprOriginMap</code>, which is the single source of truth for equality origins),
+then clears it. <b>An LB's cycle-N execution cannot depend on
 anything another LB produced in cycle N.</b> Storing each emission once — instead of
 copying it into every descendant's inbox — is the point: the per-cycle staging storage
 drops from O(descendants) to O(1) (the retired push routing <code>sendMail</code> /
@@ -1012,8 +1020,8 @@ retired, a contradiction is reconstructed, or an implication subproof has
 become pointless — its runtime facts, rules and
 equivalence classes are removed throughout <i>that scope and its descendants</i>.
 Proof history and the enclosing cohort's booked contributions remain available
-for export and later convergence; retained current-goal levels support reduced
-cohort rechecks. The batch operation is <code>Memory::wipeSubtrees</code>; <code>wipeSubtree</code> remains its single-scope interface.
+for export and later convergence; a resolved OR branch's levels, saved for every
+conclusion it booked, support later convergences and reduced cohort rechecks. The batch operation is <code>Memory::wipeSubtrees</code>; <code>wipeSubtree</code> remains its single-scope interface.
 The catch: running it inside an absorption or class-processing loop would invalidate the state that loop is reading.
 </p>
 <p>
@@ -1036,7 +1044,14 @@ implication at the parent when a counterexample appears there, and leaves
 with its subproof. A wiped subproof
 is never reopened: its preparation stays recorded, and the filter of closed
 scopes keeps it out of every later sweep. Subproofs opened for a goal follow
-that goal's own lifecycle.
+that goal's own lifecycle (a goal at <code>main</code>; a goal's subproof below
+<code>main</code> is an ordinary one). An open subproof also joins the queue, already
+at the start of phase&nbsp;1, when requests are withdrawn because the value they were
+building is now computed by a proved rule or named by a known statement: nothing
+records which request opened a subproof, so a subproof is taken when it has the shape
+of a withdrawn request's subproof and no request still filed or waiting at its parent,
+above it or below it, has that shape. Unlike the settled subproofs above, its
+implication is not settled; the payload stays closed all the same.
 </p>
 <p>
 A <b>settled goal</b> feeds the same queue from outside: when a primed

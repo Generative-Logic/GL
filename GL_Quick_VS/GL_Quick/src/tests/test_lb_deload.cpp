@@ -265,7 +265,8 @@ TEST(lb_deload, memory_deload_reload_preserves_the_premise_patterns_and_every_po
         ASSERT_EQ((*(indexes[k])).count(), 1);
     }
     // The block's rule records: one rule in the pool of all rules, the local
-    // and the new local pool, one in the mailed pool.
+    // and the new local pool, one in the mailed pool, and one taken out of
+    // every pool whose rule still owns its copy.
     {
         gl::JoinAtom premise{};
         premise.nameId = 5;
@@ -278,19 +279,16 @@ TEST(lb_deload, memory_deload_reload_preserves_the_premise_patterns_and_every_po
                 | gl::JoinRuleStore::kPoolNewLocal, gl::packRuleOwner(5, 1));
         ((m).joinRules).append(&premise, 1, 2, ruleData, 2, gl::packRuleOwner(4, 1),
             gl::NameMap::MAIN_ID, gl::JoinRuleStore::kPoolMailed, gl::packRuleOwner(6, 1));
-        // An owner-only record: one rule's ownership of a copy without a head
-        // record, with no atom, no rule data and no pool.
-        ((m).joinRules).appendOwnerOnly(gl::packRuleOwner(7, 1), gl::packRuleOwner(8, 1),
-            gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal | gl::JoinRuleStore::kPoolNewLocal);
+        // A rule out of every pool: kill clears its pool bits, its rule
+        // keeps owning the copy.
+        ((m).joinRules).append(&premise, 1, 2, ruleData, 2, gl::packRuleOwner(7, 1),
+            gl::NameMap::MAIN_ID, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+                | gl::JoinRuleStore::kPoolNewLocal, gl::packRuleOwner(8, 1));
+        ASSERT_EQ(((m).joinRules).kill(gl::packRuleOwner(7, 1), gl::JoinRuleStore::kPoolAll
+            | gl::JoinRuleStore::kPoolLocal | gl::JoinRuleStore::kPoolNewLocal), 1);
         ASSERT_EQ(((m).joinRules).rules.size(), 3);
-        ASSERT_EQ(((m).joinRules).atoms.size(), 2);
+        ASSERT_EQ(((m).joinRules).atoms.size(), 3);
     }
-    // rejectedMapOrdis rides the appended band tags (base+58..61): one parked
-    // record must survive the same round-trip.
-    ((((m).overallHashMemory)).rejectedMapOrdis).assignRun(
-        int64_t{ 77 }, std::vector<gl::RejectedMapOrdisValue>{
-            gl::RejectedMapOrdisValue(5, std::set<int>{ 1, 3 }) });
-    ASSERT_EQ(((((m).overallHashMemory)).rejectedMapOrdis).count(), 1);
     // admissionMapOrdis2 rides the appended band tags (base+63..66): one
     // demand record must survive the same round-trip.
     ((((m).overallHashMemory)).admissionMapOrdis2).assignRun(
@@ -327,12 +325,16 @@ TEST(lb_deload, memory_deload_reload_preserves_the_premise_patterns_and_every_po
     // with its owning task must survive the same round-trip.
     ((((m).overallHashMemory)).admissionMapIntegrationDouble).insert(int64_t{ 333 }, int64_t{ 444 });
     ASSERT_EQ(((((m).overallHashMemory)).admissionMapIntegrationDouble).count(), 1);
+    ((m).overallHashMemory).hasWildcardIntegrationKey = true;
+    ((m).overallHashMemory).hasRelationFallbackIntegrationKey = true;
 
     m.deloadStaticContainers(dir.string());
     ASSERT_FALSE(((m).lbMemory).manager.resident());
 
     m.ensureLoaded(dir.string());
     ASSERT_TRUE(((m).lbMemory).manager.resident());
+    ASSERT_TRUE(((m).overallHashMemory).hasWildcardIntegrationKey);
+    ASSERT_TRUE(((m).overallHashMemory).hasRelationFallbackIntegrationKey);
     // All three indexes must come back; the new local one is the regression
     // target.
     for (int32_t k = 0; k < 3; ++k) {
@@ -340,10 +342,10 @@ TEST(lb_deload, memory_deload_reload_preserves_the_premise_patterns_and_every_po
         ASSERT_EQ((*(indexes[k])).lookup(patternKey), 1);
         ASSERT_EQ((*(indexes[k])).recordAt(1, 0).owner, gl::packRuleOwner(10 + k, 1));
     }
-    // The rule records come back in every pool; the owner-only record is in
+    // The rule records come back in every pool; the killed record is in
     // none.
     ASSERT_EQ(((m).joinRules).rules.size(), 3);
-    ASSERT_EQ(((m).joinRules).atoms.size(), 2);
+    ASSERT_EQ(((m).joinRules).atoms.size(), 3);
     const int32_t pools[4] = { gl::JoinRuleStore::kPoolAll, gl::JoinRuleStore::kPoolLocal,
                                gl::JoinRuleStore::kPoolNewLocal, gl::JoinRuleStore::kPoolMailed };
     for (int32_t k = 0; k < 4; ++k) {
@@ -364,27 +366,18 @@ TEST(lb_deload, memory_deload_reload_preserves_the_premise_patterns_and_every_po
     }
     {
         const gl::JoinRuleStore& store = (m).joinRules;
-        const gl::JoinRuleRecord ownerOnly = store.rules[2];
-        ASSERT_EQ(ownerOnly.owner, gl::packRuleOwner(7, 1));
-        ASSERT_EQ(ownerOnly.ruleOwner, gl::packRuleOwner(8, 1));
-        ASSERT_EQ(ownerOnly.premiseCount, 0);
-        ASSERT_EQ(ownerOnly.dataLength, 0);
-        ASSERT_EQ(ownerOnly.pools, 0);
-        ASSERT_EQ(ownerOnly.ownerPools, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+        const gl::JoinRuleRecord killed = store.rules[2];
+        ASSERT_EQ(killed.owner, gl::packRuleOwner(7, 1));
+        ASSERT_EQ(killed.ruleOwner, gl::packRuleOwner(8, 1));
+        ASSERT_EQ(killed.premiseCount, 1);
+        ASSERT_EQ(killed.dataLength, 2);
+        ASSERT_EQ(killed.pools, 0);
+        ASSERT_EQ(killed.ownerPools, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
             | gl::JoinRuleStore::kPoolNewLocal);
-        ASSERT_FALSE(store.alive(ownerOnly));
+        ASSERT_FALSE(store.alive(killed));
         int64_t owners[2] = {};
         ASSERT_EQ(store.copyRuleOwners(gl::packRuleOwner(7, 1), gl::JoinRuleStore::kPoolNewLocal, owners, 2), 1);
         ASSERT_EQ(owners[0], gl::packRuleOwner(8, 1));
-    }
-    ASSERT_EQ(((((m).overallHashMemory)).rejectedMapOrdis).count(), 1);
-    {
-        const int32_t rid = ((((m).overallHashMemory)).rejectedMapOrdis).lookup(77);
-        ASSERT_TRUE(rid != 0);
-        const gl::RejectedMapOrdisValue back =
-            ((((m).overallHashMemory)).rejectedMapOrdis).recordAt(rid, 0);
-        ASSERT_EQ(back.orStatement, 5);
-        ASSERT_TRUE((back.levels == std::set<int>{ 1, 3 }));
     }
     ASSERT_EQ(((((m).overallHashMemory)).admissionMapOrdis2).count(), 1);
     {
@@ -1569,8 +1562,10 @@ TEST(lb_deload, parked_and_queued_integration_depth_roundtrip) {
     gl::RejectedMapIntegrationValue source;
     source.sourceExpression = ((memory).valueInterner).encode("(existence96[1,int_1_lev_2_0,3,4])");
     source.iteration = 3; source.flags = 2; source.integrationDepth = 1; source.levels = {0,2};
-    gl::insertRejectedIntegrationValue(((((memory).overallHashMemory)).rejectedMapIntegration),
-        parkKey, source, ((memory).valueInterner));
+    gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
+        gl::genScratchArenas().slotCount() - 1);
+    gl::insertRejectedValue(((((memory).overallHashMemory)).rejectedMapIntegration),
+        parkKey, source, ((memory).valueInterner), gArena);
     ((memory).sameIterationInternalMail).setDisintegrationSignal(key, false, true, 3, false, false, 1);
     const auto directory = freshDir("test_deload_integration_depth");
     memory.deloadStaticContainers(directory.string());
@@ -1739,6 +1734,48 @@ TEST(lb_deload, goal_shots_roundtrip_and_discharge) {
     ASSERT_TRUE(restored.goalShots.empty());
 }
 
+// The integrations prepared at an OR case for an ancestor goal's canonical
+// form (D-921) round-trip and are
+// dischargeable.
+TEST(lb_deload, case_goal_integrations_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.caseGoalIntegrations.mint(gl::packStatementKey(7, 3));
+    source.caseGoalIntegrations.mint(gl::packStatementKey(12, 5));
+    const auto dir = freshDir("test_deload_case_goal_integrations");
+    const std::string chain = "case-goal-integrations";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.caseGoalIntegrations.count(), 2);
+    ASSERT_TRUE(restored.caseGoalIntegrations.lookup(gl::packStatementKey(7, 3)) != 0);
+    ASSERT_TRUE(restored.caseGoalIntegrations.lookup(gl::packStatementKey(12, 5)) != 0);
+    ASSERT_TRUE(restored.goalShots.empty());
+    ASSERT_FALSE(gl::LbMemory::survivesDischarge(gl::LbMemory::ContainerTag::CaseGoalIntegrations));
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.caseGoalIntegrations.empty());
+}
+
+// Depth-0 lemma-input counterexample witnesses recorded in a strong step block
+// round-trip and are dischargeable.
+TEST(lb_deload, lemma_counterexample_witnesses_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.lemmaCounterexampleWitnesses.mint(int32_t{17});
+    source.lemmaCounterexampleWitnesses.mint(int32_t{42});
+    const auto dir = freshDir("test_deload_lemma_counterexample_witnesses");
+    const std::string chain = "lemma-counterexample-witnesses";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.lemmaCounterexampleWitnesses.count(), 2);
+    ASSERT_TRUE(restored.lemmaCounterexampleWitnesses.lookup(int32_t{17}) != 0);
+    ASSERT_TRUE(restored.lemmaCounterexampleWitnesses.lookup(int32_t{42}) != 0);
+    ASSERT_FALSE(gl::LbMemory::survivesDischarge(gl::LbMemory::ContainerTag::LemmaCounterexampleWitnesses));
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.lemmaCounterexampleWitnesses.empty());
+}
+
 // The catch gate rules' catcher keys and the permissions they fired
 // (D-880) round-trip and are dischargeable.
 TEST(lb_deload, catch_gate_tables_roundtrip_and_discharge) {
@@ -1830,4 +1867,48 @@ TEST(lb_deload, bracket_records_roundtrip_and_discharge) {
     ASSERT_TRUE(restored.bracketWitnesses.empty());
     ASSERT_TRUE(restored.bracketForcedHeads.empty());
     ASSERT_TRUE(restored.bracketsOpened.empty());
+}
+
+// Recorded implication-defined ground goal near-misses round-trip and are
+// dischargeable.
+TEST(lb_deload, goal_near_misses_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.goalNearMisses.mint(gl::packInt32Pair(11, 2));
+    source.goalNearMisses.mint(gl::packInt32Pair(29, 7));
+    const auto dir = freshDir("test_deload_goal_near_misses");
+    const std::string chain = "goal-near-misses";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.goalNearMisses.count(), 2);
+    ASSERT_TRUE(restored.goalNearMisses.lookup(gl::packInt32Pair(11, 2)) != 0);
+    ASSERT_TRUE(restored.goalNearMisses.lookup(gl::packInt32Pair(29, 7)) != 0);
+    ASSERT_FALSE(gl::LbMemory::survivesDischarge(gl::LbMemory::ContainerTag::GoalNearMisses));
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.goalNearMisses.empty());
+}
+
+// The named values (the witnesses that a statement known at main names as the
+// value of a compound operator,
+// D-1038) round-trip and are
+// dischargeable, like the bracket witnesses they follow.
+TEST(lb_deload, named_value_ids_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.namedValueIds.mint(17);
+    source.namedValueIds.mint(5);
+    const auto dir = freshDir("test_deload_named_value_ids");
+    const std::string chain = "named-value-ids";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.namedValueIds.count(), 2);
+    ASSERT_TRUE(restored.namedValueIds.contains(17));
+    ASSERT_TRUE(restored.namedValueIds.contains(5));
+    ASSERT_TRUE(restored.bracketWitnesses.empty());
+    ASSERT_FALSE(gl::LbMemory::survivesDischarge(gl::LbMemory::ContainerTag::NamedValueIds));
+    ASSERT_EQ(static_cast<int32_t>(gl::LbMemory::ContainerTag::NamedValueIds), 965);
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.namedValueIds.empty());
 }

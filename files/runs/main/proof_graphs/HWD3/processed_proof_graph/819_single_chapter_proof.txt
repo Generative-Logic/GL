@@ -1,0 +1,16 @@
+(sumOut[N,+,i0,i1,i0,P,Q,R])	main	implication	(>[y](in[y,N])(>[S](sumRun[N,+,i0,i1,i0,P,Q,R,S])(>[](in2[i0,y,S])(sumOut[N,+,i0,i1,i0,P,Q,R]))))	main	(in2[i0,z,f])	main	(in[z,N])	main	(sumRun[N,+,i0,i1,i0,P,Q,R,f])	main
+(>[y](in[y,N])(>[S](sumRun[N,+,i0,i1,i0,P,Q,R,S])(>[](in2[i0,y,S])(sumOut[N,+,i0,i1,i0,P,Q,R]))))	main	expansion	(implication20222[N,+,i0,i1,i0,P,Q,R])	main
+(implication20222[N,+,i0,i1,i0,P,Q,R])	main	reformulation for integration flattened	(sumOut[N,+,i0,i1,i0,P,Q,R])_integration_goal	main
+(in2[i0,z,f])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,f̃](EnumerationRelationSet1[ã,b̃,f̃])(in2[ã,b̃,f̃])))	main	(AnchorFTA[N,0_copy,s,+,*,1_copy,i2,id])	main	(EnumerationRelationSet1[i0,z,f])	main
+(sumRun[N,+,i0,i1,i0,P,Q,R,f])	main	disintegration	!(>[f](EnumerationRelationSet1[i0,z,f])!(sumRun[N,+,i0,i1,i0,P,Q,R,f]))	main
+(EnumerationRelationSet1[i0,z,f])	main	disintegration	!(>[f](EnumerationRelationSet1[i0,z,f])!(sumRun[N,+,i0,i1,i0,P,Q,R,f]))	main
+!(>[f](EnumerationRelationSet1[i0,z,f])!(sumRun[N,+,i0,i1,i0,P,Q,R,f]))	main	expansion	(existence140[i0,z,N,+,i1,P,Q,R])	main
+(existence140[i0,z,N,+,i1,P,Q,R])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P̃,Q̃,R̃,x̃](sumAt[i0,i1,i0,P̃,Q̃,R̃,x̃])(>[](in[x̃,N])(existence140[i0,x̃,N,+,i1,P̃,Q̃,R̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in[z,N])	main	(sumAt[i0,i1,i0,P,Q,R,z])	main
+(sumAt[i0,i1,i0,P,Q,R,z])	main	disintegration	!(>[z](in[z,N])!(sumAt[i0,i1,i0,P,Q,R,z]))	main
+(in[z,N])	main	disintegration	!(>[z](in[z,N])!(sumAt[i0,i1,i0,P,Q,R,z]))	main
+!(>[z](in[z,N])!(sumAt[i0,i1,i0,P,Q,R,z]))	main	expansion	(sumAtOut[N,i0,i1,i0,P,Q,R])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,f](EnumerationRelationSet1[a,b,f])(in2[a,b,f])))	main	theorem
+(AnchorFTA[N,0_copy,s,+,*,1_copy,i2,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q,R,x](sumAt[i0,i1,i0,P,Q,R,x])(>[](in[x,N])(existence140[i0,x,N,+,i1,P,Q,R]))))	main	theorem
+(sumAtOut[N,i0,i1,i0,P,Q,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

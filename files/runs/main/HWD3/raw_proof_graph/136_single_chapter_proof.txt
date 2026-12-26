@@ -1,0 +1,10 @@
+(faCOut[1,2,6,9,10,11])	main	implication	(>[pi_lev_1_11](in[pi_lev_1_11,u_1])(>[pi_lev_1_12](in[pi_lev_1_12,u_1])(>[](fullAdder[u_2,u_6,u_9,u_10,u_11,pi_lev_1_12,pi_lev_1_11])(faCOut[u_1,u_2,u_6,u_9,u_10,u_11]))))	main	(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1])	main	(in[force_lev_1_0,1])	main	(in[force_lev_1_1,1])	main
+(>[pi_lev_1_11](in[pi_lev_1_11,u_1])(>[pi_lev_1_12](in[pi_lev_1_12,u_1])(>[](fullAdder[u_2,u_6,u_9,u_10,u_11,pi_lev_1_12,pi_lev_1_11])(faCOut[u_1,u_2,u_6,u_9,u_10,u_11]))))	main	expansion	(implication19953[1,2,6,9,10,11])	main
+(implication19953[1,2,6,9,10,11])	main	reformulation for integration flattened	(faCOut[1,2,6,9,10,11])_integration_goal	main
+(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1])	main	disintegration	!(>[force_lev_1_1](in[force_lev_1_1,1])!(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1]))	main
+!(>[force_lev_1_1](in[force_lev_1_1,1])!(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1]))	main	expansion	(faY[1,2,6,9,10,11,force_lev_1_0])	main
+(faY[1,2,6,9,10,11,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(faY[1,2,6,9,10,11,force_lev_1_0]))	main
+!(>[force_lev_1_0](in[force_lev_1_0,1])!(faY[1,2,6,9,10,11,force_lev_1_0]))	main	expansion	(faX[1,2,6,9,10,11])	main
+(faX[1,2,6,9,10,11])	main	task formulation
+(in[force_lev_1_0,1])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(faY[1,2,6,9,10,11,force_lev_1_0]))	main
+(in[force_lev_1_1,1])	main	disintegration	!(>[force_lev_1_1](in[force_lev_1_1,1])!(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1]))	main

@@ -12,6 +12,13 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 # FTA discovery — full list of the lemmas FTA needs
 
+> **Status (v0.15.0):** the discovery is complete. The batch FTAD of run `main`
+> is supplied no lemma: it conjectures existence and uniqueness of the prime
+> factorization (I4 and I5) and what their proofs need, and proves them. This
+> list is the record of the step-by-step campaign in the batch FTA1 up to
+> 15 December 2026; it is not continued, so a `no` in its last column means
+> that FTA1 had not conjectured the row by then.
+
 GL proved the Fundamental Theorem of Arithmetic from 101 lemmas, the supplied file of 2026-11-03. Each must be among the conjectures of the FTA batches: produced by FTA1's conjecturer, or supplied to FTA2 in `files/definitions/fta.conjectures` (which also holds the two anchor bridges, rows 1 and 2), unless a discovery step shows that FTA proves I4 and I5 without it. The discovery campaign makes FTA1's conjecturer produce them one step at a time, simple to difficult, following the [discovery playbook](../agentic_swdd/_meta/fta_discovery_playbook.md); a lemma leaves the supplied file in its step. A step is named after its shortlist entry: the branch of step 1 is. The lemmas FTA1's conjecturer does not produce yet are listed in [`fta_discovery_not_conjectured.md`](fta_discovery_not_conjectured.md); its first entry is the next step.
 
 The order follows the parts of the [FTA shortlist](fta_shortlist.md): A (zero, successor and order), B (multiplication and order), C (divisibility), D (division with remainder), E (primes), F (sequences and products), G (Euclid's lemma), H (order on positions), I (least divisor, existence and uniqueness of the factorization). Inside a part the rows follow the shortlist's entry numbers. A row that serves an entry without being one (a helper) stands right before or after that entry. The supplied file of 2026-11-03 groups its rows by these parts, except five rows: row 31 (A21) stands after part B, row 38 (`v₁ ≤ v₁ + v₂`) inside part C, row 45 (an order helper) after D1, and rows 100 and 101 (F3) after I4. Inside a part its order differs from the shortlist's in places.
@@ -62,8 +69,8 @@ Columns:
 | 32 | C1 | 32 | from v₁ ∈ ℕ follows 1 ∣ v₁ | 2 | yes | preorder over · | FTAD_B10 |
 | 33 | C2 helper | 33 | from v₁ ∈ ℕ, v₁ = v₂ follows 1 · v₁ = v₂ | 3 | yes | — | not needed (FTAD_B8_B9_conj_intermittent_nob9_trim) |
 | 34 | C2 | 34 | from v₁ ∈ ℕ, v₁ = v₂ follows v₁ ∣ v₂ | 3 | yes | preorder over · | not needed (FTAD_B8_B9_conj_intermittent_nob9_trim) |
-| 35 | C5 | 35 | from v₁ ∣ v₂, v₂ ∣ v₃ follows v₁ ∣ v₃ | 3 | yes | preorder over · | no |
-| 36 | C7 | 36 | from v₁ ∣ v₂ follows v₁ ∣ v₂ · v₃ | 3 | yes | preorder over · | no |
+| 35 | C5 | 35 | from v₁ ∣ v₂, v₂ ∣ v₃ follows v₁ ∣ v₃ | 3 | yes | preorder over · | FTAD_C5 (the transitivity shape; Peano conjectures and proves it; FTA does not need the supplied row) |
+| 36 | C7 | 36 | from v₁ ∣ v₂ follows v₁ ∣ v₂ · v₃ | 3 | yes | preorder over · | not needed (FTAD_C5_C7) |
 | 37 | C8 helper | 39 | from v₁ · (v₂ + v₇) = v₁ · v₂ + v₄ follows v₁ · v₇ = v₄ | 5 | yes | — | no |
 | 38 | C8 | 37 | from v₁ ∣ v₂, v₁ ∣ v₂ + v₃ follows v₁ ∣ v₃ | 4 | yes | preorder over · | no |
 | 39 | C9 | 40 | from v₁ ∣ v₂, 1 ≤ v₂ follows v₁ ≤ v₂ | 3 | yes | preorder over · | no |
@@ -73,18 +80,18 @@ Columns:
 | 43 | D1 | 44 | from v₁ ∈ ℕ, 1 ≤ v₂ follows ∃ y₁ ∈ ℕ: v₁ mod v₂ = y₁ | 3 | no: existence head | remainder | no |
 | 44 | E3 | 46 | from v₁ is prime, v₂ ∣ v₁, 2 ≤ v₂ follows v₂ = v₁ | 4 | yes | preorder over ·, prime | no |
 | 45 | E5 | 47 | from v₁ is prime, v₁ ∤ v₂, v₃ ∣ v₁, v₃ ∣ v₂ follows v₃ = 1 | 5 | yes | preorder over ·, prime | no |
-| 46 | F1 | 48 | from V₁ = {0} follows V₁ = [0, 0] | 2 | yes | EnumerationSet1, interval | no |
-| 47 | F1 | 49 | from v₁ ∈ ℕ, V₁ = {0 ↦ v₁} follows V₁: [0, 0] → ℕ | 3 | yes | EnumerationRelationSet1, sequence | no |
+| 46 | F1 | 48 | from V₁ = {0} follows V₁ = [0, 0] | 2 | yes | — | FTAD_rows_row4 (FTA1 configures EnumerationSet1 and interval; combinable-only `(1)` repetition filter and enumerated set simple facts) |
+| 47 | F1 | 49 | from v₁ ∈ ℕ, V₁ = {0 ↦ v₁} follows V₁: [0, 0] → ℕ | 3 | yes | — | FTAD_rows_row5 (FTA1 configures EnumerationRelationSet1 and sequence with never-fired covering relations and anchor-typing subsumption; IncubatorFTA2 covers all nine single-pair relations on 0..2) |
 | 48 | F1 | 62 | from V₁ = {0 ↦ v₁}, V₁(v₂) = v₃ follows v₃ = v₁ | 3 | yes | EnumerationRelationSet1 | not needed (FTAD_B8_B9_conj_intermittent_nob9_trim) |
-| 49 | F2 | 50 | from v₁ ∈ ℕ, V₁ = {0 ↦ v₁} follows ∏(i=0..0) V₁(i) = v₁ | 3 | yes | EnumerationRelationSet1, fold over · | no |
+| 49 | F2 | 50 | from v₁ ∈ ℕ, V₁ = {0 ↦ v₁} follows ∏(i=0..0) V₁(i) = v₁ | 3 | yes | — | FTAD_rows_row6 (FTA1 configures fold with combinable f and fixed N/s/+/op/n beside EnumerationRelationSet1 and IncubatorFTA2 fold ground facts; combinable-slot producer input tracking, mirror head-restriction checks, and bounded-comprehension non-number countermodel in untyped conclusion filtering) |
 | 50 | F3 | 51 | from V₁: [0, s(v₁)] → ℕ follows (∏(i=0..v₁) V₁(i)) · V₁(s(v₁)) = ∏(i=0..s(v₁)) V₁(i) | 6 | yes | fold over ·, sequence | not needed (FTAD_A18h_A18_A19) |
 | 51 | F3 | 56 | from V₁: [0, s(v₁)] → ℕ follows ∏(i=0..s(v₁)) V₁(i) = (∏(i=0..v₁) V₁(i)) · V₁(s(v₁)) | 6 | yes | fold over ·, sequence | no |
 | 52 | F3 | 100 | from V₁: [0, v₁] → ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows (∏(i=0..v₁) V₁(i)) · v₃ = ∏(i=0..s(v₁)) V₂(i) | 6 | yes | appendToSequence, fold over ·, sequence | no |
 | 53 | F3 | 101 | from V₁: [0, v₁] → ℕ, v₃ ∈ ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows ∏(i=0..s(v₁)) V₂(i) = (∏(i=0..v₁) V₁(i)) · v₃ | 7 | yes | appendToSequence, fold over ·, sequence | not needed (FTAD_A18h_A18_A19) |
-| 54 | F4 | 58 | from V₁: [0, s(v₁)] → ℕ, V₂ = V₁\|≤ v₁ follows V₁ = V₂ ∪ {s(v₁) ↦ V₁(s(v₁))} | 5 | yes | appendToSequence, limitSequence, sequence | no |
+| 54 | F4 | 58 | from V₁: [0, s(v₁)] → ℕ, V₂ = V₁\|≤ v₁ follows V₁ = V₂ ∪ {s(v₁) ↦ V₁(s(v₁))} | 5 | yes | appendToSequence, limitSequence, sequence | FTAD_rows2_row9 (FTA1 opens limitSequence/appendToSequence with DAG operator sharing, prohibit-mixing filters, and single-pass R=34 IncubatorFTA2 with uniqueness simple-fact completion) |
 | 55 | F4 | 59 | from V₁: [0, s(v₁)] → ℕ follows ∃ Y₁: (Y₁: [0, v₁] → ℕ) ∧ V₁ = Y₁ ∪ {s(v₁) ↦ V₁(s(v₁))} | 4 | no: existence head | appendToSequence, sequence | not needed (FTAD_A18h_A18_A19) |
-| 56 | F5 | 52 | from V₁ = [0, v₁], V₂ = V₁ ∪ {s(v₁)} follows V₂ = [0, s(v₁)] | 4 | yes | addToSet, interval | no |
-| 57 | F5 | 53 | from V₁: [0, v₁] → ℕ, v₃ ∈ ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows V₂: [0, s(v₁)] → ℕ | 5 | yes | appendToSequence, sequence | no |
+| 56 | F5 | 52 | from V₁ = [0, v₁], V₂ = V₁ ∪ {s(v₁)} follows V₂ = [0, s(v₁)] | 4 | yes | — | FTAD_rows_row7 (FTA1 configures addToSet with interval count 2 and restated interval exclusion; IncubatorFTA2 enables empty and python/incubator_to_simple_facts.py emits set_empty finite-model facts) |
+| 57 | F5 | 53 | from V₁: [0, v₁] → ℕ, v₃ ∈ ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows V₂: [0, s(v₁)] → ℕ | 5 | yes | — | FTAD_rows_row8 (FTA1 opens size-5 sequence/appendToSequence with restated sequence exclusion; IncubatorFTA2 enables emptyRelation/rel_0_0_0_1 with canonical finite-enumeration deduplication and IncubatorFTA4 covers gapped {0, 2} relations) |
 | 58 | F5 | 70 | from V₂ = V₁ ∪ {v₁ ↦ v₂} follows V₂(v₁) = v₂ | 2 | yes | appendToSequence | no |
 | 59 | F5 | 55 | from V₁: [0, v₁] → ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃}, V₃ = V₂\|≤ v₁ follows V₃ = V₁ | 5 | yes | appendToSequence, limitSequence, sequence | not needed (FTAD_A18h_A18_A19) |
 | 60 | F6 | 63 | from V₁ = {0 ↦ v₁}, v₁ = v₂ follows v₂ is a value of V₁ | 3 | no: existence head | EnumerationRelationSet1 | no |
@@ -93,7 +100,7 @@ Columns:
 | 63 | F7 | 65 | from v₁ is prime, V₁ = {0 ↦ v₁} follows all values of V₁ are prime | 3 | yes | EnumerationRelationSet1, prime, primeseq | no |
 | 64 | F7 | 66 | from V₂ = V₁ ∪ {v₁ ↦ v₂}, all values of V₂ are prime follows all values of V₁ are prime | 3 | yes | appendToSequence, primeseq | not needed (FTAD_A18h_A18_A19) |
 | 65 | F7 | 67 | from all values of V₁ are prime, v₁ is prime, V₂ = V₁ ∪ {v₂ ↦ v₁} follows all values of V₂ are prime | 4 | yes | appendToSequence, prime, primeseq | no |
-| 66 | F8 | 68 | from V₁: [0, v₁] → ℕ, v₃ is a value of V₁ follows v₃ ∣ ∏(i=0..v₁) V₁(i) | 4 | yes | fold over ·, preorder over ·, sequence | no |
+| 66 | F8 | 68 | from V₁: [0, v₁] → ℕ, v₃ is a value of V₁ follows v₃ ∣ ∏(i=0..v₁) V₁(i) | 4 | yes | fold over ·, preorder over ·, sequence | FTAD_rows2_row10 (FTA1 enables inSequence and size-4 fold beside sequence and preorder with max_values_for_uncomb_def_sets["P(1)"]=4, separates sequence-index slots from preorder via a second disjoint_slot_groups rule, keeps EnumerationRelationSet1 apart from preorder, and extends single-pass IncubatorFTA2 EnumerationRelationSet1.b to i0..i3 for i3 counterexample refutation) |
 | 67 | F9 | 69 | from V₁: [0, v₁] → ℕ, all values of V₁ are prime follows 2 ≤ ∏(i=0..v₁) V₁(i) | 4 | yes | fold over ·, primeseq, sequence | not needed (FTAD_A18h_A18_A19) |
 | 68 | F10 | 71 | from V₁: [0, v₁] → ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows ∏(i=0..v₁) V₁(i) = ∏(i=0..v₁) V₂(i) | 5 | yes | appendToSequence, fold over ·, sequence | not needed (FTAD_A18h_A18_A19) |
 | 69 | F10 | 57 | from V₂ = V₁\|≤ v₁ follows ∏(i=0..v₁) V₂(i) = ∏(i=0..v₁) V₁(i) | 3 | yes | fold over ·, limitSequence | no |

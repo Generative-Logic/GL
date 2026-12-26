@@ -117,8 +117,7 @@ namespace gl {
     /// @brief Id-form origin map: packed (expressionId, validityId) key → history
     /// lines in insertion order. Iteration order is NOT key order — every
     /// order-sensitive walk derives a decoded lex-sorted snapshot instead. Backs
-    /// `Memory::exprOriginMap`'s working form (now a cold blob map) and the
-    /// `EquivalenceClass::equalityOriginMap` transient decode.
+    /// `Memory::exprOriginMap`'s working form (now a cold blob map).
     using IdOriginMap = std::unordered_map<int64_t, std::vector<IdOrigin>>;
 
     /// @brief Per-statement flags stored as the value in the LB statement

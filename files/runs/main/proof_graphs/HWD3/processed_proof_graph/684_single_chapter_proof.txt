@@ -1,0 +1,15 @@
+(in2[x,y,f])	main	implication	(>[]!(and23[x,n,y,a])(in2[x,y,f]))	main	!(and23[x,n,y,a])	main
+!(and23[x,n,y,a])	main	implication	(>[]!(=[x,n])!(and23[x,n,y,a]))	main	!(=[x,n])	main
+(>[]!(and23[x,n,y,a])(in2[x,y,f]))	main	expansion	(implication6544[x,n,y,a,f])	main
+(implication6544[x,n,y,a,f])	main	disintegration	!(&!(in2[x,y,f])!(and23[x,n,y,a]))	main
+!(&!(in2[x,y,f])!(and23[x,n,y,a]))	main	expansion	(or13[x,y,f,n,a])	main
+(>[]!(=[x,n])!(and23[x,n,y,a]))	main	expansion	(or13[x,y,f,n,a])	main
+(or13[x,y,f,n,a])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(or13[x̃,ỹ,f,n,a]))	main	(in2[x,y,g])	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(or13[x̃,ỹ,f,n,a]))	main	expansion	(implication6546[g,f,n,a])	main
+(implication6546[g,f,n,a])	main	disintegration	(&(implication6546[g,f,n,a])(implication6547[f,n,a,g]))	main
+(&(implication6546[g,f,n,a])(implication6547[f,n,a,g]))	main	expansion	(appendToSequence[n,a,f,g])	main
+!(=[x,n])	main	disintegration	(&(preorder[N,+,x,n])!(=[x,n]))	main
+(&(preorder[N,+,x,n])!(=[x,n]))	main	expansion	(strictOrder[N,+,x,n])	main
+(strictOrder[N,+,x,n])	main	task formulation
+(in2[x,y,g])	main	task formulation
+(appendToSequence[n,a,f,g])	main	task formulation

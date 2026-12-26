@@ -69,6 +69,7 @@ namespace {
 
         GateFixture() {
             analyzer.anchorInfo.name = "AnchorTest91";
+            analyzer.anchorInfo.syncStatic();
             anchor.parentMemory = &root;
             memory.parentMemory = &anchor;
             anchor.setExprKey("(AnchorTest91[N,0,s])");
@@ -79,9 +80,10 @@ namespace {
         }
     };
 
-    /// @brief File under @p key at `main` a one-entity instruction with the
-    ///        path list @p list (empty for none).
-    void fileListed(gl::Memory& m, const std::string& key, const std::string& list) {
+    /// @brief File under @p key at @p scope (`main` by default) a one-entity
+    ///        instruction with the path list @p list (empty for none).
+    void fileListed(gl::Memory& m, const std::string& key, const std::string& list,
+                    const std::string& scope = std::string("main")) {
         gl::ScratchArena& arena = pages();
         gl::ScratchScope frame(arena);
         gl::WorkInstruction wi(&arena);
@@ -91,7 +93,7 @@ namespace {
         wi.setMarkedGoal(sp("(goal72[1,2,3])"));
         wi.setGoal(sp("(goal72[1,2,3])"));
         wi.setPathVariables(gl::StrSpan(list));
-        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, std::string("main"));
+        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, scope);
         gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
         entries.findOrEmplaceWork(wi, m.valueInterner);
@@ -99,11 +101,12 @@ namespace {
     }
 
     /// @brief The payload values of every instruction under @p key at
-    ///        `main`, in stored order.
-    std::vector<std::vector<std::string>> payloads(gl::Memory& m, const std::string& key) {
+    ///        @p scope (`main` by default), in stored order.
+    std::vector<std::vector<std::string>> payloads(gl::Memory& m, const std::string& key,
+                                                   const std::string& scope = std::string("main")) {
         gl::ScratchArena& arena = pages();
         gl::ScratchScope frame(arena);
-        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, std::string("main"));
+        const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, scope);
         gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
         std::vector<std::vector<std::string>> out;
@@ -452,4 +455,40 @@ TEST(witness_link_gate, refusal_mark_is_the_canonical_source) {
         sp("(existence93[7,2,3,4,5])"), gl::NameMap::MAIN_ID, arena)));
     ASSERT_EQ(one, seven);
     ASSERT_TRUE(one == "refused:(existence93[1,2,3,4,5])" || one == "refused:(existence93[7,2,3,4,5])");
+}
+
+// A slot left blocked by an enclosing slot not admitted (D-482) marks every
+// instruction under its key, without a condition per instruction: the one
+// owned at its scope (an `_if_` scope) and the one owned at the scope that
+// serves it (`main`). The replay check then no longer counts the key as a
+// demand for that source, while another source still finds it open; a second
+// call adds no second mark, and an instruction filed later reopens the
+// demand.
+TEST(witness_link_gate, blocked_slot_marks_every_instruction_under_its_key) {
+    GateFixture f;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId ifId = f.memory.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[7,1])"));
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, ifId);
+    const std::string scope = f.memory.nameMap.decode(ifId);
+    const std::string key = "(in3[u_2,u_3,marker,u_4])";
+    const gl::StrSpan park = sp("(in3[2,3,marker,4])");
+    const gl::StrSpan source = sp("(existence93[1,2,3,4,5])");
+    const gl::StrSpan other = sp("(existence93[8,2,3,4,5])");
+    fileListed(f.memory, key, "[9]");
+    fileListed(f.memory, key, "[8]", scope);
+    ASSERT_TRUE(gate.integrationDemandOpen(f.memory, park, gl::StrSpan(scope), source));
+
+    gate.markBlockedSlotRefusals(f.memory, park, gl::StrSpan(scope), source);
+    gate.markBlockedSlotRefusals(f.memory, park, gl::StrSpan(scope), source);
+    for (const std::string& owner : { std::string("main"), scope }) {
+        const std::vector<std::vector<std::string>> values = payloads(f.memory, key, owner);
+        ASSERT_EQ(values.size(), std::size_t{1});
+        ASSERT_EQ(values[0].size(), std::size_t{1});
+        ASSERT_EQ(values[0][0], std::string("refused:(existence93[1,2,3,4,5])"));
+    }
+    ASSERT_FALSE(gate.integrationDemandOpen(f.memory, park, gl::StrSpan(scope), source));
+    ASSERT_TRUE(gate.integrationDemandOpen(f.memory, park, gl::StrSpan(scope), other));
+
+    fileListed(f.memory, key, "[7]", scope);
+    ASSERT_TRUE(gate.integrationDemandOpen(f.memory, park, gl::StrSpan(scope), source));
 }

@@ -6,6 +6,7 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
+#include "static_definition_image.hpp"
 #include <array>
 #include <map>
 #include <mutex>
@@ -124,6 +125,59 @@ const LogicalEntity* compiledEntity(const StrSpan& core) const {
             const auto it = compiledExpressions.find(sv);
             return (it == compiledExpressions.end()) ? nullptr : &it->second;
         }
+/// @brief The generation of the compiled definitions as the lean discover
+///        walk reads them (D-1110).
+///
+/// @details
+/// A discover template keeps the result of the walk over its shape's
+/// generic instance for the whole batch, and that walk reads, besides the
+/// block's level and counter, the fields of the entities it reaches: category,
+/// elements, signature, existence implications, disintegration packages,
+/// contraposition records and supporting implications. The generation moves
+/// (`advanceDiscoverWalkGeneration`) when a single-threaded compile seam
+/// writes such a field of an entity that a burst may already have read; a new
+/// entity, and the first preparation of an entity no burst saw unprepared,
+/// do not move it. `DiscoveryTemplateStore::alignGeneration` empties the
+/// batch store when the generation differs from the one its templates were
+/// built under. A copy of the registry carries the generation.
+///
+/// @return The current generation, 0 for a fresh registry.
+/// @invariant Read and written only at single-threaded seams.
+/// @see advanceDiscoverWalkGeneration, walkFieldsPrepared,
+///      SupportingRuleCompiler::compileContrapositionFamilies.
+int32_t discoverWalkGeneration() const { return discoverWalkGeneration_; }
+
+/// @brief Move the generation of the compiled definitions as the lean
+///        discover walk reads them (D-1110).
+///
+/// @details
+/// Called by a compile seam that has just written a field the walk reads on
+/// an entity a burst may already have read (the one such writer:
+/// `SupportingRuleCompiler::compileContrapositionFamilies`, a contraposition
+/// record pushed onto a grouped carrier that was prepared before the call).
+/// Templates built before the call no longer stand for the walk.
+///
+/// @return Nothing.
+/// @invariant Single-threaded seam only; the generation only grows.
+/// @see discoverWalkGeneration.
+void advanceDiscoverWalkGeneration() { ++discoverWalkGeneration_; }
+
+/// @brief Whether every entity carries the walk-visible fields its first
+///        preparation writes (D-1110).
+///
+/// @details
+/// True when no contraposition, supporting-implication or disintegration
+/// package preparation is pending (`contrapositionAndSupportDirty` and
+/// `disintegrationPackagesDirty` both false): every entity was through
+/// `SupportingRuleCompiler::compileContrapositionFamilies` and
+/// `SupportingRuleCompiler::compileDisintegrationPackages`. Asserted before
+/// every burst's sweep, so an entity a later seam prepares for the first time
+/// was added after that sweep and no template can have read it unprepared.
+///
+/// @return True when the preparations are complete.
+/// @see discoverWalkGeneration, Prover::alignDiscoveryTemplates.
+bool walkFieldsPrepared() const { return !contrapositionAndSupportDirty && !disintegrationPackagesDirty; }
+
 /// @brief Whether an expression is a positive instance of a configured
         ///        definition whose whole body is one implication.
         ///
@@ -196,6 +250,159 @@ void forEachCompiledOr(Fn&& fn) const {
                 if (fn(name, le)) return;
             }
         }
+
+/// @brief Flattened leaf of a compiled OR definition, pre-parsed for fast shape matching.
+///
+/// @details Built once at compile seams alongside the parent `CompiledOrEntry` so
+/// install-time OR-introduction and subset-exclusion detectors read pre-split
+/// argument slots and deterministic shape digests with zero heap allocation or
+/// repeated registry flattening.
+struct CompiledOrLeaf {
+    /// Flattened leaf text in the owning OR entity's signature parameter space.
+    std::string rawText;
+    /// Expression prefix up to `'['` (after optional `'!'`), or full body without brackets.
+    std::string headPrefix;
+    /// Argument token strings inside `[...]`, in positional order.
+    std::vector<std::string> argTexts;
+    /// Signature parameter slot (`0..arity-1`) matching each argument, or `-1`.
+    std::array<int32_t, ExecutionParameters::MAX_ARITY> sigSlot{};
+    /// Positive canonical `u_<idx>` parameter number (`1..MAX_ARITY`), or `0` for literals.
+    std::array<int32_t, ExecutionParameters::MAX_ARITY> sigTokIdx{};
+    /// Deterministic structural digest from `orLeafShapeHash` (ignores argument values).
+    uint64_t shapeHash = 0;
+    /// Positional argument count (`0` when bracketless or empty `[]`).
+    int32_t arity = 0;
+    /// Whether the flattened leaf starts with `'!'`.
+    bool negated = false;
+    /// Whether the flattened leaf contains a `[...]` argument block.
+    bool hasBrackets = false;
+    /// Whether exact flat reconstruction holds so signature substitution reduces to `sigSlot`.
+    bool simpleAtom = false;
+};
+
+/// @brief Pre-flattened compiled OR definition entry stored by value in the registry.
+///
+/// @details Holds no pointers into `compiledExpressions`, so registry value copies remain
+/// valid without re-indexing.
+struct CompiledOrEntry {
+    /// Compiled entity core name (`"orN"` or public OR name).
+    std::string name;
+    /// Owning entity signature arguments in positional order.
+    std::vector<std::string> sigArgs;
+    /// Ordered flattened non-OR leaves expressed in `sigArgs`.
+    std::vector<CompiledOrLeaf> leaves;
+    /// Commutative `uint64_t` sum of `leaf.shapeHash` across `leaves`.
+    uint64_t leafShapeSum = 0;
+    /// Signature arity (`static_cast<int32_t>(sigArgs.size())`).
+    int32_t arity = 0;
+    /// Total flattened leaf count (`static_cast<int32_t>(leaves.size())`).
+    int32_t leafCount = 0;
+};
+
+/// @brief Sorted multiset-shape index key mapping `(leafCount, leafShapeSum)` to an entry.
+struct CompiledOrShapeKey {
+    /// Flattened parent OR leaf count.
+    int32_t leafCount = 0;
+    /// Commutative sum of flattened leaf shape hashes.
+    uint64_t leafShapeSum = 0;
+    /// Index into `CompiledDefinitionRegistry::compiledOrEntries`.
+    int32_t entryIdx = 0;
+};
+
+/// @brief Compute a deterministic structural digest of a flattened OR leaf shape.
+///
+/// @details Uses in-house FNV-1a (`fnvHashBytes`) and splitmix64 mixing over polarity,
+/// bracket presence, arity, and head/body bytes, excluding concrete argument values so
+/// a signature leaf and its substituted instance share the identical digest.
+/// @param negated Whether the leaf carries leading `'!'`.
+/// @param hasBrackets Whether the leaf has a `[...]` block.
+/// @param arity Argument count (`0` if bracketless or empty).
+/// @param headOrBody Head prefix before `'['` (after `'!'`) or full body when bracketless.
+/// @return Deterministic 64-bit structural leaf digest.
+/// @invariant Zero heap allocation; identical across hosts, compilers, and runs.
+static uint64_t orLeafShapeHash(bool negated, bool hasBrackets, int32_t arity, StrSpan headOrBody) {
+    uint64_t h = fnvHashBytes(headOrBody.ptr, headOrBody.len);
+    h ^= static_cast<uint64_t>(arity) * 0x9e3779b97f4a7c15ull;
+    h ^= static_cast<uint64_t>(negated ? 1u : 0u) * 0xbf58476d1ce4e5b9ull;
+    h ^= static_cast<uint64_t>(hasBrackets ? 1u : 0u) * 0x94d049bb133111ebull;
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+    h ^= h >> 31;
+    return h;
+}
+
+/// @brief Look up a pre-flattened compiled OR entry by its core expression name.
+///
+/// @details Performs a transparent zero-allocation lookup over `compiledOrByName`. Returns
+/// `nullptr` for non-OR or unregistered names (defined miss).
+/// @param core Core expression name span.
+/// @return Pointer to value-stored `CompiledOrEntry`, or `nullptr` if absent.
+/// @invariant Read-only between single-threaded compilation seams; zero heap allocation.
+/// @see indexCompiledOr, rebuildCompiledOrIndex.
+const CompiledOrEntry* compiledOr(const StrSpan& core) const {
+    const std::string_view sv = (core.len > 0)
+        ? std::string_view(core.ptr, static_cast<std::size_t>(core.len))
+        : std::string_view();
+    const auto it = compiledOrByName.find(sv);
+    return (it == compiledOrByName.end()) ? nullptr : &compiledOrEntries[static_cast<std::size_t>(it->second)];
+}
+
+/// @brief Visit pre-flattened compiled OR entries matching `(leafCount, leafShapeSum)`.
+///
+/// @details Uses binary search (`std::lower_bound`) over the sorted `compiledOrByShape`
+/// index to iterate only candidate parent ORs with the requested leaf count and shape
+/// sum. Stops early if @p fn returns `true`.
+/// @param leafCount Expected flattened parent leaf count (`<= kMaxReducedOrLeaves`).
+/// @param leafShapeSum Commutative sum of flattened leaf shape digests.
+/// @param fn Read-only callback `bool(const CompiledOrEntry&)`; returning `true` stops.
+/// @return None.
+/// @invariant Read-only between single-threaded compilation seams; zero heap allocation.
+/// @see orLeafShapeHash, rebuildCompiledOrIndex.
+template <typename Fn>
+void forEachCompiledOrWithShape(int32_t leafCount, uint64_t leafShapeSum, Fn&& fn) const {
+    const auto less = [](const CompiledOrShapeKey& a, const CompiledOrShapeKey& b) {
+        if (a.leafCount != b.leafCount) return a.leafCount < b.leafCount;
+        if (a.leafShapeSum != b.leafShapeSum) return a.leafShapeSum < b.leafShapeSum;
+        return a.entryIdx < b.entryIdx;
+    };
+    const CompiledOrShapeKey probe{ leafCount, leafShapeSum, 0 };
+    auto it = std::lower_bound(compiledOrByShape.begin(), compiledOrByShape.end(), probe, less);
+    for (; it != compiledOrByShape.end() && it->leafCount == leafCount && it->leafShapeSum == leafShapeSum; ++it) {
+        if (fn(compiledOrEntries[static_cast<std::size_t>(it->entryIdx)])) return;
+    }
+}
+
+/// @brief Incrementally add a newly compiled OR entity to the pre-flattened shape index.
+///
+/// @details Asserts that @p name exists in `compiledExpressions` with category `"or"`.
+/// If @p name is already indexed, falls back to `rebuildCompiledOrIndex()` so no stale
+/// nested entry survives; otherwise appends the flattened `CompiledOrEntry` and updates
+/// `compiledOrByName` and `compiledOrByShape`.
+/// @param name Core name of the compiled OR entity.
+/// @return None.
+/// @invariant Single-threaded compilation seams only.
+/// @see rebuildCompiledOrIndex, compiledOrIndexSynced.
+void indexCompiledOr(const std::string& name);
+
+/// @brief Rebuild the pre-flattened compiled OR index from `compiledExpressions`.
+///
+/// @details Clears `compiledOrEntries`, `compiledOrByName`, and `compiledOrByShape`, then
+/// flattens and indexes every `"or"` entry in `compiledExpressions` and sorts
+/// `compiledOrByShape` deterministically.
+/// @return None.
+/// @invariant Single-threaded compilation seams only; every indexed entry matches
+///            `compiledExpressions`.
+/// @see indexCompiledOr, compiledOrIndexSynced.
+void rebuildCompiledOrIndex();
+
+/// @brief Check whether the pre-flattened compiled OR index matches `compiledExpressions`.
+///
+/// @details Verifies bijection between `"or"` entries in `compiledExpressions` and
+/// `compiledOrEntries` / `compiledOrByName`, plus sortedness of `compiledOrByShape`.
+/// @return `true` iff every compiled OR entity is indexed once with no stale entries.
+/// @invariant Read-only; deterministic.
+/// @see rebuildCompiledOrIndex, indexCompiledOr.
+bool compiledOrIndexSynced() const;
 /// @brief The extensionality entity of a definition set.
         ///
         /// @details A linear scan (at most one entry per membership operator).
@@ -222,7 +429,7 @@ const LogicalEntity* typedEqualityEntity(StrSpan label) const {
         /// linear-scans the (small) map comparing keys via `equalSpans`, so no
         /// probe `std::string` is materialized. The map is never mutated during
         /// the burst, so the returned pointer into its node is stable
-        /// (`checkNecessityForEquality`, `disintegrateExprHypothetically` read it
+        /// (`checkNecessityForEquality` reads it
         /// synchronously). A miss returns `nullptr` — a DEFINED result mirroring
         /// `find() == end()`, never a defensive fallback (Rule 19).
         ///
@@ -291,6 +498,66 @@ int nextVariable() const { return variableCounter; }
 /// @return None.
 void configure(ce::CoreExpressionMap configurations);
 
+/// @brief Decide whether an incubator theorem with @p chain and @p head may
+///        broadcast rules and existence reformulations to other blocks.
+///
+/// @details
+/// Extracts the head predicate with `extractExpressionUniversalSpan` (handling
+/// positive and negated atoms; compound non-atoms yield a defined `nullptr`
+/// miss in `coreConfig`) and returns `false` when `coreConfig` sets
+/// `incubatorBroadcast == false`. When the head predicate is equality `'='`
+/// (`=` or `!=`) and `chain.size() >= 2`, checks whether the trailing
+/// premise in @p chain is positive (`!chain.back().empty() && chain.back()[0] == '('`,
+/// ignoring negated premises `!(op[...])`), extracts its predicate with
+/// `extractExpressionUniversalSpan`, and if it is a configured operator
+/// (`!outputIndices.empty()`) with `incubatorBroadcast == false`, returns
+/// `false`. When the head predicate is a compiler-generated numbered compound
+/// entity (`isNumberedCompilationName`: `existence<N>`, `implication<N>`,
+/// `and<N>`, or `or<N>`), iteratively traverses its `elements` with a bounded
+/// stack-allocated worklist (zero heap allocation, zero recursion), even when
+/// `StructuralCompiler::extendCoreExpressionMap` or
+/// `OrRuleCompiler::findOrMintOrOperator` registered a synthetic default
+/// `coreExpressionMap` entry for it: any element whose `coreConfig` sets
+/// `incubatorBroadcast == false` returns `false`, public/named MPLs
+/// (configured or inherited) are authoritative boundaries and are never
+/// descended into, and nested numbered compound entities are queued once each.
+/// Otherwise returns `true`.
+///
+/// @param chain Disintegrated premise strings of the theorem.
+/// @param head  Implication head string (positive or negated, non-empty).
+/// @return `true` iff broadcast and theorem reformulation are allowed in
+///         incubator mode.
+/// @invariant `@p head` is non-empty and compound traversal stays within its
+///            256-node stack bound (both asserted); pure read over
+///            `coreExpressionMap` and `compiledExpressions`, missing entries
+///            default to `true`.
+/// @see TheoremPublisher::updateGlobalSingleChapter,
+///      TheoremPublisher::updateGlobal,
+///      OrEliminationBuilder::constructOrEliminationInRun,
+///      OrTheoremBuilder::constructOrTheoremsInRun,
+///      BlockMailProcessor::filterBroadcastableIncubatorProvedTheorems.
+bool allowsIncubatorBroadcast(const std::vector<std::string>& chain, const std::string& head) const;
+
+/// @brief Whether incubator mode spawns a negated-head contradiction LB for
+///        conjectures whose conclusion head is @p head.
+///
+/// @details
+/// Extracts the head predicate with `extractExpressionUniversalSpan` (covering
+/// both positive `(pred[...])` and negated `!(pred[...])` atoms; compound
+/// non-atoms yield a defined `nullptr` miss in `coreConfig`) and returns
+/// `true` iff `coreConfig` sets `incubatorNegatedHeadContradiction == true`.
+/// Allows selective negated-head contradiction in incubator batches (for
+/// example direct anchor-level unary predicates like `prime`) without
+/// spawning complementary contradiction LBs across the entire batch.
+///
+/// @param head Conjecture implication head string (non-empty).
+/// @return `true` iff the head predicate opts in via
+///         `incubator_negated_head_contradiction`.
+/// @invariant `@p head` is non-empty (asserted); pure read over
+///            `coreExpressionMap`, missing entries default to `false`.
+/// @see ProofGridBuilder::recordTheoremSeeding.
+bool allowsIncubatorNegatedHeadContradiction(const std::string& head) const;
+
 /// @brief The joined table of one group of table facts, as the barrier
 ///        compiled it (D-807).
 ///
@@ -313,7 +580,7 @@ struct TableJoinEntry {
 };
 
 /// @brief The largest number of table-join keys one burst may request.
-static constexpr int32_t kMaxTableJoinRequests = 64;
+static constexpr int32_t kMaxTableJoinRequests = 4096;
 /// @brief The largest byte length of a table-join key.
 static constexpr int32_t kMaxTableJoinKeyBytes = 1024;
 
@@ -415,11 +682,163 @@ void recordSingleValuedSlot(const std::string& name, int32_t slot);
 /// @see recordSingleValuedSlot.
 const std::vector<std::pair<std::string, int32_t>>& singleValuedSlotList() const { return singleValuedSlots; }
 
+/// @brief Mark the derived `StaticDefinitionImage` snapshot requiring a full rebuild.
+/// @details Called by structural mutators (configuration, binary load, alias
+///          retirement, full OR-index rebuild, tests). Prefer granular
+///          `mark*Dirty` helpers for single-entry inserts or metadata updates.
+/// @return Nothing.
+void markStaticImageDirty() {
+    staticImageHolder_.dirty = true;
+    staticImageHolder_.fullRebuildNeeded = true;
+}
+
+/// @brief Mark one compiled entity entry out of date in `StaticDefinitionImage`.
+/// @details Records @p name for O(delta) `applyIncremental()` unless a full
+///          rebuild is already queued.
+/// @param name Core expression name in `compiledExpressions`.
+/// @return Nothing.
+/// @invariant Single-threaded compilation seams only.
+/// @see syncStaticImageNow, markStaticImageDirty.
+void markEntityDirty(const std::string& name);
+
+/// @brief Mark one core configuration entry out of date in `StaticDefinitionImage`.
+/// @details Records @p name for O(delta) `applyIncremental()` unless a full
+///          rebuild is already queued.
+/// @param name Core expression name in `coreExpressionMap`.
+/// @return Nothing.
+/// @invariant Single-threaded compilation seams only.
+/// @see syncStaticImageNow, markStaticImageDirty.
+void markCoreConfigDirty(const std::string& name);
+
+/// @brief Mark the compiled-OR index out of date after an append via `indexCompiledOr`.
+/// @details Defers copying the appended entry and shape table until the next sync.
+/// @return Nothing.
+/// @invariant Single-threaded compilation seams only.
+/// @see indexCompiledOr, syncStaticImageNow.
+void markOrIndexDirty();
+
+/// @brief Mark one table-join entry out of date in `StaticDefinitionImage`.
+/// @details Records @p key for O(delta) `applyIncremental()` unless a full
+///          rebuild is already queued.
+/// @param key Group key in `tableJoins`.
+/// @return Nothing.
+/// @invariant Single-threaded compilation seams only.
+/// @see syncStaticImageNow, markStaticImageDirty.
+void markTableJoinDirty(const std::string& key);
+
+/// @brief Mark `typedEqualityEntities` out of date after an append.
+/// @details Defers copying appended typed-equality records until the next sync.
+/// @return Nothing.
+/// @invariant Single-threaded compilation seams only.
+/// @see syncStaticImageNow, markStaticImageDirty.
+void markTypedEqDirty();
+
+/// @brief Mark `singleValuedSlots` out of date after an append.
+/// @details Defers copying appended single-valued slot marks until the next sync.
+/// @return Nothing.
+/// @invariant Single-threaded compilation seams only.
+/// @see recordSingleValuedSlot, syncStaticImageNow.
+void markSingleValuedSlotsDirty();
+
+/// @brief Rebuild or incrementally sync the frozen `StaticDefinitionImage` snapshot immediately.
+/// @details Single-threaded seam only (asserts `!WorkerContext::inParallelWorkerPhase()`).
+///          Ignores active `StaticImageSyncDeferGuard` scopes so compiler helpers that
+///          must read `staticImage()` synchronously stay clean without weakening the
+///          strict `staticImage()` assertion (Rule 19). Runs full `rebuild()` when
+///          unsynced, flagged `fullRebuildNeeded`, or above `kCompactDeadBytesThreshold`;
+///          otherwise patches only dirty items via `applyIncremental()`. Returns in O(1)
+///          when clean and synced.
+/// @return Nothing.
+void syncStaticImageNow() const;
+
+/// @brief Rebuild the frozen `StaticDefinitionImage` snapshot if dirty or unsynced.
+/// @details Single-threaded seam only (asserts `!WorkerContext::inParallelWorkerPhase()`).
+///          Returns immediately in O(1) when already clean and synced, or when a
+///          `StaticImageSyncDeferGuard` scope is active on this registry.
+/// @return Nothing.
+void syncStaticImage() const;
+
+/// @brief Scoped guard coalescing `syncStaticImage()` calls across batch mutations.
+/// @details Increments `deferSyncDepth` on entry and decrements it on exit; when
+///          the outermost guard exits, it calls `syncStaticImage()` once. Nested
+///          guards compose cleanly and never weaken `staticImage()`'s strict
+///          clean-and-synced assertion (Rule 19).
+/// @invariant Single-threaded seams only (asserts `!WorkerContext::inParallelWorkerPhase()`
+///            on entry and exit); must exit before any `staticImage()` read.
+/// @see CompiledDefinitionRegistry::syncStaticImage.
+class StaticImageSyncDeferGuard {
+public:
+    /// @brief Begin deferring `syncStaticImage()` calls on @p registry.
+    /// @details Asserts single-threaded execution and increments `deferSyncDepth`.
+    /// @param registry Registry whose static image rebuilds are coalesced.
+    /// @return Constructed guard.
+    explicit StaticImageSyncDeferGuard(const CompiledDefinitionRegistry& registry);
+
+    /// @brief End deferring `syncStaticImage()` calls and sync if outermost.
+    /// @details Asserts single-threaded execution and `deferSyncDepth > 0`;
+    ///          rebuilds the snapshot once when `deferSyncDepth` returns to `0`.
+    /// @return Nothing.
+    ~StaticImageSyncDeferGuard();
+
+    StaticImageSyncDeferGuard(const StaticImageSyncDeferGuard&) = delete;
+    StaticImageSyncDeferGuard& operator=(const StaticImageSyncDeferGuard&) = delete;
+    StaticImageSyncDeferGuard(StaticImageSyncDeferGuard&&) = delete;
+    StaticImageSyncDeferGuard& operator=(StaticImageSyncDeferGuard&&) = delete;
+
+private:
+    const CompiledDefinitionRegistry& registry_;
+};
+
+/// @brief Read the synced pool-backed `StaticDefinitionImage` snapshot.
+/// @details Asserts that `syncStaticImage()` has run since the last mutation so
+///          stale reads fail immediately (Rule 19). Zero heap allocation.
+/// @return Const reference to the frozen snapshot.
+const StaticDefinitionImage& staticImage() const {
+    assert(staticImageHolder_.image.synced() && !staticImageHolder_.dirty
+        && "CompiledDefinitionRegistry::staticImage: call syncStaticImage() at a single-threaded seam after mutation");
+    return staticImageHolder_.image;
+}
+
+/// @brief Return cumulative full `StaticDefinitionImage::rebuild()` executions.
+/// @details Telemetry and unit-test observability only; never a prover input.
+/// @return Monotonic full-rebuild count for this registry's snapshot holder.
+int64_t staticImageRebuildCount() const { return staticImageHolder_.image.rebuildCount(); }
+
+/// @brief Return cumulative incremental `StaticDefinitionImage::applyIncremental()` executions.
+/// @details Telemetry and unit-test observability only; never a prover input.
+/// @return Monotonic incremental-patch count for this registry's snapshot holder.
+int64_t staticImagePatchCount() const { return staticImageHolder_.image.patchCount(); }
+
+/// @brief Return pool blocks currently held by the static definition image.
+/// @details Forwards `StaticDefinitionImage::blocksHeld()` for telemetry and tests.
+/// @return Held block count (0 before first non-empty sync or after copy/clear).
+int64_t staticImageBlocksHeld() const { return staticImageHolder_.image.blocksHeld(); }
+
+/// @brief Return bytes currently used by the static definition image arena.
+/// @details Forwards `StaticDefinitionImage::bytesUsed()` for telemetry and tests.
+/// @return Used arena byte span.
+int64_t staticImageBytesUsed() const { return staticImageHolder_.image.bytesUsed(); }
+
+/// @brief Return pool blocks currently held by the lazy table-join request pool.
+/// @details Returns `0` until the first `requestTableJoin` allocates the pool or
+///          after `releaseTableJoinRequestPool()`.
+/// @return Held block count from `staticMemory()` / `runMemory()`.
+int64_t tableJoinRequestPoolBlocksHeld() const;
+
+/// @brief Release the lazy table-join request pool's arena blocks back to `staticMemory()`.
+/// @details Resets count and pointers under the pool mutex; subsequent requests
+///          re-allocate lazily. Safe at single-threaded seams and unit tests.
+/// @return Nothing.
+void releaseTableJoinRequestPool() const;
+
 private:
 
 
 ce::CoreExpressionMap coreExpressionMap;
 CompiledExpressionMap compiledExpressions;
+std::vector<CompiledOrEntry> compiledOrEntries;
+std::map<std::string, int32_t, std::less<>> compiledOrByName;
+std::vector<CompiledOrShapeKey> compiledOrByShape;
         // std::less<> (transparent) so span-fed gates can probe with a
         // std::string_view — the ordering is byte-identical to std::less<
         // std::string>, so nothing observable moves.
@@ -448,19 +867,180 @@ int variableCounter = 0;
         // Joined tables by group key (D-807): written at the
         // barrier only, read lock-free in bursts.
 std::map<std::string, TableJoinEntry, std::less<>> tableJoins;
-        // Request pool of the running burst, guarded by tableJoinRequestMutex.
-        // A registry is copied (precompiled definitions are cached and
-        // restored); a copy gets its own unlocked mutex.
+        // Lazy pool-backed request buffer of the running burst, guarded by mutex.
+        // A registry is copied (precompiled definitions are cached and restored);
+        // a copy gets its own empty lazy pool and unlocked mutex (0 blocks held).
 struct RequestMutex {
     std::mutex mutex;
     RequestMutex() = default;
     RequestMutex(const RequestMutex&) noexcept {}
     RequestMutex& operator=(const RequestMutex&) noexcept { return *this; }
 };
-mutable RequestMutex tableJoinRequestMutex;
-mutable std::array<std::array<char, kMaxTableJoinKeyBytes>, kMaxTableJoinRequests> tableJoinRequestBytes{};
-mutable std::array<int32_t, kMaxTableJoinRequests> tableJoinRequestLens{};
-mutable int32_t tableJoinRequestCount = 0;
+struct StaticTableJoinRequestPool {
+    mutable LbArena arena{ &staticMemory() };
+    mutable char* bytes = nullptr;
+    mutable int32_t* lens = nullptr;
+    mutable int32_t count = 0;
+    mutable RequestMutex mutex;
+
+    StaticTableJoinRequestPool() = default;
+    StaticTableJoinRequestPool(const StaticTableJoinRequestPool&) noexcept {}
+    StaticTableJoinRequestPool& operator=(const StaticTableJoinRequestPool& other) noexcept {
+        if (this != &other) release();
+        return *this;
+    }
+
+    /// @brief Allocate the fixed-capacity request key and length arrays lazily.
+    /// @details Caller must hold `mutex.mutex`. Allocates 4 MiB byte storage and
+    ///          16 KiB length storage from `arena` bound to `staticMemory()`.
+    /// @return Nothing.
+    void ensureAllocated() const {
+        if (bytes != nullptr) return;
+        const int32_t bytesCap = kMaxTableJoinRequests * kMaxTableJoinKeyBytes;
+        const int32_t lensCap = kMaxTableJoinRequests * static_cast<int32_t>(sizeof(int32_t));
+        const ArenaOffset bOff = arena.alloc(bytesCap, 1);
+        bytes = arena.resolve(bOff);
+        const ArenaOffset lOff = arena.alloc(lensCap, static_cast<int32_t>(alignof(int32_t)));
+        lens = reinterpret_cast<int32_t*>(arena.resolve(lOff));
+        std::memset(lens, 0, static_cast<std::size_t>(lensCap));
+    }
+
+    /// @brief Release all pool blocks and reset buffer pointers and waiting count.
+    /// @details Safe across copy-assignment and single-threaded teardown/tests.
+    /// @return Nothing.
+    void release() const {
+        std::lock_guard<std::mutex> lock(mutex.mutex);
+        bytes = nullptr;
+        lens = nullptr;
+        count = 0;
+        arena.releaseAll();
+    }
+};
+mutable StaticTableJoinRequestPool tableJoinRequestPool_;
+struct StaticDefinitionImageHolder {
+    mutable StaticDefinitionImage image;
+    mutable bool dirty = true;
+    mutable bool fullRebuildNeeded = true;
+    mutable bool dirtyOrIndex = false;
+    mutable bool dirtyTypedEq = false;
+    mutable bool dirtySingleValuedSlots = false;
+    mutable std::vector<std::string> dirtyCoreConfigs;
+    mutable std::vector<std::string> dirtyEntities;
+    mutable std::vector<std::string> dirtyTableJoins;
+    mutable int32_t deferSyncDepth = 0;
+
+    /// @brief Clear all pending dirty queues and reset dirty flags after a sync.
+    /// @details Leaves `deferSyncDepth` and `image` untouched.
+    /// @return Nothing.
+    void clearDirty() const {
+        dirty = false;
+        fullRebuildNeeded = false;
+        dirtyOrIndex = false;
+        dirtyTypedEq = false;
+        dirtySingleValuedSlots = false;
+        dirtyCoreConfigs.clear();
+        dirtyEntities.clear();
+        dirtyTableJoins.clear();
+    }
+
+    StaticDefinitionImageHolder() = default;
+    StaticDefinitionImageHolder(const StaticDefinitionImageHolder&) noexcept
+        : image(), dirty(true), fullRebuildNeeded(true), deferSyncDepth(0) {}
+    StaticDefinitionImageHolder& operator=(const StaticDefinitionImageHolder& other) noexcept {
+        if (this != &other) {
+            image.clear();
+            dirty = true;
+            fullRebuildNeeded = true;
+            dirtyOrIndex = false;
+            dirtyTypedEq = false;
+            dirtySingleValuedSlots = false;
+            dirtyCoreConfigs.clear();
+            dirtyEntities.clear();
+            dirtyTableJoins.clear();
+            deferSyncDepth = 0;
+        }
+        return *this;
+    }
+};
+mutable StaticDefinitionImageHolder staticImageHolder_;
+bool contrapositionAndSupportDirty = true;
+bool disintegrationPackagesDirty = true;
+bool reducedOrClosureDirty = true;
+bool fullOrRescan = true;
+bool fullContrapositionRescan = true;
+bool fullConjunctionRescan = true;
+bool fullSupportingRescan = true;
+bool fullDisintegrationRescan = true;
+std::vector<std::string> pendingOrEntities;
+std::vector<std::string> pendingExistenceEntities;
+std::vector<std::string> pendingContrapositionEntities;
+std::vector<std::string> pendingConjunctionEntities;
+std::vector<std::string> pendingSupportingEntities;
+std::vector<std::string>* newEntityLog = nullptr;
+        // The generation of the walk-visible entity fields
+        // (`discoverWalkGeneration`, D-1110).
+int32_t discoverWalkGeneration_ = 0;
+/// @brief Mark all compiled-definition-derived rule caches for a full rescan.
+/// @details Flags contraposition/supporting rules, disintegration packages, and
+///          reduced-OR closure for a full registry scan (used after bulk load,
+///          erase, or replacement of an existing entry). Callers separately
+///          invoke `markEntityDirty(name)` or `markStaticImageDirty()` for the
+///          `StaticDefinitionImage` snapshot.
+/// @return Nothing.
+void markCompiledExpressionsDirty() {
+    contrapositionAndSupportDirty = true;
+    disintegrationPackagesDirty = true;
+    reducedOrClosureDirty = true;
+    fullOrRescan = true;
+    fullContrapositionRescan = true;
+    fullConjunctionRescan = true;
+    fullSupportingRescan = true;
+    fullDisintegrationRescan = true;
+    pendingOrEntities.clear();
+    pendingExistenceEntities.clear();
+    pendingContrapositionEntities.clear();
+    pendingConjunctionEntities.clear();
+    pendingSupportingEntities.clear();
+}
+/// @brief Queue one newly inserted compiled entity for incremental derived-rule preparation.
+/// @details Records @p name only in the dirty queue(s) relevant to @p category
+/// so barrier-seam compilers inspect new entities instead of rescanning the full
+/// `compiledExpressions` map. When `newEntityLog` is active and @p isNew is true,
+/// appends @p name so the active pass marks newly minted auxiliaries without a
+/// full-map address walk. Overwriting an existing entry (`!isNew`) falls back to
+/// `markCompiledExpressionsDirty()`.
+/// @param name     Registry key inserted into `compiledExpressions`.
+/// @param category Category of the inserted entity (`"or"`, `"and"`,
+///                 `"implication"`, `"existence"`, or `"atomic"`).
+/// @param isNew    True iff @p name was absent from `compiledExpressions` before insert.
+/// @return Nothing.
+void markCompiledEntityDirty(const std::string& name, const std::string& category, bool isNew = true) {
+    markEntityDirty(name);
+    if (!isNew) {
+        markCompiledExpressionsDirty();
+        return;
+    }
+    if (newEntityLog != nullptr) newEntityLog->push_back(name);
+    if (category == "or") {
+        reducedOrClosureDirty = true;
+        if (!fullOrRescan) pendingOrEntities.push_back(name);
+    } else if (category == "and") {
+        contrapositionAndSupportDirty = true;
+        if (!fullContrapositionRescan) pendingContrapositionEntities.push_back(name);
+        if (!fullConjunctionRescan) pendingConjunctionEntities.push_back(name);
+    } else if (category == "implication") {
+        contrapositionAndSupportDirty = true;
+        if (!fullContrapositionRescan) pendingContrapositionEntities.push_back(name);
+        if (!fullSupportingRescan) pendingSupportingEntities.push_back(name);
+    } else if (category == "existence") {
+        disintegrationPackagesDirty = true;
+        if (!fullDisintegrationRescan) pendingExistenceEntities.push_back(name);
+    } else {
+        assert(category == "atomic"
+            && "markCompiledEntityDirty: unexpected entity category");
+    }
+}
+friend class StaticDefinitionImage;
 friend class StructuralCompiler;
 friend class OrRuleCompiler;
 friend class ExistenceRuleCompiler;

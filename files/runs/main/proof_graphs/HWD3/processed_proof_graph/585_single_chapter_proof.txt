@@ -1,0 +1,38 @@
+(valBoundLaw[N,s,+,*,i0,x,y,g,f])	main	validity name	(strictOrder[N,+,n,m₁])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])
+(strictOrder[N,+,n,m₁])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	equality1	(strictOrder[N,+,n₁,k₁])	main	(=[n₁,n])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	(=[k₁,m₁])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])
+(=[n₁,n])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[k̃,g̃](sequence[N,+,i0,k̃,g̃])(>[ñ,x̃](placeVal[N,s,+,*,i0,ñ,g̃,f̃,x̃])(>[ỹ](placeVal[N,s,+,*,i0,ñ,g̃,f̃,ỹ])(=[x̃,ỹ]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(placeVal[N,s,+,*,i0,x,g,f,n₁])	main	(placeVal[N,s,+,*,i0,x,g,f,n])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	(sequence[N,+,i0,k,g])	main	(sequence[N,+,i0,m,f])	main
+(placeVal[N,s,+,*,i0,x,g,f,n])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	premise element	(>[n](placeVal[N,s,+,*,i0,x,g,f,n])(>[m₁](in2[y,m₁,g])(strictOrder[N,+,n,m₁])))_integration_goal	main
+(=[k₁,m₁])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[z,k₁,g])	main	(in2[z,m₁,g])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	(sequence[N,+,i0,k,g])	main
+(in2[z,m₁,g])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	equality1	(in2[y,m₁,g])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	(=[y,z])	main
+(in2[y,m₁,g])	main_boundary_(valBoundLaw[N,s,+,*,i0,x,y,g,f])_subproof_(valBoundLaw[N,s,+,*,i0,x,y,g,f])	premise element	(>[n](placeVal[N,s,+,*,i0,x,g,f,n])(>[m₁](in2[y,m₁,g])(strictOrder[N,+,n,m₁])))_integration_goal	main
+(>[n](placeVal[N,s,+,*,i0,x,g,f,n])(>[m₁](in2[y,m₁,g])(strictOrder[N,+,n,m₁])))_integration_goal	main	expansion for integration	(valBoundLaw[N,s,+,*,i0,x,y,g,f])_integration_goal	main
+(=[y,z])	main	implication	(>[x̃](in[x̃,N])(>[ỹ](in2[x̃,ỹ,s])(>[z̃](in2[x̃,z̃,s])(=[ỹ,z̃]))))	main	(in2[x,y,s])	main	(in2[x,z,s])	main	(in[x,N])	main
+(strictOrder[N,+,n₁,k₁])	main	disintegration	!(>[k₁](in2[z,k₁,g])!(strictOrder[N,+,n₁,k₁]))	main
+(in2[z,k₁,g])	main	disintegration	!(>[k₁](in2[z,k₁,g])!(strictOrder[N,+,n₁,k₁]))	main
+!(>[k₁](in2[z,k₁,g])!(strictOrder[N,+,n₁,k₁]))	main	expansion	(existence67[z,g,N,+,n₁])	main
+(existence67[z,g,N,+,n₁])	main	disintegration	!(>[z](in2[x,z,s])!(existence67[z,g,N,+,n₁]))	main
+(in2[x,z,s])	main	disintegration	!(>[z](in2[x,z,s])!(existence67[z,g,N,+,n₁]))	main
+!(>[z](in2[x,z,s])!(existence67[z,g,N,+,n₁]))	main	expansion	(existence68[x,s,g,N,+,n₁])	main
+(existence68[x,s,g,N,+,n₁])	main	disintegration	!(>[n₁](placeVal[N,s,+,*,i0,x,g,f,n₁])!(existence68[x,s,g,N,+,n₁]))	main
+(in[x,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,x]))(implication43[N,+,i0,x,X]))(in[i0,N]))(in[x,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,x]))(implication43[N,+,i0,x,X]))(in[i0,N]))(in[x,N]))	main	expansion	(interval[N,+,i0,x,X])	main
+(interval[N,+,i0,x,X])	main	disintegration	!(>[X](interval[N,+,i0,x,X])!(fXY[h,X,N]))	main
+!(>[X](interval[N,+,i0,x,X])!(fXY[h,X,N]))	main	expansion	(sequence[N,+,i0,x,h])	main
+(sequence[N,+,i0,x,h])	main	disintegration	(&(sequence[N,+,i0,x,h])(implication7081[h,*,g,f]))	main
+(&(sequence[N,+,i0,x,h])(implication7081[h,*,g,f]))	main	expansion	(termSeq[N,+,*,i0,x,g,f,h])	main
+(termSeq[N,+,*,i0,x,g,f,h])	main	disintegration	!(>[h](termSeq[N,+,*,i0,x,g,f,h])!(fold[N,s,+,+,h,i0,x,n₁]))	main
+!(>[h](termSeq[N,+,*,i0,x,g,f,h])!(fold[N,s,+,+,h,i0,x,n₁]))	main	expansion	(placeVal[N,s,+,*,i0,x,g,f,n₁])	main
+(placeVal[N,s,+,*,i0,x,g,f,n₁])	main	disintegration	!(>[n₁](placeVal[N,s,+,*,i0,x,g,f,n₁])!(existence68[x,s,g,N,+,n₁]))	main
+!(>[n₁](placeVal[N,s,+,*,i0,x,g,f,n₁])!(existence68[x,s,g,N,+,n₁]))	main	expansion	(valBound[N,s,+,*,i0,x,g,f])	main
+(valBound[N,s,+,*,i0,x,g,f])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(sequence[N,+,i0,k,g])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(>[x̃](in[x̃,N])(>[ỹ](in2[x̃,ỹ,s])(>[z̃](in2[x̃,z̃,s])(=[ỹ,z̃]))))	main	expansion	(implication7[N,s])	main
+(implication7[N,s])	main	disintegration	(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main
+(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main	expansion	(fXY[s,N,N])	main
+(fXY[s,N,N])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main	expansion	(NaturalNumbers[N,i0,s,+,*])	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

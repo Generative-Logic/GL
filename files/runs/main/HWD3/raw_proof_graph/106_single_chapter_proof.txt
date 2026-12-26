@@ -1,0 +1,9 @@
+(fullAdder[2,6,9,10,11,12,13])	main	equality1	(fullAdder[2,6,9,10,11,force_lev_2_0,13])	main	(=[force_lev_2_0,12])	main
+(fullAdder[2,6,9,10,11,force_lev_2_0,13])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(fullAdder[2,6,9,10,11,force_lev_2_0,13]))	main
+!(>[force_lev_2_0](in[force_lev_2_0,1])!(fullAdder[2,6,9,10,11,force_lev_2_0,13]))	main	expansion	(faC[1,2,6,9,10,11,13])	main
+(faC[1,2,6,9,10,11,13])	main	task formulation
+(=[force_lev_2_0,12])	main	symmetry of equality	(=[12,force_lev_2_0])	main
+(=[12,force_lev_2_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](fullAdder[2,6,9,10,11,12,13])(>[14](sumBit[2,6,9,10,11,14])(=[14,12]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(fullAdder[2,6,9,10,11,force_lev_2_0,13])	main	(sumBit[2,6,9,10,11,12])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](fullAdder[2,6,9,10,11,12,13])(>[14](sumBit[2,6,9,10,11,14])(=[14,12]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(sumBit[2,6,9,10,11,12])	main	task formulation

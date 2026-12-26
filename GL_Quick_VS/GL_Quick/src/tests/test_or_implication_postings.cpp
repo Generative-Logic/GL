@@ -23,9 +23,15 @@
 #include "../prover.hpp"
 #include "../inference/join_firing.hpp"
 
+#include "../memory_infra/lb_deload.hpp"
+
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace {
@@ -328,6 +334,183 @@ TEST(or_implication_firing, external_source_needs_local_fact_and_all_refuted_yie
     ASSERT_EQ(heads.size(), size_t{1});
     ASSERT_EQ(heads[0].original, std::string("(in[a,N])"));
     ASSERT_TRUE(((mb).orImplications).find(key) == nullptr);
+}
+
+// In an incubator batch that disintegrates, the block's own OR source whose
+// disjunct a mailed fact refutes deposits the remaining disjunct with the
+// disintegration on; in the anchor block it stays off (D-29,
+// D-917).
+TEST(or_implication_firing, local_source_with_external_fact_disintegrates_its_remaining_disjunct) {
+    for (const bool anchor : { false, true }) {
+        gl::tests::ProverFixture analyzer(std::string("IncubatorGauss3"));
+        ASSERT_TRUE(analyzer.parameters.incubator_mode);
+        ASSERT_FALSE(analyzer.parameters.ban_disintegration);
+        analyzer.parameters.trackHistory = false;
+        auto& mb = analyzer.body;
+        mb.setExprKey(anchor ? "(" + analyzer.anchorInfo.name + "[1])" : std::string("__contradiction__(in[a,N])"));
+        const auto name = analyzer.orRuleCompiler.findOrMintOrOperator(
+            {"(in[u_1,u_2])", "(in[u_2,u_1])"}, 2);
+        const auto key = putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, true);
+        putFiringFact(analyzer, "!(in[a,N])", "main", false, false);
+        analyzer.orImplicationProcessor.drainOrImplications(mb, ((mb).sameIterationInternalMail));
+        const auto heads = firingHeads(analyzer, ((mb).sameIterationInternalMail));
+        ASSERT_EQ(heads.size(), size_t{1});
+        ASSERT_EQ(heads[0].original, std::string("(in[N,a])"));
+        ASSERT_TRUE(((mb).orImplications).find(key) == nullptr);
+        bool dnd = false;
+        bool aod = false;
+        int32_t iteration = -1;
+        const auto mailKey = gl::packInt32Pair(((mb).nameMap).lookup(heads[0].original), gl::NameMap::MAIN_ID);
+        ((mb).sameIterationInternalMail).getDisintegrationSignal(mailKey, dnd, aod, iteration);
+        ASSERT_EQ(dnd, anchor);
+    }
+}
+
+TEST(or_implication_firing, primed_incubator_forces_positive_existence_disjunct_even_when_banned) {
+    for (const int mode : { 0, 1, 2, 3 }) {
+        // mode 0: primed non-anchor + positive compiled existence head -> unpackForced == true
+        // mode 1: not primed -> unpackForced == false
+        // mode 2: anchor block -> unpackForced == false
+        // mode 3: positive non-existence head -> unpackForced == false
+        gl::tests::ProverFixture analyzer(std::string("IncubatorFTA1"));
+        ASSERT_TRUE(analyzer.parameters.incubator_mode);
+        ASSERT_TRUE(analyzer.parameters.ban_disintegration);
+        analyzer.parameters.trackHistory = false;
+        auto& mb = analyzer.body;
+        const bool isAnchor = (mode == 2);
+        mb.setExprKey(isAnchor ? "(" + analyzer.anchorInfo.name + "[1])" : std::string("__contradiction__!(=[a,b])"));
+        mb.primedForContradiction = (mode != 1);
+
+        gl::CompiledDefinitionFixture::addCompoundOperator(analyzer.definitions, "testEx");
+        const std::string expectedHead = (mode == 3)
+            ? std::string("(in[a,N])")
+            : std::string("(testEx[a,b,c,d])");
+        std::string exactSource;
+        if (mode == 3) {
+            const std::string exactOrName = analyzer.orRuleCompiler.findOrMintOrOperator(
+                { "(=[u_3,u_4])", "(in[u_1,u_2])" }, 4);
+            exactSource = "(" + exactOrName + "[a,N,p,q])";
+        } else {
+            const std::string exactOrName = analyzer.orRuleCompiler.findOrMintOrOperator(
+                { "(=[u_5,u_6])", "(testEx[u_1,u_2,u_3,u_4])" }, 6);
+            exactSource = "(" + exactOrName + "[a,b,c,d,p,q])";
+        }
+        putFiringFact(analyzer, exactSource, "main", true, false);
+        putFiringFact(analyzer, "!(=[p,q])", "main", false, true);
+
+        analyzer.orImplicationProcessor.drainOrImplications(mb, mb.sameIterationInternalMail);
+        const auto heads = firingHeads(analyzer, mb.sameIterationInternalMail);
+        ASSERT_EQ(heads.size(), size_t{1});
+        ASSERT_EQ(heads[0].original, expectedHead);
+        const int64_t mailKey = gl::packInt32Pair(mb.nameMap.lookup(heads[0].original), gl::NameMap::MAIN_ID);
+        bool dnd = false;
+        bool aod = false;
+        bool rh = false;
+        bool continuation = false;
+        bool forced = false;
+        int32_t iteration = -1;
+        int32_t integrationDepth = -1;
+        mb.sameIterationInternalMail.getDisintegrationSignal(
+            mailKey, dnd, aod, iteration, &rh, &continuation, &integrationDepth, &forced);
+        ASSERT_EQ(forced, mode == 0);
+    }
+}
+
+TEST(or_implication_firing, primed_incubator_skips_forcing_anchor_only_or_witnessed_existence) {
+    for (const int mode : { 0, 1, 2 }) {
+        // mode 0: anchor-only existence -> forced == false, impliedRefusable == true
+        // mode 1: non-anchor already-witnessed existence -> forced == false, impliedRefusable == true
+        // mode 2: non-anchor unwitnessed existence -> forced == true, impliedRefusable == true
+        gl::tests::ProverFixture analyzer(std::string("IncubatorFTA1"));
+        ASSERT_TRUE(analyzer.parameters.incubator_mode);
+        ASSERT_TRUE(analyzer.parameters.ban_disintegration);
+        analyzer.parameters.trackHistory = false;
+        gl::CompiledDefinitionFixture::addCompoundOperator(analyzer.definitions, "testEx");
+
+        gl::Memory anchorMb;
+        anchorMb.setExprKey("(" + analyzer.anchorInfo.name + "[1,2,3,4])");
+
+        gl::Memory& mb = analyzer.body;
+        mb.parentMemory = &anchorMb;
+        mb.setExprKey("__contradiction__!(=[a,b])");
+        mb.primedForContradiction = true;
+
+        const std::string exactOrName = analyzer.orRuleCompiler.findOrMintOrOperator(
+            { "(=[u_5,u_6])", "(testEx[u_1,u_2,u_3,u_4])" }, 6);
+        const std::string expectedHead = (mode == 0)
+            ? std::string("(testEx[1,2,3,4])")
+            : std::string("(testEx[a,b,c,d])");
+        const std::string exactSource = (mode == 0)
+            ? ("(" + exactOrName + "[1,2,3,4,p,q])")
+            : ("(" + exactOrName + "[a,b,c,d,p,q])");
+
+        if (mode == 1) {
+            putFiringFact(analyzer, "(in2[a,w_prev,b])", "main", false, false);
+            putFiringFact(analyzer, "(in2[w_prev,d,c])", "main", false, false);
+        }
+        putFiringFact(analyzer, exactSource, "main", true, false);
+        putFiringFact(analyzer, "!(=[p,q])", "main", false, true);
+
+        analyzer.orImplicationProcessor.drainOrImplications(mb, mb.sameIterationInternalMail);
+        const auto heads = firingHeads(analyzer, mb.sameIterationInternalMail);
+        ASSERT_EQ(heads.size(), size_t{1});
+        ASSERT_EQ(heads[0].original, expectedHead);
+        const int64_t mailKey = gl::packInt32Pair(mb.nameMap.lookup(heads[0].original), gl::NameMap::MAIN_ID);
+        bool dnd = false, aod = false, rh = false, continuation = false;
+        bool forced = false, impliedRefusable = false;
+        int32_t iteration = -1, integrationDepth = -1;
+        mb.sameIterationInternalMail.getDisintegrationSignal(
+            mailKey, dnd, aod, iteration, &rh, &continuation, &integrationDepth,
+            &forced, &impliedRefusable);
+        ASSERT_TRUE(impliedRefusable);
+        ASSERT_EQ(forced, mode == 2);
+        mb.parentMemory = nullptr;
+    }
+}
+
+TEST(or_implication_firing, primed_incubator_skips_forcing_existence_with_bounded_witness) {
+    const char* args[] = { "it_0_lev_2_1", "int_0_lev_2_1", "force_lev_2_1", "x" };
+    for (int mode = 0; mode < 4; ++mode) {
+        gl::tests::ProverFixture analyzer(std::string("IncubatorGauss3"));
+        ASSERT_TRUE(analyzer.parameters.incubator_mode);
+        ASSERT_FALSE(analyzer.parameters.ban_disintegration);
+        analyzer.parameters.trackHistory = false;
+        gl::CompiledDefinitionFixture::addCompoundOperator(analyzer.definitions, "testEx");
+
+        gl::Memory anchorMb;
+        anchorMb.setExprKey("(" + analyzer.anchorInfo.name + "[1,2,3,4])");
+
+        gl::Memory& mb = analyzer.body;
+        mb.parentMemory = &anchorMb;
+        const std::string arg = args[mode];
+        const std::string expectedHead = "(testEx[a," + arg + ",c,d])";
+        mb.setExprKey("__contradiction__" + expectedHead);
+        mb.primedForContradiction = true;
+
+        const std::string exactOrName = analyzer.orRuleCompiler.findOrMintOrOperator(
+            { "(=[u_5,u_6])", "(testEx[u_1,u_2,u_3,u_4])" }, 6);
+        const std::string exactSource = "(" + exactOrName + "[a," + arg + ",c,d,p,q])";
+
+        putFiringFact(analyzer, exactSource, "main", true, /*local=*/false);
+        putFiringFact(analyzer, "!(=[p,q])", "main", false, /*local=*/true);
+
+        analyzer.orImplicationProcessor.drainOrImplications(mb, mb.sameIterationInternalMail);
+        const auto heads = firingHeads(analyzer, mb.sameIterationInternalMail);
+        ASSERT_EQ(heads.size(), size_t{1});
+        ASSERT_EQ(heads[0].original, expectedHead);
+        const int64_t mailKey = gl::packInt32Pair(mb.nameMap.lookup(heads[0].original), gl::NameMap::MAIN_ID);
+        bool dnd = false, aod = false, rh = false, continuation = false;
+        bool forced = false, impliedRefusable = false;
+        int32_t iteration = -1, integrationDepth = -1;
+        mb.sameIterationInternalMail.getDisintegrationSignal(
+            mailKey, dnd, aod, iteration, &rh, &continuation, &integrationDepth,
+            &forced, &impliedRefusable);
+        ASSERT_FALSE(dnd);
+        ASSERT_TRUE(aod);
+        ASSERT_EQ(forced, mode >= 2);
+        ASSERT_TRUE(impliedRefusable);
+        mb.parentMemory = nullptr;
+    }
 }
 
 TEST(or_implication_firing, equality_only_arrival_rewrites_whole_source_and_records_bridge) {
@@ -1509,7 +1692,7 @@ TEST(or_implication_matching, merged_spellings_share_an_entry_and_select_local_t
         gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
         ASSERT_FALSE(index.cacheLive(other));
         ASSERT_EQ(index.caches().find(entry)->factCarriers, 2);
-        const int32_t shape = ((mb).templateInterner).lookup(gl::StrSpan("!(in[a,N])", 10));
+        const int32_t shape = ((mb).nameMap).lookup(gl::StrSpan("!(in[a,N])", 10));
         ASSERT_TRUE(postingValues(index, gl::OrPostingKind::FactKey, gl::packInt32Pair(shape, main))
             == (std::set<int64_t>{entry}));
         // The expected refuter by the rule: the first local carrier in spelling
@@ -1556,7 +1739,7 @@ TEST(or_implication_matching, entry_survives_until_its_last_fact_carrier_leaves)
     gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
     const int64_t entry = gl::packInt32Pair(((mb).nameMap).lookup("!(in[a,N])"), main);
     ASSERT_EQ(index.caches().find(entry)->factCarriers, 2);
-    const int32_t shape = ((mb).templateInterner).lookup(gl::StrSpan("!(in[a,N])", 10));
+    const int32_t shape = ((mb).nameMap).lookup(gl::StrSpan("!(in[a,N])", 10));
     const auto factKey = gl::orPostingKey(gl::OrPostingKind::FactKey, gl::packInt32Pair(shape, main));
     gl::StatementRegistryOperations::eraseKnownStatementKey(mb, ((mb).nameMap).lookup("!(in[b,N])"), main);
     gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
@@ -1631,7 +1814,7 @@ TEST(or_implication_matching, canonical_publication_streams_entry_and_rewritten_
     auto& index = ((mb).orImplicationMatches);
     const auto original = ((mb).nameMap).encode("!(in[a,N])");
     const auto canonical = ((mb).nameMap).encode("!(in[b,N])");
-    const int32_t shape = ((mb).templateInterner).encode(((mb).nameMap).decodeView(canonical));
+    const int32_t shape = canonical;
     const auto key = gl::packInt32Pair(canonical, gl::NameMap::MAIN_ID);
     gl::tests::OrImplicationProcessorFixture::publishOrCanonicalCache(analyzer.orImplicationProcessor, mb, index, key,
         {canonical, shape, 0});
@@ -2042,21 +2225,6 @@ namespace {
         return {name, conjunction};
     }
 
-    // The refutation compacts of one conjunction instance, in its spelling.
-    std::vector<std::string> refutationCompacts(gl::tests::ProverFixture& analyzer, const std::string& leaf) {
-        const auto* entity = analyzer.definitions.compiledEntity(
-            gl::extractExpressionUniversalSpan(gl::StrSpan(leaf)));
-        assert(entity != nullptr && entity->conjunctionRefutationsPrepared);
-        const auto formal = ce::getArgs(entity->signature);
-        const auto actual = ce::getArgs(leaf);
-        std::map<std::string, std::string> mapping;
-        for (std::size_t k = 0; k < formal.size(); ++k) mapping[formal[k]] = actual[k];
-        std::set<std::string> compacts;
-        for (const auto& row : entity->conjunctionRefutations)
-            compacts.insert(ce::replaceKeysInString(row.second, mapping));
-        return std::vector<std::string>(compacts.begin(), compacts.end());
-    }
-
     // The statements of one internal-mail channel at one scope.
     std::vector<std::string> mailStatementsAt(gl::Memory& mb, const gl::ColdMail& mail,
         const std::string& scope) {
@@ -2064,6 +2232,20 @@ namespace {
         for (const auto& row : gl::decodeInternalMailStatements(mail, ((mb).nameMap)))
             if (row.first.validityName == scope) texts.insert(row.first.original);
         return std::vector<std::string>(texts.begin(), texts.end());
+    }
+
+    // The origin rows of one internal-mail channel with one tag for one key.
+    std::vector<std::vector<gl::ExpressionWithValidity>> mailHistoryRows(gl::Memory& mb,
+        const gl::ColdMail& mail, const std::string& expression, const std::string& scope,
+        const std::string& tag) {
+        std::vector<std::vector<gl::ExpressionWithValidity>> rows;
+        const gl::Mail decoded = gl::makeHeapMail(mail, mb.nameMap, mb.originInterner);
+        for (const auto& entry : decoded.exprOriginMap) {
+            if (entry.first.original != expression || entry.first.validityName != scope) continue;
+            for (const auto& row : entry.second)
+                if (row.first == tag) rows.push_back(row.second);
+        }
+        return rows;
     }
 
     // The history rows with one tag of one key, each its dependency list.
@@ -2077,236 +2259,291 @@ namespace {
         }
         return rows;
     }
-
-    // Number of history keys at a scope holding a row of the tag that cites
-    // the dependency.
-    int historyKeysCiting(gl::Memory& mb, const std::string& scope, const std::string& tag,
-        const std::string& dependency, const std::string& dependencyScope) {
-        int keys = 0;
-        for (const auto& entry : gl::decodeOriginMapSorted(((mb).exprOriginMap), ((mb).originInterner))) {
-            if (entry.first.second != scope) continue;
-            bool cites = false;
-            for (const auto& row : entry.second) {
-                if (row.first != tag) continue;
-                for (const auto& dep : row.second)
-                    cites = cites || (dep.original == dependency && dep.validityName == dependencyScope);
-            }
-            keys += cites ? 1 : 0;
-        }
-        return keys;
-    }
 }
 
-TEST(or_case_scope_refutations, unknown_refutations_count_the_compacts_a_scope_does_not_see) {
-    gl::tests::ProverFixture analyzer("Peano");
-    analyzer.parameters.trackHistory = false;
-    auto& mb = analyzer.body;
-    const auto fixture = conjunctionOrFixture(analyzer);
-    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
-    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
-    const std::string childName = ((mb).nameMap).decode(child);
-    const auto compacts = refutationCompacts(analyzer, fixture.conjunction);
-    ASSERT_EQ(compacts.size(), std::size_t(2));
-    auto& processor = analyzer.disintegrationProcessor;
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), gl::NameMap::MAIN_ID), 2);
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), child), 2);
-    // A compact known at an ancestor is seen below it, never above.
-    putFiringFact(analyzer, compacts[0], "main");
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), gl::NameMap::MAIN_ID), 1);
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), child), 1);
-    putFiringFact(analyzer, compacts[1], childName);
-    // A read: the count publishes nothing.
-    const int32_t rows = ((mb).sameIterationInternalMail).statements_.count();
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), child), 0);
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), gl::NameMap::MAIN_ID), 1);
-    ASSERT_EQ(((mb).sameIterationInternalMail).statements_.count(), rows);
-    // An OR without a conjunction leaf has no compact.
-    const auto typings = analyzer.orRuleCompiler.findOrMintOrOperator({"(in[u_1,u_2])", "(in[u_2,u_1])"}, 2);
-    const std::string typingOr = "(" + typings + "[a,N])";
-    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(typingOr), gl::NameMap::MAIN_ID), 0);
+TEST(or_case_scope_refutations, reflexive_equality_span_matrix) {
+    using gl::tests::OrImplicationProcessorFixture;
+    ASSERT_TRUE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[a,a])")));
+    ASSERT_TRUE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[1,1])")));
+    ASSERT_TRUE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(
+        gl::StrSpan("(=[int_0_lev_1_47,int_0_lev_1_47])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[a,b])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("!(=[a,a])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(in[a,a])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[,])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[a,a,a])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[(f[a]),(f[a])])")));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isReflexiveEqualitySpan(gl::StrSpan("(=[a,ab])")));
 }
 
-TEST(or_case_scope_refutations, publication_leaves_out_known_compacts_on_request) {
-    for (bool skipKnown : {false, true}) {
-        gl::tests::ProverFixture analyzer("Peano");
-        analyzer.parameters.trackHistory = true;
-        auto& mb = analyzer.body;
-        const auto fixture = conjunctionOrFixture(analyzer);
-        const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
-        const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
-        const std::string childName = ((mb).nameMap).decode(child);
-        const auto compacts = refutationCompacts(analyzer, fixture.conjunction);
-        putFiringFact(analyzer, compacts[0], "main");
-        gl::ColdMail& out = ((mb).nextIterationInternalMail);
-        const int levels[] = {0};
-        const gl::OriginDep dependency{gl::StrSpan(source), gl::StrSpan("main", 4)};
-        const int32_t published = analyzer.disintegrationProcessor.publishOrRefutations(mb,
-            gl::StrSpan(source), child, dependency, levels, 1, skipKnown, out);
-        const auto atChild = mailStatementsAt(mb, out, childName);
-        if (skipKnown) {
-            ASSERT_EQ(published, 1);
-            ASSERT_TRUE(atChild == std::vector<std::string>{compacts[1]});
-        } else {
-            ASSERT_EQ(published, 2);
-            ASSERT_TRUE(atChild == compacts);
-        }
-        // Each published compact is compiled from its expansion, which cites
-        // the OR; a left-out compact has no row at the scope.
-        for (const auto& compact : compacts) {
-            const bool present = std::find(atChild.begin(), atChild.end(), compact) != atChild.end();
-            ASSERT_EQ(historyRows(mb, compact, childName, "compilation").size(), present ? std::size_t(1) : std::size_t(0));
-        }
-        ASSERT_EQ(historyKeysCiting(mb, childName, "expansion", source, "main"), published);
-    }
-}
-
-TEST(or_case_scope_refutations, a_respelling_scope_publishes_the_compacts_in_its_spelling) {
+TEST(or_case_scope_refutations, no_eager_compacts_published_and_direct_fact_refutes_on_demand) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.trackHistory = true;
     auto& mb = analyzer.body;
     const auto fixture = conjunctionOrFixture(analyzer);
     const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
-    const auto key = putFiringFact(analyzer, source, "main", true);
-    // The registration publishes the source's own compacts at its scope.
-    ASSERT_TRUE(mailStatementsAt(mb, ((mb).sameIterationInternalMail), "main")
-        == refutationCompacts(analyzer, fixture.conjunction));
-    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
-    const auto sibling = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_sibling");
-    const std::string childName = ((mb).nameMap).decode(child);
-    const std::string siblingName = ((mb).nameMap).decode(sibling);
+    const auto rulesBefore = mb.overallHashMemory.originals.count();
+    const auto key = putFiringFact(analyzer, source, "main", true, true);
+    const auto* stored = mb.orImplications.find(key);
+    ASSERT_TRUE(stored != nullptr);
+    ASSERT_TRUE((stored->flags & gl::OrImplications::HasAndLeaf) != 0);
+    // Zero eager conjunction-refutation compacts are emitted at registration.
+    ASSERT_TRUE(mailStatementsAt(mb, mb.sameIterationInternalMail, "main").empty());
+    ASSERT_EQ(mb.overallHashMemory.originals.count(), rulesBefore);
+
+    gl::ColdMail& out = mb.nextIterationInternalMail;
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    ASSERT_TRUE(out.statementsEmpty());
+    ASSERT_TRUE(mb.orImplicationMatches.conjunctionEvaluations.empty());
+
+    putFiringFact(analyzer, "!(=[i,n])", "main", false, false);
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    const std::string negLeaf = "!" + fixture.conjunction;
+    ASSERT_TRUE(mailStatementsAt(mb, out, "main") == std::vector<std::string>{negLeaf});
+    ASSERT_TRUE(mb.orImplicationMatches.conjunctionEvaluations.empty());
+    // Conjunction refutation does not retire the OR source.
+    ASSERT_TRUE(mb.orImplications.find(key) != nullptr);
+
+    const std::string rule = "(>[]!(=[i,n])" + negLeaf + ")";
+    const auto expansions = historyRows(mb, rule, "main", "expansion");
+    ASSERT_EQ(expansions.size(), std::size_t(1));
+    const std::vector<gl::ExpressionWithValidity> expectedExpansion{{source, "main"}};
+    ASSERT_TRUE(expansions[0] == expectedExpansion);
+    const auto implications = mailHistoryRows(mb, out, negLeaf, "main", "implication");
+    ASSERT_EQ(implications.size(), std::size_t(1));
+    ASSERT_EQ(implications[0].size(), std::size_t(2));
+    ASSERT_TRUE(implications[0][0] == (gl::ExpressionWithValidity{rule, "main"}));
+    ASSERT_TRUE(implications[0][1] == (gl::ExpressionWithValidity{"!(=[i,n])", "main"}));
+    // Absorbing !(leaf) suppresses conjunction-refutation re-emission and lets
+    // ordinary OR reduction derive the surviving leaf (in2[i,p,f]).
+    putFiringFact(analyzer, negLeaf, "main", false, true);
+    out.clear();
+    ASSERT_FALSE(gl::tests::OrImplicationProcessorFixture::evaluateConjunctionRefutations(
+        analyzer.orImplicationProcessor, mb, key, gl::NameMap::MAIN_ID, out));
+    ASSERT_TRUE(out.statementsEmpty());
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    ASSERT_TRUE(mailStatementsAt(mb, out, "main") == std::vector<std::string>{"(in2[i,p,f])"});
+}
+
+TEST(or_case_scope_refutations, respelling_descendant_scope_refutes_on_demand_with_equality_bridge) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    auto& mb = analyzer.body;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+    const auto key = putFiringFact(analyzer, source, "main", true, true);
+    ASSERT_TRUE(mailStatementsAt(mb, mb.sameIterationInternalMail, "main").empty());
+
+    const auto child = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+    const auto sibling = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, "refutation_sibling");
+    const std::string childName = mb.nameMap.decode(child);
+    const std::string siblingName = mb.nameMap.decode(sibling);
     putFiringFact(analyzer, "(=[h,i])", childName);
     putFiringFact(analyzer, "(=[x,y])", siblingName);
-    gl::ColdMail& out = ((mb).nextIterationInternalMail);
+    putFiringFact(analyzer, "!(=[h,n])", childName);
+
+    gl::ColdMail& out = mb.nextIterationInternalMail;
     analyzer.orImplicationProcessor.drainOrImplications(mb, out);
     const std::string respelled = "(" + fixture.name + "[h,p,f,n,a])";
     const std::string respelledLeaf = ce::replaceKeysInString(fixture.conjunction, {{"i", "h"}});
-    const auto expected = refutationCompacts(analyzer, respelledLeaf);
-    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == expected);
+    const std::string negRespelledLeaf = "!" + respelledLeaf;
+    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == std::vector<std::string>{negRespelledLeaf});
     ASSERT_TRUE(mailStatementsAt(mb, out, siblingName).empty());
     ASSERT_TRUE(mailStatementsAt(mb, out, "main").empty());
-    ASSERT_TRUE(((mb).orImplicationMatches).respelledSources.empty());
-    ASSERT_TRUE(((mb).orImplications).find(key) != nullptr);
-    // The respelled OR is derived from the source and the child's equality;
-    // each compact's expansion cites it at the child.
+    ASSERT_TRUE(mb.orImplicationMatches.conjunctionEvaluations.empty());
+    ASSERT_TRUE(mb.orImplications.find(key) != nullptr);
+
     const auto bridges = historyRows(mb, respelled, childName, "equality1");
     ASSERT_EQ(bridges.size(), std::size_t(1));
     ASSERT_EQ(bridges[0].size(), std::size_t(2));
     ASSERT_TRUE(std::find(bridges[0].begin(), bridges[0].end(),
         gl::ExpressionWithValidity{source, "main"}) != bridges[0].end());
-    ASSERT_EQ(historyKeysCiting(mb, childName, "expansion", respelled, childName), 2);
-    for (const auto& compact : expected)
-        ASSERT_EQ(historyRows(mb, compact, childName, "compilation").size(), std::size_t(1));
-}
+    const std::string rule = "(>[]!(=[h,n])" + negRespelledLeaf + ")";
+    const auto expansions = historyRows(mb, rule, childName, "expansion");
+    ASSERT_EQ(expansions.size(), std::size_t(1));
+    const std::vector<gl::ExpressionWithValidity> expectedExpansion{{respelled, childName}};
+    ASSERT_TRUE(expansions[0] == expectedExpansion);
+    const auto implications = mailHistoryRows(mb, out, negRespelledLeaf, childName, "implication");
+    ASSERT_EQ(implications.size(), std::size_t(1));
+    ASSERT_TRUE(implications[0][0] == (gl::ExpressionWithValidity{rule, childName}));
+    ASSERT_TRUE(implications[0][1] == (gl::ExpressionWithValidity{"!(=[h,n])", childName}));
 
-TEST(or_case_scope_refutations, a_scope_that_sees_the_compacts_owes_nothing) {
-    gl::tests::ProverFixture analyzer("Peano");
-    analyzer.parameters.trackHistory = false;
-    auto& mb = analyzer.body;
-    const auto fixture = conjunctionOrFixture(analyzer);
-    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
-    const auto key = putFiringFact(analyzer, source, "main", true);
-    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
-    const std::string childName = ((mb).nameMap).decode(child);
-    putFiringFact(analyzer, "(=[h,i])", childName);
-    gl::ColdMail& out = ((mb).nextIterationInternalMail);
-    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
-    const std::string respelledLeaf = ce::replaceKeysInString(fixture.conjunction, {{"i", "h"}});
-    const auto expected = refutationCompacts(analyzer, respelledLeaf);
-    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == expected);
-    // Once the child knows the compacts, a rebuilt index stages the pair
-    // again and publishes nothing.
-    for (const auto& compact : expected) putFiringFact(analyzer, compact, childName);
+    // Absorbing the derived negated conjunction reduces the OR to (in2[h,p,f]) at child.
+    putFiringFact(analyzer, negRespelledLeaf, childName, false, true);
     out.clear();
-    ((mb).orImplicationMatches).clear();
     analyzer.orImplicationProcessor.drainOrImplications(mb, out);
-    ASSERT_TRUE(out.statementsEmpty());
-    ASSERT_TRUE(((mb).orImplicationMatches).respelledSources.empty());
-    const gl::NameId respelled = ((mb).nameMap).lookup("(" + fixture.name + "[h,p,f,n,a])");
-    ASSERT_TRUE(respelled != 0);
-    gl::tests::OrImplicationProcessorFixture::publishRespelledOrRefutations(analyzer.orImplicationProcessor,
-        mb, key, child, respelled, out);
-    ASSERT_TRUE(out.statementsEmpty());
+    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == std::vector<std::string>{"(in2[h,p,f])"});
 }
 
-TEST(or_case_scope_refutations, the_drain_skips_retired_sources_and_scopes_without_respelling) {
-    gl::tests::ProverFixture analyzer("Peano");
-    analyzer.parameters.trackHistory = false;
-    auto& mb = analyzer.body;
-    auto& processor = analyzer.orImplicationProcessor;
-    const auto fixture = conjunctionOrFixture(analyzer);
-    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
-    const auto key = putFiringFact(analyzer, source, "main", true);
-    gl::ColdMail& out = ((mb).nextIterationInternalMail);
-    processor.drainOrImplications(mb, out);
-    ASSERT_TRUE(out.statementsEmpty());
-    auto& index = ((mb).orImplicationMatches);
-    // A scope whose classes leave the source in its own spelling stages
-    // nothing, and a pair staged there publishes nothing.
-    const auto sibling = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_sibling");
-    gl::tests::OrImplicationProcessorFixture::bindOrSourceViews(processor, mb, index, key, sibling);
-    ASSERT_TRUE(index.respelledSources.empty());
-    index.respelledSources.mint(gl::OrEvaluation{key, sibling});
-    gl::tests::OrImplicationProcessorFixture::drainRespelledOrSources(processor, mb, out);
-    ASSERT_TRUE(out.statementsEmpty());
-    ASSERT_TRUE(index.respelledSources.empty());
-    // A source retired after its pair was staged owes nothing.
-    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
-    putFiringFact(analyzer, "(=[h,i])", ((mb).nameMap).decode(child));
-    index.clear();
-    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(processor, mb);
-    ASSERT_TRUE(index.respelledSources.contains(gl::OrEvaluation{key, child}));
-    gl::tests::OrImplicationProcessorFixture::retireOrImplicationSource(processor, mb, key);
-    gl::tests::OrImplicationProcessorFixture::drainRespelledOrSources(processor, mb, out);
-    ASSERT_TRUE(out.statementsEmpty());
-    ASSERT_TRUE(index.respelledSources.empty());
-}
-
-TEST(or_case_scope_refutations, the_respelled_rule_fires_on_the_scope_spelling_of_a_refuted_conjunct) {
+TEST(or_case_scope_refutations, reflexive_equality_premise_refutes_without_stored_equality_row) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.trackHistory = true;
     auto& mb = analyzer.body;
-    const auto fixture = conjunctionOrFixture(analyzer);
-    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
-    putFiringFact(analyzer, source, "main", true);
-    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
-    const std::string childName = ((mb).nameMap).decode(child);
-    putFiringFact(analyzer, "(=[h,i])", childName);
-    ((mb).intToBeProved).assignSet(gl::packInt32Pair(((mb).nameMap).encode("(in[unrelated,N])"),
-        gl::NameMap::MAIN_ID), nullptr, 0);
-    // The source's own compacts arrive; the child's are published into the
-    // output channel and arrive in the next call.
-    analyzer.logicBlockOperations.standardProcessing(mb, nullptr, ((mb).sameIterationInternalMail),
-        ((mb).nextIterationInternalMail), -1);
-    const std::string respelledLeaf = ce::replaceKeysInString(fixture.conjunction, {{"i", "h"}});
-    const auto expected = refutationCompacts(analyzer, respelledLeaf);
-    const auto published = mailStatementsAt(mb, ((mb).nextIterationInternalMail), childName);
-    for (const auto& compact : expected)
-        ASSERT_TRUE(std::find(published.begin(), published.end(), compact) != published.end());
-    analyzer.logicBlockOperations.standardProcessing(mb, nullptr, ((mb).nextIterationInternalMail),
-        ((mb).sameIterationInternalMail), -1);
-    for (const auto& compact : expected)
-        ASSERT_TRUE(((mb).intKnownStatements).find({((mb).nameMap).lookup(compact), child}) != nullptr);
-    // The conjunct i = n is refuted at the child in the child's spelling.
-    const int levels[] = {0};
-    const gl::TransientOrigin origin{true, gl::OriginTag::taskFormulation, nullptr, 0};
-    analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan("!(=[h,n])"), mb, 0, 0, levels, 1,
-        origin, -1, -1, gl::StrSpan(childName), false);
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    std::atomic<int64_t> doomLine{gl::kNoDoomLine};
-    gl::JoinFiring join(analyzer.parameters, analyzer.ruleEvaluator, analyzer.canonicalizer,
-        analyzer.requestGenerator);
-    join.fireBlock(mb, 0u, pages, doomLine);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    pages.seal();
-    bool fired = false;
-    pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
-        if (!record.isMarker && !record.isOrdis2Demand
-            && record.rplExpr2.toStdString() == "!" + respelledLeaf
-            && record.validityName.toStdString() == childName) fired = true;
-    });
-    pages.freePages();
-    ASSERT_TRUE(fired);
+    const auto conj = analyzer.structuralCompiler.compileExpression("(&(=[a,b])!(=[c,d]))");
+    const auto mapped = ce::replaceKeysInString(conj, {{"a", "u_1"}, {"b", "u_2"}, {"c", "u_3"}, {"d", "u_4"}});
+    const auto orName = analyzer.orRuleCompiler.findOrMintOrOperator({"(in[u_1,u_2])", mapped}, 4);
+    analyzer.orRuleCompiler.preMintReducedOrs();
+    analyzer.supportingRuleCompiler.compileConjunctionRefutations();
+
+    // Case 1: literally reflexive at main.
+    const std::string literalSource = "(" + orName + "[a,b,x,x])";
+    const std::string literalConj = ce::replaceKeysInString(conj, {{"a", "a"}, {"b", "b"}, {"c", "x"}, {"d", "x"}});
+    putFiringFact(analyzer, literalSource, "main", true, true);
+    gl::ColdMail& out = mb.nextIterationInternalMail;
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    const std::string negLiteral = "!" + literalConj;
+    ASSERT_TRUE(mailStatementsAt(mb, out, "main") == std::vector<std::string>{negLiteral});
+    ASSERT_TRUE(mb.intKnownStatements.find(
+        gl::StatementKey{mb.nameMap.encode("(=[x,x])"), gl::NameMap::MAIN_ID}) == nullptr);
+    const std::string literalRule = "(>[](=[x,x])" + negLiteral + ")";
+    ASSERT_EQ(historyRows(mb, literalRule, "main", "expansion").size(), std::size_t(1));
+    const auto literalImp = mailHistoryRows(mb, out, negLiteral, "main", "implication");
+    ASSERT_EQ(literalImp.size(), std::size_t(1));
+    ASSERT_TRUE(literalImp[0][0] == (gl::ExpressionWithValidity{literalRule, "main"}));
+    ASSERT_TRUE(literalImp[0][1] == (gl::ExpressionWithValidity{"(=[x,x])", "main"}));
+
+    // Case 2: descendant equality collapses !(=[c,d]) to !(=[c,c]).
+    out.clear();
+    const std::string eqSource = "(" + orName + "[a,b,c,d])";
+    putFiringFact(analyzer, eqSource, "main", true, true);
+    const auto child = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, "refl_child");
+    const std::string childName = mb.nameMap.decode(child);
+    putFiringFact(analyzer, "(=[c,d])", childName);
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    const std::string respelledConj = ce::replaceKeysInString(conj, {{"a", "a"}, {"b", "b"}, {"c", "c"}, {"d", "c"}});
+    const std::string negRespelled = "!" + respelledConj;
+    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == std::vector<std::string>{negRespelled});
+    const std::string childRule = "(>[](=[c,c])" + negRespelled + ")";
+    const auto childImp = mailHistoryRows(mb, out, negRespelled, childName, "implication");
+    ASSERT_EQ(childImp.size(), std::size_t(1));
+    ASSERT_TRUE(childImp[0][0] == (gl::ExpressionWithValidity{childRule, childName}));
+    ASSERT_TRUE(childImp[0][1] == (gl::ExpressionWithValidity{"(=[c,c])", childName}));
+}
+
+TEST(or_case_scope_refutations, locality_upgrade_ban_disintegration_hypo_isolation_and_nested_and) {
+    // 1. External source + external fact do not fire; upgrading source to local fires.
+    {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = false;
+        auto& mb = analyzer.body;
+        const auto fixture = conjunctionOrFixture(analyzer);
+        const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+        putFiringFact(analyzer, source, "main", true, false);
+        putFiringFact(analyzer, "!(=[i,n])", "main", false, false);
+        gl::ColdMail& out = mb.nextIterationInternalMail;
+        analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+        ASSERT_TRUE(out.statementsEmpty());
+        // Upgrade source to local and re-register through registerOrImplicationSource.
+        const gl::NameId srcId = mb.nameMap.lookup(gl::StrSpan(source));
+        auto upgradedFlags = *mb.intKnownStatements.find(gl::StatementKey{srcId, gl::NameMap::MAIN_ID});
+        upgradedFlags.local = true;
+        mb.intKnownStatements.upsert(gl::StatementKey{srcId, gl::NameMap::MAIN_ID}, upgradedFlags);
+        analyzer.orImplicationProcessor.registerOrImplicationSource(mb,
+            gl::encodeExpression(gl::StrSpan(source), gl::StrSpan("main", 4), mb.nameMap));
+        analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+        ASSERT_TRUE(mailStatementsAt(mb, out, "main") == std::vector<std::string>{"!" + fixture.conjunction});
+    }
+    // 2. ban_disintegration suppresses on-demand conjunction refutations.
+    {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = false;
+        analyzer.parameters.ban_disintegration = true;
+        auto& mb = analyzer.body;
+        const auto fixture = conjunctionOrFixture(analyzer);
+        const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+        putFiringFact(analyzer, source, "main", true, true);
+        putFiringFact(analyzer, "!(=[i,n])", "main", false, true);
+        gl::ColdMail& out = mb.nextIterationInternalMail;
+        analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+        ASSERT_TRUE(out.statementsEmpty());
+    }
+    // 3. _hypo_ isolation blocks non-main ancestor OR source and non-anchor ancestor facts.
+    {
+        // 3a. Non-main ancestor OR source with _hypo_ fact is blocked.
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = false;
+        auto& mb = analyzer.body;
+        const auto fixture = conjunctionOrFixture(analyzer);
+        const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+        const auto anc = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, "anc_scope");
+        const auto hypo = mb.nameMap.encodePush(anc, "_var0_x_hypo_g");
+        const std::string ancName = mb.nameMap.decode(anc);
+        const std::string hypoName = mb.nameMap.decode(hypo);
+        putFiringFact(analyzer, source, ancName, true, true);
+        putFiringFact(analyzer, "!(=[i,n])", hypoName, false, true);
+        gl::ColdMail& out = mb.nextIterationInternalMail;
+        analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+        ASSERT_TRUE(mailStatementsAt(mb, out, hypoName).empty());
+
+        // 3b. _hypo_ OR source with non-anchor main fact is blocked.
+        gl::tests::ProverFixture analyzer2("Peano");
+        analyzer2.parameters.trackHistory = false;
+        auto& mb2 = analyzer2.body;
+        const auto fixture2 = conjunctionOrFixture(analyzer2);
+        const std::string source2 = "(" + fixture2.name + "[i,p,f,n,a])";
+        const auto hypo2 = mb2.nameMap.encodePush(gl::NameMap::MAIN_ID, "_var0_x_hypo_g");
+        const std::string hypoName2 = mb2.nameMap.decode(hypo2);
+        putFiringFact(analyzer2, source2, hypoName2, true, true);
+        putFiringFact(analyzer2, "!(=[i,n])", "main", false, true);
+        gl::ColdMail& out2 = mb2.nextIterationInternalMail;
+        analyzer2.orImplicationProcessor.drainOrImplications(mb2, out2);
+        ASSERT_TRUE(mailStatementsAt(mb2, out2, hypoName2).empty());
+
+        // 3c. Main OR source with same-scope _hypo_ fact is permitted.
+        gl::tests::ProverFixture analyzer3("Peano");
+        analyzer3.parameters.trackHistory = false;
+        auto& mb3 = analyzer3.body;
+        const auto fixture3 = conjunctionOrFixture(analyzer3);
+        const std::string source3 = "(" + fixture3.name + "[i,p,f,n,a])";
+        const auto hypo3 = mb3.nameMap.encodePush(gl::NameMap::MAIN_ID, "_var0_x_hypo_g");
+        const std::string hypoName3 = mb3.nameMap.decode(hypo3);
+        putFiringFact(analyzer3, source3, "main", true, true);
+        putFiringFact(analyzer3, "!(=[i,n])", hypoName3, false, true);
+        gl::ColdMail& out3 = mb3.nextIterationInternalMail;
+        analyzer3.orImplicationProcessor.drainOrImplications(mb3, out3);
+        ASSERT_TRUE(mailStatementsAt(mb3, out3, hypoName3)
+            == std::vector<std::string>{"!" + fixture3.conjunction});
+    }
+    // 4. Nested conjunction leaf refutes on an inner conjunct complement.
+    {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = true;
+        auto& mb = analyzer.body;
+        const auto inner = analyzer.structuralCompiler.compileExpression("(&(=[a,b])(in[a,N]))");
+        const auto outer = analyzer.structuralCompiler.compileExpression("(&" + inner + "(=[c,d]))");
+        const auto mapped = ce::replaceKeysInString(outer,
+            {{"a", "u_1"}, {"b", "u_2"}, {"c", "u_3"}, {"d", "u_4"}, {"N", "u_5"}});
+        const auto orName = analyzer.orRuleCompiler.findOrMintOrOperator({"(in[u_3,u_5])", mapped}, 5);
+        analyzer.orRuleCompiler.preMintReducedOrs();
+        analyzer.supportingRuleCompiler.compileConjunctionRefutations();
+        putFiringFact(analyzer, "(" + orName + "[a,b,c,d,N])", "main", true, true);
+        putFiringFact(analyzer, "!(in[a,N])", "main", false, true);
+        gl::ColdMail& out = mb.nextIterationInternalMail;
+        analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+        ASSERT_TRUE(mailStatementsAt(mb, out, "main") == std::vector<std::string>{"!" + outer});
+    }
+}
+
+TEST(or_case_scope_refutations, lean_selection_verify_parity_on_multi_carrier_conjunction_refutation) {
+    const auto runScenario = [](bool lean) {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = true;
+        auto& mb = analyzer.body;
+        const auto fixture = conjunctionOrFixture(analyzer);
+        const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+        putFiringFact(analyzer, source, "main", true, true);
+        putFiringFact(analyzer, "(=[i,j])", "main", false, false);
+        putFiringFact(analyzer, "!(=[j,n])", "main", false, false);
+        putFiringFact(analyzer, "!(=[i,n])", "main", false, true);
+        gl::ColdMail& out = mb.nextIterationInternalMail;
+        analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+        return mailStatementsAt(mb, out, "main");
+    };
+    const auto full = runScenario(false);
+    const auto lean = runScenario(true);
+    ASSERT_TRUE(!full.empty());
+    ASSERT_TRUE(full == lean);
 }
 
 // ---------------------------------------------------------------------------
@@ -2438,6 +2675,24 @@ TEST(table_join, a_requested_key_waits_once_until_the_barrier_takes_it) {
     ASSERT_TRUE(analyzer.definitions.takeTableJoinRequests().empty());
 }
 
+// More than 64 distinct keys requested in one burst are deduplicated, returned
+// in ascending sorted order, and cleared when taken.
+TEST(table_join, many_distinct_requested_keys_dedup_and_sort) {
+    gl::tests::ProverFixture analyzer("Peano");
+    std::vector<std::string> expected;
+    for (int i = 99; i >= 0; --i) {
+        std::string key = "(or1[1,2])(or" + std::to_string(100 + i) + "[1,3])|1";
+        analyzer.definitions.requestTableJoin(gl::StrSpan(key));
+        analyzer.definitions.requestTableJoin(gl::StrSpan(key));
+        expected.push_back(std::move(key));
+    }
+    std::sort(expected.begin(), expected.end());
+    const std::vector<std::string> taken = analyzer.definitions.takeTableJoinRequests();
+    ASSERT_EQ(taken.size(), std::size_t(100));
+    ASSERT_EQ(taken, expected);
+    ASSERT_TRUE(analyzer.definitions.takeTableJoinRequests().empty());
+}
+
 // The AND gate and the XOR gate over the same inputs join into one table of
 // four rows. A dropped combination gives an input both constants, which
 // makes every row of the join true, so the join needs no inequality. Without
@@ -2454,6 +2709,11 @@ TEST(table_join, two_gates_over_the_same_inputs_join_into_four_rows) {
         gl::extractExpressionUniversalSpan(gl::StrSpan(entry.compact)).toStdString());
     ASSERT_TRUE(joined != analyzer.definitions.entries().end());
     ASSERT_TRUE(joined->second.category == "or");
+    ASSERT_TRUE(joined->second.caseTable);
+    const gl::StaticLogicalEntity* staticJoined = analyzer.definitions.staticImage().compiledEntity(
+        gl::extractExpressionUniversalSpan(gl::StrSpan(entry.compact)));
+    ASSERT_TRUE(staticJoined != nullptr);
+    ASSERT_EQ(staticJoined->caseTable, joined->second.caseTable);
     ASSERT_EQ(joined->second.elements.size(), std::size_t(4));
     ASSERT_EQ(static_cast<int>(ce::getArgs(entry.compact).size()), 6);
     ASSERT_TRUE(analyzer.structuralCompiler.buildTableJoin(tableJoinKey({andGate, xorGate}, {})).compact.empty());
@@ -2598,6 +2858,72 @@ TEST(table_join, two_gate_cohorts_join_without_an_inequality) {
     ASSERT_TRUE(sawRow);
 }
 
+// Two table cohorts of one scope whose registered join, filled, is the first
+// table itself: nothing is deposited and no history row is written; the
+// first cohort keeps its four pending cases, its level row and its staged
+// entry, so it releases its case in this drain; the second cohort loses its
+// pending cases and its level row, keeps its count row, and its staged entry
+// becomes 0.
+TEST(table_join, a_join_that_is_one_of_its_own_tables_keeps_that_tables_cases) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    const auto guarded = tableJoinGuardedTables(analyzer);
+    const std::string first = std::min(guarded.first, guarded.second);
+    const std::string second = std::max(guarded.first, guarded.second);
+    gl::Memory memory;
+    memory.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
+    const int32_t firstCohort = tableJoinCohort(memory, first, 3);
+    const int32_t secondCohort = tableJoinCohort(memory, second, 5);
+
+    // The registered join is the first table with its arguments as
+    // placeholders: the key numbers the arguments by first appearance, and
+    // the first table in text order comes first.
+    std::vector<std::string> names;
+    std::string compact = "(" + gl::extractExpressionUniversalSpan(gl::StrSpan(first)).toStdString() + "[";
+    bool firstArgument = true;
+    for (const std::string& argument : ce::getArgs(first)) {
+        auto found = std::find(names.begin(), names.end(), argument);
+        if (found == names.end()) {
+            names.push_back(argument);
+            found = names.end() - 1;
+        }
+        compact += (firstArgument ? "tj" : ",tj") + std::to_string(found - names.begin() + 1);
+        firstArgument = false;
+    }
+    compact += "])";
+    for (const std::string& argument : ce::getArgs(second))
+        if (std::find(names.begin(), names.end(), argument) == names.end()) names.push_back(argument);
+    gl::CompiledDefinitionRegistry::TableJoinEntry entry;
+    entry.compact = compact;
+    entry.arity = static_cast<int>(names.size());
+    gl::CompiledDefinitionFixture::tableJoins(analyzer.definitions).emplace(
+        tableJoinKey({first, second}, {"2", "6"}), entry);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
+
+    gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(strings);
+    int32_t staged[2] = { firstCohort, secondCohort };
+    ASSERT_EQ(analyzer.caseProcessor.joinTableCohorts(memory, staged, 2, strings), 0);
+    ASSERT_TRUE(memory.mutatedThisBurst);
+    ASSERT_EQ(((memory).pendingOrReleases).count(), 0);
+    ASSERT_EQ(staged[0], firstCohort);
+    ASSERT_EQ(staged[1], 0);
+    const int32_t firstPending = ((memory).orPendingBranches).lookup(firstCohort);
+    ASSERT_TRUE(firstPending != 0);
+    ASSERT_EQ(((memory).orPendingBranches).runLen(firstPending), 4);
+    const int32_t firstLevels = ((memory).orPendingLevels).lookup(firstCohort);
+    ASSERT_TRUE(firstLevels != 0);
+    ASSERT_EQ(((memory).orPendingLevels).runLen(firstLevels), 1);
+    ASSERT_EQ(((memory).orPendingLevels).valueAt(firstLevels, 0), 3);
+    ASSERT_TRUE(((memory).orDisjunctCount).lookup(firstCohort) != 0);
+    ASSERT_EQ(((memory).orPendingBranches).lookup(secondCohort), 0);
+    ASSERT_EQ(((memory).orPendingLevels).lookup(secondCohort), 0);
+    ASSERT_TRUE(((memory).orDisjunctCount).lookup(secondCohort) != 0);
+    ASSERT_TRUE(gl::decodeInternalMailStatements(((memory).sameIterationInternalMail), ((memory).nameMap)).empty());
+    ASSERT_TRUE(gl::decodeInternalMailOrigins(((memory).sameIterationInternalMail), ((memory).originInterner)).empty());
+}
+
 // A joined table is a case table: it keeps the K-rules of its mint, and the
 // closure seam compiles no reduced or and no subset-exclusion rule for it.
 TEST(table_join, a_joined_table_is_a_case_table_without_reduced_ors) {
@@ -2650,4 +2976,839 @@ TEST(table_join, a_case_table_fires_only_when_one_row_is_left) {
     const auto heads = firingHeads(analyzer, ((mb).sameIterationInternalMail));
     ASSERT_EQ(heads.size(), size_t{1});
     ASSERT_EQ(heads[0].original, std::string("(in[c,N])"));
+}
+
+TEST(or_implication_matching, non_main_class_scope_count_and_direct_source_leaf_fast_path) {
+    gl::tests::ProverFixture ana("Peano");
+    ana.parameters.trackHistory = false;
+    auto& mb = ana.body;
+    const auto main = gl::NameMap::MAIN_ID;
+    const auto name = ana.orRuleCompiler.findOrMintOrOperator(
+        {"(in[u_1,u_2])", "(in[u_3,u_2])"}, 3);
+    const auto mainOr = putFiringFact(ana, "(" + name + "[a,b,c])", "main", true);
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(ana.orImplicationProcessor, mb);
+    auto& index = mb.orImplicationMatches;
+    ASSERT_EQ(index.nonMainClassScopeCount, 0);
+    ASSERT_EQ(index.projections.count(), 0);
+    const auto child = mb.nameMap.encodePush(main, "proj_child");
+    ana.canonicalizer.initializeCanonicalScope(mb, child);
+    putOrClasses(mb, child, {{"b", "z"}});
+    index.recordClassScope(mb.nameMap.encode("b"), child);
+    ASSERT_TRUE(index.nonMainClassScopeCount > 0);
+    const auto mainViewId = index.viewIds.find(gl::OrViewIdentity::sourceLeaf(mainOr, main, 0));
+    ASSERT_TRUE(mainViewId != nullptr && *mainViewId >= 0);
+    gl::tests::OrImplicationProcessorFixture::projectOrUser(ana.orImplicationProcessor, mb, index, *mainViewId);
+    ASSERT_FALSE(index.projections.empty());
+    index.clear();
+    ASSERT_EQ(index.nonMainClassScopeCount, 0);
+    ASSERT_FALSE(index.symmetricSourcesBuilt);
+}
+
+TEST(or_implications_symmetry, incremental_symmetric_sources_preserves_insertion_tie_break) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string sym = symmetricSourceOperator(analyzer);
+    const std::string asym = analyzer.orRuleCompiler.findOrMintOrOperator(
+        {"(in[u_1,u_2])", "!(in[u_3,u_2])"}, 3);
+    auto& mb = analyzer.body;
+    const auto s1 = putFiringFact(analyzer, "(" + sym + "[b,a,f])", "main", true);
+    putFiringFact(analyzer, "(" + asym + "[a,b,f])", "main", true);
+    gl::tests::OrImplicationProcessorFixture::retireDuplicateOrSources(analyzer.orImplicationProcessor, mb);
+    ASSERT_TRUE(mb.orImplicationMatches.symmetricSourcesBuilt);
+    ASSERT_EQ(mb.orImplicationMatches.symmetricSources.count(), 1);
+    const auto s2 = putFiringFact(analyzer, "(" + sym + "[a,b,f])", "main", true);
+    gl::tests::OrImplicationProcessorFixture::retireDuplicateOrSources(analyzer.orImplicationProcessor, mb);
+    ASSERT_EQ(mb.orImplicationMatches.symmetricSources.count(), 1);
+    ASSERT_TRUE(mb.orImplications.find(s1) != nullptr);
+    ASSERT_TRUE(mb.orImplications.find(s2) == nullptr);
+}
+
+TEST(or_implications_symmetry, retired_symmetric_source_reactivates_at_end_matching_rebuild) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string sym = symmetricSourceOperator(analyzer);
+    auto& mb = analyzer.body;
+    const auto s1 = putFiringFact(analyzer, "(" + sym + "[a,b,f])", "main", true);
+    const auto s2 = putFiringFact(analyzer, "(" + sym + "[b,a,f])", "main", true);
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
+    ASSERT_TRUE(mb.orImplications.find(s1) != nullptr);
+    ASSERT_TRUE(mb.orImplications.find(s2) == nullptr);
+    ASSERT_EQ(mb.orImplicationMatches.symmetricSources.count(), 1);
+    ASSERT_TRUE(mb.orImplicationMatches.hasRawChanges());
+    mb.orImplicationMatches.markRawClean();
+    ASSERT_FALSE(mb.orImplicationMatches.hasRawChanges());
+
+    // Retire s1 cleanly via the same-equivalence canonicalization path after adding s3, then re-activate s2.
+    gl::tests::OrImplicationProcessorFixture::retireOrImplicationSource(analyzer.orImplicationProcessor, mb, s1);
+    ASSERT_EQ(mb.orImplicationMatches.symmetricSources.count(), 0);
+    ASSERT_TRUE(mb.orImplicationMatches.hasRawChanges());
+
+    const auto s3 = putFiringFact(analyzer, "(" + sym + "[c,d,f])", "main", true);
+    putOrClasses(mb, gl::NameMap::MAIN_ID, {{"a", "c"}, {"b", "d"}});
+    // Re-insert s2 (was compacted out by compactRetired when s1 retired or below); must append AFTER s3.
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
+    const auto s2Reactivated = putFiringFact(analyzer, "(" + sym + "[b,a,f])", "main", true);
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
+    ASSERT_TRUE(mb.orImplications.find(s3) != nullptr);
+    ASSERT_TRUE(mb.orImplications.find(s2Reactivated) == nullptr);
+}
+
+TEST(or_implication_postings, fused_storage_single_probe_insert_and_retire) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{8 << 20, 1 << 18});
+    gl::LbArena arena(&manager);
+    gl::FusedPostingStorage<int64_t, 2> store(&arena);
+
+    int32_t emptyBucket = -1;
+    ASSERT_EQ(store.findWithBucket(11, 100, emptyBucket), -1);
+    ASSERT_EQ(emptyBucket, -1);
+
+    const int32_t s0 = store.insertIfAbsent(11, 100);
+    ASSERT_TRUE(s0 >= 0);
+    ASSERT_EQ(store.insertIfAbsent(11, 100), -1);
+
+    const int32_t s1 = store.insertIfAbsent(11, 200);
+    ASSERT_TRUE(s1 >= 0 && s1 != s0);
+    ASSERT_EQ(store.size(), 2);
+
+    int32_t bucket = -1;
+    ASSERT_EQ(store.findWithBucket(11, 100, bucket), s0);
+    ASSERT_TRUE(bucket >= 0);
+    store.retireAt(s0, bucket);
+    ASSERT_EQ(store.size(), 1);
+    ASSERT_EQ(store.find(11, 100), -1);
+
+    const int32_t sReused = store.insertIfAbsent(22, 300);
+    ASSERT_EQ(sReused, s0);
+    ASSERT_EQ(store.size(), 2);
+    for (int i = 0; i < 40; ++i) {
+        ASSERT_TRUE(store.insertIfAbsent(1000 + i, 2000 + i) >= 0);
+    }
+    ASSERT_EQ(store.size(), 42);
+    ASSERT_TRUE(store.find(11, 200) == s1);
+    ASSERT_TRUE(store.find(22, 300) == s0);
+}
+
+TEST(or_implications_projection, ignored_non_main_scope_skips_projection_and_live_child_binds_all_leaves) {
+    gl::tests::ProverFixture ana("Peano");
+    auto& mb = ana.body;
+    const auto main = gl::NameMap::MAIN_ID;
+    const auto orName = ana.orRuleCompiler.findOrMintOrOperator(
+        {"(in[u_1,u_2])", "(in[u_3,u_2])", "(in[u_4,u_2])"}, 4);
+    const std::string srcExpr = "(" + orName + "[a,b,c,d])";
+    const auto mainOr = putFiringFact(ana, srcExpr, "main", true);
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(ana.orImplicationProcessor, mb);
+    auto& index = mb.orImplicationMatches;
+    ASSERT_FALSE(gl::tests::OrImplicationProcessorFixture::hasLiveNonMainClassScope(ana.orImplicationProcessor, mb, index));
+
+    const auto ignoredChild = mb.nameMap.encodePush(main, "ignored_child");
+    gl::DirtyState rootDirty = gl::DirtyState::Clean;
+    gl::TypedColdSet<gl::NameId> ignoredRoots(&mb.lbMemory.manager, &rootDirty);
+    ignoredRoots.mint(ignoredChild);
+    mb.phase3IgnoredOrRoots = &ignoredRoots.inner();
+    putOrClasses(mb, ignoredChild, {{"b", "z"}});
+    index.recordClassScope(mb.nameMap.encode("b"), ignoredChild);
+    ASSERT_TRUE(index.nonMainClassScopes.contains(ignoredChild));
+    ASSERT_FALSE(gl::tests::OrImplicationProcessorFixture::hasLiveNonMainClassScope(ana.orImplicationProcessor, mb, index));
+
+    const auto liveChild = mb.nameMap.encodePush(main, "live_child");
+    putOrClasses(mb, liveChild, {{"b", "y"}});
+    index.recordClassScope(mb.nameMap.encode("b"), liveChild);
+    ASSERT_TRUE(gl::tests::OrImplicationProcessorFixture::hasLiveNonMainClassScope(ana.orImplicationProcessor, mb, index));
+
+    index.projections.mint(gl::OrViewIdentity::sourceLeaf(mainOr, liveChild, 0));
+    gl::tests::OrImplicationProcessorFixture::refreshOrCanonicalViews(ana.orImplicationProcessor, mb, index, true);
+    mb.phase3IgnoredOrRoots = nullptr;
+    for (int32_t leaf = 0; leaf < 3; ++leaf) {
+        const int32_t* vid = index.viewIds.find(gl::OrViewIdentity::sourceLeaf(mainOr, liveChild, leaf));
+        ASSERT_TRUE(vid != nullptr && *vid >= 0);
+    }
+}
+
+TEST(or_implications_firing, materialize_no_history_handles_known_and_reduced_heads) {
+    gl::tests::ProverFixture ana("Peano");
+    ana.parameters.trackHistory = false;
+    auto& mb = ana.body;
+    const auto orName = ana.orRuleCompiler.findOrMintOrOperator(
+        {"(in[u_1,u_4])", "(in[u_2,u_4])", "(in[u_3,u_4])"}, 4);
+    ana.orRuleCompiler.preMintReducedOrs();
+    const std::string srcExpr = "(" + orName + "[a,b,c,d])";
+    const auto srcKey = putFiringFact(ana, srcExpr, "main", true);
+    putFiringFact(ana, "!(in[a,d])");
+    putFiringFact(ana, "!(in[b,d])");
+    putFiringFact(ana, "(in[c,d])");
+
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(ana.orImplicationProcessor, mb);
+    gl::OrImplicationSelection sel;
+    ASSERT_TRUE(gl::tests::OrImplicationProcessorFixture::selectOrImplication(
+        ana.orImplicationProcessor, mb, srcKey, gl::NameMap::MAIN_ID, sel));
+    ASSERT_EQ(sel.survivors, 1);
+    ASSERT_TRUE(gl::tests::OrImplicationProcessorFixture::materializeOrImplication(
+        ana.orImplicationProcessor, mb, sel, mb.sameIterationInternalMail));
+    ASSERT_TRUE(mb.orImplications.find(srcKey) == nullptr);
+
+    const std::string srcExpr2 = "(" + orName + "[p,q,r,d])";
+    const auto srcKey2 = putFiringFact(ana, srcExpr2, "main", true);
+    putFiringFact(ana, "!(in[p,d])");
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(ana.orImplicationProcessor, mb);
+    gl::OrImplicationSelection sel2;
+    ASSERT_TRUE(gl::tests::OrImplicationProcessorFixture::selectOrImplication(
+        ana.orImplicationProcessor, mb, srcKey2, gl::NameMap::MAIN_ID, sel2));
+    ASSERT_EQ(sel2.survivors, 2);
+    ASSERT_TRUE(gl::tests::OrImplicationProcessorFixture::materializeOrImplication(
+        ana.orImplicationProcessor, mb, sel2, mb.sameIterationInternalMail));
+    ASSERT_TRUE(mb.orImplications.find(srcKey2) == nullptr);
+}
+
+TEST(or_implications_lookup, canonical_or_form_id_fast_collects_tokens_and_falls_back_on_weak_or_rewrite) {
+    gl::tests::ProverFixture ana("Peano");
+    auto& mb = ana.body;
+    const auto idA = mb.nameMap.encode("a");
+    const auto idB = mb.nameMap.encode("b");
+    const auto idC = mb.nameMap.encode("c");
+    putOrClasses(mb, gl::NameMap::MAIN_ID, {{"a", "b"}});
+
+    gl::NameId toks[32];
+    int32_t tokCount = 0;
+    bool allFound = false;
+
+    const auto anchorId = mb.nameMap.encode("(Anchor[b,1])");
+    ASSERT_EQ(gl::tests::OrImplicationProcessorFixture::canonicalOrFormIdFast(
+        ana.orImplicationProcessor, mb, anchorId, gl::NameMap::MAIN_ID, toks, tokCount, allFound),
+        anchorId);
+    ASSERT_FALSE(allFound);
+
+    const auto canonExprId = mb.nameMap.encode("(in[a,c])");
+    const auto gotCanon = gl::tests::OrImplicationProcessorFixture::canonicalOrFormIdFast(
+        ana.orImplicationProcessor, mb, canonExprId, gl::NameMap::MAIN_ID, toks, tokCount, allFound);
+    ASSERT_EQ(gotCanon, canonExprId);
+    ASSERT_TRUE(allFound);
+    ASSERT_EQ(tokCount, 2);
+    ASSERT_EQ(toks[0], idA);
+    ASSERT_EQ(toks[1], idC);
+
+    const auto rewriteExprId = mb.nameMap.encode("(in[b,c])");
+    const auto gotRewrite = gl::tests::OrImplicationProcessorFixture::canonicalOrFormIdFast(
+        ana.orImplicationProcessor, mb, rewriteExprId, gl::NameMap::MAIN_ID, toks, tokCount, allFound);
+    ASSERT_EQ(gotRewrite, canonExprId);
+    ASSERT_FALSE(allFound);
+    ASSERT_EQ(gotRewrite, gl::tests::OrImplicationProcessorFixture::canonicalOrFormId(
+        ana.orImplicationProcessor, mb, rewriteExprId, gl::NameMap::MAIN_ID));
+    ASSERT_NE(idB, idA);
+}
+
+namespace {
+// What the lean refuter choice tests compare with the switch on and off: the
+// block's deload image, its names, the history, the internal mail (statements
+// with levels, and history rows), the OR sources still active, and the
+// dead-branch and release inboxes in mint order.
+struct OrLeanState {
+    std::vector<std::string> dump;
+    std::vector<std::string> names;
+    std::string history;
+    std::string mail;
+    std::vector<int64_t> sources;
+    std::vector<int64_t> inboxes;
+};
+
+std::string orLeanRows(const std::vector<std::pair<std::string, std::vector<gl::ExpressionWithValidity>>>& rows) {
+    std::string text;
+    for (const auto& row : rows) {
+        text += row.first + "(";
+        for (const auto& dependency : row.second)
+            text += dependency.original + "@" + dependency.validityName + ",";
+        text += ")";
+    }
+    return text;
+}
+
+OrLeanState orLeanState(gl::tests::ProverFixture& analyzer, const std::string& tag) {
+    gl::Memory& mb = analyzer.body;
+    OrLeanState state;
+    const std::filesystem::path directory = std::filesystem::path(".debug") / ("test_or_lean_" + tag);
+    std::error_code error;
+    std::filesystem::remove_all(directory, error);
+    std::filesystem::create_directories(directory, error);
+    for (const std::string& file : gl::lbdeload::dumpLbMemory(mb.lbMemory, "or_lean", 0,
+             directory, 1 << 18)) {
+        std::ifstream in(directory / file, std::ios::binary);
+        state.dump.emplace_back((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    for (gl::NameId id = 1; id <= mb.nameMap.nameCount(); ++id) state.names.push_back(mb.nameMap.decode(id));
+    for (const auto& entry : gl::decodeOriginMapSorted(mb.exprOriginMap, mb.originInterner))
+        state.history += entry.first.first + "@" + entry.first.second + ":" + orLeanRows(entry.second) + "\n";
+    const gl::Mail mail = gl::makeHeapMail(mb.sameIterationInternalMail, mb.nameMap, mb.originInterner);
+    for (const auto& statement : mail.statements) {
+        state.mail += statement.first.original + "@" + statement.first.validityName + "[";
+        for (int level : statement.second) state.mail += std::to_string(level) + ",";
+        state.mail += "]\n";
+    }
+    for (const auto& origin : mail.exprOriginMap)
+        state.mail += origin.first.original + "@" + origin.first.validityName + ":" + orLeanRows(origin.second) + "\n";
+    for (int32_t id = 1; id <= mb.orImplications.sources.count(); ++id) {
+        const int64_t key = mb.orImplications.sources.keyAt(id);
+        if (mb.orImplications.find(key) != nullptr) state.sources.push_back(key);
+    }
+    for (int32_t i = 1; i <= mb.pendingDeadOrBranches.count(); ++i)
+        state.inboxes.push_back(mb.pendingDeadOrBranches.keyAt(i));
+    state.inboxes.push_back(-1);
+    for (int32_t i = 1; i <= mb.pendingOrReleases.count(); ++i)
+        state.inboxes.push_back(mb.pendingOrReleases.keyAt(i));
+    return state;
+}
+
+// Run @p scenario in a fresh block with the lean switch at @p lean and record
+// the block afterwards. The lean run carries the verify mode: every entry with
+// several carriers also runs the full walk and asserts the same choice.
+template <class Scenario>
+OrLeanState orLeanScenario(bool lean, const std::string& tag, Scenario&& scenario) {
+    gl::tests::ProverFixture analyzer(std::string("Peano"));
+    analyzer.parameters.trackHistory = true;
+    scenario(analyzer);
+    return orLeanState(analyzer, tag + (lean ? "_lean" : "_full"));
+}
+
+template <class Scenario>
+void expectSameOrLeanBlocks(const std::string& tag, Scenario&& scenario) {
+    const OrLeanState lean = orLeanScenario(true, tag, scenario);
+    const OrLeanState full = orLeanScenario(false, tag, scenario);
+    ASSERT_TRUE(lean.names == full.names);
+    ASSERT_TRUE(lean.history == full.history);
+    ASSERT_TRUE(lean.mail == full.mail);
+    ASSERT_TRUE(lean.sources == full.sources);
+    ASSERT_TRUE(lean.inboxes == full.inboxes);
+    ASSERT_EQ(lean.dump.size(), full.dump.size());
+    for (std::size_t f = 0; f < lean.dump.size(); ++f) ASSERT_TRUE(lean.dump[f] == full.dump[f]);
+}
+
+std::string orLeanEnvironmentValue(const char* name) {
+#ifdef _WIN32
+    char value[64]{};
+    std::size_t required = 0;
+    const errno_t status = getenv_s(&required, value, sizeof(value), name);
+    assert(status == 0);
+    (void)status;
+    return required == 0 ? std::string() : std::string(value);
+#else
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string() : std::string(value);
+#endif
+}
+
+// The two-leaf OR `(in[x,N]) or (in[N,x])` over x.
+std::string orLeanBinaryOperator(gl::tests::ProverFixture& analyzer) {
+    return analyzer.orRuleCompiler.findOrMintOrOperator({"(in[u_1,u_2])", "(in[u_2,u_1])"}, 2);
+}
+
+// Known facts `!(in[x,N])` for every x of @p names with the given locality,
+// then the equalities that put a (the sources' argument) and all of @p names
+// in one class at main.
+void orLeanSpellings(gl::tests::ProverFixture& analyzer, const std::vector<std::string>& names,
+                     const std::vector<bool>& local, bool localEqualities, const std::string& scope = "main") {
+    for (std::size_t i = 0; i < names.size(); ++i)
+        putFiringFact(analyzer, "!(in[" + names[i] + ",N])", scope, false, local[i]);
+    std::vector<std::string> members = names;
+    if (members.front() != "a") members.insert(members.begin(), "a");
+    for (std::size_t i = 1; i < members.size(); ++i)
+        putFiringFact(analyzer, "(=[" + members[i - 1] + "," + members[i] + "])", "main", false, localEqualities);
+}
+
+int64_t orLeanEntryOf(gl::tests::ProverFixture& analyzer, const std::string& spelling) {
+    gl::Memory& mb = analyzer.body;
+    const gl::NameId canonical = gl::tests::OrImplicationProcessorFixture::canonicalOrFormId(
+        analyzer.orImplicationProcessor, mb, mb.nameMap.lookup(spelling), gl::NameMap::MAIN_ID);
+    return gl::packInt32Pair(canonical, gl::NameMap::MAIN_ID);
+}
+
+gl::OrCarrierChoice orLeanRepresentative(gl::tests::ProverFixture& analyzer, int64_t entryKey,
+                                         gl::NameId scope = gl::NameMap::MAIN_ID) {
+    gl::Memory& mb = analyzer.body;
+    const gl::OrCanonicalCache* entry = mb.orImplicationMatches.caches().find(entryKey);
+    assert(entry != nullptr && entry->factCarriers > 0);
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    return gl::tests::OrImplicationProcessorFixture::orEntryRepresentative(analyzer.orImplicationProcessor,
+        mb, mb.orImplicationMatches, entryKey, scope, entry->canonicalId,
+        entry->factCarriers, arena);
+}
+} // namespace
+
+// An entry's representative is the first carrier of the tie order (spelling,
+// then owner scope) that is local by its flag or by local rewriting
+// equalities, else the first carrier; the walk also passes the four carriers
+// it finds by scanning and continues in the sorted order, and returns the
+// first carrier when the sorted rest holds no local one. The representative
+// carries the entry's carrier count.
+TEST(or_lean_selection, representative_is_the_first_local_carrier_of_the_tie_order) {
+    struct Case {
+        std::vector<std::string> names;
+        std::vector<bool> local;
+        bool localEqualities;
+        std::string expected;
+        bool expectedLocal;
+    };
+    const std::vector<Case> cases = {
+        // The first carrier is local by its flag.
+        {{"b", "c", "d"}, {true, false, false}, false, "!(in[b,N])", true},
+        // The second one is.
+        {{"b", "c", "d"}, {false, true, false}, false, "!(in[c,N])", true},
+        // None is: the first carrier.
+        {{"b", "c", "d"}, {false, false, false}, false, "!(in[b,N])", false},
+        // Local rewriting equalities: every spelling but the canonical one
+        // is local; the first local one is read below.
+        {{"a", "b", "c"}, {false, false, false}, true, "", true},
+        // Six carriers before the local one: past the scanned steps.
+        {{"b", "c", "d", "e", "f", "g", "h"}, {false, false, false, false, false, false, true}, false,
+         "!(in[h,N])", true},
+        // Seven carriers, none local: the sorted rest ends without one.
+        {{"b", "c", "d", "e", "f", "g", "h"}, {false, false, false, false, false, false, false}, false,
+         "!(in[b,N])", false},
+    };
+    for (const Case& test : cases) {
+        gl::tests::ProverFixture analyzer(std::string("Peano"));
+        analyzer.parameters.trackHistory = false;
+        gl::Memory& mb = analyzer.body;
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, false);
+        orLeanSpellings(analyzer, test.names, test.local, test.localEqualities);
+        gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(analyzer.orImplicationProcessor, mb);
+        const int64_t entryKey = orLeanEntryOf(analyzer, "!(in[" + test.names[0] + ",N])");
+        const gl::OrCanonicalCache* entry = mb.orImplicationMatches.caches().find(entryKey);
+        ASSERT_TRUE(entry != nullptr);
+        ASSERT_EQ(entry->factCarriers, static_cast<int32_t>(test.names.size()));
+        const gl::OrCarrierChoice representative = orLeanRepresentative(analyzer, entryKey);
+        // With local rewriting equalities the first carrier is local unless
+        // it is the canonical spelling itself.
+        const std::string expected = !test.expected.empty() ? test.expected
+            : static_cast<gl::NameId>(static_cast<uint64_t>(entryKey) >> 32) == mb.nameMap.lookup("!(in[a,N])")
+                ? std::string("!(in[b,N])") : std::string("!(in[a,N])");
+        ASSERT_EQ(representative.owner, gl::packInt32Pair(mb.nameMap.lookup(expected), gl::NameMap::MAIN_ID));
+        ASSERT_EQ(representative.local != 0, test.expectedLocal);
+        ASSERT_EQ(representative.carriers, entry->factCarriers);
+    }
+}
+
+// Two carriers with one spelling, owned at main and at a child scope: the
+// owner scope's text decides their tie order, and the representative is the
+// first of them that is local.
+TEST(or_lean_selection, representative_breaks_a_spelling_tie_by_owner_scope) {
+    for (const bool firstLocal : {true, false}) {
+        gl::tests::ProverFixture analyzer(std::string("Peano"));
+        analyzer.parameters.trackHistory = false;
+        gl::Memory& mb = analyzer.body;
+        auto& index = mb.orImplicationMatches;
+        const gl::NameId main = gl::NameMap::MAIN_ID;
+        const gl::NameId child = mb.nameMap.encodePush(main, "or_lean_tie_child");
+        const gl::NameId fact = mb.nameMap.encode("!(in[a,N])");
+        const int64_t atMain = gl::packInt32Pair(fact, main);
+        const int64_t atChild = gl::packInt32Pair(fact, child);
+        const bool mainFirst = mb.nameMap.decode(main) < mb.nameMap.decode(child);
+        const int64_t first = mainFirst ? atMain : atChild;
+        const int64_t second = mainFirst ? atChild : atMain;
+        gl::upsertStatementKey(mb.intKnownStatements, first, firstLocal);
+        gl::upsertStatementKey(mb.intKnownStatements, second, true);
+        for (const int64_t owner : {atMain, atChild})
+            gl::tests::OrImplicationProcessorFixture::bindOrCanonicalView(analyzer.orImplicationProcessor,
+                mb, index, gl::OrViewIdentity::knownFact(owner, child), fact);
+        const int32_t* view = index.viewIds.find(gl::OrViewIdentity::knownFact(atChild, child));
+        ASSERT_TRUE(view != nullptr && *view >= 0);
+        const int64_t entryKey = index.views[*view].cacheKey;
+        const gl::OrCanonicalCache* entry = index.caches().find(entryKey);
+        ASSERT_TRUE(entry != nullptr);
+        ASSERT_EQ(entry->factCarriers, 2);
+        ASSERT_EQ(entry->canonicalId, fact);
+        const gl::OrCarrierChoice representative = orLeanRepresentative(analyzer, entryKey, child);
+        ASSERT_EQ(representative.owner, firstLocal ? first : second);
+        ASSERT_EQ(representative.local, 1);
+        ASSERT_EQ(representative.carriers, 2);
+    }
+}
+
+// The drain leaves the same block with the lean choice and the full walk:
+// the representative found first, second, past the scanned steps, by a local
+// rewriting equality, not at all (a local source fires on the first carrier),
+// shared by two sources in one pass, and read again by the same source at a
+// child scope in the same pass. The lean runs carry the verify mode, so each
+// lean choice is also asserted equal to the full walk's.
+TEST(or_lean_selection, drains_leave_the_same_block_with_and_without_the_lean_choice) {
+    expectSameOrLeanBlocks("first_local", [](gl::tests::ProverFixture& analyzer) {
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, false);
+        orLeanSpellings(analyzer, {"b", "c", "d"}, {true, false, false}, false);
+        analyzer.orImplicationProcessor.drainOrImplications(analyzer.body, analyzer.body.sameIterationInternalMail);
+        ASSERT_FALSE(analyzer.body.sameIterationInternalMail.statementsEmpty());
+    });
+    expectSameOrLeanBlocks("second_local", [](gl::tests::ProverFixture& analyzer) {
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, false);
+        orLeanSpellings(analyzer, {"b", "c", "d"}, {false, true, false}, false);
+        analyzer.orImplicationProcessor.drainOrImplications(analyzer.body, analyzer.body.sameIterationInternalMail);
+        ASSERT_FALSE(analyzer.body.sameIterationInternalMail.statementsEmpty());
+    });
+    expectSameOrLeanBlocks("long_walk", [](gl::tests::ProverFixture& analyzer) {
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, false);
+        orLeanSpellings(analyzer, {"b", "c", "d", "e", "f", "g", "h"},
+            {false, false, false, false, false, false, true}, false);
+        analyzer.orImplicationProcessor.drainOrImplications(analyzer.body, analyzer.body.sameIterationInternalMail);
+        ASSERT_FALSE(analyzer.body.sameIterationInternalMail.statementsEmpty());
+    });
+    expectSameOrLeanBlocks("rewrite_local", [](gl::tests::ProverFixture& analyzer) {
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, false);
+        orLeanSpellings(analyzer, {"a", "b", "c"}, {false, false, false}, true);
+        analyzer.orImplicationProcessor.drainOrImplications(analyzer.body, analyzer.body.sameIterationInternalMail);
+        ASSERT_FALSE(analyzer.body.sameIterationInternalMail.statementsEmpty());
+    });
+    expectSameOrLeanBlocks("none_local", [](gl::tests::ProverFixture& analyzer) {
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, true);
+        orLeanSpellings(analyzer, {"b", "c", "d"}, {false, false, false}, false);
+        analyzer.orImplicationProcessor.drainOrImplications(analyzer.body, analyzer.body.sameIterationInternalMail);
+        ASSERT_FALSE(analyzer.body.sameIterationInternalMail.statementsEmpty());
+    });
+    expectSameOrLeanBlocks("shared_entry", [](gl::tests::ProverFixture& analyzer) {
+        const std::string binary = orLeanBinaryOperator(analyzer);
+        const std::string ternary = analyzer.orRuleCompiler.findOrMintOrOperator(
+            {"(in[u_1,u_2])", "(in[u_2,u_3])"}, 3);
+        putFiringFact(analyzer, "(" + binary + "[a,N])", "main", true, false);
+        putFiringFact(analyzer, "(" + ternary + "[a,N,e])", "main", true, false);
+        orLeanSpellings(analyzer, {"b", "c", "d"}, {false, true, false}, false);
+        analyzer.orImplicationProcessor.drainOrImplications(analyzer.body, analyzer.body.sameIterationInternalMail);
+        ASSERT_FALSE(analyzer.body.sameIterationInternalMail.statementsEmpty());
+    });
+    expectSameOrLeanBlocks("child_scope", [](gl::tests::ProverFixture& analyzer) {
+        gl::Memory& mb = analyzer.body;
+        const gl::NameId child = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, "or_lean_child");
+        const std::string childName = mb.nameMap.decode(child);
+        const std::string name = orLeanBinaryOperator(analyzer);
+        putFiringFact(analyzer, "(" + name + "[a,N])", "main", true, false);
+        orLeanSpellings(analyzer, {"b", "c", "d"}, {false, false, false}, false);
+        putFiringFact(analyzer, "!(in[N,a])", childName, false, true);
+        analyzer.orImplicationProcessor.drainOrImplications(mb, mb.sameIterationInternalMail);
+        ASSERT_FALSE(mb.sameIterationInternalMail.statementsEmpty());
+    });
+}
+
+// OR-implication hypothetical-scope isolation (D-1163):
+// materializing into a `_hypo_` `resultScope` rejects non-anchor ancestor
+// refuters and non-`main` ancestor OR sources while allowing same-scope
+// `_hypo_` or `main` OR sources with `_hypo_` refuters.
+TEST(or_implication_postings, hypo_result_isolation_blocks_ancestor_refuters_and_non_main_or_sources) {
+    const auto runCase = [](bool sourceAtMain, bool sourceAtContra, bool refuterAtMain,
+                            bool expectOk, const std::string& expectedHeadScope) {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = false;
+        auto& mb = analyzer.body;
+        const gl::NameId contraId = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("contradiction_(g[a])"));
+        analyzer.canonicalizer.initializeCanonicalScope(mb, contraId);
+        const gl::NameId hypoId = mb.nameMap.encodePush(contraId, gl::StrSpan("_var0_a_hypo_(p[a])"));
+        analyzer.canonicalizer.initializeCanonicalScope(mb, hypoId);
+        const std::string contraScope = mb.nameMap.decode(contraId);
+        const std::string hypoScope = mb.nameMap.decode(hypoId);
+
+        const std::string orName = analyzer.orRuleCompiler.findOrMintOrOperator(
+            {"(in[u_1,u_2])", "(in[u_2,u_1])"}, 2);
+        const std::string& sourceScope = sourceAtMain ? std::string("main")
+            : (sourceAtContra ? contraScope : hypoScope);
+        const std::string& refuterScope = refuterAtMain ? std::string("main") : hypoScope;
+
+        const int64_t key = putFiringFact(analyzer, "(" + orName + "[a,N])", sourceScope, true, true);
+        putFiringFact(analyzer, "!(in[a,N])", refuterScope, false, true);
+        gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(
+            analyzer.orImplicationProcessor, mb);
+
+        gl::OrImplicationSelection selection;
+        ASSERT_TRUE(gl::tests::OrImplicationProcessorFixture::selectOrImplication(
+            analyzer.orImplicationProcessor, mb, key, hypoId, selection));
+        const bool ok = gl::tests::OrImplicationProcessorFixture::materializeOrImplication(
+            analyzer.orImplicationProcessor, mb, selection, mb.sameIterationInternalMail);
+        ASSERT_EQ(ok, expectOk);
+        const auto heads = firingHeads(analyzer, mb.sameIterationInternalMail);
+        if (!expectOk) {
+            ASSERT_TRUE(heads.empty());
+            ASSERT_TRUE(mb.orImplications.find(key) != nullptr);
+        } else {
+            ASSERT_EQ(heads.size(), std::size_t{ 1 });
+            ASSERT_EQ(heads[0].original, std::string("(in[N,a])"));
+            const std::string targetScope = expectedHeadScope == "hypo" ? hypoScope : expectedHeadScope;
+            ASSERT_EQ(heads[0].validityName, targetScope);
+        }
+    };
+
+    // (a) OR source at _hypo_, non-anchor refuter at main -> blocked.
+    runCase(/*sourceAtMain=*/false, /*sourceAtContra=*/false, /*refuterAtMain=*/true,
+            /*expectOk=*/false, "");
+    // (b) OR source at non-main ancestor (contra), refuter at _hypo_ -> blocked.
+    runCase(/*sourceAtMain=*/false, /*sourceAtContra=*/true, /*refuterAtMain=*/false,
+            /*expectOk=*/false, "");
+    // (c) OR source at _hypo_, refuter at _hypo_ -> allowed.
+    runCase(/*sourceAtMain=*/false, /*sourceAtContra=*/false, /*refuterAtMain=*/false,
+            /*expectOk=*/true, "hypo");
+    // (d) OR source at main, refuter at _hypo_ -> allowed.
+    runCase(/*sourceAtMain=*/true, /*sourceAtContra=*/false, /*refuterAtMain=*/false,
+            /*expectOk=*/true, "hypo");
+}
+
+TEST(or_implication_postings, or_view_identity_conjunction_refutation_helpers) {
+    using gl::OrViewIdentity;
+    const int64_t owner = 42;
+    const gl::NameId scope = 7;
+    const gl::NameId target = 11;
+
+    const OrViewIdentity conj0 = OrViewIdentity::conjRefutation(owner, scope, 0);
+    const OrViewIdentity conj5 = OrViewIdentity::conjRefutation(owner, scope, 5);
+    ASSERT_TRUE(conj0.isConjRefutation());
+    ASSERT_TRUE(conj5.isConjRefutation());
+    ASSERT_FALSE(conj0.isFact());
+    ASSERT_FALSE(conj5.isFact());
+    ASSERT_EQ(conj0.leaf, OrViewIdentity::ConjRefuteLeafBase);
+    ASSERT_EQ(conj5.leaf, OrViewIdentity::ConjRefuteLeafBase + 5);
+
+    const OrViewIdentity moved = conj5.atScope(target);
+    ASSERT_EQ(moved.owner, owner);
+    ASSERT_EQ(moved.scope, target);
+    ASSERT_EQ(moved.leaf, conj5.leaf);
+    ASSERT_TRUE(moved.isConjRefutation());
+
+    const OrViewIdentity fact = OrViewIdentity::knownFact(owner, scope);
+    const OrViewIdentity leaf0 = OrViewIdentity::sourceLeaf(owner, scope, 0);
+    const OrViewIdentity leafLast = OrViewIdentity::sourceLeaf(owner, scope, OrViewIdentity::ConjRefuteLeafBase - 1);
+    ASSERT_FALSE(fact.isConjRefutation());
+    ASSERT_FALSE(leaf0.isConjRefutation());
+    ASSERT_FALSE(leafLast.isConjRefutation());
+}
+
+TEST(or_imp_cluster2b, keys_scratch_symmetry_and_and_leaf_refutation) {
+    using gl::tests::OrImplicationProcessorFixture;
+    gl::tests::ProverFixture analyzer("Peano");
+    auto& mb = analyzer.body;
+    const gl::NameId mainId = mb.nameMap.encode("main");
+    const gl::NameId zId = mb.nameMap.encode("zebra_token_long_enough");
+    const gl::NameId aId = mb.nameMap.encode("alpha_token_long_enough");
+    const gl::NameId childId = mb.nameMap.encodePush(mainId, "child_scope_long_enough");
+
+    // packedStatementOriginal / packedStatementScope
+    const int64_t keyZMain = gl::packStatementKey(zId, mainId);
+    const int64_t keyAMain = gl::packStatementKey(aId, mainId);
+    const int64_t keyAChild = gl::packStatementKey(aId, childId);
+    ASSERT_EQ(OrImplicationProcessorFixture::packedStatementOriginal(keyAChild), aId);
+    ASSERT_EQ(OrImplicationProcessorFixture::packedStatementScope(keyAChild), childId);
+
+    // comparePackedStatementKeys (text order overrides NameId order, then scope order)
+    ASSERT_TRUE(OrImplicationProcessorFixture::comparePackedStatementKeys(mb, keyAMain, keyZMain));
+    ASSERT_FALSE(OrImplicationProcessorFixture::comparePackedStatementKeys(mb, keyZMain, keyAMain));
+    ASSERT_TRUE(OrImplicationProcessorFixture::comparePackedStatementKeys(mb, keyAMain, keyAChild));
+    ASSERT_FALSE(OrImplicationProcessorFixture::comparePackedStatementKeys(mb, keyAChild, keyAMain));
+    ASSERT_FALSE(OrImplicationProcessorFixture::comparePackedStatementKeys(mb, keyAMain, keyAMain));
+
+    // copyNameIdToScratch survives subsequent NameMap mints
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchScope stringScope(strings);
+    const gl::ScratchString copied = OrImplicationProcessorFixture::copyNameIdToScratch(mb, zId, strings);
+    mb.nameMap.encode("another_long_token_forcing_growth");
+    ASSERT_TRUE(gl::equalSpans(gl::StrSpan(copied), gl::StrSpan("zebra_token_long_enough", 23)));
+
+    // maxOriginsCap
+    analyzer.parameters.compressor_mode = false;
+    analyzer.parameters.max_origin_per_expr = 11;
+    analyzer.parameters.compressor_max_origins_per_expr = 4;
+    ASSERT_EQ(OrImplicationProcessorFixture::maxOriginsCap(analyzer.orImplicationProcessor), 11);
+    analyzer.parameters.compressor_mode = true;
+    ASSERT_EQ(OrImplicationProcessorFixture::maxOriginsCap(analyzer.orImplicationProcessor), 4);
+    analyzer.parameters.compressor_mode = false;
+
+    // forEachAndLeafRefutation (prepared rows + empty rows) — run before adding
+    // raw synthetic symmetry entities so preMintReducedOrs sees only compiled ORs.
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const gl::StaticLogicalEntity* andEntity =
+        analyzer.definitions.staticImage().compiledEntity(gl::extractExpressionUniversalSpan(gl::StrSpan(fixture.conjunction)));
+    ASSERT_TRUE(andEntity != nullptr);
+    std::vector<std::pair<int32_t, std::string>> emitted;
+    OrImplicationProcessorFixture::forEachAndLeafRefutation(
+        *andEntity, gl::StrSpan(fixture.conjunction), strings,
+        [&](int32_t rowIdx, gl::StrSpan premiseClean) {
+            emitted.emplace_back(rowIdx, std::string(premiseClean.ptr, static_cast<std::size_t>(premiseClean.len)));
+        });
+    ASSERT_EQ(emitted.size(), static_cast<std::size_t>(andEntity->conjunctionRefutations.size()));
+    ASSERT_TRUE(!emitted.empty());
+    gl::StaticLogicalEntity emptyAnd{};
+    emptyAnd.conjunctionRefutationsPrepared = true;
+    int32_t emptyHits = 0;
+    OrImplicationProcessorFixture::forEachAndLeafRefutation(
+        emptyAnd, gl::StrSpan(fixture.conjunction), strings,
+        [&](int32_t, gl::StrSpan) { ++emptyHits; });
+    ASSERT_EQ(emptyHits, 0);
+
+    // isSymmetricOrExpression (non-OR, symmetric OR, asymmetric OR)
+    const std::string nonOr = "(in[a,1])";
+    ASSERT_FALSE(OrImplicationProcessorFixture::isSymmetricOrExpression(
+        analyzer.orImplicationProcessor, gl::StrSpan(nonOr)));
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or990"] =
+        gl::LogicalEntity("or", { "(in2[u_1,u_2,u_3])", "(in2[u_2,u_1,u_3])" }, "(or990[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or991"] =
+        gl::LogicalEntity("or", { "(in2[u_1,u_2,u_3])", "(=[u_1,u_2])" }, "(or991[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
+    analyzer.orRuleCompiler.compileOrSymmetry("or990");
+    analyzer.orRuleCompiler.compileOrSymmetry("or991");
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
+    const std::string symOr = "(or990[a,b,c])";
+    const std::string asymOr = "(or991[a,b,c])";
+    ASSERT_TRUE(OrImplicationProcessorFixture::isSymmetricOrExpression(
+        analyzer.orImplicationProcessor, gl::StrSpan(symOr)));
+    ASSERT_FALSE(OrImplicationProcessorFixture::isSymmetricOrExpression(
+        analyzer.orImplicationProcessor, gl::StrSpan(asymOr)));
+}
+
+TEST(or_imp_cluster2b, source_gates_resolution_carriers_levels_and_origins) {
+    using gl::tests::OrImplicationProcessorFixture;
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    auto& mb = analyzer.body;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string sourceText = "(" + fixture.name + "[i,p,f,n,a])";
+    const int64_t sourceKey = putFiringFact(analyzer, sourceText, "main", true, true);
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId sourceOrigId = OrImplicationProcessorFixture::packedStatementOriginal(sourceKey);
+
+    // canEvaluateOrSourceAt (missing, valid, non-And flag, ignored scope)
+    gl::OrImplicationSource sourceCopy{};
+    ASSERT_FALSE(OrImplicationProcessorFixture::canEvaluateOrSourceAt(
+        analyzer.orImplicationProcessor, mb, sourceKey + 999999LL, mainId, false, sourceCopy));
+    ASSERT_TRUE(OrImplicationProcessorFixture::canEvaluateOrSourceAt(
+        analyzer.orImplicationProcessor, mb, sourceKey, mainId, true, sourceCopy));
+    ASSERT_EQ(sourceCopy.leafCount, 2);
+
+    const std::string plainOrName = analyzer.orRuleCompiler.findOrMintOrOperator(
+        { "(in[u_1,u_2])", "(in[u_2,u_1])" }, 2);
+    analyzer.orRuleCompiler.preMintReducedOrs();
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
+    const std::string plainSourceText = "(" + plainOrName + "[x,y])";
+    const int64_t plainSourceKey = putFiringFact(analyzer, plainSourceText, "main", true, true);
+    ASSERT_FALSE(OrImplicationProcessorFixture::canEvaluateOrSourceAt(
+        analyzer.orImplicationProcessor, mb, plainSourceKey, mainId, true, sourceCopy));
+    ASSERT_TRUE(OrImplicationProcessorFixture::canEvaluateOrSourceAt(
+        analyzer.orImplicationProcessor, mb, plainSourceKey, mainId, false, sourceCopy));
+    ASSERT_TRUE(OrImplicationProcessorFixture::canEvaluateOrSourceAt(
+        analyzer.orImplicationProcessor, mb, sourceKey, mainId, true, sourceCopy));
+
+    // copySourceLeafSpansToScratch survives subsequent NameMap mints
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchScope stringScope(strings);
+    gl::ScratchString leafCopies[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    gl::StrSpan leafSpans[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    OrImplicationProcessorFixture::copySourceLeafSpansToScratch(
+        mb, sourceCopy, strings, leafCopies, leafSpans);
+    mb.nameMap.encode("force_namemap_growth_after_copy");
+    ASSERT_TRUE(gl::equalSpans(leafSpans[0],
+        mb.nameMap.decodeView(mb.orImplications.leaves[sourceCopy.leafStart].literalId)));
+    ASSERT_TRUE(gl::equalSpans(leafSpans[1],
+        mb.nameMap.decodeView(mb.orImplications.leaves[sourceCopy.leafStart + 1].literalId)));
+
+    // resolveOrSourceCanonicalId (cold bind + cached hit)
+    const gl::NameId resolvedFirst = OrImplicationProcessorFixture::resolveOrSourceCanonicalId(
+        analyzer.orImplicationProcessor, mb, mb.orImplicationMatches, sourceKey, mainId);
+    const gl::NameId resolvedSecond = OrImplicationProcessorFixture::resolveOrSourceCanonicalId(
+        analyzer.orImplicationProcessor, mb, mb.orImplicationMatches, sourceKey, mainId);
+    ASSERT_EQ(resolvedFirst, sourceOrigId);
+    ASSERT_EQ(resolvedSecond, sourceOrigId);
+
+    // collectEntryFactCarriers
+    const int64_t factKey = putFiringFact(analyzer, "(in[x,1])", "main", false, false);
+    const gl::NameId factOrigId = OrImplicationProcessorFixture::packedStatementOriginal(factKey);
+    const int32_t factViewId = OrImplicationProcessorFixture::bindOrCanonicalView(
+        analyzer.orImplicationProcessor, mb, mb.orImplicationMatches,
+        gl::OrViewIdentity::knownFact(factKey, mainId), factOrigId);
+    const int32_t nonFactViewId = OrImplicationProcessorFixture::bindOrCanonicalView(
+        analyzer.orImplicationProcessor, mb, mb.orImplicationMatches,
+        gl::OrViewIdentity::sourceLeaf(factKey, mainId, 0), factOrigId);
+    const int64_t entryKey = mb.orImplicationMatches.views[factViewId].cacheKey;
+    ASSERT_EQ(mb.orImplicationMatches.views[nonFactViewId].cacheKey, entryKey);
+    gl::ScratchArena& general = gl::workerGenScratch();
+    gl::ScratchScope genScope(general);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<int64_t> carriers(&general, &dirty);
+    OrImplicationProcessorFixture::collectEntryFactCarriers(
+        mb.orImplicationMatches, entryKey, 1, carriers);
+    ASSERT_EQ(carriers.size(), 1);
+    ASSERT_EQ(carriers[0], factKey);
+
+    // collectOrSourceLevelsAndBridge (same-spelling and rewritten in child scope)
+    gl::WatchBridge bridgeSame;
+    int levels[256];
+    int32_t levelCount = 0;
+    OrImplicationProcessorFixture::collectOrSourceLevelsAndBridge(
+        analyzer.orImplicationProcessor, mb, sourceCopy, sourceOrigId, sourceOrigId,
+        mainId, strings, bridgeSame, levels, levelCount, false);
+    ASSERT_FALSE(bridgeSame.changed);
+
+    const gl::NameId childId = mb.nameMap.encodePush(mainId, "cluster2b_child");
+    const std::string childName = mb.nameMap.decode(childId);
+    // Insert (in[i,1]) before (=[h,i]) so it exists under its original spelling
+    // before the equivalence class rewrites i -> h inside childName.
+    const int64_t litFactKey = putFiringFact(analyzer, "(in[i,1])", childName, false, false, 3);
+    putFiringFact(analyzer, "(=[h,i])", childName);
+    const gl::NameId rewrittenSourceId = OrImplicationProcessorFixture::resolveOrSourceCanonicalId(
+        analyzer.orImplicationProcessor, mb, mb.orImplicationMatches, sourceKey, childId);
+    ASSERT_TRUE(rewrittenSourceId != sourceOrigId);
+    gl::WatchBridge bridgeRewritten;
+    OrImplicationProcessorFixture::collectOrSourceLevelsAndBridge(
+        analyzer.orImplicationProcessor, mb, sourceCopy, sourceOrigId, rewrittenSourceId,
+        childId, strings, bridgeRewritten, levels, levelCount, true);
+    ASSERT_TRUE(bridgeRewritten.changed);
+    ASSERT_EQ(mb.nameMap.lookup(bridgeRewritten.text), rewrittenSourceId);
+
+    // mergeFactRefuterLevelsAndRewriteTwin (literal vs rewritten, contributeLevels false vs true)
+    const gl::NameId litFactOrigId = OrImplicationProcessorFixture::packedStatementOriginal(litFactKey);
+    const gl::NameId canonFactId = mb.nameMap.encode("(in[h,1])");
+    gl::OrImplicationRefuter litRefuter{ litFactKey, childId, litFactOrigId, false };
+    int refuterLevels[256];
+    int32_t refuterLevelCount = 0;
+    ASSERT_FALSE(OrImplicationProcessorFixture::mergeFactRefuterLevelsAndRewriteTwin(
+        analyzer.orImplicationProcessor, mb, litRefuter, false, strings, refuterLevels, refuterLevelCount));
+    ASSERT_EQ(refuterLevelCount, 0);
+    ASSERT_FALSE(OrImplicationProcessorFixture::mergeFactRefuterLevelsAndRewriteTwin(
+        analyzer.orImplicationProcessor, mb, litRefuter, true, strings, refuterLevels, refuterLevelCount));
+    ASSERT_EQ(refuterLevelCount, 1);
+    ASSERT_EQ(refuterLevels[0], 3);
+
+    gl::OrImplicationRefuter rewRefuter{ litFactKey, childId, canonFactId, false };
+    ASSERT_TRUE(OrImplicationProcessorFixture::mergeFactRefuterLevelsAndRewriteTwin(
+        analyzer.orImplicationProcessor, mb, rewRefuter, true, strings, refuterLevels, refuterLevelCount));
+
+    // copyKnownOriginVisibleAtScope (direct scope + ancestor zoom-in)
+    const std::string mainScopeStr = "main";
+    const std::string origFactStr = "(in[x,1])";
+    const gl::OriginDep factSeedDep{ gl::StrSpan(origFactStr), gl::StrSpan(mainScopeStr) };
+    gl::addOriginEncoded(mb.exprOriginMap, mb.originInterner, gl::StrSpan(origFactStr),
+        gl::StrSpan(mainScopeStr), gl::OriginTag::compilation, &factSeedDep, 1, 16);
+    OrImplicationProcessorFixture::copyKnownOriginVisibleAtScope(
+        analyzer.orImplicationProcessor, mb, factOrigId, mainId, strings, 16);
+    OrImplicationProcessorFixture::copyKnownOriginVisibleAtScope(
+        analyzer.orImplicationProcessor, mb, factOrigId, childId, strings, 16);
+    ASSERT_TRUE(analyzer.proofHistory.originRowExists(mb, gl::StrSpan(origFactStr), gl::StrSpan(childName)));
+
+    // emitOrSourceEqualityOrigin (rewritten source writes equality1 once, idempotent)
+    const std::string rewText = mb.nameMap.decode(rewrittenSourceId);
+    const gl::OriginDep sourceSeedDep{ gl::StrSpan(sourceText), gl::StrSpan(mainScopeStr) };
+    gl::addOriginEncoded(mb.exprOriginMap, mb.originInterner, gl::StrSpan(sourceText),
+        gl::StrSpan(mainScopeStr), gl::OriginTag::compilation, &sourceSeedDep, 1, 16);
+    OrImplicationProcessorFixture::emitOrSourceEqualityOrigin(
+        analyzer.orImplicationProcessor, mb, gl::StrSpan(sourceText), gl::StrSpan(mainScopeStr),
+        sourceOrigId, sourceOrigId, gl::StrSpan(sourceText), gl::StrSpan(mainScopeStr),
+        bridgeSame, 16);
+    OrImplicationProcessorFixture::emitOrSourceEqualityOrigin(
+        analyzer.orImplicationProcessor, mb, gl::StrSpan(sourceText), gl::StrSpan(mainScopeStr),
+        sourceOrigId, rewrittenSourceId, gl::StrSpan(rewText), gl::StrSpan(childName),
+        bridgeRewritten, 16);
+    OrImplicationProcessorFixture::emitOrSourceEqualityOrigin(
+        analyzer.orImplicationProcessor, mb, gl::StrSpan(sourceText), gl::StrSpan(mainScopeStr),
+        sourceOrigId, rewrittenSourceId, gl::StrSpan(rewText), gl::StrSpan(childName),
+        bridgeRewritten, 16);
+    ASSERT_EQ(historyRows(mb, rewText, childName, "equality1").size(), std::size_t(1));
+
+    // Ignored scope check on canEvaluateOrSourceAt
+    gl::ColdHashSet<gl::PodKeyStore<gl::NameId>> ignoredRoots(&general, &dirty);
+    ignoredRoots.mint(childId);
+    mb.phase3IgnoredOrRoots = &ignoredRoots;
+    ASSERT_FALSE(OrImplicationProcessorFixture::canEvaluateOrSourceAt(
+        analyzer.orImplicationProcessor, mb, sourceKey, childId, true, sourceCopy));
+    mb.phase3IgnoredOrRoots = nullptr;
 }

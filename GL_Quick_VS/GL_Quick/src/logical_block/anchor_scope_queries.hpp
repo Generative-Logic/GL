@@ -15,8 +15,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +30,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +38,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -155,6 +150,27 @@ public:
 ///            at least five arguments (asserted).
 /// @see findPlusArgNameFromAnchor, ProofGridBuilder::createStrongAuxyImplication.
 inline std::string findTimesArgNameFromAnchor(const std::string& anchorExpression);
+
+public:
+/// @brief The anchor argument that names one, the successor of zero.
+///
+/// @details
+/// Expands the anchor, reads its zero and successor from the
+/// `NaturalNumbers[N,i0,s,+,*]` sub-expression (the extraction path of
+/// `findZeroArgNameFromAnchor` and `findSArgNameFromAnchor`), and returns the
+/// second argument of the anchor's `(in2[i0,i1,s])`, s(0) = 1. Every anchor
+/// declares that successor fact. The strong step block's partner copy reads
+/// it to leave the anchor's one out
+/// (D-1017).
+///
+/// @param anchorExpression The anchor expression as it occurs in a conjecture,
+///                         for example `(AnchorFTA[1,2,3,4,5,6,7,8])`.
+/// @return The anchor argument that is the successor of the anchor's zero.
+/// @invariant The expanded anchor contains a `NaturalNumbers` expression and
+///            an `in2` successor fact of its zero (asserted).
+/// @see findZeroArgNameFromAnchor, findSArgNameFromAnchor,
+///      VariableCopyDetector::boundPartnerCopyVariables.
+inline std::string findOneArgNameFromAnchor(const std::string& anchorExpression);
 
 public:
 
@@ -281,6 +297,43 @@ inline std::string AnchorScopeQueries::findTimesArgNameFromAnchor(const std::str
             assert(args.size() >= 5
                 && "findTimesArgNameFromAnchor: NaturalNumbers has no multiplication slot");
             return args[4];
+        }
+
+/// @brief The anchor argument that names one, the successor of zero.
+///
+/// @details
+/// Expands the anchor, reads its zero and successor from the
+/// `NaturalNumbers[N,i0,s,+,*]` sub-expression (the extraction path of
+/// `findZeroArgNameFromAnchor` and `findSArgNameFromAnchor`), and returns the
+/// second argument of the anchor's `(in2[i0,i1,s])`, s(0) = 1. Every anchor
+/// declares that successor fact. The strong step block's partner copy reads
+/// it to leave the anchor's one out
+/// (D-1017).
+///
+/// @param anchorExpression The anchor expression as it occurs in a conjecture,
+///                         for example `(AnchorFTA[1,2,3,4,5,6,7,8])`.
+/// @return The anchor argument that is the successor of the anchor's zero.
+/// @invariant The expanded anchor contains a `NaturalNumbers` expression and
+///            an `in2` successor fact of its zero (asserted).
+/// @see findZeroArgNameFromAnchor, findSArgNameFromAnchor,
+///      VariableCopyDetector::boundPartnerCopyVariables.
+inline std::string AnchorScopeQueries::findOneArgNameFromAnchor(const std::string& anchorExpression) {
+            const std::string fullMPL = definitionExpansion.expandExpr(anchorExpression);
+            const std::string naturalNumbersExpression = extractNaturalNumbersExpression(fullMPL);
+            assert(!naturalNumbersExpression.empty()
+                && "findOneArgNameFromAnchor: the anchor names no NaturalNumbers expression");
+            const std::vector<std::string> numbers = ce::getArgs(naturalNumbersExpression);
+            assert(numbers.size() >= 3 && "findOneArgNameFromAnchor: NaturalNumbers has no successor slot");
+            const std::string needle = "(in2[";
+            for (std::size_t at = fullMPL.find(needle); at != std::string::npos;
+                 at = fullMPL.find(needle, at + needle.size())) {
+                const std::size_t end = fullMPL.find(']', at);
+                assert(end != std::string::npos && "findOneArgNameFromAnchor: an in2 fact is closed");
+                const std::vector<std::string> args = ce::getArgs(fullMPL.substr(at, end - at + 2));
+                if (args.size() == 3 && args[0] == numbers[1] && args[2] == numbers[2]) return args[1];
+            }
+            assert(false && "findOneArgNameFromAnchor: the anchor declares the successor of its zero");
+            return std::string();
         }
 
 

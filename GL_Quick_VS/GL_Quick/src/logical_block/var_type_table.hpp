@@ -140,6 +140,20 @@ public:
             /// @return The label, or an empty span while the group is unfixed.
             /// @see ScopeTypeResolver::resolvedLabel.
             StrSpan labelOf(int32_t i) { return labels[root(i)]; }
+
+            /// @brief Empty the table for a new inference.
+            ///
+            /// @details Forgets every registered name. `add` writes the name,
+            /// the parent and the label of each node it registers, so no entry
+            /// past the count is ever read and none needs clearing: the reset
+            /// writes the count alone, where constructing a fresh table writes
+            /// all `MAX_TYPED_VARIABLES` names and labels (about 44 KB).
+            ///
+            /// @return Nothing.
+            /// @invariant After the call `size()` is 0 and every name is
+            ///            unregistered (`indexOf` returns -1); allocates nothing.
+            /// @see add, ScopeTypeResolver::typeLeafInto.
+            void reset() { count = 0; }
         
     /// @brief Number of registered variable names.
     /// @details Reads the existing count without changing the union-find table.

@@ -127,7 +127,7 @@ namespace {
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
             true, gl::StrSpan(r.impl), gl::StrSpan("main", 4), gl::RuleIndexOp{},
-            false, false, true);
+            false, false);
     }
 
 } // namespace

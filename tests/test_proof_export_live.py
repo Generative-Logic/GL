@@ -732,6 +732,58 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
         self.assertEqual(definition["elements"], constructed["or0"]["elements"])
         self.assertEqual(constructed["or0"]["arguments"], ["a", "b", "c", "d"])
 
+    def test_lean_export_cache_and_certificate_hash_reuse(self) -> None:
+        from proof_export.certificate import write_certificate
+        from proof_export.graph import (
+            TheoremRecord,
+            _load_chapter,
+            find_theorem,
+            lean_export_cache,
+            load_json_cached,
+            sha256_file,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="export_cache_") as directory:
+            root = Path(directory)
+            chapter_path = root / "0_single_chapter_proof.txt"
+            chapter_path.write_text("(in[x,N])\tmain\ttask formulation\n", encoding="utf-8")
+            json_path = root / "sample.json"
+            json_path.write_text('{"k": 1}', encoding="utf-8")
+            records = (
+                TheoremRecord(
+                    0,
+                    parse_mpl("(>[x](in[x,N])(in[x,N]))"),
+                    "single chapter proof",
+                    "-1",
+                    (Chapter(chapter_path, 0, "single_chapter_proof", ()),),
+                ),
+            )
+            parsed_cache = {}
+            with lean_export_cache():
+                with lean_export_cache():
+                    j1 = load_json_cached(json_path)
+                    j2 = load_json_cached(json_path)
+                    self.assertIs(j1, j2)
+                    json_path.write_text('{"k": 2}', encoding="utf-8")
+                    self.assertEqual(load_json_cached(json_path), {"k": 2})
+
+                    c1 = _load_chapter(chapter_path, 0, "single_chapter_proof")
+                    c2 = _load_chapter(chapter_path, 0, "single_chapter_proof")
+                    self.assertEqual(c1.source_sha256, sha256_file(chapter_path))
+                    self.assertIs(c1.rows, c2.rows)
+
+                    r1 = find_theorem(
+                        records, "(>[a](in[a,N])(in[a,N]))", "single chapter proof", 0, parsed_cache=parsed_cache
+                    )
+                    r2 = find_theorem(
+                        records, "(>[b](in[b,N])(in[b,N]))", "single chapter proof", 0, parsed_cache=parsed_cache
+                    )
+                    self.assertIs(r1, r2)
+
+            cert_out = root / "nested" / "certificate.json"
+            write_certificate({"b": 1, "a": 2}, cert_out)
+            self.assertEqual(cert_out.read_bytes(), b'{"a":2,"b":1}\n')
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,13 +54,15 @@ static std::map<std::string, std::string> createReverseUnchangeableMap(const std
 /// The minimum is found depth first, one premise slot at a time. At each slot
 /// only the candidates with the smallest next token can lead to the minimum,
 /// and a branch whose sequence exceeds the best complete one found so far is
-/// dropped. Two tied candidates whose new variables differ only in variables
-/// that occur in no other element are interchangeable: swapping them, together
-/// with those private variables, maps the body onto itself and fixes
-/// everything already placed. So among tied candidates with the same new
-/// shared variables (each with its number) only the first is expanded. The
-/// search visits at most every ordering of each group; it reaches that bound
-/// only for premises that stay interchangeable to the end through shared
+/// dropped. Two tied candidates whose new variables occurring in other premises
+/// are identical differ only in premise-private variables: swapping them
+/// preserves every premise token, and the candidate whose private variables
+/// appear earliest in the head strictly dominates in the head comparison (with
+/// ties broken in input order when none appear in the head). So among tied
+/// candidates sharing their new premise-shared variables (each with its
+/// number), only that single dominant candidate is expanded. The search visits
+/// at most every ordering of each group; it reaches that bound only for
+/// premises that stay interchangeable to the end through premise-shared
 /// variables.
 ///
 /// Among orderings with the minimal sequence, the first in input index order is

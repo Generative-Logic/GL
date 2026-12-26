@@ -82,9 +82,9 @@ A single GL run is entered via `python main.py [--run files/runs/<run>/run.json]
                               ▼
               ┌──────────────────────────────────────┐
               │  7.  Lean export + HTML export       │   proof_export/live.py (with a Lean toolchain)
-              │      kernel-checked Lean twins,       │   <run>/full_proof_graph/lean_export/
-              │      navigable hyperlinked proofs     │   generate_full_proof_graph.py + lean_pages.py
-              │                                      │   <run>/full_proof_graph/*.html, chapter<N>_lean.html
+              │      kernel-checked Lean twins,       │   <run>/books/<tip>/lean_export/
+              │      navigable hyperlinked proofs     │   tree_books.py + generate_full_proof_graph.py + lean_pages.py
+              │      and unified Proof Library        │   <run>/books/<tip>/*.html, chapter<N>_lean.html, <run>/books/index.html
               └──────────────────────────────────────┘
                               │
                               ▼
@@ -120,7 +120,7 @@ execution and the relative-path/layout rejection contracts.
 | Path | Purpose |
 |---|---|
 | `main.py` | Top-level Python entry. Checks the run file (`--run`, default `files/runs/main/run.json`), points `GL_CONFIG_DIR` at its compiled configs (`files/runs/<run>/configs`) and `GL_OUTPUT_DIR` at the run's folder `files/runs/<run>`, and calls `run_modes.full_run` with its tree of batches and the branch `--branch <tip>` names (none: the whole tree), or, invoked as `main.py --shortcut [batch]`, `run_modes.shortcut_run` with the tree, the branch and the named batch; before anything changes, the shortcut checks that the branch's shortcut runs the named batch (`run_tree.replay_for_shortcut`, [D-721](40_decisions.md#d-721), [D-798](40_decisions.md#d-798)). |
-| `run_modes.py` → `full_run` | Orchestrates the full multi-batch pipeline (incubator batches included, with their own configs, theorem storage and CE tables) over the run's tree of batches: every batch runs once, in tree order, in its own subfolder `files/runs/<run>/<batch>/`, from the input its precursors (its root path) compose (`_run_unit`, `run_tree.materialize`), and keeps only its own outputs with its build record; the finalization joins the subfolders of each branch into the view `files/runs/<run>/proof_graphs/<tip>/`, finishes every branch (verifier, Lean) and writes the run's two books from the first (`_finalize_path`; [D-799](40_decisions.md#d-799), [D-798](40_decisions.md#d-798)); `--branch <tip>` runs and finishes one branch alone. |
+| `run_modes.py` → `full_run` | Orchestrates the full multi-batch pipeline (incubator batches included, with their own configs, theorem storage and CE tables) over the run's tree of batches: every batch runs once, in tree order, in its own subfolder `files/runs/<run>/<batch>/`, from the input its precursors (its root path) compose (`_run_unit`, `run_tree.materialize`), and keeps only its own outputs with its build record; the finalization joins the subfolders of each branch into the view `files/runs/<run>/proof_graphs/<tip>/`, finishes every branch (verifier, Lean) and writes each branch's self-contained proof books (`books/<tip>/`, optional `books/<tip>/incubator/`) plus the Proof Library (`books/index.html`) (`_finalize_path`; [D-799](40_decisions.md#d-799), [D-798](40_decisions.md#d-798), [D-1060](40_decisions.md#d-1060)); `--branch <tip>` runs and finishes one branch alone. |
 | `run_modes.py` → `shortcut_run` | Runs the last `shortcut_batches` batches of one branch (its tip's choice, the run page's Shortcut boxes; always the tip) again, each in its own subfolder, from the subfolders the batches above them left, exactly as `full_run` runs them ([D-697](40_decisions.md#d-697)), then finishes the run's books, which then show that branch, without Lean. Before anything changes it checks those subfolders against the run as it compiles now (`run_tree.shortcut_check`: each has its build record, was built from the same config, supplied conjectures, MPL folder and `ConfigVisu.json`, after the same batches) and refuses with the reason; the configs and supplied conjectures of the batches it runs may change between shortcuts ([D-721](40_decisions.md#d-721)); refresh with a full run. |
 | `gl_quick.exe <tag>` | Native prover (single batch). Invoked as a subprocess by `run_modes.py`. Reads its configs from `GL_CONFIG_DIR` and writes below `GL_OUTPUT_DIR` (`project_paths.cpp`, `outputFolder`). Optional batch-path flags `--conjectures-file <path>` / `--externals-file <path>` override the conjecture-list file and the external-theorems load file. |
 | `gl_quick.exe --conjecture <tag>` | Conjecturer only — writes `conjectures.txt` in the batch's theorems folder below the output root (`<run>/<batch>/theorems` by default). |
@@ -161,7 +161,7 @@ files/
      reshuffled_conjectures.txt                canonical forms of the pool before the relation rules (no later step prunes it)
      reshuffled_mirrored_conjectures.txt       mirrors of the above (also folded into conjectures.txt for proving)
      theorems.txt                    the pool: a compressing batch's whole kept pool, an appending batch's own rows
-                                     (FTA2, ENT1, ENT2 and HWD1 append uncompressed)
+                                     (FTA2, ENT1, ENT2, HWD1, HWD2 and HWD3 append uncompressed)
      equivalence_candidates.txt             literal classes of a batch with equivalence_round on, each member's lemma rows
      equivalence_round_conjectures.txt      the lemma rows its equivalence round proves (bridges of earlier batches added)
      equivalence_round_theorems.txt         the rows its equivalence round proved, read by the merge
@@ -187,14 +187,14 @@ files/
      <N>_or_theorem.txt
      global_theorem_list.txt                every theorem + its method + its reference
      external_theorems.txt                  raw + renamed external theorems for verifier
-   full_proof_graph/   the main book of every up-to-date branch (the run log's [books] line names them): generated
-                       HTML (index.html with the run's tree + chapter<N>.html + tags.html), a section per batch,
-                       one chapter numbering across the tree
-    chapter<N>_lean.html                   the chapter's Lean twin (only when the run exported to Lean)
-    lean_export/, lean_export_<tip>/       each branch's Lean export (the first branch's, then one per other tip): selections, certificates/, a Lake project
+   books/              self-contained per-branch proof books (<tip>/) plus the Proof Library landing page (index.html)
+    <tip>/             the main book of branch <tip> (index.html with sibling bar and run tree, chapter<N>.html, tags.html),
+                       numbered contiguously 0..N-1 over that branch's root-to-tip path ([D-1060](40_decisions.md#d-1060))
+     chapter<N>_lean.html                  the chapter's Lean twin (only when the run exported to Lean)
+     lean_export/                          the branch's Lean export: selections, certificates/, a Lake project
                                            (GLExport/Generated/*.lean, manifests), kernel_check.log —
                                            written by python/proof_export/live.py when a Lean toolchain is installed
-   incubator/full_proof_graph/   the incubator book
+     incubator/                            the branch's incubator book (when the branch's incubators keep history)
   hardware/<MPL folder name>_<key>/<Name>/
                        the MPL editor's hardware view (python/configurator/hardware.py, design_folder): <Name>.sv,
                        <Name>.hw.json, Yosys's structure.json / gates.json / gates.v and their drawings, and
@@ -280,7 +280,7 @@ When you (future agent) hit a specific question, this table points you at the ri
 | *Why did conjecturer emit this specific theorem?* | [`10_pipeline/02_conjecturer.md`](10_pipeline/02_conjecturer.md) |
 | *Why did the CE filter keep / drop this conjecture?* | [`10_pipeline/03_ce_filter.md`](10_pipeline/03_ce_filter.md) |
 | *What is the prover doing when it runs stage 5?* | [`10_pipeline/04_prover.md`](10_pipeline/04_prover.md) |
-| *What is `multiplyImplication` and when does it fire?* | [`10_pipeline/04_prover.md`](10_pipeline/04_prover.md) + [`20_core_concepts/04_validity_stack.md`](20_core_concepts/04_validity_stack.md) |
+| *What is `multiplyImplication` (retired)?* | [`10_pipeline/04_prover.md`](10_pipeline/04_prover.md) (retired in `D-1267`) |
 | *Why did the compressor eliminate this theorem?* | [`10_pipeline/05_compressor.md`](10_pipeline/05_compressor.md) |
 | *How does a raw chapter become a processed chapter?* | [`10_pipeline/06_process_proof_graph.md`](10_pipeline/06_process_proof_graph.md) |
 | *Why did the verifier report a failure on tag X?* | [`10_pipeline/08_verifier.md`](10_pipeline/08_verifier.md) + [`20_core_concepts/08_proof_tags.md`](20_core_concepts/08_proof_tags.md) |
@@ -320,7 +320,7 @@ When you (future agent) hit a specific question, this table points you at the ri
 
 ### Not exercised by tests
 
-- **Multi-batch runs past two batches.** The `run_modes.full_run` loop is designed for arbitrarily many batches in a tree of any shape; the routine main tree is Peano → Gauss → FTA1 → FTA2, then the branches ENT1 → ENT2 and HWD1 (five `AnchorFTA` batches: FTA1 generates its conjectures and compresses, FTA2, ENT1, ENT2 and HWD1 take supplied ones, all but HWD1 with weak and strong induction; see [`10_pipeline/04_prover.md`](10_pipeline/04_prover.md#batch-subfolders-the-view-and-the-shortcut)). `tests/test_external_conjectures.py` pins the batch order with the native and finalization steps mocked, `tests/test_run_steps.py` the steps and finalizations of a forked tree; no unit test runs two real batches end to end.
+- **Multi-batch runs past two batches.** The `run_modes.full_run` loop is designed for arbitrarily many batches in a tree of any shape; the routine `main` tree runs `Peano -> Gauss`, then splits into the fast supplied FTA trunk `FTA1 -> FTA2 -> {ENT1 -> ENT2, HWD1}` and the parallel discovery branch `IncubatorFTA1 -> IncubatorFTA2 -> FTAD` ([D-1061](40_decisions.md#d-1061); see [`10_pipeline/04_prover.md`](10_pipeline/04_prover.md#batch-subfolders-the-view-and-the-shortcut)). `tests/test_external_conjectures.py` pins the batch order with the native and finalization steps mocked, `tests/test_run_steps.py` the steps and finalizations of a forked tree; no unit test runs two real batches end to end.
 - **Non-`main` namespace handling in the verifier.** The verifier has 27 hardcoded `line.namespace == "main"` checks. Any future proof graph that legitimately uses non-`main` namespaces outside the already-enumerated cases would silently fail all those checkers. (Related: [`10_pipeline/08_verifier.md`](10_pipeline/08_verifier.md) weaknesses subsection.)
 
 

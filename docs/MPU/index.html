@@ -198,8 +198,8 @@ against the GPU reference run of the same code level, one run on each side, on t
 development host. Both routes prove the same theorems in every batch but FTA1, where the GPU route registered
 six more lemmas (549 against 543), each a form of a theorem both routes prove, with one
 premise more than its proof needs. Since this measurement the state the hash search
-kept in every block was removed as well, and a full run of run <code>main</code> takes
-472.7&nbsp;s on the same 32 logical cores (measured once). <b>The message of this edition: the new method beats an
+kept in every block was removed as well. Run <code>main</code> has since grown from 13 to
+17 batches; a full run of it takes 629&nbsp;s on the same 32 logical cores (measured once). <b>The message of this edition: the new method beats an
 RTX 4070, with its thousands of threads, on just 32 logical processor threads</b> (24 physical
 cores). More threads, faster: the join is built so that any number of cores can share one
 block's work. Imagine what 1,000 threads could do. That is <b>assumed, not measured</b> —
@@ -522,8 +522,8 @@ two ways: <b>RAM exhausted</b> (the always-resident memory plus the working set
 exceed the RAM limit after paging) and <b>SSD exhausted</b> (the deload files would
 pass the SSD limit). For a real part the sizing knob is still the
 <i>measured peak</i>, which §7 puts (from the booklet's own dated figures) at
-roughly 1 GB for the named theorem batches and ~4–5 GB for the heaviest exploration
-batch. The "provisioned vs. measured" gap
+roughly 0.5–4 GB for the named theorem batches and about 15 GB for the heaviest
+exploration batch. The "provisioned vs. measured" gap
 is the whole reason the cost story has a hot tier and a cold tier.
 </p>
 
@@ -778,21 +778,21 @@ parallel compute path.</li>
 </ul>
 <b>What this means for silicon.</b> The persistent state — payloads, mail, and the
 per-LB arena bookkeeping — is static, and the per-worker working scratch is itself
-drawn from the statified pool and returned per task; the only ordinary read/write
-heap a host process keeps is the global pool's recycle queue, the compaction's
-transient scratch, and a staging area for mail serialisation at the single-threaded
-seams. The heap residue is bounded and per-cycle, not
-per-LB growth — so "mail is on the heap" would be wrong; only its transient
-encoding is. (In the proof kernel — <code>performElem1/2/3</code> — the ONLY heap
-permitted is generating the <code>hashburst_trace.txt</code> debug dump, which is off
-the compute path and not silicon-mapped; the kernel's production paths are
-compiler-verified heap-free. The compiled-definition (config) layer remains the one
-data-on-heap residual — read through zero-allocation probes during the burst, and on
-silicon that layer is ROM. So the precise claim is "the kernel's compute paths are
-heap-free; the config layer is heap-resident data behind static read fences; transient
-heap encoding survives only at the single-threaded commit and load seams," not "zero
-heap process-wide.")
-</div>
+drawn from the statified pool and returned per task. The compiled-definition read
+layer (<code>StaticDefinitionImage</code>, synchronized at single-threaded seams),
+the inline anchor name span (<code>AnchorInfo::nameSpan()</code>), the precomputed
+argument-mappings table (<code>StaticMappingsTable</code>), the post-join collector
+vectors (<code>StaticStageVector</code>), and the <code>SharedFactStore</code> read
+side are all pool-backed and static as well, and an automated static call-graph
+audit verifies that Phase 1, 2, and 3 compute cores contain zero heap containers,
+zero dynamic allocations, zero host compiled-definition reads, and zero recursion.
+The only ordinary read/write heap a host process keeps is the global pool's recycle
+queue, the compaction's transient scratch, host-only compiler, persistence,
+multithreading dispatch, and deloading bookkeeping, and transient mail encoding at
+the single-threaded commit and load seams. (In the proof kernel —
+<code>performElem1/2/3</code> — the only heap outside host-only bookkeeping and
+opt-in diagnostics is generating the <code>hashburst_trace.txt</code> debug dump,
+which is off the compute path and not silicon-mapped.)</div>
 
 </section>
 
@@ -917,7 +917,7 @@ mail protocol.
 <table>
 <tr><th>Channel</th><th>Home</th><th>Always-on?</th></tr>
 <tr><td>routing inbox (<code>mailIn</code>)</td><td>the mail pool</td><td><b>yes</b> until phase-1 absorb; blocks then returned</td></tr>
-<tr><td>routing outbox + private ids (<code>mailOut</code>)</td><td>the block's main-pool arena</td><td>no — deloads after phase 3; pending blocks reload one at a time for commit</td></tr>
+<tr><td>routing outbox + private ids (<code>mailOut</code>)</td><td>the block's main-pool arena (staged onto mail pool at end of P3)</td><td>no — stages off-arena in P3 before the block evicts, so barrier commit avoids reloading evicted blocks</td></tr>
 <tr><td>cross-block retained window + global id table (the mux)</td><td>dedicated mail pool</td><td><b>yes</b> — never deloaded; both may be recycled at the safe seam</td></tr>
 <tr><td>internal one-step channels</td><td>the block's deloadable arena</td><td>no — pages out with the block</td></tr>
 </table>
@@ -987,8 +987,9 @@ order, each row compared with the premise id by id. In the main batches the join
 the restrictions of the hash search it replaced: every variable of a rule takes a
 different value, none takes a name the rule's premises fix, no row fills two premises,
 and a complete binding passes the same limits (one hypothesis scope, a cap on generated
-variables). It finds exactly the bindings a hash request could meet, by joining a rule's
-premises instead of by growing keys.
+variables, which counts values: a second name of a value, or a value a known statement
+already names, adds nothing). Apart from that count it finds the bindings a hash request
+could meet, by joining a rule's premises instead of by growing keys.
 </p>
 
 <figure>
@@ -1389,9 +1390,9 @@ can afford a great many of them.</li>
 
 <h3>7.1 · Memory — the cost driver: many small SRAMs</h3>
 <p>
-The measured peak working set (full pipeline) is ~1–2 GB for the named theorem batches
-and ~3.4 GB for the heaviest exploration batch (IncubatorPeano1, whose mailed rules
-the per-burst working copy now keeps as keys only) — but that is what lives on <b>SSD</b>,
+The measured peak working set (full pipeline) is ~0.5–4 GB for the named theorem batches
+and ~15 GB for the heaviest exploration batch (IncubatorFTA2, which computes facts about
+sets and sequences of small numbers) — but that is what lives on <b>SSD</b>,
 not what must be in SRAM. The cores random-access <b>SRAM</b> only, built as <b>many
 small macros, one per 256 KiB block</b> (block == SRAM, §<a href="#memory">3</a>): each
 block is its own port, so thousands of concurrent accesses serve the 32 cores at once and
@@ -1435,8 +1436,8 @@ smaller than the working set.</figcaption>
 </figure>
 
 <p>
-The cold tier barely costs anything: a full run's deload images are well under a
-gigabyte today, and even an FTA-scale run's cold footprint is a rounding error
+The cold tier barely costs anything: a full run's deload images take about 1.8 GB
+today, and even an FTA-scale run's cold footprint is a rounding error
 against any SSD. <b>That is the point of the memory lever</b> — it converts a hard
 RAM ceiling into a cheap, deep SSD that is, for practical purposes, unlimited.
 </p>
@@ -1536,8 +1537,10 @@ worth keeping them separate:
 today <b>cannot finish at all</b>; with the SSD-backed hierarchy they can. For the
 problems that matter next (FTA and beyond), this is the difference between a result
 and no result. Call it <b>∞ in the impossible→possible sense</b> — the architecture
-is built to make it literal for the ceiling cases, though no run today yet
-demonstrates an out-of-memory case completing via deload.</li>
+is built to make it literal for the ceiling cases. Measured once, on 25 December 2026: a
+full run whose heaviest batch fills 12.4 GB of the Main pool also completes with a RAM
+limit of 8 GiB for all pools, with the same theorems and in the same time (712 s against
+722 s), with up to 7.2 GB of block state on the SSD.</li>
 <li><b>Runtime axis = a real speedup, bounded today.</b> Phase 2 is embarrassingly
 parallel across blocks and across the chunks of one block's join (§5). MPU 0.1 fielded
 the <b>same 32 cores</b> GL runs on today, so its runtime win was <b>per-core</b> and an
@@ -1658,7 +1661,7 @@ no streaming at all:
   <!-- descending curve -->
   <path d="M120 70 C 280 80, 360 150, 460 188 S 640 232, 690 236" fill="none" stroke="#EF9F27" stroke-width="2.5"/>
   <circle cx="120" cy="70" r="5" fill="#F2766B"/>
-  <text x="120" y="58" fill="#F2766B" font-size="10" text-anchor="middle">today ~1–5 GB</text>
+  <text x="120" y="58" fill="#F2766B" font-size="10" text-anchor="middle">today ~1–15 GB</text>
   <text x="120" y="88" fill="#8B8FA5" font-size="8.5" text-anchor="middle">deload streams from SSD</text>
   <circle cx="690" cy="236" r="5" fill="#5DCAA5"/>
   <text x="660" y="226" fill="#5DCAA5" font-size="10" text-anchor="middle">after the shrink</text>
@@ -1738,6 +1741,19 @@ this is what it means: treat ±2× as normal.
 <tr><td>Floating-point on proof path</td><td class="num">0</td><td>one FP compare exists, only to pick split granularity</td></tr>
 </table>
 
+<h4>Measured working set (full run of run <code>main</code>, 25 December 2026, default RAM limit of 16 GiB)</h4>
+<table>
+<tr><th>Batch</th><th>Peak resident</th><th>Main-pool blocks</th><th>Note</th></tr>
+<tr><td>IncubatorFTA2 (heaviest)</td><td class="num">15.1 GB</td><td class="num">47432 / 65536</td><td>exploration batch: facts about sets and sequences of small numbers</td></tr>
+<tr><td>IncubatorPeano1</td><td class="num">5.6 GB</td><td class="num">13720 / 65536</td><td>exploration batch: arithmetic on 0 to 15</td></tr>
+<tr><td>FTAD (named theorems)</td><td class="num">4.3 GB</td><td class="num">12012 / 65536</td><td>the largest theorem batch: discovery of the Fundamental Theorem of Arithmetic</td></tr>
+<tr><td>Peano (named theorems)</td><td class="num">3.2 GB</td><td class="num">8100 / 65536</td><td></td></tr>
+<tr><td>HWD2 (named theorems)</td><td class="num">2.0 GB</td><td class="num">6039 / 65536</td><td></td></tr>
+<tr><td>ENT2 (named theorems)</td><td class="num">1.9 GB</td><td class="num">5985 / 65536</td><td></td></tr>
+<tr><td>Gauss (named theorems)</td><td class="num">0.6 GB</td><td class="num">1413 / 65536</td><td></td></tr>
+<tr><td>Cold tier (whole run)</td><td class="num">1.8 GB</td><td class="num">—</td><td>deload files on SSD at their peak</td></tr>
+</table>
+
 <h4>Measured working set (historical full pipeline run under the former 8 GiB main-pool cap)</h4>
 <table>
 <tr><th>Batch</th><th>Peak resident</th><th>Active blocks</th><th>Note</th></tr>
@@ -1756,21 +1772,22 @@ construction, so it carries no information. These move with the workload and the
 code.</p>
 
 <h3>B · Price constants — rough, dated, refresh at release</h3>
-<p style="font-size:13px;color:var(--fg-dim)"><b>As of 2026-12-01. Order of
+<p style="font-size:13px;color:var(--fg-dim)"><b>As of 2026-12-25. Order of
 magnitude only (±2× is normal).</b> Basis: wafer and mask-set figures from Silicon
 Analysts (Aug 2026, rechecked Dec 2026); 2027 price hikes as reported by Nikkei Asia
-(Jul 2026) and TrendForce (Oct 2026); the N2 wafer price as reported by Tech Insider
-(Aug 2026); SSD $/GB from the VDURA Flash Volatility Index, TrendForce, Maxmybuild
+(Jul 2026) and TrendForce (Oct and Nov 2026); the N2 wafer price as reported by Tech
+Insider (Aug 2026); SSD $/GB from the VDURA Flash Volatility Index, TrendForce, Maxmybuild
 and the Capital &amp; Compute and DataCenterDisk price trackers (Aug–Oct 2026), consumer
-prices rechecked with Notebookcheck and the Pangoly price tracker (Oct–Nov 2026); FPGA
-board list prices from DigiKey US (Oct 2026, rechecked Dec 2026). All order-of-magnitude
-and dated — refresh at the next release.</p>
+prices rechecked with Notebookcheck and the Pangoly price tracker (Oct–Nov 2026) and with
+DataCenterDisk (Dec 2026), the enterprise trend from TrendForce (Oct 2026) and Blocks &amp;
+Files (Nov 2026); FPGA board list prices from DigiKey US (Oct 2026, rechecked Dec 2026).
+All order-of-magnitude and dated — refresh at the next release.</p>
 <table>
 <tr><th>Item</th><th>Rough figure</th><th>Note</th></tr>
-<tr><td>Mature-node wafer (≈12–16 nm, 300 mm)</td><td class="num">~$3k–$6k</td><td>28 nm ≈ $3k, 12–16 nm FinFET ≈ $4.2k–$5.5k (2026), up to +10% reported for 2027, unconfirmed. Preferred — design is memory-bound, not logic-bound</td></tr>
+<tr><td>Mature-node wafer (≈12–16 nm, 300 mm)</td><td class="num">~$3k–$6k</td><td>28 nm ≈ $3k, 12–16 nm FinFET ≈ $4.2k–$5.5k (2026); a 2027 rise of 5–20% forecast for foundry prices as a whole, unconfirmed. Preferred — design is memory-bound, not logic-bound</td></tr>
 <tr><td>Leading-node wafer (≈3–5 nm, 300 mm)</td><td class="num">~$18k–$25k</td><td>N5/N4 ≈ $20k, N3E ≈ $20k (2026; a 2027 rise of 3–10% reported, unconfirmed); N2 ≈ $30k as reported, not a list price. Little benefit here — logic isn't the bottleneck</td></tr>
 <tr><td>On-die SRAM, $/GB</td><td class="num">~10²–10³× SSD</td><td>the hot tier: raw on-die SRAM ≈ $40–$100 per GB of silicon, about 10³× consumer and 10²× 2026 enterprise SSD; on-die SRAM no longer scales with the node. Deload keeps only the resident <i>window</i> in SRAM, so it is modest (not multi-GB) and need not be wafer-scale</td></tr>
-<tr><td>NVMe SSD, $/GB</td><td class="num">~$0.14 / ~$0.6</td><td>the cold tier (streamed/prefetched, not random-accessed): ≈$0.10–$0.18/GB consumer, ≈$0.40–$0.75/GB enterprise (30 TB class) after the 2026 AI-driven NAND shortage; a further enterprise contract rise of 15–28% forecast for Q4 2026, unconfirmed. Small in absolute terms at GL's sub-1 GB cold footprint — not "free"</td></tr>
+<tr><td>NVMe SSD, $/GB</td><td class="num">~$0.14 / ~$0.6</td><td>the cold tier (streamed/prefetched, not random-accessed): ≈$0.10–$0.18/GB consumer, ≈$0.40–$0.75/GB enterprise (30 TB class) after the 2026 AI-driven NAND shortage; TrendForce puts the Q4 2026 rise of enterprise contract prices at 15–20%, while 30 TB drives on the VDURA index were reported down 5–15% in November. Small in absolute terms at GL's cold footprint of about 1.8 GB — not "free"</td></tr>
 <tr><td>High-end FPGA board (on-chip SRAM)</td><td class="num">~$13k–$25k</td><td>the prototype platform (Versal Premium class: VPK120 ≈ $13.6k, VPK180 ≈ $20.4k, DigiKey Oct 2026; larger boards more). Runs reduced / windowed configs from BRAM/URAM; no mask NRE</td></tr>
 <tr><td>Mask set NRE — mature node</td><td class="num">~$1M–$3M</td><td>28 nm ≈ $0.8M–$1.5M, 12–16 nm ≈ $2M–$3M (mask set only; full design NRE runs higher). The gate to the 100/10⁶ tiers</td></tr>
 <tr><td>Mask set NRE — leading node</td><td class="num">~$5M–$20M</td><td>5 nm ≈ $5M–$8M, 3 nm ≈ $10M–$20M, 2 nm estimated above $15M (mask set only; full design NRE far higher). Avoid unless logic density truly needed</td></tr>

@@ -263,6 +263,7 @@ static void eraseOwnerlessEntries(HashMemory& hm, ScratchArena& gArena) {
             eraseEmptyRuns(hm.originals, gArena);
             hm.goalScanChainMark = survivorsBelowMark;
             hm.contradictionChainMark = survivorsBelowContradictionMark;
+            hm.originalsErasedChains += originalsBefore - hm.originals.count();
             if (hm.originals.count() != originalsBefore) {
                 hm.originalsHeadIndex.markUnbuilt();
             }
@@ -536,9 +537,13 @@ static RuleIndexStaging& acquireStagingOfPool(Memory& mb, int32_t pool, unsigned
         /// staging (an O(1) probe) that KEEPS its binding: an empty bound
         /// staging belongs to an open frame that has not staged yet (a
         /// removal flushes mid-window), and only a window close
-        /// (`closeRuleIndexStaging`) releases bindings. Runs on the
-        /// single-threaded install seam (the LB's worker claim or a post-join
-        /// drain) with the slot's gen-scratch arena.
+        /// (`closeRuleIndexStaging`) releases bindings. When an existing
+        /// chain up to `hm.goalScanChainMark` without a `main` owner gains a
+        /// new owner scope, `hm.goalScanChainMark` is lowered to `chainId - 1`
+        /// so `IntegrationProcessor::rescanGoalsAgainstNewChains` revisits it
+        /// (`D-1005`). Runs on the single-threaded install
+        /// seam (the LB's worker claim or a post-join drain) with the slot's
+        /// gen-scratch arena.
         ///
         /// @param hm The instance; a non-empty @p st must be bound to it.
         /// @param st The staging.
@@ -553,10 +558,12 @@ static void flushRuleIndexStaging(HashMemory& hm, RuleIndexStaging& st) {
             RT_SCOPE_HERE("RULE_STAGING_FLUSH");
             ScratchArena& gArena = genScratchArenas().forSlot(currentGenSlot());
             const ArenaOffset mark = gArena.cursor();
+            int32_t minExistingNewScopeId = 0;
             {
                 RT_SCOPE_HERE("FLUSH_ORIGINALS");
                 RT_NOTE_ITERATIONS_HERE(st.originals.keyCount());
-                flushOwnerSection(hm.originals, st.originals, gArena);
+                flushOwnerSection(hm.originals, st.originals, gArena,
+                                  &minExistingNewScopeId, hm.goalScanChainMark);
             }
             {
                 RT_SCOPE_HERE("FLUSH_PREMISE_PATTERNS");
@@ -566,6 +573,9 @@ static void flushRuleIndexStaging(HashMemory& hm, RuleIndexStaging& st) {
             st.clear();
             st.boundTo = &hm;   // the binding survives a mid-window flush; only a window close releases it
             gArena.popTo(mark);
+            if (minExistingNewScopeId > 0 && minExistingNewScopeId <= hm.goalScanChainMark) {
+                hm.goalScanChainMark = minExistingNewScopeId - 1;
+            }
         }
 
 /// @brief Flush the staging bound to one instance on this slot, if any
@@ -746,10 +756,14 @@ template <class TypedMap>
         ///        owners; the others are carried over — one rebuild.
         ///
         /// @tparam TypedMap A `TypedColdBlobMap<K, RuleOwnerRec>` over a byte key.
-        /// @param map     The owner map.
-        /// @param section Its staging section (emptied by the caller after).
-        /// @param gArena  Per-slot gen-scratch arena (page tier for the
-        ///                tables, byte-bump for the sort chunks).
+        /// @param map                      The owner map.
+        /// @param section                  Its staging section (emptied by the caller after).
+        /// @param gArena                   Per-slot gen-scratch arena (page tier for the
+        ///                                 tables, byte-bump for the sort chunks).
+        /// @param minExistingNewScopeIdOut Optional output receiving the smallest existing key id
+        ///                                 (`<= @p existingIdCap`) without a `main` owner that
+        ///                                 gained a new owner scope, or `0` if none did.
+        /// @param existingIdCap            Upper bound on existing key ids checked for new scopes.
         /// @return Nothing.
         /// @invariant Byte-identical to the sequential `addOwnerToRun` calls.
         /// @see `stageOwnerToRun`, `HashMap::assignAllRunsGenerated`.
@@ -757,13 +771,18 @@ template <class TypedMap>
 template <class TypedMap>
         static void flushOwnerSection(TypedMap& map,
                                       const RuleIndexStagingSection& section,
-                                      ScratchArena& gArena) {
+                                      ScratchArena& gArena,
+                                      int32_t* minExistingNewScopeIdOut = nullptr,
+                                      int32_t existingIdCap = 0) {
+            if (minExistingNewScopeIdOut != nullptr) *minExistingNewScopeIdOut = 0;
             if (section.empty()) return;
             constexpr int32_t kRec = static_cast<int32_t>(sizeof(RuleOwner));
             const ArenaOffset mark = gArena.cursor();
             DirtyState scratchDirty = DirtyState::Clean;
             PagedVector<int32_t> ordOfId(&gArena, &scratchDirty);
             PagedVector<RuleOwner> owners(&gArena, &scratchDirty);   // the current key's staged owners
+            PagedVector<NameId> existingScopes(&gArena, &scratchDirty);
+            PagedVector<NameId> newScopes(&gArena, &scratchDirty);
             const StagedFlushPlan plan = planStagedFlush(map, section, ordOfId);
             const int32_t oldCount = plan.oldCount;
             map.inner().assignAllRunsGenerated(oldCount + plan.newN,
@@ -773,6 +792,14 @@ template <class TypedMap>
                     assert(id <= oldCount);
                     sink.unchanged(id);
                     return;
+                }
+                const bool trackScopeGain = (minExistingNewScopeIdOut != nullptr
+                    && *minExistingNewScopeIdOut == 0
+                    && id <= oldCount && id <= existingIdCap);
+                bool existingHasMain = false;
+                if (trackScopeGain) {
+                    existingScopes.clear();
+                    newScopes.clear();
                 }
                 const ArenaOffset keyMark = gArena.cursor();
                 owners.clear();
@@ -785,6 +812,9 @@ template <class TypedMap>
                 int32_t cur = 0;
                 bool has = pull.next(cur);
                 const auto emitOwner = [&](RuleOwner o) {
+                    if (trackScopeGain) {
+                        newScopes.push_back(static_cast<NameId>(static_cast<uint64_t>(o) & 0xffffffffu));
+                    }
                     char b[sizeof(RuleOwner)];
                     std::memcpy(b, &o, sizeof(RuleOwner));
                     sink.blob(b, kRec);
@@ -795,6 +825,11 @@ template <class TypedMap>
                             assert(bl == kRec && "flushOwnerSection: owner blob length drift");
                             RuleOwner e;
                             std::memcpy(&e, bp, sizeof(RuleOwner));
+                            if (trackScopeGain) {
+                                const NameId es = static_cast<NameId>(static_cast<uint64_t>(e) & 0xffffffffu);
+                                if (es == NameMap::MAIN_ID) existingHasMain = true;
+                                else existingScopes.push_back(es);
+                            }
                             while (has && owners[cur] < e) {
                                 emitOwner(owners[cur]);
                                 has = pull.next(cur);
@@ -807,9 +842,23 @@ template <class TypedMap>
                     emitOwner(owners[cur]);
                     has = pull.next(cur);
                 }
+                if (trackScopeGain && !existingHasMain && !newScopes.empty()) {
+                    for (int32_t ni = 0; ni < newScopes.size(); ++ni) {
+                        const NameId ns = newScopes[ni];
+                        bool seen = false;
+                        for (int32_t ei = 0; ei < existingScopes.size() && !seen; ++ei)
+                            seen = (existingScopes[ei] == ns);
+                        if (!seen) {
+                            *minExistingNewScopeIdOut = id;
+                            break;
+                        }
+                    }
+                }
                 gArena.popTo(keyMark);
             }, gArena);
             mintStagedKeys(map, section, plan);
+            newScopes.clear();
+            existingScopes.clear();
             owners.clear();
             ordOfId.clear();
             gArena.popTo(mark);

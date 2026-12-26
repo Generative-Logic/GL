@@ -15,6 +15,7 @@ template<class Owner, class... Args> static decltype(auto) canonicalIdCached(Own
 template<class... Args> static decltype(auto) canonicalRepresentativeAt(Args&&... args) { return WatchProcessor::canonicalRepresentativeAt(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) canonicalTextCached(Owner& target, Args&&... args) { return target.canonicalTextCached(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) canonicalWatchIdAt(Owner& target, Args&&... args) { return target.canonicalWatchIdAt(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) commitNegatedEqualityMirror(Owner& target, Args&&... args) { return target.commitNegatedEqualityMirror(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) clearWatch(Owner& target, Args&&... args) { return target.clearWatch(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) ensureCanonicalStatementUses(Owner& target, Args&&... args) { return target.ensureCanonicalStatementUses(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) ensureCanonicalWatchUses(Owner& target, Args&&... args) { return target.ensureCanonicalWatchUses(std::forward<Args>(args)...); }
@@ -23,6 +24,7 @@ template<class Owner, class... Args> static decltype(auto) importNegationIntoDes
 template<class Owner, class... Args> static decltype(auto) recordWatch(Owner& target, Args&&... args) { return target.recordWatch(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) recordWatchCanonical(Owner& target, Args&&... args) { return target.recordWatchCanonical(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) sameCanonicalSpelling(Args&&... args) { return WatchProcessor::sameCanonicalSpelling(std::forward<Args>(args)...); }
+template<class Owner, class... Args> static decltype(auto) serveCaseGoalInCanonicalNames(Owner& target, Args&&... args) { return target.serveCaseGoalInCanonicalNames(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) watchKey(Args&&... args) { return WatchProcessor::watchKey(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) watchRunContainsValue(Args&&... args) { return WatchProcessor::watchRunContainsValue(std::forward<Args>(args)...); }
 template<class... Args> static decltype(auto) watchRunHasCanonical(Args&&... args) { return WatchProcessor::watchRunHasCanonical(std::forward<Args>(args)...); }

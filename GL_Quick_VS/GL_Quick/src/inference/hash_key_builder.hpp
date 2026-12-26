@@ -36,59 +36,42 @@ public:
         /// @see getArgsSpans, compareSpans, equalSpans.
 static int32_t getRemainingArgs(const std::vector<std::string>& key,
                                         StrSpan* out, int32_t cap) {
-            // Gather each u_-stripped tail span (slice of key[i], input lifetime).
-            StrSpan buf[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-            int32_t bufN = 0;
-            for (std::size_t i = 0; i < key.size(); ++i) {
-                StrSpan sp[ExecutionParameters::MAX_ARITY];
-                const int32_t n = getArgsSpans(StrSpan(key[i]), sp,
-                                               ExecutionParameters::MAX_ARITY);
-                for (int32_t j = 0; j < n; ++j) {
-                    // Only process arguments starting with "u_"
-                    if (sp[j].len >= 2 && sp[j].ptr[0] == 'u' && sp[j].ptr[1] == '_') {
-                        // Count "u_" occurrences to ensure exactly one (at the start).
-                        int uCount = 0;
-                        for (int32_t p = 0; p + 1 < sp[j].len; ++p)
-                            if (sp[j].ptr[p] == 'u' && sp[j].ptr[p + 1] == '_') ++uCount;
-                        assert(uCount == 1 && "Argument starting with 'u_' must not contain additional 'u_' substrings");
-
-                        assert(bufN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
-                            && "getRemainingArgs: stripped-arg count exceeds cap");
-                        buf[bufN++] = StrSpan(sp[j].ptr + 2, sp[j].len - 2);  // strip u_
-                    }
-                }
-            }
-
-            // Sort + adjacent-dedup -> the former std::set<std::string> order.
-            std::sort(buf, buf + bufN, [](const StrSpan& a, const StrSpan& b) {
-                return compareSpans(a, b) < 0;
-            });
-            int32_t outN = 0;
-            for (int32_t i = 0; i < bufN; ++i) {
-                if (i == 0 || !equalSpans(buf[i], buf[i - 1])) {
-                    assert(outN < cap
-                        && "getRemainingArgs: distinct arg count exceeds out cap");
-                    out[outN++] = buf[i];
-                }
-            }
-            return outN;
+            StrSpan keySpans[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            const int32_t keyN = static_cast<int32_t>(key.size());
+            assert(keyN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                && "getRemainingArgs: key element count exceeds cap");
+            for (int32_t i = 0; i < keyN; ++i) keySpans[i] = StrSpan(key[static_cast<std::size_t>(i)]);
+            return collectRemainingArgsFromSpans(keySpans, keyN, out, cap);
         }
 
 /// @brief Span-run overload of @ref getRemainingArgs — @p key as a
         ///        `StrSpan` run, no owning `std::vector<std::string>`.
         ///
-        /// @details Byte-identical to the `std::vector<std::string>` form: reads
-        /// each element only through `getArgsSpans`, gathers the `u_`-stripped
-        /// tails (slices of @p key, input lifetime), `compareSpans`-sorts and
-        /// adjacent-dedups into @p out. Allocates nothing.
+        /// @details Byte-identical to the `std::vector<std::string>` form: delegates
+        ///          to @ref collectRemainingArgsFromSpans.
         ///
         /// @param key  Admission-key element spans.
         /// @param keyN The element count.
         /// @param out  Caller buffer receiving the distinct sorted stripped tails.
         /// @param cap  Capacity of @p out (loud Rule-19 assert on overflow).
         /// @return The number of distinct stripped tails written to @p out.
-        /// @see getRemainingArgs(const std::vector<std::string>&, StrSpan*, int32_t).
+        /// @see collectRemainingArgsFromSpans.
 static int32_t getRemainingArgs(const StrSpan* key, int32_t keyN,
+                                        StrSpan* out, int32_t cap) {
+            return collectRemainingArgsFromSpans(key, keyN, out, cap);
+        }
+
+private:
+/// @brief Shared implementation collecting distinct sorted `u_`-stripped tails from @p key.
+        /// @details Reads each element via `getArgsSpans`, validates single `u_` prefix, sorts
+        ///          via `compareSpans`, and adjacent-deduplicates into @p out.
+        /// @param key  Admission-key element spans.
+        /// @param keyN The element count.
+        /// @param out  Caller buffer receiving distinct sorted stripped tails.
+        /// @param cap  Capacity of @p out (asserted).
+        /// @return Number of distinct stripped tails written to @p out.
+        /// @invariant Zero heap allocation; output spans alias @p key.
+static int32_t collectRemainingArgsFromSpans(const StrSpan* key, int32_t keyN,
                                         StrSpan* out, int32_t cap) {
             StrSpan buf[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
             int32_t bufN = 0;

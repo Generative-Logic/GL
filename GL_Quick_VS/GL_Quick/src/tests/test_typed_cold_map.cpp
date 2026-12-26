@@ -25,7 +25,9 @@
 #include "test_harness.hpp"
 
 #include "../memory_infra/typed_cold_map.hpp"
+#include "../memory_infra/watch_ledger_map.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -908,4 +910,197 @@ TEST(typed_cold_map, insert_at_and_set_value_at_match_upsert) {
         ASSERT_EQ(probed.lookup(upserted.decodeKey(id)), id);
     }
     ASSERT_EQ(static_cast<int>(d), static_cast<int>(gl::DirtyState::Restructured));
+}
+
+TEST(watch_ledger_map, btree_insert_lookup_assign_erase_and_node_reuse) {
+    // 4 MiB pool / 256 KiB block for 3-level B+tree stress.
+    const gl::StaticMemoryConfig btreeCfg{ 4 << 20, 1 << 18 };
+    gl::GlobalMemoryManager g;
+    g.init(btreeCfg);
+    gl::LbArena lb(&g);
+    gl::LbArena scratch(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::WatchLedgerMap m(&lb, &d);
+
+    ASSERT_TRUE(m.empty());
+    ASSERT_EQ(m.count(), 0);
+    ASSERT_EQ(m.lookup(42), 0);
+    ASSERT_EQ(m.eraseSetIf([](int64_t) { return true; }, scratch), 0);
+
+    // Build a 3-level B+tree (kOrder = 32 => > 1024 values) with interleaved
+    // descending, ascending, and pseudo-random inserts plus duplicates.
+    const int64_t kBig = 1001;
+    const int64_t kSmall = 1002;
+    const int64_t kThird = 1003;
+    std::vector<int64_t> expected;
+    expected.reserve(1500);
+    for (int64_t i = 0; i < 1500; ++i) {
+        const int64_t v = ((i * 7919) % 1500) * 2;
+        expected.push_back(v);
+        const int32_t id = m.insertSorted(kBig, v);
+        ASSERT_EQ(id, 1);
+    }
+    // Re-insert duplicates and assert length stays unchanged.
+    for (int64_t i = 0; i < 200; ++i) {
+        ASSERT_EQ(m.insertSorted(kBig, i * 2), 1);
+    }
+    ASSERT_EQ(m.runLen(1), 1500);
+
+    // Verify exact ascending sequence via sequential valueAt cursor,
+    // plus containsValue and lowerBoundValue on hits, gaps, below-min, above-max.
+    std::sort(expected.begin(), expected.end());
+    for (int32_t j = 0; j < 1500; ++j) {
+        ASSERT_EQ(m.valueAt(1, j), expected[j]);
+        ASSERT_TRUE(m.containsValue(1, expected[j]));
+        ASSERT_FALSE(m.containsValue(1, expected[j] + 1));
+        int64_t found = -1;
+        ASSERT_TRUE(m.lowerBoundValue(1, expected[j] - 1, found));
+        ASSERT_EQ(found, expected[j]);
+        ASSERT_TRUE(m.lowerBoundValue(1, expected[j], found));
+        ASSERT_EQ(found, expected[j]);
+    }
+    int64_t found = -1;
+    ASSERT_FALSE(m.lowerBoundValue(1, 3000, found));
+    // Non-sequential jump resets the cursor cleanly.
+    ASSERT_EQ(m.valueAt(1, 0), 0);
+    ASSERT_EQ(m.valueAt(1, 1499), 2998);
+    ASSERT_EQ(m.valueAt(1, 500), 1000);
+
+    // Second key stays independent.
+    ASSERT_EQ(m.insertSorted(kSmall, 77), 2);
+    ASSERT_EQ(m.runLen(2), 1);
+    ASSERT_EQ(m.valueAt(2, 0), 77);
+
+    // assignSet replaces a 3-level tree with a smaller packed tree and recycles nodes.
+    std::vector<int64_t> packed(1200);
+    for (int32_t j = 0; j < 1200; ++j) packed[j] = j * 3 + 1;
+    ASSERT_EQ(m.assignSet(kBig, packed.data(), static_cast<int32_t>(packed.size())), 1);
+    const int32_t poolAfterReplace = m.nodePoolSize();
+    ASSERT_EQ(m.runLen(1), 1200);
+    for (int32_t j = 0; j < 1200; ++j) {
+        ASSERT_EQ(m.valueAt(1, j), packed[j]);
+    }
+    ASSERT_TRUE(m.containsValue(1, packed[999]));
+    ASSERT_FALSE(m.containsValue(1, packed[999] + 1));
+
+    // Rebuilding the same size into kThird reuses the recycled free-list nodes.
+    ASSERT_EQ(m.assignSet(kThird, packed.data(), 100), 3);
+    ASSERT_EQ(m.nodePoolSize(), poolAfterReplace);
+    ASSERT_EQ(m.runLen(3), 100);
+    for (int32_t j = 0; j < 100; ++j) ASSERT_EQ(m.valueAt(3, j), packed[j]);
+
+    // Empty run handling via assignSet(nullptr, 0) and subsequent insertSorted.
+    ASSERT_EQ(m.assignSet(kSmall, nullptr, 0), 2);
+    ASSERT_EQ(m.runLen(2), 0);
+    ASSERT_FALSE(m.containsValue(2, 77));
+    ASSERT_FALSE(m.lowerBoundValue(2, 0, found));
+    ASSERT_EQ(m.insertSorted(kSmall, 55), 2);
+    ASSERT_EQ(m.runLen(2), 1);
+    ASSERT_EQ(m.valueAt(2, 0), 55);
+
+    // eraseSetIf: no-match is a no-op; partial erase compacts contiguous ids 1..count().
+    ASSERT_EQ(m.eraseSetIf([](int64_t k) { return k == 9999; }, scratch), 0);
+    ASSERT_EQ(m.count(), 3);
+    ASSERT_EQ(m.eraseSetIf([](int64_t k) { return k == kBig; }, scratch), 1);
+    ASSERT_EQ(m.count(), 2);
+    ASSERT_EQ(m.lookup(kBig), 0);
+    ASSERT_EQ(m.decodeKey(1), kSmall);
+    ASSERT_EQ(m.runLen(1), 1);
+    ASSERT_EQ(m.valueAt(1, 0), 55);
+    ASSERT_EQ(m.decodeKey(2), kThird);
+    ASSERT_EQ(m.runLen(2), 100);
+    ASSERT_EQ(m.valueAt(2, 99), packed[99]);
+
+    // resetToFresh releases everything and leaves the ledger reusable.
+    m.resetToFresh();
+    ASSERT_TRUE(m.empty());
+    ASSERT_EQ(m.nodePoolSize(), 0);
+    ASSERT_EQ(m.lookup(kThird), 0);
+    ASSERT_EQ(m.insertSorted(kBig, 123), 1);
+    ASSERT_EQ(m.valueAt(1, 0), 123);
+    ASSERT_EQ(m.eraseSetIf([](int64_t) { return true; }, scratch), 1);
+    ASSERT_TRUE(m.empty());
+}
+
+TEST(watch_ledger_map, btree_ascending_descending_four_levels_boundaries_and_alias_scratch) {
+    const gl::StaticMemoryConfig cfg{ 16 << 20, 1 << 18 };
+    gl::GlobalMemoryManager g;
+    g.init(cfg);
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::WatchLedgerMap m(&lb, &d);
+
+    // Strictly ascending 10,000 values (> 31*16*16 + 31*16 + 32 = 8,464):
+    // exercises rightmost leaf/internal splits, propagateMaxUp, and height-4 root split.
+    const int64_t kAsc = 10;
+    const int32_t nAsc = 10000;
+    for (int32_t i = 0; i < nAsc; ++i) {
+        ASSERT_EQ(m.insertSorted(kAsc, static_cast<int64_t>(i) * 2), 1);
+    }
+    // Duplicate probe on full 4-level tree must not change length.
+    ASSERT_EQ(m.insertSorted(kAsc, 5000), 1);
+    ASSERT_EQ(m.runLen(1), nAsc);
+    for (int32_t j = 0; j < nAsc; ++j) {
+        const int64_t v = static_cast<int64_t>(j) * 2;
+        ASSERT_EQ(m.valueAt(1, j), v);
+        if ((j % 97) == 0 || j == nAsc - 1) {
+            ASSERT_TRUE(m.containsValue(1, v));
+            ASSERT_FALSE(m.containsValue(1, v + 1));
+            int64_t out = -1;
+            ASSERT_TRUE(m.lowerBoundValue(1, v - 1, out));
+            ASSERT_EQ(out, v);
+        }
+    }
+    int64_t out = -1;
+    ASSERT_FALSE(m.lowerBoundValue(1, nAsc * 2, out));
+
+    // Strictly descending 1,025 values (leftmost splits across 3 levels).
+    const int64_t kDesc = 20;
+    const int32_t nDesc = 1025;
+    for (int32_t i = nDesc - 1; i >= 0; --i) {
+        ASSERT_EQ(m.insertSorted(kDesc, static_cast<int64_t>(i) * 3), 2);
+    }
+    ASSERT_EQ(m.runLen(2), nDesc);
+    for (int32_t j = 0; j < nDesc; ++j) {
+        ASSERT_EQ(m.valueAt(2, j), static_cast<int64_t>(j) * 3);
+    }
+    ASSERT_TRUE(m.containsValue(2, 0));
+    ASSERT_TRUE(m.containsValue(2, (nDesc - 1) * 3));
+    ASSERT_FALSE(m.containsValue(2, 1));
+
+    // buildFromSorted boundary sizes (32, 33, 1024, 1025 with trailing len == 1 internal node).
+    const int32_t sizes[] = { 32, 33, 1024, 1025 };
+    std::vector<int64_t> buf(1025);
+    for (int32_t i = 0; i < 1025; ++i) buf[i] = static_cast<int64_t>(i) * 5 + 2;
+    for (int32_t idx = 0; idx < 4; ++idx) {
+        const int64_t k = 100 + idx;
+        const int32_t sz = sizes[idx];
+        const int32_t id = m.assignSet(k, buf.data(), sz);
+        ASSERT_EQ(m.runLen(id), sz);
+        for (int32_t j = 0; j < sz; ++j) ASSERT_EQ(m.valueAt(id, j), buf[j]);
+        ASSERT_TRUE(m.containsValue(id, buf[0]));
+        ASSERT_TRUE(m.containsValue(id, buf[sz - 1]));
+        ASSERT_FALSE(m.containsValue(id, buf[sz - 1] + 1));
+    }
+
+    // assignSet on a new key with m == 0, then replace empty run (height == 0).
+    const int64_t kEmptyNew = 200;
+    const int32_t emptyId = m.assignSet(kEmptyNew, nullptr, 0);
+    ASSERT_EQ(m.runLen(emptyId), 0);
+    ASSERT_FALSE(m.containsValue(emptyId, 0));
+    ASSERT_FALSE(m.lowerBoundValue(emptyId, 0, out));
+    ASSERT_EQ(m.assignSet(kEmptyNew, buf.data(), 33), emptyId);
+    ASSERT_EQ(m.runLen(emptyId), 33);
+    ASSERT_EQ(m.valueAt(emptyId, 32), buf[32]);
+
+    // eraseSetIf when scratch aliases the owning arena.
+    ASSERT_EQ(m.eraseSetIf([&](int64_t k) { return k == kAsc || k == 101; }, lb), 2);
+    ASSERT_EQ(m.lookup(kAsc), 0);
+    ASSERT_EQ(m.lookup(101), 0);
+    ASSERT_EQ(m.runLen(m.lookup(kDesc)), nDesc);
+    ASSERT_EQ(m.valueAt(m.lookup(kDesc), 1024), 1024 * 3);
+    ASSERT_EQ(m.runLen(m.lookup(103)), 1025);
+    ASSERT_EQ(m.valueAt(m.lookup(103), 1024), buf[1024]);
+    ASSERT_EQ(m.runLen(m.lookup(kEmptyNew)), 33);
+    ASSERT_EQ(m.valueAt(m.lookup(kEmptyNew), 0), buf[0]);
 }

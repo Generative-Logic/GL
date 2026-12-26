@@ -1,0 +1,25 @@
+(sumOut[N,+,i0,i1,k,P,Q,R])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,P̃,Q̃,R̃,S̃](sumRun[N,+,i0,i1,ñ,P̃,Q̃,R̃,S̃])(>[ỹ](in2[ñ,ỹ,s])(>[](sumAtOut[N,i0,i1,ỹ,P̃,Q̃,R̃])(sumOut[N,+,i0,i1,ỹ,P̃,Q̃,R̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,k,s])	main	(sumAtOut[N,i0,i1,k,P,Q,R])	main	(sumRun[N,+,i0,i1,rec,P,Q,R,S])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](sumRun[N,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[](sumAtOut[N,i0,i1,y,P,Q,R])(sumOut[N,+,i0,i1,y,P,Q,R])))))	main	theorem
+(sumRun[N,+,i0,i1,rec,P,Q,R,S])	main	disintegration	!(>[S](sumRun[N,+,i0,i1,rec,P,Q,R,S])!(in2[rec,y,S]))	main
+!(>[S](sumRun[N,+,i0,i1,rec,P,Q,R,S])!(in2[rec,y,S]))	main	expansion	(sumTop[N,+,i0,i1,rec,P,Q,R,y])	main
+(sumTop[N,+,i0,i1,rec,P,Q,R,y])	main	disintegration	!(>[y](in[y,N])!(sumTop[N,+,i0,i1,rec,P,Q,R,y]))	main
+!(>[y](in[y,N])!(sumTop[N,+,i0,i1,rec,P,Q,R,y]))	main	expansion	(sumOut[N,+,i0,i1,rec,P,Q,R])	main
+(sumAtOut[N,i0,i1,k,P,Q,R])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,P̃,Q̃](bitWords[N,+,i0,i2,ñ,P̃,Q̃])(>[ỹ](in2[ñ,ỹ,s])(>[f̃](sequence[N,+,i0,ỹ,f̃])(>[](bitSeq[N,+,i2,f̃])(>[m̃](preorder[N,+,m̃,ñ])(sumAtOut[N,i0,i1,m̃,P̃,Q̃,f̃])))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(bitSeq[N,+,i2,R])	main	(bitWords[N,+,i0,i2,n,P,Q])	main	(in2[n,m,s])	main	(preorder[N,+,k,n])	main	(sequence[N,+,i0,m,R])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[y](in2[n,y,s])(>[f](sequence[N,+,i0,y,f])(>[](bitSeq[N,+,i2,f])(>[m](preorder[N,+,m,n])(sumAtOut[N,i0,i1,m,P,Q,f])))))))	main	theorem
+(bitWords[N,+,i0,i2,n,P,Q])	main	disintegration	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main
+(in2[n,m,s])	main	disintegration	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main
+(bitSeq[N,+,i2,R])	main	disintegration	(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main
+(sequence[N,+,i0,m,R])	main	disintegration	(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main
+(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main	expansion	(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main
+(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main	disintegration	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main
+(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main	expansion	(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main
+(sumOut[N,+,i0,i1,rec,P,Q,R])	main	implication	(>[ñ,m̃,P̃,Q̃,c̃,R̃](adderFrame[N,s,+,i0,i1,i2,ñ,m̃,P̃,Q̃,c̃,R̃])(>[](preorder[N,+,rec,ñ])(sumOut[N,+,i0,i1,rec,P̃,Q̃,R̃])))	main	(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main	(preorder[N,+,rec,n])	main
+(preorder[N,+,rec,n])	main	disintegration	(&(preorder[N,+,rec,n])!(=[rec,n]))	main
+(&(preorder[N,+,rec,n])!(=[rec,n]))	main	expansion	(strictOrder[N,+,rec,n])	main
+(strictOrder[N,+,rec,n])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[m̃](preorder[N,+,ỹ,m̃])(strictOrder[N,+,x̃,m̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,k,s])	main	(preorder[N,+,k,n])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[m](preorder[N,+,y,m])(strictOrder[N,+,x,m]))))	main	theorem
+(in2[rec,k,s])	main	recursion
+(>[ñ,m̃,P̃,Q̃,c̃,R̃](adderFrame[N,s,+,i0,i1,i2,ñ,m̃,P̃,Q̃,c̃,R̃])(>[](preorder[N,+,rec,ñ])(sumOut[N,+,i0,i1,rec,P̃,Q̃,R̃])))	main	recursion
+(preorder[N,+,k,n])	main	task formulation
+(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

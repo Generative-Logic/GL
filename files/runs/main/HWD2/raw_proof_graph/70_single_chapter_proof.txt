@@ -1,0 +1,19 @@
+(=[10,2])	main	symmetry of equality	(=[2,10])	main
+(=[2,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[](strictOrder[1,4,11,10])(=[2,9]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[10,11,force_lev_1_0,5])	main	(strictOrder[1,4,force_lev_1_0,11])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[10,11,force_lev_1_0,5])	main	disintegration	!(>[force_lev_1_0](in3[10,11,force_lev_1_0,5])!(in3[9,force_lev_1_0,12,4]))	main
+!(>[force_lev_1_0](in3[10,11,force_lev_1_0,5])!(in3[9,force_lev_1_0,12,4]))	main	expansion	(mac[4,5,9,10,11,12])	main
+(mac[4,5,9,10,11,12])	main	task formulation
+(strictOrder[1,4,force_lev_1_0,11])	main	implication	(>[]!(=[u_force_lev_1_0,u_11])(strictOrder[u_1,u_4,u_force_lev_1_0,u_11]))	main	!(=[force_lev_1_0,11])	main
+(>[]!(=[u_force_lev_1_0,u_11])(strictOrder[u_1,u_4,u_force_lev_1_0,u_11]))	main	expansion	(implication6811[force_lev_1_0,11,1,4])	main
+(implication6811[force_lev_1_0,11,1,4])	main	disintegration	!(&!(=[force_lev_1_0,11])!(strictOrder[1,4,force_lev_1_0,11]))	main
+!(&!(=[force_lev_1_0,11])!(strictOrder[1,4,force_lev_1_0,11]))	main	expansion	(or15[force_lev_1_0,11,1,4])	main
+(or15[force_lev_1_0,11,1,4])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or15[9,10,1,4])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,force_lev_1_0,11])	main
+(preorder[1,4,force_lev_1_0,11])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[9](preorder[1,4,8,9])(preorder[1,4,7,9]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(preorder[1,4,12,11])	main	(preorder[1,4,force_lev_1_0,12])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,12,11])	main	disintegration	(&(preorder[1,4,12,11])!(=[12,11]))	main
+(&(preorder[1,4,12,11])!(=[12,11]))	main	expansion	(strictOrder[1,4,12,11])	main
+(strictOrder[1,4,12,11])	main	task formulation
+(preorder[1,4,force_lev_1_0,12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(preorder[1,4,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[9,force_lev_1_0,12,4])	main
+(in3[9,force_lev_1_0,12,4])	main	disintegration	!(>[force_lev_1_0](in3[10,11,force_lev_1_0,5])!(in3[9,force_lev_1_0,12,4]))	main
+!(=[force_lev_1_0,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](strictOrder[1,4,10,11])!(=[9,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,force_lev_1_0,12])	main	(strictOrder[1,4,12,11])	main

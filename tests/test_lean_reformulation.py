@@ -178,6 +178,93 @@ example {{α : Type}} (zero : α) (gl_EnumerationSet1 : α → GLSet α → Prop
             )
             self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_repeated_general_parameter_in_defining_expression_renders_and_kernel_checks(self):
+        certificate = singleton_certificate()
+        definitions = {
+            "Append": {"arity": 4, "category": "and", "elements": [
+                "(Forward[u_4,u_3,u_1,u_2])", "(Reverse[u_3,u_2,u_1,u_4])"]},
+            "Forward": {"arity": 4, "category": "implication", "elements": [
+                "(in2[1,2,u_1])", "(A[1,2,u_2,u_3,u_4])"]},
+            "Reverse": {"arity": 4, "category": "implication", "elements": [
+                "(B[1,2,u_1,u_2,u_3])", "(in2[1,2,u_4])"]},
+            "A": {"arity": 5, "category": "or", "elements": [
+                "(in2[u_1,u_2,u_3])", "(Pair[u_1,u_4,u_2,u_5])"]},
+            "B": {"arity": 5, "category": "or", "elements": [
+                "(in2[u_1,u_2,u_3])", "(Pair[u_2,u_4,u_1,u_5])"]},
+            "Pair": {"arity": 4, "category": "and", "elements": [
+                "(=[u_1,u_2])", "(=[u_3,u_4])"]},
+        }
+        certificate["binary_definitions"] = {
+            **definitions,
+            "existence21": {
+                "arity": 3,
+                "category": "existence",
+                "elements": ["(Append[u_1,u_1,u_2,1])", "(Ordered[1,u_3])"],
+                "signature": ["element", "binary_relation", "element"],
+            },
+        }
+        certificate["types"].update({
+            "Append": ["element", "element", "binary_relation", "binary_relation"],
+            "Forward": ["binary_relation", "binary_relation", "element", "element"],
+            "Reverse": ["binary_relation", "element", "element", "binary_relation"],
+            "A": ["element", "element", "binary_relation", "element", "element"],
+            "B": ["element", "element", "binary_relation", "element", "element"],
+            "Pair": ["element", "element", "element", "element"],
+            "Ordered": ["binary_relation", "element"],
+            "existence21": ["element", "binary_relation", "element"],
+        })
+        theorem = certificate["theorems"][0]
+        step = theorem["chapters"][0]["steps"][0]
+        prefix = "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+        target = prefix + "(>[v1,V1](in2[i0,i0,V1])(existence21[v1,V1,i0])))"
+        source = prefix + "(>[v1,V1](in2[i0,i0,V1])(>[V2](Append[v1,v1,V1,V2])(Ordered[V2,i0]))))"
+        theorem["theorem"]["mpl"] = target
+        theorem["variable_types"]["v1"] = "element"
+        theorem["variable_types"]["V1"] = "binary_relation"
+        step["conclusion"]["mpl"] = target
+        step["dependencies"][0]["theorem_reference"]["theorem"]["mpl"] = source
+        totality = _defined_output_totality(
+            "Append",
+            definitions,
+            {"Append": ["element", "element", "binary_relation", "binary_relation"]},
+        )
+        totality["defining_expression"] = {"mpl": "(Append[v1,v1,V1,1])"}
+        totality["witness_elements"] = [{"mpl": "(A[1,2,V1,v1,v1])"}]
+        step["defined_output_totality"] = totality
+
+        rendered_lines, _ = _render_reformulated_theorem(theorem, certificate)
+        rendered = "\n".join(rendered_lines)
+        self.assertIn("have defined_output_totality : (∀ (v1 : α) (V1 : GLBinaryRelation α),", rendered)
+        self.assertIn("    intro v1 V1\n", rendered)
+        self.assertIn("defined_output_totality v1 V1", rendered)
+        self.assertNotIn("(v1 : α) (v1 : α)", rendered)
+
+        totality_start = next(i for i, line in enumerate(rendered_lines) if line.startswith("  have defined_output_totality"))
+        totality_lines = "\n".join(rendered_lines[totality_start:totality_start + 4])
+        code = f"""
+abbrev GLBinaryRelation (α : Type) := α → α → Prop
+def gl_Pair {{α : Type}} (a b c d : α) : Prop := a = b ∧ c = d
+def gl_A {{α : Type}} (x y : α) (f : α → α → Prop) (n a : α) : Prop := f x y ∨ gl_Pair x n y a
+def gl_B {{α : Type}} (x y : α) (f : α → α → Prop) (a n : α) : Prop := f x y ∨ gl_Pair y a x n
+def gl_Forward {{α : Type}} (g f : α → α → Prop) (n a : α) : Prop := ∀ x y, g x y → gl_A x y f n a
+def gl_Reverse {{α : Type}} (f : α → α → Prop) (a n : α) (g : α → α → Prop) : Prop := ∀ x y, gl_B x y f a n → g x y
+def gl_Append {{α : Type}} (n a : α) (f g : α → α → Prop) : Prop := gl_Forward g f n a ∧ gl_Reverse f a n g
+example {{α : Type}} (v1 : α) (V1 : α → α → Prop) :
+    gl_Append v1 v1 V1 (fun (x_1 : α) (x_2 : α) => gl_A x_1 x_2 V1 v1 v1) := by
+{totality_lines}
+  exact defined_output_totality v1 V1
+"""
+        with tempfile.TemporaryDirectory(prefix="reformulation_repeated_") as directory:
+            path = Path(directory) / "ReformulationRepeatedParam.lean"
+            path.write_text(code, encoding="utf-8")
+            result = subprocess.run(
+                [str(lean_executable()), str(path)], cwd=LEAN_PROJECT,
+                env=lean_environment(),
+                text=True, encoding="utf-8", stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_source_anchor_cannot_change(self):
         certificate = singleton_certificate()
         step = certificate["theorems"][0]["chapters"][0]["steps"][0]

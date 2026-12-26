@@ -824,37 +824,81 @@ def lay_out(text, conjectures):
     return (header + "\n" if header is not None else "") + "\n\n".join(blocks) + "\n"
 
 
-def _unnamed_variables(tree, entries):
-    """@brief The variables of a conjecture that no slot gives a name in proofs.
+def _unnamed_variables(expression, entries):
+    """@brief The variables an expression binds that no slot gives a name in proofs.
 
     @details
     The proof books name a variable by the letters of a slot it stands in
     (`preferred_names.Namer.name`): any slot holding the variable serves.  A
     variable none of whose slots has letters keeps its processing name, and
     the book's naming step stops on it (`process_proof_graphs.name_book`),
-    after the batch has proved the conjecture.  The anchor's arguments are
-    the constants of the proofs and need no letters.  An MPL without an
-    interface entry gives its slots no letters.
+    after the batch has run.  Only the variables a `(>[...])` of the
+    expression binds are checked, each binding on its own, as the pipeline
+    numbers them (`numbered`): a name bound twice side by side is two
+    variables.  A variable the expression leaves free is named elsewhere: a
+    definition's parameter stands for a variable of the expression that uses
+    the definition, and the anchor's arguments, free in a conjecture's
+    conclusion, are the constants of the proofs.  An MPL without an interface
+    entry gives its slots no letters.
 
-    @param tree The conjecture's parse tree: an implication whose premise is its anchor.
+    @param expression A parse tree: a definition's body, or a supplied conjecture's conclusion (below its anchor).
     @param entries Dict MPL name -> the slots of its interface entry (`args` of the folder's interface document).
     @return One triple per unnamed variable, in order of first appearance: the variable, the index of its first
-        occurrence in the canonical text, and the slots that hold it as `(MPL name, slot name)` pairs in order of
-        appearance, without repeats.
+        occurrence in an atom in the canonical text, and the slots that hold it as `(MPL name, slot name)` pairs in
+        order of appearance, without repeats.
     """
-    constants = {name for name, _ in tree.premise.arguments}
     held = {}
-    for atom in _atoms(tree):
-        slots = entries.get(atom.head, [])
-        for position, (argument, index) in enumerate(atom.arguments):
-            if argument in constants:
-                continue
-            slot = slots[position] if position < len(slots) else {"name": str(position + 1)}
-            first, places, named = held.get(argument, (index, [], False))
-            place = (atom.head, slot["name"])
-            held[argument] = (first, places if place in places else places + [place],
-                              named or bool(slot.get(model.PREFERRED_NAME)))
-    return [(variable, first, places) for variable, (first, places, named) in held.items() if not named]
+
+    def walk(node, scope):
+        if isinstance(node, _Atom):
+            slots = entries.get(node.head, [])
+            for position, (argument, index) in enumerate(node.arguments):
+                if argument not in scope:
+                    continue   # free in the expression: named where it is bound
+                slot = slots[position] if position < len(slots) else {"name": str(position + 1)}
+                first, places, named = held.get(scope[argument], (index, [], False))
+                place = (node.head, slot["name"])
+                held[scope[argument]] = (first, places if place in places else places + [place],
+                                         named or bool(slot.get(model.PREFERRED_NAME)))
+        elif isinstance(node, _Negation):
+            walk(node.inner, scope)
+        elif isinstance(node, _Conjunction):
+            walk(node.left, scope)
+            walk(node.right, scope)
+        else:
+            inner = dict(scope)
+            inner.update((variable, (variable, index)) for variable, index in node.bound)
+            walk(node.premise, inner)
+            walk(node.conclusion, inner)
+
+    walk(expression, {})
+    return [(binding[0], first, places) for binding, (first, places, named) in held.items() if not named]
+
+
+def _naming_problems(mpl, expression, where, entries):
+    """@brief A problem for each variable an expression binds that no slot gives a name in proofs.
+
+    @details
+    One rule for the bound variables of a definition's body and of a
+    supplied conjecture (`_unnamed_variables`): each problem stands at the
+    variable's first occurrence, lists the slots that hold it and points at
+    the interface of the first of their MPLs, where the user gives a slot
+    letters.  Compile reports it, since the proof books would stop on the
+    variable only after the batch has run (`process_proof_graphs.name_book`).
+
+    @param mpl The file the problems belong to: the MPL's name, or a conjectures file's label (`<name>.conjectures`).
+    @param expression The parse tree checked: a definition's body, or a conjecture's conclusion.
+    @param where The position list of the canonical text the tree was parsed from (`canonical`).
+    @param entries Dict MPL name -> the slots of its interface entry (`args` of the folder's interface document).
+    @return The problems, in order of the variables' first appearance; empty when every bound variable is named.
+    """
+    problems = []
+    for variable, place, holders in _unnamed_variables(expression, entries):
+        listed = ", ".join(f"{head}'s slot {slot}" for head, slot in holders)
+        problems.append(_problem(mpl, _position(where, place), f"{variable} stands only in slots without names in "
+                                 f"proofs ({listed}): give one of them letters, the proof books name a variable by "
+                                 "the letters of its slots", {"mpl": holders[0][0], "line": 1, "column": 1}))
+    return problems
 
 
 def _conjectures(conjectures, arity, interface_lines, failing, first, readable, slots, entries, problems):
@@ -867,7 +911,7 @@ def _conjectures(conjectures, arity, interface_lines, failing, first, readable, 
     the variables it binds first, `(>[N,i0,…](AnchorPeano[N,i0,…]) …)`, which
     the run's compile compares with the batch's anchor; no conjecture repeats
     another; every MPL it uses compiles; and each of its variables stands in
-    a slot with names in proofs (`_unnamed_variables`), since the proof book
+    a slot with names in proofs (`_naming_problems` on its conclusion), since the proof book
     of a batch that proves it names the variable by those letters.  Past the anchor its form is
     free: a conjunction or a disjunction as the conclusion, an existence as a
     premise or as the conclusion — forms the conjecture generator never
@@ -924,11 +968,7 @@ def _conjectures(conjectures, arity, interface_lines, failing, first, readable, 
                     row.append(_problem(label, at, f"uses {used_name}, which does not compile",
                                         {"mpl": used_name, "line": origin["line"] or 1, "column": origin["column"] or 1}))
             if not row and entries is not None:
-                for variable, place, holders in _unnamed_variables(tree, entries):
-                    listed = ", ".join(f"{head}'s slot {slot}" for head, slot in holders)
-                    row.append(_problem(label, _position(where, place), f"{variable} stands only in slots without names in "
-                                        f"proofs ({listed}): give one of them letters, the proof books name a variable by "
-                                        "the letters of its slots", {"mpl": holders[0][0], "line": 1, "column": 1}))
+                row += _naming_problems(label, tree.conclusion, where, entries)
             text = numbered(tree) if not row else None
             if text is not None and text in seen:
                 row.append(_problem(label, at, f"repeats the conjecture of line {seen[text][0]}",
@@ -965,7 +1005,11 @@ def check_folder(texts, interfaces, conjectures=None):
 
     @details
     Each MPL is checked on its own, then against the folder: the names it
-    uses, cycles among the folder's MPLs, and `interfaces.json`.  An MPL that
+    uses, cycles among the folder's MPLs, and `interfaces.json`.  A body
+    whose names and variables are sound is checked for names in proofs as a
+    conjecture is (`_naming_problems`): every variable it binds stands in a
+    slot with letters, since a proof book that unfolds the definition names
+    the variable by them.  An MPL that
     uses one with problems gets a problem of its own, pointing at the other
     MPL, so the page can open both.  The folder's conjectures files are
     checked against its MPLs (`_conjectures`); their problems name the file
@@ -994,6 +1038,7 @@ def check_folder(texts, interfaces, conjectures=None):
             interface_lines[name] = parameters
     arity = {i["name"]: len(i["args"]) for i in model.ATOMIC_INTERFACES}
     arity.update({name: len(parameters) for name, parameters in interface_lines.items()})
+    entries = None if interfaces is None else {entry["name"]: entry["args"] for entry in interfaces["interfaces"]}
     uses, trees, expressions = {}, {}, {}
     for name in sorted(texts, key=natural_key):
         own = []
@@ -1002,6 +1047,8 @@ def check_folder(texts, interfaces, conjectures=None):
             uses[name] = _semantics(name, interface_lines[name], tree, where, arity, interface_lines, own)
             trees[name] = (tree, where)
             expressions[name] = expression
+            if not own and entries is not None:
+                own += _naming_problems(name, tree, where, entries)
         problems += own
     _interface_entries(set(texts), interface_lines, interfaces, problems)
     types = _slot_types(trees, interface_lines, problems)
@@ -1027,7 +1074,6 @@ def check_folder(texts, interfaces, conjectures=None):
                 origin = first.get(used) or {"line": 1, "column": 1}
                 problems.append(_problem(name, (1, 1), f"uses {used}, which does not compile",
                                          {"mpl": used, "line": origin["line"] or 1, "column": origin["column"] or 1}))
-    entries = None if interfaces is None else {entry["name"]: entry["args"] for entry in interfaces["interfaces"]}
     supplied = _conjectures(conjectures or {}, arity, interface_lines, failing, first, readable, slots, entries, problems)
     problems.sort(key=_problem_order)
     with_problems = {p["mpl"] for p in problems}

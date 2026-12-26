@@ -1,0 +1,12 @@
+(preorder[1,5,10,11])	main	implication	(>[]!(lowerInClass[u_1,u_4,u_5,u_9,u_10,u_11])(preorder[u_1,u_5,u_10,u_11]))	main	!(lowerInClass[1,4,5,9,10,11])	main
+(>[]!(lowerInClass[u_1,u_4,u_5,u_9,u_10,u_11])(preorder[u_1,u_5,u_10,u_11]))	main	expansion	(implication20559[1,4,5,9,10,11])	main
+(implication20559[1,4,5,9,10,11])	main	disintegration	!(&!(preorder[1,5,10,11])!(lowerInClass[1,4,5,9,10,11]))	main
+!(&!(preorder[1,5,10,11])!(lowerInClass[1,4,5,9,10,11]))	main	expansion	(or295[1,5,10,11,4,9])	main
+(or295[1,5,10,11,4,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in3[9,9,10,4])(>[11,12](in3[9,11,12,5])(or295[1,5,10,12,4,9]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[9,9,10,4])	main	(in3[9,force_lev_2_0,11,5])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in3[9,9,10,4])(>[11,12](in3[9,11,12,5])(or295[1,5,10,12,4,9]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[9,9,10,4])	main	task formulation
+(in3[9,force_lev_2_0,11,5])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[9,force_lev_2_0,11,5]))	main
+!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[9,force_lev_2_0,11,5]))	main	expansion	(preorder[1,5,9,11])	main
+(preorder[1,5,9,11])	main	task formulation
+!(lowerInClass[1,4,5,9,10,11])	main	task formulation

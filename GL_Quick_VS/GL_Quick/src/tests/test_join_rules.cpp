@@ -70,7 +70,7 @@ namespace {
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11), true,
             gl::StrSpan(impl), sp("main"), gl::RuleIndexOp{},
-            false, false, /*multiply=*/true);
+            false, false);
     }
 
 } // namespace
@@ -249,142 +249,6 @@ TEST(join_rules, store_copy_rule_ownership_per_pool) {
     ASSERT_EQ(run[0], ruleB);
 }
 
-// An owner-only record carries one rule's ownership of a copy that has no
-// head record: no atom, no rule data, no scope and no pool, the install's
-// pools as its ownership bits and the current generation of the transient
-// pools. It is never alive; the ownership readers, the release, kill, the
-// scope wipe and the pool resets treat it as every record; a store whose
-// other records left every pool, and whose ownership outside the mailed pool
-// was released, empties its columns.
-TEST(join_rules, owner_only_record_owns_its_copy_in_no_pool) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena arena(&g);
-    gl::DirtyState dirty = gl::DirtyState::Clean;
-    gl::JoinRuleStore store(&arena, &dirty);
-    using S = gl::JoinRuleStore;
-
-    const gl::JoinAtom premise = twoVariableAtom(5);
-    const char blob[2] = { 'r', 's' };
-    const int64_t copy = gl::packRuleOwner(40, 3);
-    const int64_t other = gl::packRuleOwner(41, 3);
-    const int64_t ruleA = gl::packRuleOwner(7, 3);
-    const int64_t ruleB = gl::packRuleOwner(5, 3);
-    // Another copy with a head record; then a new generation of both
-    // transient pools.
-    const int32_t head = store.append(&premise, 1, 2, blob, 2, other, 3, S::kPoolAll | S::kPoolLocal, ruleA);
-    store.resetPool(S::kPoolNewLocal);
-    store.resetPool(S::kPoolMailed);
-    const int32_t atomsBefore = store.atoms.size();
-    const int32_t dataBefore = store.data.size();
-    // Rule A owns the copy in the pools of a local install, rule B in the
-    // pools of a mailed install.
-    const int32_t a = store.appendOwnerOnly(copy, ruleA, S::kPoolAll | S::kPoolLocal | S::kPoolNewLocal);
-    const int32_t b = store.appendOwnerOnly(copy, ruleB, S::kPoolAll | S::kPoolMailed);
-    ASSERT_EQ(store.atoms.size(), atomsBefore);
-    ASSERT_EQ(store.data.size(), dataBefore);
-    const gl::JoinRuleRecord ra = store.rules[a];
-    ASSERT_EQ(ra.owner, copy);
-    ASSERT_EQ(ra.ruleOwner, ruleA);
-    ASSERT_EQ(ra.premiseCount, 0);
-    ASSERT_EQ(ra.variableCount, 0);
-    ASSERT_EQ(ra.dataLength, 0);
-    ASSERT_EQ(ra.validityId, 0);
-    ASSERT_EQ(ra.pools, 0);
-    ASSERT_EQ(ra.firstAtom, atomsBefore);
-    ASSERT_EQ(ra.dataOffset, dataBefore);
-    ASSERT_EQ(ra.ownerPools, S::kPoolAll | S::kPoolLocal | S::kPoolNewLocal);
-    ASSERT_EQ(ra.generation, store.deltaGeneration);
-    ASSERT_EQ(ra.previousOfOwner, -1);
-    ASSERT_EQ(store.rules[b].ownerPools, S::kPoolAll | S::kPoolMailed);
-    ASSERT_EQ(store.rules[b].generation, store.workingGeneration);
-    ASSERT_EQ(store.rules[b].previousOfOwner, a);
-
-    // In no pool: never alive.
-    const int32_t pools[4] = { S::kPoolAll, S::kPoolLocal, S::kPoolNewLocal, S::kPoolMailed };
-    for (const int32_t pool : pools) {
-        ASSERT_FALSE(store.inPool(store.rules[a], pool));
-        ASSERT_FALSE(store.inPool(store.rules[b], pool));
-    }
-    ASSERT_FALSE(store.alive(store.rules[a]));
-    ASSERT_FALSE(store.alive(store.rules[b]));
-
-    // Owned in the pools of its install, the transient pools in their
-    // current generation; the owners of the copy come back ascending.
-    ASSERT_TRUE(store.ownedIn(store.rules[a], S::kPoolNewLocal));
-    ASSERT_FALSE(store.ownedIn(store.rules[a], S::kPoolMailed));
-    ASSERT_TRUE(store.ownedIn(store.rules[b], S::kPoolMailed));
-    ASSERT_FALSE(store.ownedIn(store.rules[b], S::kPoolLocal));
-    int64_t run[4] = {};
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolAll, run, 4), 2);
-    ASSERT_EQ(run[0], ruleB);
-    ASSERT_EQ(run[1], ruleA);
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolLocal, run, 4), 1);
-    ASSERT_EQ(run[0], ruleA);
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolMailed, run, 4), 1);
-    ASSERT_EQ(run[0], ruleB);
-
-    // Membership changes find no bit on it: kill takes nothing, the scope
-    // wipe takes the head record only, and the ownership stays.
-    ASSERT_EQ(store.kill(copy, S::kPoolAll | S::kPoolLocal | S::kPoolNewLocal | S::kPoolMailed), 0);
-    ASSERT_TRUE(store.alive(store.rules[head]));
-    ASSERT_EQ(store.killScopes([](gl::NameId) { return true; }), 1);
-    ASSERT_FALSE(store.alive(store.rules[head]));
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolAll, run, 4), 2);
-
-    // The removal's reference count: the first rule's release leaves the
-    // other owner, the last release leaves none.
-    ASSERT_EQ(store.releaseCopyOwner(copy, ruleA, S::kPoolAll), 1);
-    ASSERT_FALSE(store.ownedIn(store.rules[a], S::kPoolAll));
-    ASSERT_TRUE(store.ownedIn(store.rules[a], S::kPoolLocal));
-    ASSERT_EQ(store.releaseCopyOwner(copy, ruleB, S::kPoolAll), 0);
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolAll, run, 4), 0);
-
-    // A new generation ends the transient pools' ownership.
-    store.resetPool(S::kPoolNewLocal);
-    store.resetPool(S::kPoolMailed);
-    ASSERT_FALSE(store.ownedIn(store.rules[a], S::kPoolNewLocal));
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolMailed, run, 4), 0);
-    ASSERT_EQ(store.copyRuleOwners(copy, S::kPoolLocal, run, 4), 1);
-
-    // The scope wipe kept the other copy's ownership in the pool of all
-    // rules; its removal releases it, since emptying the columns may drop no
-    // ownership outside the mailed pool (asserted in resetPool).
-    ASSERT_EQ(store.releaseCopyOwner(other, ruleA, S::kPoolAll), 0);
-
-    // No record is in a pool any more: emptying the local pool empties the
-    // columns, the owner-only records with them.
-    store.resetPool(S::kPoolLocal);
-    ASSERT_EQ(store.rules.size(), 0);
-    ASSERT_EQ(store.lastOfOwner.count(), 0);
-}
-
-// An owner-only record yields no premise core: the block's cores are the
-// premise atoms of its other records.
-TEST(join_rules, owner_only_record_adds_no_premise_core) {
-    gl::Memory m;
-    using S = gl::JoinRuleStore;
-    const auto cores = [&]() {
-        std::vector<int64_t> out;
-        gl::forEachPremiseCore(m, [&](gl::NameId core, int32_t polarity) {
-            out.push_back(gl::packInt32Pair(core, polarity));
-        });
-        return out;
-    };
-    m.joinRules.appendOwnerOnly(gl::packRuleOwner(40, 1), gl::packRuleOwner(7, 1),
-        S::kPoolAll | S::kPoolLocal | S::kPoolNewLocal);
-    ASSERT_TRUE(cores().empty());
-    const gl::JoinAtom premise = twoVariableAtom(5);
-    const char blob[1] = { 'r' };
-    m.joinRules.append(&premise, 1, 2, blob, 1, gl::packRuleOwner(41, 1), gl::NameMap::MAIN_ID,
-        S::kPoolAll, gl::packRuleOwner(7, 1));
-    m.joinRules.appendOwnerOnly(gl::packRuleOwner(42, 1), gl::packRuleOwner(8, 1),
-        S::kPoolAll | S::kPoolMailed);
-    const std::vector<int64_t> after = cores();
-    ASSERT_EQ(after.size(), static_cast<std::size_t>(1));
-    ASSERT_EQ(after[0], gl::packInt32Pair(5, 0));
-}
-
 // The join atoms number the variables from 0 by first appearance (the head
 // template's decimals minus one), name each variable, and keep the u_-free id
 // of an unchangeable name.
@@ -450,7 +314,7 @@ TEST(join_rules, append_join_rule_serializes_the_rule_data) {
     const int32_t remIds[1] = { 43 };
     const int levels[2] = { 0, 2 };
     const int32_t index = gl::appendJoinRule(store, premises, 2, 77, true, keyIds, 2, remIds, 1,
-        78, 9, levels, 2, gl::RuleJustification::goalDemand, true, false, true, false, false,
+        78, 9, levels, 2, gl::RuleJustification::goalDemand, true, false, false, false,
         1234, gArena, gl::JoinRuleStore::kPoolLocal, 5678);
     ASSERT_EQ(gArena.cursor(), before);
     const gl::JoinRuleRecord& r = store.rules[index];
@@ -470,7 +334,6 @@ TEST(join_rules, append_join_rule_serializes_the_rule_data) {
     ASSERT_TRUE(view.justification() == gl::RuleJustification::goalDemand);
     ASSERT_TRUE(view.productOfDisintegration());
     ASSERT_FALSE(view.disintegrationAllowed());
-    ASSERT_TRUE(view.ordisOnly());
     ASSERT_EQ(view.levelCount(), 2);
     ASSERT_EQ(view.keyIdCount(), 2);
     ASSERT_EQ(view.keyIdAt(1), 42);
@@ -547,98 +410,6 @@ TEST(join_rules, install_writes_one_record_per_copy_with_its_pools) {
     ASSERT_EQ(m.joinRules.rules.size(), 0);
 }
 
-// A copy with more premises than an install key holds gets an owner-only
-// record instead of a head record. With the key bound at 0 neither a copy
-// nor a marker variant gets a record with premises, so two rules that
-// multiply into one shared copy (heads that differ only in the order of the
-// two variables the partition equates) own it through owner-only records
-// alone: both own it in the three pools of a local install and neither in the
-// mailed pool, no record of the installs is alive or adds a premise core, the
-// presence check finds the first rule in the new local pool through its first
-// copy, and the shared copy leaves the pool of all rules with its last rule,
-// not its first.
-TEST(join_rules, copy_above_the_key_bound_keeps_its_owners_on_owner_only_records) {
-    gl::tests::ProverFixture ea("Peano");
-    ea.parameters.allow_multiplication = true;
-    ea.parameters.sizeAllPermutationsAna = 0;
-    gl::Memory& m = ea.body;
-    using S = gl::JoinRuleStore;
-    const std::string r1 = "(>[1,3,5](=[1,u_2])(>[](=[u_2,3])(in2[1,3,5])))";
-    const std::string r2 = "(>[1,3,5](=[1,u_2])(>[](=[u_2,3])(in2[3,1,5])))";
-    const std::string shared = "(>[1,5](=[1,u_2])(>[](=[u_2,1])(in2[1,1,5])))";
-    const auto coreCount = [&]() {
-        int32_t n = 0;
-        gl::forEachPremiseCore(m, [&](gl::NameId, int32_t) { ++n; });
-        return n;
-    };
-    const int32_t before = m.joinRules.rules.size();
-    const int32_t coresBefore = coreCount();
-    installLocal(ea, r1);
-    installLocal(ea, r2);
-
-    const gl::NameId mainId = m.nameMap.lookup(sp("main"));
-    const int32_t sharedId = m.ruleInterner.lookup(gl::StrSpan(shared));
-    ASSERT_TRUE(sharedId != 0);
-    const int64_t sharedCopy = gl::packRuleOwner(sharedId, mainId);
-    const int64_t owner1 = gl::packRuleOwner(m.ruleInterner.lookup(gl::StrSpan(r1)), mainId);
-    const int64_t owner2 = gl::packRuleOwner(m.ruleInterner.lookup(gl::StrSpan(r2)), mainId);
-    // Every record of the two installs is an owner-only record of a local
-    // install, owned by one of the two rules.
-    ASSERT_TRUE(m.joinRules.rules.size() > before);
-    for (int32_t i = before; i < m.joinRules.rules.size(); ++i) {
-        const gl::JoinRuleRecord r = m.joinRules.rules[i];
-        ASSERT_EQ(r.premiseCount, 0);
-        ASSERT_EQ(r.pools, 0);
-        ASSERT_FALSE(m.joinRules.alive(r));
-        ASSERT_EQ(r.ownerPools, S::kPoolAll | S::kPoolLocal | S::kPoolNewLocal);
-        ASSERT_TRUE(r.ruleOwner == owner1 || r.ruleOwner == owner2);
-    }
-    ASSERT_EQ(coreCount(), coresBefore);
-
-    // Both rules own the shared copy in the three pools of the install.
-    const int64_t lowOwner = owner1 < owner2 ? owner1 : owner2;
-    const int64_t highOwner = owner1 < owner2 ? owner2 : owner1;
-    int64_t run[4] = {};
-    const int32_t localPools[3] = { S::kPoolAll, S::kPoolLocal, S::kPoolNewLocal };
-    for (const int32_t pool : localPools) {
-        ASSERT_EQ(m.joinRules.copyRuleOwners(sharedCopy, pool, run, 4), 2);
-        ASSERT_EQ(run[0], lowOwner);
-        ASSERT_EQ(run[1], highOwner);
-    }
-    ASSERT_EQ(m.joinRules.copyRuleOwners(sharedCopy, S::kPoolMailed, run, 4), 0);
-
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 4 << 20, 1 << 18 });
-    gl::LbArena sets(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    // The presence check finds rule 1 in the new local pool: it owns its
-    // first copy there through that copy's owner-only record.
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(m, S::kPoolNewLocal,
-        gl::StrSpan(r1), sp("main"), visited, /*onlyIfPresent=*/true));
-    gl::HashRuleInstaller::finishRuleRemovals(m, gArena);
-    ASSERT_EQ(m.joinRules.copyRuleOwners(sharedCopy, S::kPoolNewLocal, run, 4), 1);
-    ASSERT_EQ(run[0], owner2);
-    // Rule 1 leaves the pool of all rules: the shared copy stays with rule 2.
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(m, S::kPoolAll,
-        gl::StrSpan(r1), sp("main"), visited));
-    gl::HashRuleInstaller::finishRuleRemovals(m, gArena);
-    ASSERT_EQ(m.joinRules.copyRuleOwners(sharedCopy, S::kPoolAll, run, 4), 1);
-    ASSERT_EQ(run[0], owner2);
-    // Rule 2 leaves it too: no rule owns the shared copy there any more; the
-    // local pool keeps both owners.
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(m, S::kPoolAll,
-        gl::StrSpan(r2), sp("main"), visited));
-    gl::HashRuleInstaller::finishRuleRemovals(m, gArena);
-    ASSERT_EQ(m.joinRules.copyRuleOwners(sharedCopy, S::kPoolAll, run, 4), 0);
-    ASSERT_EQ(m.joinRules.copyRuleOwners(sharedCopy, S::kPoolLocal, run, 4), 2);
-    // A new local pool emptied since the install no longer holds rule 2.
-    m.joinRules.resetPool(S::kPoolNewLocal);
-    ASSERT_FALSE(ea.hashRuleInstaller.removeRuleFromHashMemory(m, S::kPoolNewLocal,
-        gl::StrSpan(r2), sp("main"), visited, /*onlyIfPresent=*/true));
-}
-
 // A goal-demand variant is a marker record in each of the three pools it
 // writes: one record per pool, each with that pool's bit only.
 TEST(join_rules, marker_variants_write_one_record_per_memory) {
@@ -677,6 +448,40 @@ TEST(join_rules, marker_variants_write_one_record_per_memory) {
         ASSERT_EQ(view.keyIdCount(), 4);
         ASSERT_TRUE(view.isMarker());
         ASSERT_TRUE(view.justification() == gl::RuleJustification::goalDemand);
+    }
+    ASSERT_EQ(pools, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+        | gl::JoinRuleStore::kPoolNewLocal);
+}
+
+// A marker variant with nine present premises, within the storage cap of a
+// rule, gets its marker record in each of the three pools it writes, with
+// all nine premises.
+TEST(join_rules, a_marker_variant_of_nine_premises_gets_its_marker_record) {
+    gl::tests::ProverFixture ea("Peano");
+    JoinModeOn joinOn;
+    gl::Memory& m = ea.body;
+    ASSERT_TRUE(9 <= gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS);
+    std::vector<std::string> texts;
+    for (int k = 1; k <= 9; ++k)
+        texts.push_back("(in3[" + std::to_string(k) + ",u_c," + std::to_string(k + 1) + ",u_d])");
+    texts.push_back("(in2[10,11,u_e])");
+    gl::StrSpan key[10];
+    for (int32_t k = 0; k < 10; ++k) key[k] = gl::StrSpan(texts[static_cast<std::size_t>(k)]);
+    const char* identity = "(>[1,2,3,4,5,6,7,8,9,10](in3[1,u_c,2,u_d])(in2[10,marker,u_e]))";
+    const int32_t before = m.joinRules.rules.size();
+    ea.hashRuleInstaller.installGoalDemandVariant(m, key, 10, sp("11"), sp(identity), sp("main"));
+    ASSERT_EQ(m.joinRules.rules.size() - before, 3);
+    int32_t pools = 0;
+    for (int32_t i = before; i < m.joinRules.rules.size(); ++i) {
+        const gl::JoinRuleRecord r = m.joinRules.rules[i];
+        ASSERT_EQ(r.premiseCount, 9);
+        ASSERT_EQ(r.variableCount, 10);
+        ASSERT_EQ(pools & r.pools, 0);
+        pools |= r.pools;
+        const std::vector<char> bytes = dataOf(m.joinRules, r);
+        const gl::LmvBlobView view(bytes.data(), static_cast<int32_t>(bytes.size()));
+        ASSERT_EQ(view.keyIdCount(), 9);
+        ASSERT_TRUE(view.isMarker());
     }
     ASSERT_EQ(pools, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
         | gl::JoinRuleStore::kPoolNewLocal);
@@ -747,17 +552,15 @@ TEST(join_rules, the_parameter_load_gives_a_main_batch_the_restricted_join) {
     ASSERT_FALSE(ea.parameters.join_drop_known_heads);
 }
 
-// The owner-only door asserts on a record that names no rule owner, owns its
-// copy in no pool, names an unknown pool bit, or is both new local and
-// mailed; the join's record reader asserts on an owner-only record; emptying
-// a pool asserts when emptying the columns would drop an ownership outside
-// the mailed pool (an owner-only record owned in the local pool, the pool of
-// all rules emptied). Each
-// invalid use is selected by GL_TEST_INVALID_OWNER_ONLY and driven by
-// .scripts/tests/test_native_owner_only_records_and_store_classes.py; without
-// it the test does nothing.
-TEST(join_rules, owner_only_doors_assert_on_invalid_use) {
-    const auto mode = gl::tests::testEnvironment("GL_TEST_INVALID_OWNER_ONLY");
+// The store's append door asserts on an unknown pool bit and on a rule that
+// is both new local and mailed; emptying a pool asserts when emptying the
+// columns would drop an ownership outside the mailed pool (a rule that left
+// the local pool's join but still owns its copy there, the pool of all rules
+// emptied). Each invalid use is selected by GL_TEST_INVALID_JOIN_STORE and
+// driven by .scripts/tests/test_native_join_store_and_store_classes.py;
+// without it the test does nothing.
+TEST(join_rules, store_doors_assert_on_invalid_use) {
+    const auto mode = gl::tests::testEnvironment("GL_TEST_INVALID_JOIN_STORE");
     if (!mode) return;
     gl::GlobalMemoryManager g;
     g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
@@ -765,27 +568,21 @@ TEST(join_rules, owner_only_doors_assert_on_invalid_use) {
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::JoinRuleStore store(&arena, &dirty);
     using S = gl::JoinRuleStore;
+    const gl::JoinAtom premise = twoVariableAtom(5);
+    const char blob[2] = { 'r', 's' };
     const int64_t copy = gl::packRuleOwner(40, 1);
     const int64_t rule = gl::packRuleOwner(7, 1);
-    if (*mode == "rule_owner") {
-        store.appendOwnerOnly(copy, 0, S::kPoolAll);   // asserts
-    } else if (*mode == "no_pool") {
-        store.appendOwnerOnly(copy, rule, 0);   // asserts
-    } else if (*mode == "unknown_pool") {
-        store.appendOwnerOnly(copy, rule, S::kPoolAll | 16);   // asserts
+    if (*mode == "unknown_pool") {
+        store.append(&premise, 1, 2, blob, 2, copy, 1, S::kPoolAll | 16, rule);   // asserts
     } else if (*mode == "new_local_and_mailed") {
-        store.appendOwnerOnly(copy, rule, S::kPoolNewLocal | S::kPoolMailed);   // asserts
-    } else if (*mode == "reset_drops_ownership") {
-        store.appendOwnerOnly(copy, rule, S::kPoolAll | S::kPoolLocal);
-        store.resetPool(S::kPoolAll);   // asserts: the local ownership would go
+        store.append(&premise, 1, 2, blob, 2, copy, 1, S::kPoolNewLocal | S::kPoolMailed, rule);   // asserts
     } else {
-        ASSERT_TRUE(*mode == "read");
-        const int32_t index = store.appendOwnerOnly(copy, rule, S::kPoolAll);
-        const gl::JoinRuleRecord record = store.rules[index];
-        gl::Memory body;
-        gl::ScratchArena& genArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-        gl::JoinRuleView view;
-        (void)gl::JoinFiring::readRule(store, record, body, nullptr, body.ruleInterner, genArena, view);   // asserts
+        ASSERT_TRUE(*mode == "reset_drops_ownership");
+        // kill clears pool bits only: the rule still owns the copy in the
+        // local pool, where the record is no longer.
+        store.append(&premise, 1, 2, blob, 2, copy, 1, S::kPoolAll | S::kPoolLocal, rule);
+        store.kill(copy, S::kPoolLocal);
+        store.resetPool(S::kPoolAll);   // asserts: the local ownership would go
     }
     ASSERT_TRUE(false);
 }

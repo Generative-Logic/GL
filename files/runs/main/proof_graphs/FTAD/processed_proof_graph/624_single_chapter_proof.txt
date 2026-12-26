@@ -1,0 +1,21 @@
+(preorder[N,+,i2,a])	main	implication	(>[]!(=[i1,a])(preorder[N,+,i2,a]))	main	!(=[i1,a])	main
+(>[]!(=[i1,a])(preorder[N,+,i2,a]))	main	expansion	(implication5452[i1,a,N,+,i2])	main
+(implication5452[i1,a,N,+,i2])	main	disintegration	!(&!(=[i1,a])!(preorder[N,+,i2,a]))	main
+!(&!(=[i1,a])!(preorder[N,+,i2,a]))	main	expansion	(or7[i1,a,N,+,i2])	main
+(or7[i1,a,N,+,i2])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i1,m̃])(or7[i1,m̃,N,+,i2])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,i1,a])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])(or7[i1,m,N,+,i2])))	main	theorem
+(preorder[N,+,i1,a])	main	implication	(>[]!(preorder[N,+,c,b])(preorder[N,+,i1,a]))	main	!(preorder[N,+,c,b])	main
+(>[]!(preorder[N,+,c,b])(preorder[N,+,i1,a]))	main	expansion	(implication13192[N,+,c,b,i1,a])	main
+(implication13192[N,+,c,b,i1,a])	main	disintegration	!(&!(preorder[N,+,c,b])!(preorder[N,+,i1,a]))	main
+!(&!(preorder[N,+,c,b])!(preorder[N,+,i1,a]))	main	expansion	(or35[N,+,c,b,i1,a])	main
+(or35[N,+,c,b,i1,a])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(or35[N,+,c̃,b̃,i1,ã])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b,c,*])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(or35[N,+,c,b,i1,a])))	main	theorem
+!(=[i1,a])	main	implication	(>[]!(preorder[N,+,c,b])!(=[i1,a]))	main	!(preorder[N,+,c,b])	main
+(>[]!(preorder[N,+,c,b])!(=[i1,a]))	main	expansion	(implication13210[N,+,c,b,i1,a])	main
+(implication13210[N,+,c,b,i1,a])	main	disintegration	!(&!(preorder[N,+,c,b])(=[i1,a]))	main
+!(&!(preorder[N,+,c,b])(=[i1,a]))	main	expansion	(or45[N,+,c,b,i1,a])	main
+(or45[N,+,c,b,i1,a])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(or45[N,+,c̃,b̃,i1,ã])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b,c,*])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(or45[N,+,c,b,i1,a])))	main	theorem
+!(preorder[N,+,c,b])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

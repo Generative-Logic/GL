@@ -1,0 +1,26 @@
+(generateWord[N,s,+,i0,i1,n,A,B,U]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,B])
+		(&
+			!(>[m]
+				(in2[n,m,s])
+				!(sequence[N,+,i0,m,U])
+			)
+			(>[i,a]
+				(in2[i,a,A])
+				(>[b]
+					(in2[i,b,B])
+					(>[j]
+						(in2[i,j,s])
+						(>[u]
+							(in2[j,u,U])
+							(andGate[i0,i1,a,b,u])
+						)
+					)
+				)
+			)
+		)
+	)
+)

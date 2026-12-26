@@ -1,0 +1,18 @@
+(=[14,15])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11](fold[1,3,4,4,10,2,9,11])(>[12](fold[1,3,4,4,10,2,9,12])(=[11,12])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(fold[1,3,4,4,force_lev_3_0,2,13,14])	main	(fold[1,3,4,4,force_lev_3_0,2,13,15])	main	(sequence[1,4,2,13,force_lev_3_0])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11](fold[1,3,4,4,10,2,9,11])(>[12](fold[1,3,4,4,10,2,9,12])(=[11,12])))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(fold[1,3,4,4,force_lev_3_0,2,13,14])	main	disintegration	!(>[force_lev_3_0](termSeq[1,4,5,2,13,12,10,force_lev_3_0])!(fold[1,3,4,4,force_lev_3_0,2,13,14]))	main
+!(>[force_lev_3_0](termSeq[1,4,5,2,13,12,10,force_lev_3_0])!(fold[1,3,4,4,force_lev_3_0,2,13,14]))	main	expansion	(placeVal[1,3,4,5,2,13,12,10,14])	main
+(placeVal[1,3,4,5,2,13,12,10,14])	main	task formulation
+(fold[1,3,4,4,force_lev_3_0,2,13,15])	main	equality1	(fold[1,3,4,4,force_lev_4_0,2,13,15])	main	(=[force_lev_4_0,force_lev_3_0])	main
+(fold[1,3,4,4,force_lev_4_0,2,13,15])	main	disintegration	!(>[force_lev_4_0](termSeq[1,4,5,2,13,12,10,force_lev_4_0])!(fold[1,3,4,4,force_lev_4_0,2,13,15]))	main
+!(>[force_lev_4_0](termSeq[1,4,5,2,13,12,10,force_lev_4_0])!(fold[1,3,4,4,force_lev_4_0,2,13,15]))	main	expansion	(placeVal[1,3,4,5,2,13,12,10,15])	main
+(placeVal[1,3,4,5,2,13,12,10,15])	main	task formulation
+(=[force_lev_4_0,force_lev_3_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termSeq[1,4,5,2,13,12,10,14])(>[15](termSeq[1,4,5,2,13,12,10,15])(=[14,15]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sequence[1,4,2,11,12])	main	(sequence[1,4,2,9,10])	main	(termSeq[1,4,5,2,13,12,10,force_lev_3_0])	main	(termSeq[1,4,5,2,13,12,10,force_lev_4_0])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termSeq[1,4,5,2,13,12,10,14])(>[15](termSeq[1,4,5,2,13,12,10,15])(=[14,15]))))))	main	theorem
+(sequence[1,4,2,11,12])	main	task formulation
+(sequence[1,4,2,9,10])	main	task formulation
+(termSeq[1,4,5,2,13,12,10,force_lev_3_0])	main	disintegration	!(>[force_lev_3_0](termSeq[1,4,5,2,13,12,10,force_lev_3_0])!(fold[1,3,4,4,force_lev_3_0,2,13,14]))	main
+(termSeq[1,4,5,2,13,12,10,force_lev_4_0])	main	disintegration	!(>[force_lev_4_0](termSeq[1,4,5,2,13,12,10,force_lev_4_0])!(fold[1,3,4,4,force_lev_4_0,2,13,15]))	main
+(sequence[1,4,2,13,force_lev_3_0])	main	disintegration	(&(sequence[1,4,2,13,force_lev_3_0])(implication7081[force_lev_3_0,5,12,10]))	main
+(&(sequence[1,4,2,13,force_lev_3_0])(implication7081[force_lev_3_0,5,12,10]))	main	expansion	(termSeq[1,4,5,2,13,12,10,force_lev_3_0])	main

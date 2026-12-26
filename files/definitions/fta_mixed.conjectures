@@ -1,0 +1,149 @@
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[y,a,f,g]
+		(appendToSequence[y,a,f,g])
+		(>[x]
+			(in2[x,y,s])
+			(>[]
+				(in[a,N])
+				(>[]
+					(sequence[N,+,i0,x,f])
+					(sequence[N,+,i0,y,g])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[y,a,f,g]
+		(appendToSequence[y,a,f,g])
+		(>[m,p]
+			(fold[N,s,+,*,f,i0,m,p])
+			(>[c]
+				(in3[a,p,c,*])
+				(>[]
+					(in2[m,y,s])
+					(>[]
+						(sequence[N,+,i0,m,f])
+						(fold[N,s,+,*,g,i0,y,c])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a]
+		(in[a,N])
+		(>[m]
+			(preorder[N,+,i1,m])
+			!(>[r]
+				(in[r,N])
+				!(remainder[N,+,*,a,m,r])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[y,z,f]
+		(in2[y,z,f])
+		(>[x]
+			(in2[x,y,s])
+			(>[g]
+				(limitSequence[N,+,x,f,g])
+				(>[]
+					(sequence[N,+,i0,y,f])
+					(appendToSequence[y,z,g,f])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,b,c]
+		(in3[a,b,c,*])
+		(>[d,e]
+			(in3[d,e,c,*])
+			(>[]
+				!(preorder[N,*,b,d])
+				(>[]
+					(prime[N,+,*,i1,i2,b])
+					(preorder[N,*,d,a])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[x,y,f]
+		(in2[x,y,f])
+		(>[p]
+			(fold[N,s,+,*,f,i0,x,p])
+			(>[]
+				(preorder[N,+,i1,x])
+				(>[]
+					(primeseq[N,+,*,i1,i2,f])
+					(>[]
+						(sequence[N,+,i0,x,f])
+						(strictOrder[N,+,y,p])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[q,p]
+		(preorder[N,*,q,p])
+		(>[P]
+			(primeseq[N,+,*,i1,i2,P])
+			(>[m]
+				(sequence[N,+,i0,m,P])
+				(>[]
+					(fold[N,s,+,*,P,i0,m,p])
+					(>[]
+						(prime[N,+,*,i1,i2,q])
+						(inSequence[N,q,P])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[m]
+		(preorder[N,+,i2,m])
+		!(>[k]
+			(in[k,N])
+			(>[P]
+				(sequence[N,+,i0,k,P])
+				!(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,m])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[k,P,n]
+		(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])
+		(>[m,Q]
+			(primeFactorSeq[N,s,+,*,i0,i1,i2,m,Q,n])
+			(=[P,Q])
+		)
+	)
+)

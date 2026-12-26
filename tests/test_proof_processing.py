@@ -104,6 +104,65 @@ class ScopeOrderTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.order([["(P[x])","main","implication","(Q[x])"]])
 
+    def test_scope_dag_and_prefix_and_finalization_chapter_cache(self):
+        from unittest.mock import patch
+        import proof_processing as pp
+        t1 = "(>[N,x](AnchorPeano[N])(>[](A[x])(B[x])))"
+        t2 = "(>[N,y](AnchorPeano[N])(>[](C[y])(D[y])))"
+        imp = "(>[z](P[z])(Q[z]))"
+        imp_alias = "(>[w](P[w])(Q[w]))"
+        rows = [
+            ["(Q[x])", "main", "implication", imp_alias, "main"],
+            ["(A[x])", "main", "task formulation"],
+        ]
+        # Identical chapter with different unrelated known theorems reuses finalization cache,
+        # while changing a cited theorem's membership forces a cache miss.
+        with patch.object(pp, "order_scope_rows", wraps=pp.order_scope_rows) as actual:
+            with pp.finalization_chapter_cache():
+                r1 = pp.order_main_scope_rows([[t1], [imp]], {"a": rows, "b": [["(P[z])", "main", "task formulation"]]}, [["a"], ["b"]], set(), active_files={"a"})
+                r2 = pp.order_main_scope_rows([[t1], [t2], [imp]], {"a": rows, "c": [["(P[z])", "main", "task formulation"]]}, [["a"], [], ["c"]], set(), active_files={"a"})
+                self.assertEqual(r1["a"], r2["a"])
+                self.assertEqual(actual.call_count, 1)
+                with self.assertRaisesRegex(AssertionError, "unresolved citation"):
+                    pp.order_main_scope_rows([[t1]], {"a": rows}, [["a"]], set())
+        self.assertEqual(pp._relevant_scope_known([["bad"]], frozenset(), citation_key), None)
+        known_all = frozenset({citation_key(t1), citation_key(t2), citation_key(imp)})
+        pos_rows = [
+            ["(Q[x])", "main", "implication", "(A[x])", "main", imp_alias, "main"],
+            ["(A[x])", "main", "task formulation"],
+        ]
+        self.assertEqual(pp._relevant_scope_known(pos_rows, known_all, citation_key), frozenset({citation_key(imp)}))
+        with pp._ensure_main_scope_order_cache():
+            self.assertIsNotNone(pp._SCOPE_ORDER_CACHE.get())
+            with pp._ensure_main_scope_order_cache():
+                d_ord, d_edges, d_prec, d_term = pp._scope_dag_and_prefix(
+                    pos_rows, [0, 1], known_all, citation_key, givens=None
+                )
+                self.assertEqual(d_ord, [1, 0])
+                self.assertEqual(d_edges, {(1, 0)})
+                self.assertEqual(d_prec, set())
+                self.assertEqual(d_term, 0)
+                self.assertEqual(pp._apply_scope_layout(d_ord, d_edges, d_prec, d_term, group_private=True), [1, 0])
+        self.assertIsNone(pp._SCOPE_ORDER_CACHE.get())
+
+    def test_chapter_theorem_citations_matches_certificate_contract(self):
+        import proof_processing as pp
+        t1 = "(>[x](P[x])(Q[x]))"
+        t2 = "(>[y](R[y])(S[y]))"
+        canonical = {pp._implication_alpha_key(t1): 0, pp._implication_alpha_key(t2): 1}
+        rows = [
+            ["(Q[a])", "main", "implication", t1.replace("x", "z"), "main"],
+            ["(implication0[a])", "main", "compilation", t2.replace("y", "w") + "_integration_goal", "main"],
+            [t1, "main", "implication", "(A[a])", "main"],
+            ["(B[a])", "main", "premise", t1, "main"],
+        ]
+        # t1 is produced locally at row 2 in main, so row 3 does not cite canonical[t1];
+        # row 0 still does NOT resolve as theorem unless it's a theorem/compilation row: wait - row 0
+        # uses an implication citation not matching exact t1 text? _chapter_theorem_citations matches alpha key.
+        self.assertEqual(pp._chapter_theorem_citations(rows, canonical), {1})
+        with self.assertRaises(AssertionError):
+            pp._chapter_theorem_citations([["(implication0[a])", "main", "compilation", t1, "main", "(X[a])", "main"]], canonical)
+
 
 if __name__ == "__main__":
     unittest.main()

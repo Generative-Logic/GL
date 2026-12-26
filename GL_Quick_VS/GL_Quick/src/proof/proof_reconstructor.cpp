@@ -10,6 +10,51 @@
 #include "../infra/join_mode.hpp"
 namespace gl {
 
+namespace {
+
+/// @brief Return the current thread's general scratch arena slot for export reads.
+/// @details Uses `WorkerContext::coreId()` when running on a worker thread and
+/// the last reserved slot otherwise, matching `Memory::reloadFromImage`.
+/// @return Reference to the slot's `ScratchArena`.
+inline ScratchArena& exportScratchArena() {
+    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+        ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : genScratchArenas().slotCount() - 1;
+    return genScratchArenas().forSlot(slot);
+}
+
+/// @brief Read one interned origin string safely whether or not prefix-packed.
+/// @details Uses `ValueInterner::copyView` into @p scratch when @p oi is
+/// prefix-packed (avoiding the prefix-packed `decodeView` assertion) and
+/// zero-copy `ValueInterner::decodeView` otherwise.
+/// @param oi      Owning read-only origin interner.
+/// @param id      Positive interned identifier.
+/// @param scratch Caller-owned scratch arena (used only when prefix-packed).
+/// @return Span valid until @p scratch rewinds (when packed) or while @p oi stays unmutated.
+inline StrSpan readOriginSpan(const ValueInterner& oi, int32_t id, ScratchArena& scratch) {
+    return oi.prefixPacked() ? oi.copyView(id, scratch) : oi.decodeView(id);
+}
+
+/// @brief Unpack one packed origin key into expression and validity spans safely under prefix packing.
+/// @details Dispatches to `decodeOriginKeyCopy` when @p oi is prefix-packed and
+/// `decodeOriginKeyView` otherwise.
+/// @param pk      Packed `(exprId, valId)` origin key.
+/// @param oi      Owning read-only origin interner.
+/// @param exprOut Receives the expression span.
+/// @param valOut  Receives the validity span.
+/// @param scratch Caller-owned scratch arena (used only when prefix-packed).
+/// @return No value.
+inline void readOriginKey(int64_t pk, const ValueInterner& oi,
+                          StrSpan& exprOut, StrSpan& valOut, ScratchArena& scratch) {
+    if (oi.prefixPacked()) {
+        decodeOriginKeyCopy(pk, oi, exprOut, valOut, scratch);
+    } else {
+        decodeOriginKeyView(pk, oi, exprOut, valOut);
+    }
+}
+
+}  // namespace
+
 /// @brief Bind the proof reconstructor operation inputs.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
@@ -31,7 +76,7 @@ ProofReconstructor::ProofReconstructor(SimpleMapStore& simpleMapStore, TheoremUs
 /// @return true if the twin holds at least one origin record for
 ///         `proved`, lifted within the twin; false otherwise.
 /// @invariant Non-minting (I-91).
-/// @see walkBlock — the only caller.
+/// @see walkBlock, ProofGraphWriter.
 bool ProofReconstructor::contradictionLbHoldsRecord(Memory& contraLB,
     const ExpressionWithValidity& proved) {
     contraLB.ensureLoadedForRead(lbdeload::kDeloadDirectory);
@@ -74,7 +119,12 @@ bool ProofReconstructor::contradictionLbHoldsRecord(Memory& contraLB,
 /// join bound both sides of an equality premise to one name or a
 /// `!(=[x,x])` met its witness (D-864,
 /// D-866); its recorded lines, if any, are not read.
-/// A chapter goal never settles. So the chapter follows every
+/// A chapter goal never settles. Each closed subproof scope locks onto its first
+/// discovered closing opening's integration-goal template (skipping any later
+/// `validity name` line with another template for the same scope), and any
+/// `premise element` line at that scope whose template differs is excluded after
+/// discovery so settling uses only the closed opening's derivation. So the
+/// chapter follows every
 /// statement's first recorded derivation wherever those close, and a later
 /// one only where every earlier one fails; every settled statement is
 /// justified by a line citing only statements settled before it, so the
@@ -107,16 +157,39 @@ void ProofReconstructor::settleChapter(Memory& mb, const ExpressionWithValidity&
     // sanctioned export-side entry of the reload touch-point list.
     mb.ensureLoadedForRead(lbdeload::kDeloadDirectory);
 
-    const auto intern = [&](const ExpressionWithValidity& key) -> int32_t {
-        const auto inserted = settle.ids.emplace(key,
-            static_cast<int32_t>(settle.statements.size()));
-        if (inserted.second) {
-            WalkStatement statement;
-            statement.key = key;
-            settle.statements.push_back(std::move(statement));
-        }
-        return inserted.first->second;
+    ScratchArena& scratch = exportScratchArena();
+    std::unordered_map<int64_t, int32_t> idByPk;
+    std::vector<int64_t> statementPks;
+    const auto internPk = [&](int64_t pk) -> int32_t {
+        const auto existing = idByPk.find(pk);
+        if (existing != idByPk.end()) return existing->second;
+        ScratchScope frame(scratch);
+        StrSpan exprSpan;
+        StrSpan valSpan;
+        readOriginKey(pk, mb.originInterner, exprSpan, valSpan, scratch);
+        ExpressionWithValidity key(
+            std::string(exprSpan.ptr, static_cast<std::size_t>(exprSpan.len)),
+            std::string(valSpan.ptr, static_cast<std::size_t>(valSpan.len)));
+        const int32_t newId = static_cast<int32_t>(settle.statements.size());
+        idByPk.emplace(pk, newId);
+        statementPks.push_back(pk);
+        settle.ids.emplace(key, newId);
+        WalkStatement statement;
+        statement.key = std::move(key);
+        settle.statements.push_back(std::move(statement));
+        return newId;
     };
+    const int32_t mainValId = mb.originInterner.lookup(StrSpan("main", 4));
+    const int32_t chapterTheoremExprId = exportCurrentChapterTheorem.empty()
+        ? 0 : mb.originInterner.lookup(exportCurrentChapterTheorem);
+    std::unordered_set<int64_t> chapterGoalPks;
+    chapterGoalPks.reserve(g_chapterGoals.size() * 2 + 1);
+    for (const ExpressionWithValidity& goal : g_chapterGoals) {
+        int64_t gpk = 0;
+        if (lookupOriginKey(mb.originInterner, goal.original, goal.validityName, gpk)) {
+            chapterGoalPks.insert(gpk);
+        }
+    }
     // Cross-chapter admissibility (D-276): a `theorem` line cites its
     // statement as a proven theorem U, a foundation inside this chapter, so
     // nothing inside the chapter sees a cycle routed through U's own chapter.
@@ -124,23 +197,27 @@ void ProofReconstructor::settleChapter(Memory& mb, const ExpressionWithValidity&
     // theorem T in the committed usage graph (U == T included). An empty
     // exportCurrentChapterTheorem disables the check (findEnds and direct
     // unit-test callers).
-    std::set<std::string> reaching;
+    std::unordered_set<std::string> reaching;
     bool reachingRead = false;
+    std::string tmpTheorem;
     // A theorem published after the chapter's theorem was no rule when the
     // prover proved it: a line citing one is a later re-derivation, and a
     // chapter cites only theorems published before its own
     // (D-769). Without a publication
     // position for the chapter's theorem (a debug probe, a direct caller, a
     // unit test without an order) the reachability check stands alone.
-    const auto admissible = [&](const std::string& theorem) {
+    const auto admissible = [&](StrSpan theoremSpan) {
         if (exportCurrentChapterTheorem.empty()) return true;
         if (!reachingRead) {
-            reaching = exportTheoremUsage.theoremsReaching(exportCurrentChapterTheorem);
+            const std::set<std::string> rawReaching =
+                exportTheoremUsage.theoremsReaching(exportCurrentChapterTheorem);
+            reaching.insert(rawReaching.begin(), rawReaching.end());
             reachingRead = true;
         }
-        if (reaching.count(theorem) != 0) return false;
+        tmpTheorem.assign(theoremSpan.ptr, static_cast<std::size_t>(theoremSpan.len));
+        if (reaching.count(tmpTheorem) != 0) return false;
         if (!exportTheoremUsage.hasPublication(exportCurrentChapterTheorem)) return true;
-        return exportTheoremUsage.publishedBefore(theorem, exportCurrentChapterTheorem);
+        return exportTheoremUsage.publishedBefore(tmpTheorem, exportCurrentChapterTheorem);
     };
 
     // The conclusion's own lines end where its theorem comes back
@@ -152,101 +229,300 @@ void ProofReconstructor::settleChapter(Memory& mb, const ExpressionWithValidity&
     // conclusion left without a line does not settle, and `walkBlock` takes
     // the reductio of its contradiction block (D-51). With no chapter theorem
     // and no chapter goal (findEnds, direct callers) every line is read.
-    const auto citesChapterTheorem = [&](const std::vector<ExpressionWithValidity>& dependencies) {
-        for (const ExpressionWithValidity& dependency : dependencies) {
-            if (g_chapterGoals.count(dependency) != 0) return true;
-            if (!exportCurrentChapterTheorem.empty()
-                && dependency.original == exportCurrentChapterTheorem) return true;
+    const auto citesChapterTheoremPk = [&](const std::vector<int64_t>& dependencies) {
+        for (const int64_t depPk : dependencies) {
+            if (!chapterGoalPks.empty() && chapterGoalPks.count(depPk) != 0) return true;
+            if (chapterTheoremExprId != 0
+                && static_cast<int32_t>(static_cast<uint64_t>(depPk) >> 32) == chapterTheoremExprId) {
+                return true;
+            }
         }
         return false;
     };
 
-    intern(conclusion);
+    // Per-walk caches for scope prefix parsing and shallowest-origin lifting.
+    struct ScopeLiftInfo {
+        std::vector<int32_t> ancestorValIds;
+        std::vector<int32_t> ancestorLens;
+        std::size_t orBarrierIdx = 0;
+        std::vector<std::size_t> contradictionIdxs;
+    };
+    std::unordered_map<int32_t, ScopeLiftInfo> scopeCache;
+    std::unordered_map<int64_t, int64_t> liftCache;
+    std::vector<StrSpan> tmpAncSpans;
+    std::vector<char> peekScratch;
+    std::vector<char> recorded;
+    std::vector<int64_t> depPks;
+    std::vector<int64_t> altPks;
+
+    const auto getScopeInfo = [&](int32_t valId) -> const ScopeLiftInfo& {
+        auto it = scopeCache.find(valId);
+        if (it != scopeCache.end()) return it->second;
+        ScopeLiftInfo info;
+        ScratchScope frame(scratch);
+        const StrSpan valSpan = readOriginSpan(mb.originInterner, valId, scratch);
+        parseScopeLiftSpans(valSpan, tmpAncSpans, info.orBarrierIdx, info.contradictionIdxs);
+        info.ancestorValIds.reserve(tmpAncSpans.size());
+        info.ancestorLens.reserve(tmpAncSpans.size());
+        for (const StrSpan& ancSpan : tmpAncSpans) {
+            info.ancestorValIds.push_back(mb.originInterner.lookup(ancSpan));
+            info.ancestorLens.push_back(ancSpan.len);
+        }
+        return scopeCache.emplace(valId, std::move(info)).first->second;
+    };
+
+    const auto hasZoomInAt = [&](int64_t pk) -> bool {
+        const int32_t exactId = mb.exprOriginMap.lookup(pk);
+        if (exactId == 0) return false;
+        const int32_t exactRl = mb.exprOriginMap.runLen(exactId);
+        for (int32_t r = 0; r < exactRl; ++r) {
+            int32_t rLen = 0;
+            const char* rBytes = mb.exprOriginMap.peekRecordBytes(exactId, r, rLen, peekScratch);
+            assert(rBytes != nullptr && rLen >= 5 && "settleChapter: truncated origin record");
+            if (static_cast<OriginTag>(static_cast<uint8_t>(rBytes[0])) == OriginTag::zoomIn) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const auto hasOriginAtPk = [&](int64_t pk) -> bool {
+        const int32_t oid = mb.exprOriginMap.lookup(pk);
+        return oid != 0 && mb.exprOriginMap.runLen(oid) > 0;
+    };
+
+    const auto liftPk = [&](int64_t pk) -> int64_t {
+        const auto cached = liftCache.find(pk);
+        if (cached != liftCache.end()) return cached->second;
+        const int32_t exprId = static_cast<int32_t>(static_cast<uint64_t>(pk) >> 32);
+        const int32_t valId = static_cast<int32_t>(pk & 0xFFFFFFFFLL);
+        if (valId == mainValId && mainValId != 0) {
+            liftCache.emplace(pk, pk);
+            return pk;
+        }
+        if (hasZoomInAt(pk)) {
+            liftCache.emplace(pk, pk);
+            return pk;
+        }
+        const ScopeLiftInfo& info = getScopeInfo(valId);
+        const std::size_t ancN = info.ancestorValIds.size();
+        recorded.assign(ancN, 0);
+        for (std::size_t a = 0; a < ancN; ++a) {
+            const int32_t ancValId = info.ancestorValIds[a];
+            if (ancValId == 0) continue;
+            if (hasOriginAtPk(packOriginKey(exprId, ancValId))) {
+                recorded[a] = 1;
+            }
+        }
+        std::size_t minLift = info.orBarrierIdx;
+        for (std::size_t c = info.contradictionIdxs.size(); c-- > 0;) {
+            const std::size_t scopeIdx = info.contradictionIdxs[c];
+            bool holds = false;
+            for (std::size_t a = scopeIdx; a < ancN && !holds; ++a) {
+                holds = recorded[a] != 0;
+            }
+            if (holds) {
+                minLift = std::max(minLift, scopeIdx);
+                break;
+            }
+        }
+        int64_t result = pk;
+        for (std::size_t a = minLift; a < ancN; ++a) {
+            if (recorded[a]) {
+                result = packOriginKey(exprId, info.ancestorValIds[a]);
+                break;
+            }
+        }
+        liftCache.emplace(pk, result);
+        return result;
+    };
+
+    const auto implicationLiftsAllDepsAboveProductPk = [&](int32_t prodValId,
+                                                           const std::vector<int64_t>& dependencies) -> bool {
+        assert(prodValId != 0
+            && "implicationLiftsAllDepsAboveProductPk: product validity id must be non-zero");
+        if (mainValId != 0 && prodValId == mainValId) return false;
+        bool hasProductScopeDep = false;
+        for (const int64_t depPk : dependencies) {
+            const int32_t depValId = static_cast<int32_t>(depPk & 0xFFFFFFFFLL);
+            if (depValId == prodValId) {
+                hasProductScopeDep = true;
+                const int64_t lifted = liftPk(depPk);
+                if (static_cast<int32_t>(lifted & 0xFFFFFFFFLL) == prodValId) {
+                    return false;
+                }
+            }
+        }
+        return hasProductScopeDep;
+    };
+
+    const auto originScopeAlternativesPk = [&](int64_t pk, std::vector<int64_t>& out) {
+        out.clear();
+        const int64_t first = liftPk(pk);
+        out.push_back(first);
+        const int32_t exprId = static_cast<int32_t>(static_cast<uint64_t>(pk) >> 32);
+        const int32_t valId = static_cast<int32_t>(pk & 0xFFFFFFFFLL);
+        const int32_t firstValId = static_cast<int32_t>(first & 0xFFFFFFFFLL);
+        if (firstValId == valId) return;
+        const ScopeLiftInfo& info = getScopeInfo(valId);
+        int32_t shallowestLen = -1;
+        for (std::size_t a = 0; a < info.ancestorValIds.size(); ++a) {
+            if (info.ancestorValIds[a] == firstValId) {
+                shallowestLen = info.ancestorLens[a];
+                break;
+            }
+        }
+        assert(shallowestLen >= 0
+            && "originScopeAlternativesPk: lifted scope must belong to ancestor chain");
+        for (std::size_t a = 1; a < info.ancestorValIds.size(); ++a) {
+            const int32_t ancValId = info.ancestorValIds[a];
+            if (ancValId == 0) continue;
+            if (info.ancestorLens[a] <= shallowestLen) {
+                continue;
+            }
+            const int64_t ancPk = packOriginKey(exprId, ancValId);
+            if (hasOriginAtPk(ancPk)) {
+                out.push_back(ancPk);
+            }
+        }
+    };
+
+    std::unordered_map<std::string, std::string> closedSubproofTemplate;
+    {
+        int64_t conclusionPk = 0;
+        const bool interned = lookupOriginKey(
+            mb.originInterner, conclusion.original, conclusion.validityName, conclusionPk);
+        if (interned) {
+            internPk(conclusionPk);
+        } else {
+            // Uninterned conclusion (e.g. missing origin): keep index 0 in settle.
+            const int32_t newId = static_cast<int32_t>(settle.statements.size());
+            statementPks.push_back(0);
+            settle.ids.emplace(conclusion, newId);
+            WalkStatement statement;
+            statement.key = conclusion;
+            settle.statements.push_back(std::move(statement));
+        }
+    }
+    static const std::string kGoalSuffix = "_integration_goal";
     // Discovery, breadth first: the vector grows while it is read.
     for (std::size_t i = 0; i < settle.statements.size(); ++i) {
-        const ExpressionWithValidity key = settle.statements[i].key;
-        // TRIPWIRE: sentinel validity used by disintegrateExprHypothetically.
-        // Hypothetical disintegration products are throw-away structural
-        // probes whose origin writes are suppressed; one never reaches a
-        // chapter walk.
-        if (ScopeSyntax::namesHypotheticalSentinel(StrSpan(key.validityName))) {
-            std::cerr << "[buildStack] TRIPWIRE: hypothetical-disintegration sentinel "
-                      << "reached buildStack: " << key.original
-                      << " (v=" << key.validityName << ")\n";
-            assert(false && "buildStack: hypothetical disintegration sentinel leaked into proof graph");
+        ScratchScope iterScope(scratch);
+        const int64_t pk = statementPks[i];
+        StrSpan keyOrigSpan;
+        StrSpan keyValSpan;
+        int32_t keyValId = 0;
+        if (pk != 0) {
+            readOriginKey(pk, mb.originInterner, keyOrigSpan, keyValSpan, scratch);
+            keyValId = static_cast<int32_t>(pk & 0xFFFFFFFFLL);
+        } else {
+            keyOrigSpan = StrSpan(settle.statements[i].key.original);
+            keyValSpan = StrSpan(settle.statements[i].key.validityName);
         }
-        settle.statements[i].goal = g_chapterGoals.count(key) != 0;
+        settle.statements[i].goal = (pk != 0)
+            ? (chapterGoalPks.count(pk) != 0)
+            : (g_chapterGoals.count(settle.statements[i].key) != 0);
         // In a join batch a cited `(=[x,x])` holds by reflexivity whatever its
         // records say: no block states it (D-864), but a
         // line of it may exist (a disintegration's product, a fired head the
         // door then refused), and such a line cites what the citing statement
         // rests on.
-        if (i != 0 && gl::join_mode::enabled() && isReflexiveEquality(StrSpan(key.original))) {
+        if (i != 0 && gl::join_mode::enabled() && isReflexiveEquality(keyOrigSpan)) {
             settle.statements[i].marker = true;
             continue;
         }
-        int64_t pk = 0;
-        int32_t oid = 0;
-        if (lookupOriginKey(mb.originInterner, key.original, key.validityName, pk)) {
-            oid = mb.exprOriginMap.lookup(pk);
-        }
-        if (oid == 0 || mb.exprOriginMap.runLen(oid) == 0) {
+        const int32_t oid = (pk != 0) ? mb.exprOriginMap.lookup(pk) : 0;
+        const int32_t runLen = (oid != 0) ? mb.exprOriginMap.runLen(oid) : 0;
+        if (oid == 0 || runLen == 0) {
             // No derivation in this block's history: an `_integration_goal`
             // marker is justified without a row; any other statement has no
             // lines and never settles.
+            const std::string_view origSv(keyOrigSpan.ptr, static_cast<std::size_t>(keyOrigSpan.len));
             settle.statements[i].marker =
-                key.original.find("_integration_goal") != std::string::npos;
+                origSv.find(kGoalSuffix) != std::string_view::npos;
             continue;
         }
-        std::vector<std::pair<std::string, std::vector<ExpressionWithValidity>>> origins;
-        {
-            const std::vector<IdOrigin> idOrigins = mb.exprOriginMap.recordsAt(oid);
-            origins.reserve(idOrigins.size());
-            for (const IdOrigin& o : idOrigins) {
-                origins.push_back(decodeOrigin(o, mb.originInterner));
-            }
-        }
         std::vector<WalkLine> lines;
-        for (std::size_t idx = 0; idx < origins.size(); ++idx) {
-            const std::string& tag = origins[idx].first;
+        lines.reserve(static_cast<std::size_t>(runLen));
+        for (int32_t idx = 0; idx < runLen; ++idx) {
+            int32_t recLen = 0;
+            const char* bytes = mb.exprOriginMap.peekRecordBytes(oid, idx, recLen, peekScratch);
+            assert(bytes != nullptr && recLen >= 5 && "settleChapter: truncated origin record");
+            const OriginTag tag = static_cast<OriginTag>(static_cast<uint8_t>(bytes[0]));
             // `hypothesis` provenance steers proof direction but is part of
             // no proof.
-            if (tag == "hypothesis") continue;
-            if (tag == "theorem" && !admissible(key.original)) continue;
+            if (tag == OriginTag::hypothesis) continue;
+            if (tag == OriginTag::theorem && !admissible(keyOrigSpan)) continue;
+            const IdOriginBlobView view = viewIdOriginBlob(bytes, recLen);
+            depPks.clear();
+            depPks.reserve(static_cast<std::size_t>(view.depN));
+            for (int32_t k = 0; k < view.depN; ++k) {
+                depPks.push_back(idOriginDepAt(view, k));
+            }
             // The conclusion reads only the lines recorded before its own
             // theorem came back (D-715).
-            if (i == 0 && citesChapterTheorem(origins[idx].second)) break;
+            if (i == 0 && citesChapterTheoremPk(depPks)) break;
             WalkLine line;
             line.tag = tag;
-            line.record = static_cast<int32_t>(idx);
+            line.record = idx;
             // A theorem proved in a previous batch, or provided externally:
             // justified, no row.
-            line.rowless = tag == "broadcast" || tag == "externally provided theorem";
+            line.rowless = (tag == OriginTag::broadcast
+                || tag == OriginTag::externallyProvidedTheorem);
             if (!line.rowless) {
-                const std::vector<ExpressionWithValidity>& dependencies = origins[idx].second;
-                for (std::size_t k = 0; k < dependencies.size(); ++k) {
-                    const ExpressionWithValidity& dependency = dependencies[k];
+                // A closed subproof is written with its opening: the premise
+                // elements its scope assumed, at that scope, cited or not. Lock
+                // the scope onto its first discovered closing opening before
+                // interning the line's goal or companions.
+                if (tag == OriginTag::validityName) {
+                    assert(depPks.size() == 1
+                        && "settleChapter: a validity name cites the subproof's goal");
+                    ExpressionWithValidity closedGoal;
+                    {
+                        ScratchScope vgScope(scratch);
+                        StrSpan cgExpr;
+                        StrSpan cgVal;
+                        readOriginKey(depPks.front(), mb.originInterner, cgExpr, cgVal, scratch);
+                        closedGoal = ExpressionWithValidity(
+                            std::string(cgExpr.ptr, static_cast<std::size_t>(cgExpr.len)),
+                            std::string(cgVal.ptr, static_cast<std::size_t>(cgVal.len)));
+                    }
+                    std::string closedTemplate;
+                    const std::vector<ExpressionWithValidity> premises =
+                        subproofPremiseElementsCached(mb, closedGoal, &closedTemplate);
+                    const auto inserted = closedSubproofTemplate.emplace(
+                        closedGoal.validityName, closedTemplate);
+                    if (inserted.first->second != closedTemplate) continue;
+                    line.companions.reserve(premises.size());
+                    for (const ExpressionWithValidity& premise : premises) {
+                        int64_t premPk = 0;
+                        const bool ok = lookupOriginKey(
+                            mb.originInterner, premise.original, premise.validityName, premPk);
+                        assert(ok && "settleChapter: companion premise is interned");
+                        line.companions.push_back(internPk(premPk));
+                    }
+                }
+                const bool pinImplicationProductScope = (tag == OriginTag::implication)
+                    && implicationLiftsAllDepsAboveProductPk(keyValId, depPks);
+                line.slots.reserve(depPks.size());
+                for (std::size_t k = 0; k < depPks.size(); ++k) {
+                    const int64_t depPk = depPks[k];
+                    const int32_t depValId = static_cast<int32_t>(depPk & 0xFFFFFFFFLL);
                     std::vector<int32_t> slot;
-                    if (citesAtOwnScope(tag, key, dependencies, k)) {
-                        slot.push_back(intern(dependency));
+                    if (citesAtOwnScopeTag(tag, keyOrigSpan, keyValSpan,
+                                           depPks.data(), depPks.size(), k, mb.originInterner)
+                        || (pinImplicationProductScope && depValId == keyValId)) {
+                        slot.push_back(internPk(depPk));
                     } else if (!deeperScopes) {
-                        slot.push_back(intern(liftToShallowestOriginAncestor(mb, dependency)));
+                        slot.push_back(internPk(liftPk(depPk)));
                     } else {
-                        for (const ExpressionWithValidity& scope : originScopeAlternatives(mb, dependency)) {
-                            slot.push_back(intern(scope));
+                        originScopeAlternativesPk(depPk, altPks);
+                        slot.reserve(altPks.size());
+                        for (const int64_t altPk : altPks) {
+                            slot.push_back(internPk(altPk));
                         }
                     }
                     line.slots.push_back(std::move(slot));
-                }
-                // A closed subproof is written with its opening: the premise
-                // elements its scope assumed, at that scope, cited or not.
-                if (tag == "validity name") {
-                    assert(origins[idx].second.size() == 1
-                        && "settleChapter: a validity name cites the subproof's goal");
-                    for (const ExpressionWithValidity& premise : subproofPremiseElements(
-                            mb, origins[idx].second.front())) {
-                        line.companions.push_back(intern(premise));
-                    }
                 }
             }
             lines.push_back(std::move(line));
@@ -254,28 +530,75 @@ void ProofReconstructor::settleChapter(Memory& mb, const ExpressionWithValidity&
         settle.statements[i].lines = std::move(lines);
     }
 
-    // Settle in rounds. `open` counts each line's slots without a settled
-    // statement yet; `uses` lists, per statement, the slots it can fill.
+    // At a closed subproof scope, exclude `premise element` lines belonging to
+    // unclosed openings at the same scope name so a derivation settles only
+    // from the closed opening's own template.
+    if (!closedSubproofTemplate.empty()) {
+        for (WalkStatement& statement : settle.statements) {
+            const auto closedIt = closedSubproofTemplate.find(statement.key.validityName);
+            if (closedIt == closedSubproofTemplate.end()) continue;
+            std::vector<WalkLine> kept;
+            kept.reserve(statement.lines.size());
+            for (WalkLine& line : statement.lines) {
+                if (line.tag == OriginTag::premiseElement) {
+                    assert(line.slots.size() == 1 && !line.slots[0].empty()
+                        && "settleChapter: a premise element cites its template");
+                    const std::string& templateGoal =
+                        settle.statements[line.slots[0].front()].key.original;
+                    if (templateGoal != closedIt->second) continue;
+                }
+                kept.push_back(std::move(line));
+            }
+            statement.lines = std::move(kept);
+        }
+    }
+
+    // Settle in phases and rounds with flattened open/filled arrays and
+    // per-phase readiness buckets (exact equivalent of scanning every
+    // statement per phase).
     struct SlotUse {
         int32_t statement;
-        int32_t line;
-        int32_t slot;
+        int32_t localLine;
+        int32_t globalLine;
+        int32_t filledIdx;
     };
     const int32_t count = static_cast<int32_t>(settle.statements.size());
-    std::vector<std::vector<SlotUse>> uses(count);
-    std::vector<std::vector<int32_t>> open(count);
-    std::vector<std::vector<std::vector<char>>> filled(count);
+    std::vector<int32_t> lineBase(static_cast<std::size_t>(count), 0);
+    std::size_t totalLines = 0;
+    std::size_t totalSlots = 0;
+    std::size_t phases = 1;
     for (int32_t s = 0; s < count; ++s) {
         const std::vector<WalkLine>& lines = settle.statements[s].lines;
-        open[s].resize(lines.size());
-        filled[s].resize(lines.size());
+        lineBase[static_cast<std::size_t>(s)] = static_cast<int32_t>(totalLines);
+        totalLines += lines.size();
+        phases = std::max(phases, lines.size());
+        for (const WalkLine& line : lines) {
+            totalSlots += line.slots.size();
+        }
+    }
+    std::vector<std::vector<SlotUse>> uses(static_cast<std::size_t>(count));
+    std::vector<int32_t> open(totalLines, 0);
+    std::vector<uint8_t> filled(totalSlots, 0);
+    std::vector<std::vector<int32_t>> readyByPhase(phases);
+    int32_t nextGlobalLine = 0;
+    int32_t nextFilledIdx = 0;
+    for (int32_t s = 0; s < count; ++s) {
+        const WalkStatement& st = settle.statements[static_cast<std::size_t>(s)];
+        const std::vector<WalkLine>& lines = st.lines;
+        bool seeded = false;
         for (std::size_t l = 0; l < lines.size(); ++l) {
-            open[s][l] = static_cast<int32_t>(lines[l].slots.size());
-            filled[s][l].assign(lines[l].slots.size(), 0);
-            for (std::size_t k = 0; k < lines[l].slots.size(); ++k) {
+            const int32_t gLine = nextGlobalLine++;
+            const std::size_t slotN = lines[l].slots.size();
+            open[static_cast<std::size_t>(gLine)] = static_cast<int32_t>(slotN);
+            if (!seeded && !st.marker && !st.goal && slotN == 0) {
+                readyByPhase[l].push_back(s);
+                seeded = true;
+            }
+            for (std::size_t k = 0; k < slotN; ++k) {
+                const int32_t fIdx = nextFilledIdx++;
                 for (const int32_t alternative : lines[l].slots[k]) {
-                    uses[alternative].push_back(SlotUse{ s,
-                        static_cast<int32_t>(l), static_cast<int32_t>(k) });
+                    uses[static_cast<std::size_t>(alternative)].push_back(SlotUse{
+                        s, static_cast<int32_t>(l), gLine, fIdx });
                 }
             }
         }
@@ -283,11 +606,12 @@ void ProofReconstructor::settleChapter(Memory& mb, const ExpressionWithValidity&
     // A statement settles in `round` with its first line, among the first
     // `admitted`, whose slots are all filled.
     const auto settleIn = [&](int32_t s, int32_t round, std::size_t admitted) {
-        WalkStatement& statement = settle.statements[s];
+        WalkStatement& statement = settle.statements[static_cast<std::size_t>(s)];
         if (statement.round >= 0 || statement.goal) return false;
         const std::size_t limit = std::min(admitted, statement.lines.size());
+        const int32_t base = lineBase[static_cast<std::size_t>(s)];
         for (std::size_t l = 0; l < limit; ++l) {
-            if (open[s][l] == 0) {
+            if (open[static_cast<std::size_t>(base) + l] == 0) {
                 statement.round = round;
                 statement.chosen = static_cast<int32_t>(l);
                 return true;
@@ -295,33 +619,36 @@ void ProofReconstructor::settleChapter(Memory& mb, const ExpressionWithValidity&
         }
         return false;
     };
-    std::size_t phases = 1;
-    for (const WalkStatement& statement : settle.statements) {
-        phases = std::max(phases, statement.lines.size());
-    }
     int32_t round = 0;
     std::vector<int32_t> settled;
     for (int32_t s = 0; s < count; ++s) {
-        if (settle.statements[s].marker) {
-            settle.statements[s].round = 0;
+        if (settle.statements[static_cast<std::size_t>(s)].marker) {
+            settle.statements[static_cast<std::size_t>(s)].round = 0;
             settled.push_back(s);
         }
     }
+    std::vector<int32_t> completed;
     // No statement holds a settled round equal to `round` when a phase
     // starts, so the statements settling then cite only earlier rounds.
     for (std::size_t phase = 0; phase < phases; ++phase) {
-        for (int32_t s = 0; s < count; ++s) {
+        for (const int32_t s : readyByPhase[phase]) {
             if (settleIn(s, round, phase + 1)) settled.push_back(s);
         }
         while (!settled.empty()) {
             ++round;
-            std::vector<int32_t> completed;
+            completed.clear();
             for (const int32_t a : settled) {
-                for (const SlotUse& use : uses[a]) {
-                    char& slotFilled = filled[use.statement][use.line][use.slot];
+                for (const SlotUse& use : uses[static_cast<std::size_t>(a)]) {
+                    uint8_t& slotFilled = filled[static_cast<std::size_t>(use.filledIdx)];
                     if (slotFilled != 0) continue;
                     slotFilled = 1;
-                    if (--open[use.statement][use.line] == 0) completed.push_back(use.statement);
+                    if (--open[static_cast<std::size_t>(use.globalLine)] == 0) {
+                        if (static_cast<std::size_t>(use.localLine) <= phase) {
+                            completed.push_back(use.statement);
+                        } else {
+                            readyByPhase[static_cast<std::size_t>(use.localLine)].push_back(use.statement);
+                        }
+                    }
                 }
             }
             settled.clear();
@@ -362,7 +689,7 @@ void ProofReconstructor::emitSettled(const ChapterSettle& settle, int32_t id,
     row.reserve(3 + line.slots.size() * 2);
     row.push_back(statement.key.original);
     row.push_back(statement.key.validityName);
-    row.push_back(line.tag);
+    row.push_back(originTagName(line.tag));
     for (const std::vector<int32_t>& slot : line.slots) {
         int32_t pick = -1;
         for (const int32_t alternative : slot) {
@@ -457,9 +784,13 @@ void ProofReconstructor::emitDegraded(Memory& mb, const ChapterSettle& settle,
     std::vector<ExpressionWithValidity> dependencies;
     dependencies.reserve(front.second.size());
     std::vector<std::string> row{ key.original, key.validityName, front.first };
+    const bool pinImplicationProductScope = (front.first == "implication")
+        && implicationLiftsAllDepsAboveProduct(mb, key, front.second);
     for (std::size_t k = 0; k < front.second.size(); ++k) {
         const ExpressionWithValidity& dependency = front.second[k];
-        dependencies.push_back(citesAtOwnScope(front.first, key, front.second, k) ? dependency
+        const bool keepOwnScope = citesAtOwnScope(front.first, key, front.second, k)
+            || (pinImplicationProductScope && dependency.validityName == key.validityName);
+        dependencies.push_back(keepOwnScope ? dependency
             : liftToShallowestOriginAncestor(mb, dependency));
         row.push_back(dependencies.back().original);
         row.push_back(dependencies.back().validityName);
@@ -623,6 +954,150 @@ void ProofReconstructor::clearChapterGoals() {
     g_chapterGoals.clear();
 }
 
+/// @brief Clear per-block reconstruction caches held by this reconstructor.
+/// @details Releases every entry of the bounded multi-block
+/// `subproofPremiseCache_` map so no stale block snapshot outlives an export
+/// pass or test run.
+/// @return No value.
+void ProofReconstructor::clearCaches() {
+    subproofPremiseCache_.clear();
+    subproofPremiseGridEpoch_ = simpleMapStore.clearEpoch();
+}
+
+/// @brief Split a validity name into zero-copy ancestor spans and record its
+///        OR-branch and contradiction barrier indices.
+///
+/// @details Shared scope-prefix parser for `liftToShallowestOriginAncestor`,
+/// `originScopeAlternatives`, and `settleChapter`'s per-walk scope cache.
+/// Always emits `"main"` at index 0; splits subsequent `_boundary_` segments
+/// only when @p validity begins with `"main_boundary_"`, matching the exact
+/// historical barrier rules (`orint_`, `ordis_`, and `contradiction_`, stripped
+/// via `ScopeSyntax::stripSubproofPrefixView`). Returned spans alias
+/// @p validity bytes and require @p validity to outlive them.
+///
+/// @param validity               Scope validity text to split.
+/// @param ancestorsOut           Cleared and filled with prefix spans, shallowest first.
+/// @param orBarrierOut           Set to the deepest OR-branch ancestor index, or `0` if none.
+/// @param contradictionIdxsOut   Cleared and filled with contradiction-scope ancestor indices.
+/// @return No value.
+/// @see liftToShallowestOriginAncestor, originScopeAlternatives, settleChapter.
+void ProofReconstructor::parseScopeLiftSpans(StrSpan validity,
+                                             std::vector<StrSpan>& ancestorsOut,
+                                             std::size_t& orBarrierOut,
+                                             std::vector<std::size_t>& contradictionIdxsOut) {
+    static constexpr char kSep[] = "_boundary_";
+    static constexpr int32_t kSepLen = static_cast<int32_t>(sizeof(kSep) - 1);
+    static constexpr char kOrint[] = "orint_";
+    static constexpr int32_t kOrintLen = static_cast<int32_t>(sizeof(kOrint) - 1);
+    static constexpr char kOrdis[] = "ordis_";
+    static constexpr int32_t kOrdisLen = static_cast<int32_t>(sizeof(kOrdis) - 1);
+    static constexpr int32_t kContraLen =
+        static_cast<int32_t>(sizeof(gl::ScopeSyntax::kContradictionScopePrefix) - 1);
+    ancestorsOut.clear();
+    contradictionIdxsOut.clear();
+    orBarrierOut = 0;
+    ancestorsOut.emplace_back("main", 4);
+    const std::string_view sv(validity.ptr, static_cast<std::size_t>(validity.len));
+    if (sv.size() > 4
+        && sv.compare(0, 4, "main") == 0
+        && sv.size() >= 4 + static_cast<std::size_t>(kSepLen)
+        && sv.compare(4, static_cast<std::size_t>(kSepLen), kSep) == 0) {
+        std::size_t pos = 4 + static_cast<std::size_t>(kSepLen);
+        while (pos <= sv.size()) {
+            const std::size_t next = sv.find(kSep, pos, static_cast<std::size_t>(kSepLen));
+            if (next == std::string_view::npos) {
+                ancestorsOut.emplace_back(validity.ptr, validity.len);
+                break;
+            }
+            ancestorsOut.emplace_back(validity.ptr, static_cast<int32_t>(next));
+            pos = next + static_cast<std::size_t>(kSepLen);
+        }
+    }
+    for (std::size_t i = 1; i < ancestorsOut.size(); ++i) {
+        const int32_t payloadStart = ancestorsOut[i - 1].len + kSepLen;
+        if (payloadStart >= ancestorsOut[i].len) continue;
+        const StrSpan bare = gl::ScopeSyntax::stripSubproofPrefixView(
+            StrSpan(ancestorsOut[i].ptr + payloadStart, ancestorsOut[i].len - payloadStart));
+        if ((bare.len >= kOrintLen && std::memcmp(bare.ptr, kOrint, static_cast<std::size_t>(kOrintLen)) == 0)
+            || (bare.len >= kOrdisLen && std::memcmp(bare.ptr, kOrdis, static_cast<std::size_t>(kOrdisLen)) == 0)) {
+            orBarrierOut = i;
+        }
+        if (bare.len > kContraLen
+            && std::memcmp(bare.ptr, gl::ScopeSyntax::kContradictionScopePrefix,
+                           static_cast<std::size_t>(kContraLen)) == 0) {
+            contradictionIdxsOut.push_back(i);
+        }
+    }
+}
+
+/// @brief Zero-copy `OriginTag` peer of `citesAtOwnScope` for `settleChapter`.
+///
+/// @details Mirrors `citesAtOwnScope` identically without allocating tag or
+/// dependency strings: `zoomIn`, `inductionScope`, `intScope`, `expansion`, and
+/// `expansionForIntegration` keep all dependencies at their own scope;
+/// `orDisintegration` and `orConvergence` keep index 0; `compilation` with one
+/// dependency keeps index 0 when its validity equals @p prodVal; `contradiction` with
+/// two dependencies keeps index 0 only when its validity equals
+/// `<prodVal>_boundary_contradiction_<prodExpr>`.
+///
+/// @param tag       Origin tag of the recorded line.
+/// @param prodExpr  Derived statement expression span.
+/// @param prodVal   Derived statement validity span.
+/// @param depPks    Packed `(exprId, valId)` dependency keys.
+/// @param depCount  Number of entries in @p depPks.
+/// @param index     Position in `[0, depCount)` to test.
+/// @param oi        Owning read-only origin interner.
+/// @return `true` iff dependency @p index stays at its recorded scope.
+/// @invariant @p depPks != nullptr and @p index < @p depCount (asserted).
+/// @see citesAtOwnScope, settleChapter.
+bool ProofReconstructor::citesAtOwnScopeTag(OriginTag tag,
+                                            StrSpan prodExpr,
+                                            StrSpan prodVal,
+                                            const int64_t* depPks,
+                                            std::size_t depCount,
+                                            std::size_t index,
+                                            const ValueInterner& oi) {
+    assert(depPks != nullptr && "citesAtOwnScopeTag: dependency key pointer must be non-null");
+    assert(index < depCount && "citesAtOwnScopeTag: the dependency is one of the line's");
+    if (tag == OriginTag::zoomIn || tag == OriginTag::inductionScope
+        || tag == OriginTag::intScope || tag == OriginTag::expansion
+        || tag == OriginTag::expansionForIntegration) {
+        return true;
+    }
+    if ((tag == OriginTag::orDisintegration || tag == OriginTag::orConvergence) && index == 0) {
+        return true;
+    }
+    if (tag == OriginTag::compilation && depCount == 1) {
+        const int32_t depValId = static_cast<int32_t>(depPks[0] & 0xFFFFFFFFLL);
+        ScratchArena& scratch = exportScratchArena();
+        ScratchScope frame(scratch);
+        const StrSpan depVal = readOriginSpan(oi, depValId, scratch);
+        return depVal.len == prodVal.len
+            && (prodVal.len == 0
+                || std::memcmp(depVal.ptr, prodVal.ptr, static_cast<std::size_t>(prodVal.len)) == 0);
+    }
+    if (tag != OriginTag::contradiction || depCount != 2 || index != 0) return false;
+    static constexpr char kBoundary[] = "_boundary_";
+    static constexpr int32_t kBoundaryLen = static_cast<int32_t>(sizeof(kBoundary) - 1);
+    static constexpr int32_t kContraLen =
+        static_cast<int32_t>(sizeof(gl::ScopeSyntax::kContradictionScopePrefix) - 1);
+    const int32_t depValId = static_cast<int32_t>(depPks[0] & 0xFFFFFFFFLL);
+    ScratchArena& scratch = exportScratchArena();
+    ScratchScope frame(scratch);
+    const StrSpan depVal = readOriginSpan(oi, depValId, scratch);
+    const int32_t expectedLen = prodVal.len + kBoundaryLen + kContraLen + prodExpr.len;
+    if (depVal.len != expectedLen) return false;
+    return (prodVal.len == 0
+            || std::memcmp(depVal.ptr, prodVal.ptr, static_cast<std::size_t>(prodVal.len)) == 0)
+        && std::memcmp(depVal.ptr + prodVal.len, kBoundary, static_cast<std::size_t>(kBoundaryLen)) == 0
+        && std::memcmp(depVal.ptr + prodVal.len + kBoundaryLen,
+                       gl::ScopeSyntax::kContradictionScopePrefix,
+                       static_cast<std::size_t>(kContraLen)) == 0
+        && (prodExpr.len == 0
+            || std::memcmp(depVal.ptr + prodVal.len + kBoundaryLen + kContraLen,
+                           prodExpr.ptr, static_cast<std::size_t>(prodExpr.len)) == 0);
+}
+
 /// @brief Find the shallowest origin scope allowed by the lift barriers.
 /// @details Uses the existing origin lookup. Two barriers bound the lift: an
 /// OR-branch scope (`orint_` / `ordis_`), which keeps every statement inside
@@ -639,69 +1114,37 @@ void ProofReconstructor::clearChapterGoals() {
 ExpressionWithValidity ProofReconstructor::liftToShallowestOriginAncestor(
         const Memory& mb,
         const ExpressionWithValidity& v) {
-    int64_t exactKey = 0;
-    if (lookupOriginKey(mb.originInterner, v.original, v.validityName, exactKey)) {
+    if (v.validityName == "main") return v;
+    const int32_t exprId = mb.originInterner.lookup(v.original);
+    if (exprId == 0) return v;
+    const int32_t valId = mb.originInterner.lookup(v.validityName);
+    if (valId != 0) {
+        const int64_t exactKey = packOriginKey(exprId, valId);
         const int32_t exactId = mb.exprOriginMap.lookup(exactKey);
         if (exactId != 0) {
-            for (const IdOrigin& origin : mb.exprOriginMap.recordsAt(exactId)) {
-                if (origin.first == OriginTag::zoomIn) return v;
+            const int32_t exactRl = mb.exprOriginMap.runLen(exactId);
+            std::vector<char> peekScratch;
+            for (int32_t r = 0; r < exactRl; ++r) {
+                int32_t rLen = 0;
+                const char* rBytes = mb.exprOriginMap.peekRecordBytes(exactId, r, rLen, peekScratch);
+                assert(rBytes != nullptr && rLen >= 5
+                    && "liftToShallowestOriginAncestor: truncated origin record");
+                if (static_cast<OriginTag>(static_cast<uint8_t>(rBytes[0])) == OriginTag::zoomIn) {
+                    return v;
+                }
             }
         }
     }
-    const std::string& s = v.validityName;
-    static const std::string sep = "_boundary_";
-    std::vector<std::string> ancestors;
+    std::vector<StrSpan> ancestors;
     ancestors.reserve(8);
-    ancestors.push_back("main");
-    if (s.size() > 4
-        && s.compare(0, 4, "main") == 0
-        && s.size() >= 4 + sep.size()
-        && s.compare(4, sep.size(), sep) == 0) {
-        std::size_t pos = 4 + sep.size();
-        while (pos <= s.size()) {
-            std::size_t next = s.find(sep, pos);
-            if (next == std::string::npos) {
-                ancestors.push_back(s);
-                break;
-            }
-            ancestors.push_back(s.substr(0, next));
-            pos = next + sep.size();
-        }
-    }
     std::size_t minLift = 0;
     std::vector<std::size_t> contradictionScopes;
-    static const std::string kOrint = "orint_";
-    static const std::string kOrdis = "ordis_";
-    for (std::size_t i = 1; i < ancestors.size(); ++i) {
-        const std::size_t payloadStart = ancestors[i - 1].size() + sep.size();
-        if (payloadStart >= ancestors[i].size()) continue;
-        const std::string& child = ancestors[i];
-        const std::size_t payloadLen = child.size() - payloadStart;
-        // A goal-carrying payload (`<goal>_subproof_orint_...`) is still an
-        // OR-branch barrier — classify by the bare half via the single
-        // payload-parsing choke point (I-170).
-        const StrSpan bare = gl::ScopeSyntax::stripSubproofPrefixView(
-            StrSpan(child.data() + payloadStart,
-                    static_cast<int32_t>(payloadLen)));
-        if ((bare.len >= static_cast<int32_t>(kOrint.size())
-             && std::memcmp(bare.ptr, kOrint.data(), kOrint.size()) == 0)
-            || (bare.len >= static_cast<int32_t>(kOrdis.size())
-                && std::memcmp(bare.ptr, kOrdis.data(), kOrdis.size()) == 0)) {
-            minLift = i;
-        }
-        const int32_t contradictionPrefixLength = static_cast<int32_t>(
-            sizeof(gl::ScopeSyntax::kContradictionScopePrefix) - 1);
-        if (bare.len > contradictionPrefixLength
-            && std::memcmp(bare.ptr, gl::ScopeSyntax::kContradictionScopePrefix,
-                           static_cast<std::size_t>(contradictionPrefixLength)) == 0) {
-            contradictionScopes.push_back(i);
-        }
-    }
+    parseScopeLiftSpans(StrSpan(v.validityName), ancestors, minLift, contradictionScopes);
     std::vector<char> recorded(ancestors.size(), 0);
     for (std::size_t i = 0; i < ancestors.size(); ++i) {
-        int64_t pk = 0;
-        if (!lookupOriginKey(mb.originInterner, v.original, ancestors[i], pk)) continue;
-        const int32_t oid = mb.exprOriginMap.lookup(pk);
+        const int32_t ancValId = mb.originInterner.lookup(ancestors[i]);
+        if (ancValId == 0) continue;
+        const int32_t oid = mb.exprOriginMap.lookup(packOriginKey(exprId, ancValId));
         recorded[i] = oid != 0 && mb.exprOriginMap.runLen(oid) > 0;
     }
     // A contradiction scope is a barrier for everything recorded in it. The
@@ -723,7 +1166,11 @@ ExpressionWithValidity ProofReconstructor::liftToShallowestOriginAncestor(
         }
     }
     for (std::size_t i = minLift; i < ancestors.size(); ++i) {
-        if (recorded[i]) return ExpressionWithValidity(v.original, ancestors[i]);
+        if (recorded[i]) {
+            return ExpressionWithValidity(
+                v.original,
+                std::string(ancestors[i].ptr, static_cast<std::size_t>(ancestors[i].len)));
+        }
     }
     return v;
 }
@@ -745,9 +1192,24 @@ ExpressionWithValidity ProofReconstructor::liftToShallowestOriginAncestor(
 /// names the scope the row refutes, so it keeps that scope even when an
 /// ancestor derives the same statement too (a contradictory parent): lifted,
 /// the row would cite no scope, a layout `verifier.check_contradiction`
-/// rejects. The second citation, and every dependency of any other line,
-/// lifts (I-39); a statement recorded inside the scope keeps it through the
-/// scope's lift barrier as well (D-561, D-693).
+/// rejects.
+///
+/// An `or disintegration` or `or convergence` line cites the cohort's OR
+/// expression at the cohort's parent scope as its first dependency (`index == 0`).
+/// When that same OR expression also holds an origin record at `main` or
+/// another ancestor, lifting `index == 0` above the cohort parent violates
+/// `verifier.check_or_disintegration` (`branch_ns == rest[1] + "_boundary_ordis_..."`)
+/// and `verifier.check_or_convergence` (`line.namespace == rest[1]`), so that
+/// first citation keeps its recorded cohort-parent scope. An `expansion` or
+/// `expansion for integration` line keeps the compact's recorded scope to
+/// match `verifier.check_expansion` and
+/// `verifier.check_expansion_for_integration` (`line.namespace == rest[1]`).
+/// Every remaining citation lifts (I-39); a statement recorded inside the
+/// scope keeps it through the scope's lift barrier as well (D-561, D-693).
+///
+/// A single-dependency `compilation` line whose dependency is recorded at
+/// @p product's own scope keeps that scope because `verifier.check_compilation`
+/// and the Lean renderer require `line.namespace == dep.namespace`.
 ///
 /// @param tag          The line's origin tag.
 /// @param product      The statement the line derives, at the scope its
@@ -757,16 +1219,59 @@ ExpressionWithValidity ProofReconstructor::liftToShallowestOriginAncestor(
 ///                     about.
 /// @return True when the dependency is cited at its own scope.
 /// @invariant @p index is a position in @p dependencies (asserted).
-/// @see settleChapter, emitDegraded, liftToShallowestOriginAncestor.
+/// @see settleChapter, emitDegraded, liftToShallowestOriginAncestor,
+///      implicationLiftsAllDepsAboveProduct.
 bool ProofReconstructor::citesAtOwnScope(const std::string& tag,
         const ExpressionWithValidity& product,
         const std::vector<ExpressionWithValidity>& dependencies,
         std::size_t index) {
     assert(index < dependencies.size() && "citesAtOwnScope: the dependency is one of the line's");
-    if (tag == "zoom in" || tag == "induction scope" || tag == "int scope") return true;
+    if (tag == "zoom in" || tag == "induction scope" || tag == "int scope"
+        || tag == "expansion" || tag == "expansion for integration") return true;
+    if ((tag == "or disintegration" || tag == "or convergence") && index == 0) return true;
+    if (tag == "compilation"
+        && dependencies.size() == 1
+        && dependencies[0].validityName == product.validityName) return true;
     if (tag != "contradiction" || dependencies.size() != 2 || index != 0) return false;
     return dependencies[0].validityName == product.validityName + "_boundary_"
         + ScopeSyntax::kContradictionScopePrefix + product.original;
+}
+
+/// @brief Whether lifting every `implication` dependency leaves a non-`main`
+///        product deeper than every lifted constituent.
+///
+/// @details
+/// An `implication` row satisfies `I-38` (`verifier.check_implication`:
+/// `result_ns` must equal one constituent namespace `impl_ns` or `premise_nss`).
+/// When the product lives at a non-`main` scope `S` and its recorded origin line
+/// had at least one constituent at `S`, lifting every constituent independently
+/// can move every `S`-recorded constituent to `main` if those expressions also
+/// carry records at `main`. When that happens, all lifted constituents sit strictly
+/// above `S` and fail `check_implication`.
+///
+/// @param mb           Logical block holding the origin records used to compute
+///                     shallowest origin ancestors.
+/// @param product      Derived statement of the `implication` line, at its scope.
+/// @param dependencies Recorded dependencies of the `implication` line.
+/// @return True iff @p product is not at `"main"`, at least one dependency sits at
+///         @p product's scope, and every dependency at @p product's scope lifts
+///         to a scope distinct from @p product's scope.
+/// @invariant Read-only on @p mb; preserves all records when @p product is at `"main"`.
+/// @see settleChapter, emitDegraded, citesAtOwnScope, liftToShallowestOriginAncestor.
+bool ProofReconstructor::implicationLiftsAllDepsAboveProduct(const Memory& mb,
+        const ExpressionWithValidity& product,
+        const std::vector<ExpressionWithValidity>& dependencies) {
+    if (product.validityName == "main") return false;
+    bool hasProductScopeDep = false;
+    for (const ExpressionWithValidity& dependency : dependencies) {
+        if (dependency.validityName == product.validityName) {
+            hasProductScopeDep = true;
+            if (liftToShallowestOriginAncestor(mb, dependency).validityName == product.validityName) {
+                return false;
+            }
+        }
+    }
+    return hasProductScopeDep;
 }
 
 /// @brief List every scope at which an expression carries origin records,
@@ -797,28 +1302,24 @@ std::vector<ExpressionWithValidity> ProofReconstructor::originScopeAlternatives(
     // Continue the ancestor split below the shallowest scope. That scope is
     // at or below the lift barriers, so every deeper prefix is too.
     const std::string& s = v.validityName;
-    static const std::string sep = "_boundary_";
     const std::size_t shallowest = scopes.front().validityName.size();
-    if (shallowest >= s.size()
-        || s.compare(0, 4, "main") != 0
-        || s.compare(4, sep.size(), sep) != 0) {
-        return scopes;
-    }
-    for (std::size_t pos = 4 + sep.size(); pos <= s.size();) {
-        const std::size_t next = s.find(sep, pos);
-        const std::size_t end = next == std::string::npos ? s.size() : next;
-        if (end > shallowest) {
-            const std::string scope = s.substr(0, end);
-            int64_t pk = 0;
-            if (lookupOriginKey(mb.originInterner, v.original, scope, pk)) {
-                const int32_t oid = mb.exprOriginMap.lookup(pk);
-                if (oid != 0 && mb.exprOriginMap.runLen(oid) > 0) {
-                    scopes.emplace_back(v.original, scope);
-                }
-            }
+    if (shallowest >= s.size()) return scopes;
+    const int32_t exprId = mb.originInterner.lookup(v.original);
+    if (exprId == 0) return scopes;
+    std::vector<StrSpan> ancestors;
+    std::size_t unusedOr = 0;
+    std::vector<std::size_t> unusedContra;
+    parseScopeLiftSpans(StrSpan(s), ancestors, unusedOr, unusedContra);
+    for (std::size_t i = 1; i < ancestors.size(); ++i) {
+        if (static_cast<std::size_t>(ancestors[i].len) <= shallowest) continue;
+        const int32_t ancValId = mb.originInterner.lookup(ancestors[i]);
+        if (ancValId == 0) continue;
+        const int32_t oid = mb.exprOriginMap.lookup(packOriginKey(exprId, ancValId));
+        if (oid != 0 && mb.exprOriginMap.runLen(oid) > 0) {
+            scopes.emplace_back(
+                v.original,
+                std::string(ancestors[i].ptr, static_cast<std::size_t>(ancestors[i].len)));
         }
-        if (next == std::string::npos) break;
-        pos = next + sep.size();
     }
     return scopes;
 }
@@ -841,53 +1342,195 @@ std::vector<ExpressionWithValidity> ProofReconstructor::originScopeAlternatives(
 /// are found by a scan of the block's origin map for keys at the goal's
 /// scope, in key order (the order the opening recorded them).
 ///
-/// @param mb         Logical block whose history holds the subproof.
-/// @param closedGoal The goal the closing record cites, at the subproof's
-///                   scope.
+/// @param mb                Logical block whose history holds the subproof.
+/// @param closedGoal        The goal the closing record cites, at the subproof's
+///                          scope.
+/// @param closedTemplateOut Optional output receiving the closed opening's
+///                          `<template>_integration_goal` key.
 /// @return The closed opening's premise elements, in recording order; never
 ///         empty.
 /// @invariant A closed subproof assumed at least one premise element in the
 ///            block that records its closing, and one template of that scope
 ///            concludes in the closed goal; otherwise the call asserts.
 /// @see settleChapter, emitSettled.
+/// @brief Inspect one `exprOriginMap` key id and append it to @p premises if
+///        it carries a `premiseElement` record whose template concludes in
+///        @p closedGoal.
+///
+/// @details Shared per-key body for both the uncached scan
+/// (`subproofPremiseElements`) and the scope-indexed cache
+/// (`subproofPremiseElementsCached`), asserting the single-template and
+/// `_integration_goal` suffix invariants identically across both paths.
+/// @param mb             Logical block owning `exprOriginMap` and `originInterner`.
+/// @param id             Positive key id inside `mb.exprOriginMap`.
+/// @param scope          Subproof scope name matching @p closedGoal.validityName.
+/// @param closedGoal     Closed subproof goal being matched against template heads.
+/// @param closedTemplate Running matched `<template>_integration_goal` key; updated
+///                       on the first match and asserted equal on later matches.
+/// @param premises       Output vector receiving matching premise elements in key order.
+/// @return No value.
+/// @invariant Any `premiseElement` record has exactly one `_integration_goal`
+///            dependency, and at most one template of the scope concludes in
+///            @p closedGoal (asserted).
+/// @see subproofPremiseElements, subproofPremiseElementsCached.
+void ProofReconstructor::collectSubproofPremiseFromKeyId(
+        const Memory& mb,
+        int32_t id,
+        const std::string& scope,
+        const ExpressionWithValidity& closedGoal,
+        std::string& closedTemplate,
+        std::vector<ExpressionWithValidity>& premises) {
+    static const std::string kGoalSuffix = "_integration_goal";
+    const int64_t pk = mb.exprOriginMap.decodeKey(id);
+    const int32_t runLen = mb.exprOriginMap.runLen(id);
+    ScratchArena& scratch = exportScratchArena();
+    std::vector<char> peekScratch;
+    for (int32_t j = 0; j < runLen; ++j) {
+        ScratchScope frame(scratch);
+        int32_t recLen = 0;
+        const char* bytes = mb.exprOriginMap.peekRecordBytes(id, j, recLen, peekScratch);
+        assert(bytes != nullptr && recLen >= 1
+            && "collectSubproofPremiseFromKeyId: truncated origin record");
+        if (static_cast<OriginTag>(static_cast<uint8_t>(bytes[0])) != OriginTag::premiseElement) {
+            continue;
+        }
+        const IdOriginBlobView view = viewIdOriginBlob(bytes, recLen);
+        assert(view.depN == 1
+            && "subproofPremiseElements: a premise element cites its template");
+        StrSpan templateGoalSpan;
+        StrSpan templateScopeSpan;
+        readOriginKey(idOriginDepAt(view, 0), mb.originInterner,
+                      templateGoalSpan, templateScopeSpan, scratch);
+        assert(templateGoalSpan.len > static_cast<int32_t>(kGoalSuffix.size())
+            && std::memcmp(templateGoalSpan.ptr + templateGoalSpan.len - kGoalSuffix.size(),
+                           kGoalSuffix.data(), kGoalSuffix.size()) == 0
+            && "subproofPremiseElements: a premise element's template is an integration goal");
+        const StrSpan implication(
+            templateGoalSpan.ptr,
+            templateGoalSpan.len - static_cast<int32_t>(kGoalSuffix.size()));
+        StrSpan head;
+        ce::disintegrateImplicationSpans(implication, head,
+            [](StrSpan, const StrSpan*, int32_t) {});
+        if (!equalSpans(head, StrSpan(closedGoal.original))) continue;
+        assert((closedTemplate.empty() || equalSpans(StrSpan(closedTemplate), templateGoalSpan))
+            && "subproofPremiseElements: one template of the scope concludes in the closed goal");
+        if (closedTemplate.empty()) {
+            closedTemplate.assign(templateGoalSpan.ptr, static_cast<std::size_t>(templateGoalSpan.len));
+        }
+        StrSpan exprSpan;
+        StrSpan scopeSpan;
+        readOriginKey(pk, mb.originInterner, exprSpan, scopeSpan, scratch);
+        premises.emplace_back(
+            std::string(exprSpan.ptr, static_cast<std::size_t>(exprSpan.len)), scope);
+        break;
+    }
+}
+
 std::vector<ExpressionWithValidity> ProofReconstructor::subproofPremiseElements(
         const Memory& mb,
-        const ExpressionWithValidity& closedGoal) {
+        const ExpressionWithValidity& closedGoal,
+        std::string* closedTemplateOut) {
     const std::string& scope = closedGoal.validityName;
     const int32_t scopeId = mb.originInterner.lookup(scope);
     assert(scopeId != 0 && "subproofPremiseElements: the subproof scope holds history");
-    static const std::string kGoalSuffix = "_integration_goal";
     std::vector<ExpressionWithValidity> premises;
     std::string closedTemplate;
     const int32_t keyCount = mb.exprOriginMap.count();
     for (int32_t id = 1; id <= keyCount; ++id) {
         const int64_t pk = mb.exprOriginMap.decodeKey(id);
         if (static_cast<int32_t>(static_cast<uint32_t>(pk & 0xFFFFFFFFLL)) != scopeId) continue;
-        for (const IdOrigin& record : mb.exprOriginMap.recordsAt(id)) {
-            if (record.first != OriginTag::premiseElement) continue;
-            assert(record.second.size() == 1
-                && "subproofPremiseElements: a premise element cites its template");
-            const std::string templateGoal =
-                decodeOriginKey(record.second.front(), mb.originInterner).first;
-            assert(templateGoal.size() > kGoalSuffix.size()
-                && templateGoal.compare(templateGoal.size() - kGoalSuffix.size(),
-                       kGoalSuffix.size(), kGoalSuffix) == 0
-                && "subproofPremiseElements: a premise element's template is an integration goal");
-            const std::string implication =
-                templateGoal.substr(0, templateGoal.size() - kGoalSuffix.size());
-            StrSpan head;
-            ce::disintegrateImplicationSpans(StrSpan(implication), head,
-                [](StrSpan, const StrSpan*, int32_t) {});
-            if (!equalSpans(head, StrSpan(closedGoal.original))) continue;
-            assert((closedTemplate.empty() || closedTemplate == templateGoal)
-                && "subproofPremiseElements: one template of the scope concludes in the closed goal");
-            closedTemplate = templateGoal;
-            premises.emplace_back(decodeOriginKey(pk, mb.originInterner).first, scope);
-            break;
-        }
+        collectSubproofPremiseFromKeyId(mb, id, scope, closedGoal, closedTemplate, premises);
     }
     assert(!premises.empty()
         && "subproofPremiseElements: a closed subproof assumed its premise elements");
+    if (closedTemplateOut != nullptr) *closedTemplateOut = closedTemplate;
+    return premises;
+}
+
+/// @brief Return the closed opening's premise elements using a bounded
+///        multi-block index mapping scope ids to `premiseElement` key ids.
+///
+/// @details Keeps up to `kMaxSubproofPremiseCacheBlocks` block snapshots keyed
+/// by block pointer in `subproofPremiseCache_`, clearing the map whenever
+/// `simpleMapStore.clearEpoch()` advances or when the map reaches capacity
+/// before inserting a new block. Rebuilds a block's entry in one zero-copy pass
+/// over `mb.exprOriginMap` whenever `deloadOrdinal`, `writeEpoch()`, key count,
+/// or `originInterner.internedCount()` changes. Delegates each candidate id to
+/// `collectSubproofPremiseFromKeyId` for identical semantics and assertions.
+/// @param mb                Logical block whose history holds the subproof.
+/// @param closedGoal        The goal the closing record cites, at the subproof's scope.
+/// @param closedTemplateOut Optional output receiving the closed opening's
+///                          `<template>_integration_goal` key.
+/// @return The closed opening's premise elements, in recording order; never empty.
+/// @invariant Matches `subproofPremiseElements` identically; asserts non-empty
+///            result and valid interned scope. Single-threaded proof export only
+///            (reads and updates mutable `subproofPremiseCache_`).
+/// @see subproofPremiseElements, collectSubproofPremiseFromKeyId, settleChapter, clearCaches.
+std::vector<ExpressionWithValidity> ProofReconstructor::subproofPremiseElementsCached(
+        const Memory& mb,
+        const ExpressionWithValidity& closedGoal,
+        std::string* closedTemplateOut) const {
+    const std::uint64_t gridEpoch = simpleMapStore.clearEpoch();
+    if (subproofPremiseGridEpoch_ != gridEpoch) {
+        subproofPremiseCache_.clear();
+        subproofPremiseGridEpoch_ = gridEpoch;
+    }
+    const uint64_t epoch = mb.exprOriginMap.inner().writeEpoch();
+    const int32_t keyCount = mb.exprOriginMap.count();
+    const int32_t internerCount = mb.originInterner.internedCount();
+    auto cacheIt = subproofPremiseCache_.find(&mb);
+    if (cacheIt == subproofPremiseCache_.end()) {
+        if (subproofPremiseCache_.size() >= kMaxSubproofPremiseCacheBlocks) {
+            subproofPremiseCache_.clear();
+        }
+        cacheIt = subproofPremiseCache_.emplace(&mb, SubproofPremiseCacheEntry{}).first;
+    }
+    SubproofPremiseCacheEntry& entry = cacheIt->second;
+    if (entry.deloadOrdinal != mb.deloadOrdinal
+        || entry.writeEpoch != epoch
+        || entry.originKeyCount != keyCount
+        || entry.internerCount != internerCount) {
+        entry.idsByScope.clear();
+        std::vector<char> peekScratch;
+        for (int32_t id = 1; id <= keyCount; ++id) {
+            const int32_t runLen = mb.exprOriginMap.runLen(id);
+            bool hasPremiseElement = false;
+            for (int32_t j = 0; j < runLen; ++j) {
+                int32_t recLen = 0;
+                const char* bytes = mb.exprOriginMap.peekRecordBytes(id, j, recLen, peekScratch);
+                assert(bytes != nullptr && recLen >= 5
+                    && "subproofPremiseElementsCached: truncated origin record");
+                if (static_cast<OriginTag>(static_cast<uint8_t>(bytes[0])) == OriginTag::premiseElement) {
+                    hasPremiseElement = true;
+                    break;
+                }
+            }
+            if (hasPremiseElement) {
+                const int64_t pk = mb.exprOriginMap.decodeKey(id);
+                const int32_t keyScopeId =
+                    static_cast<int32_t>(static_cast<uint32_t>(pk & 0xFFFFFFFFLL));
+                entry.idsByScope[keyScopeId].push_back(id);
+            }
+        }
+        entry.deloadOrdinal = mb.deloadOrdinal;
+        entry.writeEpoch = epoch;
+        entry.originKeyCount = keyCount;
+        entry.internerCount = internerCount;
+    }
+    const std::string& scope = closedGoal.validityName;
+    const int32_t scopeId = mb.originInterner.lookup(scope);
+    assert(scopeId != 0 && "subproofPremiseElementsCached: the subproof scope holds history");
+    const auto it = entry.idsByScope.find(scopeId);
+    assert(it != entry.idsByScope.end()
+        && "subproofPremiseElementsCached: a closed subproof assumed its premise elements");
+    std::vector<ExpressionWithValidity> premises;
+    std::string closedTemplate;
+    for (int32_t id : it->second) {
+        collectSubproofPremiseFromKeyId(mb, id, scope, closedGoal, closedTemplate, premises);
+    }
+    assert(!premises.empty()
+        && "subproofPremiseElementsCached: a closed subproof assumed its premise elements");
+    if (closedTemplateOut != nullptr) *closedTemplateOut = closedTemplate;
     return premises;
 }
 

@@ -296,7 +296,9 @@ void ExpressionParser::appendSmoothedTree(const ce::TreeNode1* node, std::string
 /// @param expr Expression to transform.
 /// @return Transformed expression.
 std::string ExpressionParser::smoothenExpr(const std::string& expr) {
-
+    if (!expr.empty() && expr.find("(&") == std::string::npos
+        && expr.find_first_of(" \t\n") == std::string::npos)
+        return expr;
 
     bool found = true;
     std::string smoothenedExpr = expr;
@@ -461,6 +463,12 @@ std::vector<std::string> ExpressionParser::groomSubexpr(const std::string& s, in
 /// @param treeStr Expression to inspect.
 /// @return Ordered conclusion expressions.
 std::vector<std::string> ExpressionParser::groomExpr(const std::string& treeStr) {
+    if (!treeStr.empty()
+        && (treeStr[0] == '(' || (treeStr.size() >= 2 && treeStr[0] == '!' && treeStr[1] == '('))
+        && treeStr.find("(&") == std::string::npos
+        && treeStr.find(' ') == std::string::npos) {
+        return { treeStr };
+    }
     std::size_t index = 0;
     return groomSubexpr(treeStr, 1, index);
 }

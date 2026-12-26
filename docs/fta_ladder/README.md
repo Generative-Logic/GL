@@ -16,7 +16,7 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 
 
-The ladder existed because FTA was too large a step from Peano + Gauss in a single jump. Each rung exercised one new piece of OR / case-split / induction machinery, validated it on a smaller theorem, and left the infrastructure available for the next rung. The ladder reached FTA in v0.13.0: one FTA batch proved both halves of the theorem from the 103 FTA conjectures of [`fta_conjectures.md`](fta_conjectures.md), which GL was given as goals without hints for their proofs. Since the FTA discovery campaign, run `main` does this in two batches: FTA1 conjectures part of the path itself, and FTA2 is given the 58 goals of `files/definitions/fta.conjectures`, both halves among them.
+The ladder existed because FTA was too large a step from Peano + Gauss in a single jump. Each rung exercised one new piece of OR / case-split / induction machinery, validated it on a smaller theorem, and left the infrastructure available for the next rung. The ladder reached FTA in v0.13.0: one FTA batch proved both halves of the theorem from the 103 FTA conjectures of [`fta_conjectures.md`](fta_conjectures.md), which GL was given as goals without hints for their proofs. Since v0.15.0 run `main` proves the theorem twice. The batch FTA1 is given 45 goals, the conjectures file `files/definitions/fta.conjectures`, both halves among them and again without hints for their proofs. The batch FTAD is given no goal for the theorem: it generates its conjectures itself, both halves among them, within a configuration that was developed with the earlier proof in view, and proves them. To each of the two batches the pipeline adds the commutative laws of + and · by itself. The batch FTA2, which follows FTA1, proves 51 further goals (`fta2.conjectures`) that the number-theory and hardware batches build on.
 
 ---
 
@@ -96,7 +96,7 @@ Reading: *"For any `N`, `0`, `+`, `1` (slots 1, 2, 4, 6 of AnchorIncubator), and
 
 Reading: *"…if `M` is the interval `[0, 1]` then `M` is the enumerated `{0, 1}`."*
 
-The 14-argument `AnchorIncubator` has since been retired. The incubator now states the forward direction with `AnchorIncubator3` as `(>[1,2,3,4,5,6,7,8,9](AnchorIncubator3[1,2,3,4,5,6,7,8,9])(>[10](EnumerationSet2[2,6,10])(interval[1,4,2,6,10])))` and proves it in every full run (a branch's incubator theorem list, `files/runs/main/proof_graphs/<tip>/incubator/theorems/theorems.txt`); the reverse direction is not proved in current runs.
+The 14-argument `AnchorIncubator` has since been retired. The incubator now states the forward direction with `AnchorIncubator8`, which names the numbers 0 to 8, as `(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14](AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])(>[15](EnumerationSet2[2,6,15])(interval[1,4,2,6,15])))` and proves it in every full run (a branch's incubator theorem list, `files/runs/main/proof_graphs/<tip>/incubator/theorems/theorems.txt`); the reverse direction is not proved in current runs.
 
 ### State
 
@@ -120,14 +120,14 @@ The full proof is in
 
 ### MPL formulation
 
-With `AnchorIncubator3` binding
-`1=N, 2=0, 3=s, 4=+, 5=*, 6=1, 7=2, 8=id, 9=3`, the positive
+With `AnchorIncubator8` binding
+`1=N, 2=0, 3=s, 4=+, 5=*, 6=1, 7=2, 8=id, 9=3, …, 14=8`, the positive
 conjecture, proved in every full run, is:
 
 ```text
-(>[1,2,3,4,5,6,7,8,9]
-  (AnchorIncubator3[1,2,3,4,5,6,7,8,9])
-  (>[10](EnumerationSet3[2,6,7,10])(interval[1,4,2,7,10])))
+(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14]
+  (AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])
+  (>[15](EnumerationSet3[2,6,7,15])(interval[1,4,2,7,15])))
 ```
 
 ### State
@@ -160,13 +160,13 @@ sum `2 + k = 1` into a successor with value `0`. Full disproof in
 
 ### MPL formulation
 
-With the `AnchorIncubator3` binding `1=N, 2=0, 3=s, 4=+, 5=*, 6=1, 7=2,
-8=id, 9=3`, the negation theorem, proved in every full run, is:
+With the `AnchorIncubator8` binding `1=N, 2=0, 3=s, 4=+, 5=*, 6=1, 7=2,
+8=id, 9=3, …, 14=8`, the negation theorem, proved in every full run, is:
 
 ```text
-(>[1,2,3,4,5,6,7,8,9]
-  (AnchorIncubator3[1,2,3,4,5,6,7,8,9])
-  (>[10](EnumerationSet3[2,6,7,10])!(interval[1,4,2,6,10])))
+(>[1,2,3,4,5,6,7,8,9,10,11,12,13,14]
+  (AnchorIncubator8[1,2,3,4,5,6,7,8,9,10,11,12,13,14])
+  (>[15](EnumerationSet3[2,6,7,15])!(interval[1,4,2,6,15])))
 ```
 
 ### State
@@ -197,8 +197,8 @@ When all directed conjectures of a rung close:
 
 ## See also
 
-- [`fta_conjectures.txt`](fta_conjectures.txt) and its readable companion [`fta_conjectures.md`](fta_conjectures.md) — the 160 conjectures the Fundamental Theorem of Arithmetic rested on in GL's input of 2026-10-26, in proof order: the 103 FTA rows the FTA batch was given as goals (the existence and uniqueness halves, I4 and I5, with every lemma they rest on, plus two that no proof cites but GL's search depends on) and 57 Peano and Gauss rows, which GL conjectures itself except one lemma supplied to the Peano batch. The Peano axioms and GL's definitions are the only other input.
-- [`fta_discovery_full_list.md`](fta_discovery_full_list.md) and [`fta_discovery_not_conjectured.md`](fta_discovery_not_conjectured.md) — the 101 lemmas of the supplied file of 2026-11-03, simple to difficult, each booked as conjectured or not needed, and those GL does not conjecture yet: the work list of the discovery campaign ([playbook](../agentic_swdd/_meta/fta_discovery_playbook.md)).
+- [`fta_conjectures.md`](fta_conjectures.md) — the 160 conjectures, each in common notation and in GL's input form, the Fundamental Theorem of Arithmetic rested on in GL's input of 2026-10-26, in proof order: the 103 FTA rows the FTA batch was given as goals (the existence and uniqueness halves, I4 and I5, with every lemma they rest on, plus two that no proof cites but GL's search depends on) and 57 Peano and Gauss rows, which GL conjectured itself except one lemma then supplied to the Peano batch. The Peano axioms and GL's definitions are the only other input.
+- [`fta_discovery_full_list.md`](fta_discovery_full_list.md) and [`fta_discovery_not_conjectured.md`](fta_discovery_not_conjectured.md) — the 101 lemmas of the supplied file of 2026-11-03, simple to difficult, and which of them GL conjectured or did not need when the step-by-step campaign in the batch FTA1 ended ([playbook](../agentic_swdd/_meta/fta_discovery_playbook.md)). The batch FTAD, which is supplied none of them, completes the discovery.
 - [`docs/agentic_swdd/40_decisions.md`](../agentic_swdd/40_decisions.md) — D-22 onward documents the architectural decisions that the FTA ladder forced.
 - [`docs/agentic_swdd/20_core_concepts/07_or_branching.md`](../agentic_swdd/20_core_concepts/07_or_branching.md) — OR-branching machinery exercises every rung.
 - [`docs/agentic_swdd/30_invariants.md`](../agentic_swdd/30_invariants.md) — load-bearing invariants the rungs validate.

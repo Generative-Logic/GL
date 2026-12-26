@@ -1,0 +1,13 @@
+(=[y,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](orGate[i0,i1,ã,b̃,c̃])(>[]!(=[c̃,i0])(=[c̃,i1]))))	main	!(=[y,i0])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(orGate[i0,i1,a₁,b₁,y])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(>[]!(=[c,i0])(=[c,i1]))))	main	theorem
+(orGate[i0,i1,a₁,b₁,y])	main	disintegration	(&(xorGate[i0,i1,a₂,c,x])(orGate[i0,i1,a₁,b₁,y]))	main
+(&(xorGate[i0,i1,a₂,c,x])(orGate[i0,i1,a₁,b₁,y]))	main	expansion	(and32[i0,i1,a₂,c,x,a₁,b₁,y])	main
+(and32[i0,i1,a₂,c,x,a₁,b₁,y])	main	disintegration	!(>[b₁](andGate[i0,i1,a₂,c,b₁])!(and32[i0,i1,a₂,c,x,a₁,b₁,y]))	main
+!(>[b₁](andGate[i0,i1,a₂,c,b₁])!(and32[i0,i1,a₂,c,x,a₁,b₁,y]))	main	expansion	(existence37[i0,i1,a₂,c,x,a₁,y])	main
+(existence37[i0,i1,a₂,c,x,a₁,y])	main	disintegration	!(>[a₁](andGate[i0,i1,a,b,a₁])!(existence37[i0,i1,a₂,c,x,a₁,y]))	main
+!(>[a₁](andGate[i0,i1,a,b,a₁])!(existence37[i0,i1,a₂,c,x,a₁,y]))	main	expansion	(existence38[i0,i1,a,b,a₂,c,x,y])	main
+(existence38[i0,i1,a,b,a₂,c,x,y])	main	disintegration	!(>[a₂](xorGate[i0,i1,a,b,a₂])!(existence38[i0,i1,a,b,a₂,c,x,y]))	main
+!(>[a₂](xorGate[i0,i1,a,b,a₂])!(existence38[i0,i1,a,b,a₂,c,x,y]))	main	expansion	(fullAdder[i0,i1,a,b,c,x,y])	main
+!(=[y,i0])	main	task formulation
+(fullAdder[i0,i1,a,b,c,x,y])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

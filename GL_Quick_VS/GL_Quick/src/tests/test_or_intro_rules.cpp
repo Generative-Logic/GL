@@ -193,6 +193,7 @@ TEST(or_intro_rules, conjunction_alternatives_preserve_order_signs_and_binders) 
         std::string compact = "(>[x,y]!(&!(in2[x,y,11])!" + alternative + ")(in2[x,y,13]))";
         ea.structuralCompiler.precompileStructuralOperators(compact);
         compact = ea.structuralCompiler.compileImplicationToCompact(compact);
+        ea.definitions.syncStaticImage();
         const int levels[] = {0};
         const gl::TransientOrigin origin{true, gl::OriginTag::taskFormulation, nullptr, 0};
         ea.statementMemory.addExprToMemoryBlock(gl::StrSpan(compact), ea.body, 0, 0, levels, 1,

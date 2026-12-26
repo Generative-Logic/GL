@@ -1,0 +1,8452 @@
+{
+  "anchor_name": "AnchorFTA",
+  "definitions_dir": "files/definitions",
+  "generate_conjectures": false,
+  "external_conjectures_file": "files/runs/main/configs/ConjecturesHWD3.txt",
+  "theorems_folder": "theorems",
+  "raw_proof_graph_folder": "raw_proof_graph",
+  "in": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "(in[1,2])",
+    "short_mpl": "(in[1,2])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "1"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 3,
+    "max_size_expression_finished": 3
+  },
+  "=": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "(=[1,2])",
+    "short_mpl": "(=[1,2])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "1",
+      "2"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4,
+    "min_size_expression": 3,
+    "allow_negated_conclusion": true
+  },
+  "in2": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ]
+    },
+    "full_mpl": "(in2[1,2,3])",
+    "short_mpl": "(in2[1,2,3])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "1"
+    ],
+    "output_args": [
+      "2"
+    ],
+    "uniquely_definable": [
+      "2"
+    ],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4
+  },
+  "in3": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ]
+    },
+    "full_mpl": "(in3[1,2,3,4])",
+    "short_mpl": "(in3[1,2,3,4])",
+    "max_count_per_conjecture": 2,
+    "input_args": [
+      "1",
+      "2"
+    ],
+    "output_args": [
+      "3"
+    ],
+    "uniquely_definable": [
+      "3"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "EnumerationSet1": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationSet1.mpl",
+    "short_mpl": "(EnumerationSet1[a,M])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "M"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "EnumerationRelationSet1": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationRelationSet1.mpl",
+    "short_mpl": "(EnumerationRelationSet1[a,b,X])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "X"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "fXY": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ],
+      "3": [
+        "P(1)",
+        false
+      ]
+    },
+    "full_mpl": "fXY.mpl",
+    "short_mpl": "(fXY[f,X,Y])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4
+  },
+  "infiniteSequence": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        false
+      ],
+      "2": [
+        "P(1)",
+        false
+      ]
+    },
+    "full_mpl": "infiniteSequence.mpl",
+    "short_mpl": "(infiniteSequence[f,N])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 1,
+    "max_size_expression_finished": 1
+  },
+  "fXYZ": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(1)",
+        false
+      ],
+      "3": [
+        "P(1)",
+        false
+      ],
+      "4": [
+        "P(1)",
+        false
+      ]
+    },
+    "full_mpl": "fXYZ.mpl",
+    "short_mpl": "(fXYZ[f,X,Y,Z])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "NaturalNumbers": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ]
+    },
+    "full_mpl": "NaturalNumbers.mpl",
+    "short_mpl": "(NaturalNumbers[N,i0,s,+,*])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "residual": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ]
+    },
+    "full_mpl": "residual.mpl",
+    "short_mpl": "(residual[n,m,p,+])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n",
+      "m"
+    ],
+    "output_args": [
+      "p"
+    ],
+    "uniquely_definable": [
+      "p"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "interval": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "interval.mpl",
+    "short_mpl": "(interval[N,+,n,m,M])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "M"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "split": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "split.mpl",
+    "short_mpl": "(split[N,+,n,m,f,g])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "m"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "g"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "limitSequence": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "limitSequence.mpl",
+    "short_mpl": "(limitSequence[N,+,n,f,g])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "g"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "addToSet": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "addToSet.mpl",
+    "short_mpl": "(addToSet[M,a,L])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "L"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "appendToSequence": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "appendToSequence.mpl",
+    "short_mpl": "(appendToSequence[n,a,f,g])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n",
+      "a",
+      "f"
+    ],
+    "output_args": [
+      "g"
+    ],
+    "uniquely_definable": [
+      "g"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "fold": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "P(x(1)(1))",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "fold.mpl",
+    "short_mpl": "(fold[N,s,+,op,f,n,m,p])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "m"
+    ],
+    "output_args": [
+      "p"
+    ],
+    "uniquely_definable": [
+      "p"
+    ],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4
+  },
+  "preorder": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "preorder.mpl",
+    "short_mpl": "(preorder[N,+,n,m])",
+    "max_count_per_conjecture": 2,
+    "input_args": [
+      "n",
+      "m"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4,
+    "allow_negation": true
+  },
+  "strictOrder": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "strictOrder.mpl",
+    "short_mpl": "(strictOrder[N,+,n,m])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n",
+      "m"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "max_size_expression_building": 3,
+    "max_size_expression_finished": 3
+  },
+  "remainder": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "remainder.mpl",
+    "short_mpl": "(remainder[N,+,*,a,d,r])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "a",
+      "d"
+    ],
+    "output_args": [
+      "r"
+    ],
+    "uniquely_definable": [
+      "r"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "nontrivialFactor": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "nontrivialFactor.mpl",
+    "short_mpl": "(nontrivialFactor[N,+,*,i2,n,a])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "a"
+    ],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "bezEq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bezEq.mpl",
+    "short_mpl": "(bezEq[N,+,*,i1,a,x,b,y])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "a",
+      "x",
+      "b",
+      "y"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 7,
+    "max_size_expression_finished": 7
+  },
+  "bez1": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bez1.mpl",
+    "short_mpl": "(bez1[N,+,*,i1,a,b])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "max_size_expression_building": 7,
+    "max_size_expression_finished": 7
+  },
+  "coprime": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "coprime.mpl",
+    "short_mpl": "(coprime[N,i0,s,*,a,b])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "max_size_expression_building": 7,
+    "max_size_expression_finished": 7
+  },
+  "prime": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "prime.mpl",
+    "short_mpl": "(prime[N,+,*,i1,i2,p])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "p"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "inSequence": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "inSequence.mpl",
+    "short_mpl": "(inSequence[N,p,P])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "p"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4
+  },
+  "primeseq": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "primeseq.mpl",
+    "short_mpl": "(primeseq[N,+,*,i1,i2,P])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "ordered": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "ordered.mpl",
+    "short_mpl": "(ordered[N,+,P])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "subset": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "subset.mpl",
+    "short_mpl": "(subset[X,Y])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "empty": {
+    "arity": 1,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "empty.mpl",
+    "short_mpl": "(empty[X])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "minimum": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "minimum.mpl",
+    "short_mpl": "(minimum[N,+,M,m])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "m"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "hasMinimum": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "hasMinimum.mpl",
+    "short_mpl": "(hasMinimum[N,+,M])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "M"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "divisorSet": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "divisorSet.mpl",
+    "short_mpl": "(divisorSet[N,+,*,i2,k,D])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "D"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "quotient": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "quotient.mpl",
+    "short_mpl": "(quotient[N,+,*,a,d,q])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "a",
+      "d"
+    ],
+    "output_args": [
+      "q"
+    ],
+    "uniquely_definable": [
+      "q"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "identity": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ]
+    },
+    "full_mpl": "identity.mpl",
+    "short_mpl": "(identity[X,id])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "id"
+    ],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4
+  },
+  "sequence": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "sequence.mpl",
+    "short_mpl": "(sequence[N,+,n,m,seq])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "seq"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 4,
+    "max_size_expression_finished": 4
+  },
+  "primeFactorSeq": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "primeFactorSeq.mpl",
+    "short_mpl": "(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])",
+    "max_count_per_conjecture": 0,
+    "input_args": [
+      "P"
+    ],
+    "output_args": [
+      "n"
+    ],
+    "uniquely_definable": [
+      "P",
+      "n"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "limitSet": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "limitSet.mpl",
+    "short_mpl": "(limitSet[N,+,M,n,L])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "L"
+    ],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "AnchorPeano": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorPeano.mpl",
+    "short_mpl": "(AnchorPeano[N,i0,s,+,*,i1])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
+  },
+  "AnchorGauss": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "AnchorGauss.mpl",
+    "short_mpl": "(AnchorGauss[N,i0,s,+,*,i1,i2,id])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 6,
+    "max_size_expression_finished": 6
+  },
+  "AnchorFTA": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "AnchorFTA.mpl",
+    "short_mpl": "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+    "max_count_per_conjecture": 0,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "max_size_expression_building": 6,
+    "max_size_expression_finished": 6
+  },
+  "xorGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "xorGate.mpl",
+    "short_mpl": "(xorGate[i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "andGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "andGate.mpl",
+    "short_mpl": "(andGate[i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "orGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "orGate.mpl",
+    "short_mpl": "(orGate[i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "fullAdder": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "fullAdder.mpl",
+    "short_mpl": "(fullAdder[i0,i1,a,b,c,x,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b",
+      "c"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "x",
+      "y"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c",
+      "x",
+      "y"
+    ]
+  },
+  "mac": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "mac.mpl",
+    "short_mpl": "(mac[+,*,p,d,w,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "p",
+      "d",
+      "w"
+    ],
+    "output_args": [
+      "e"
+    ],
+    "uniquely_definable": [
+      "e"
+    ]
+  },
+  "adderEq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "adderEq.mpl",
+    "short_mpl": "(adderEq[+,*,a,b,c,x,y,w])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b",
+      "c",
+      "x",
+      "y",
+      "w"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "placeVal": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "placeVal.mpl",
+    "short_mpl": "(placeVal[N,s,+,*,i0,n,W,A,v])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "v"
+    ],
+    "uniquely_definable": [
+      "v"
+    ]
+  },
+  "pow2Seq": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "pow2Seq.mpl",
+    "short_mpl": "(pow2Seq[N,s,+,*,i0,i1,i2,n,W])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "W"
+    ]
+  },
+  "rippleCarry": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "rippleCarry.mpl",
+    "short_mpl": "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "adderSpec": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "adderSpec.mpl",
+    "short_mpl": "(adderSpec[N,s,+,*,i0,k,W,A,B,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "notGate": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "notGate.mpl",
+    "short_mpl": "(notGate[i0,i1,a,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "no_induction": [
+      "a",
+      "c"
+    ]
+  },
+  "sumSucc": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumSucc.mpl",
+    "short_mpl": "(sumSucc[s,+,a,b,w])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b",
+      "w"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "notWord": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "notWord.mpl",
+    "short_mpl": "(notWord[N,+,i0,i1,n,A,B])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "complSpec": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "complSpec.mpl",
+    "short_mpl": "(complSpec[N,s,+,*,i0,k,W,A,B])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "subtractor": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "subtractor.mpl",
+    "short_mpl": "(subtractor[N,s,+,i0,i1,n,A,B,C,D])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valSum": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valSum.mpl",
+    "short_mpl": "(valSum[N,s,+,*,i0,n,W,X,Y,Z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "termSeq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "termSeq.mpl",
+    "short_mpl": "(termSeq[N,+,*,i0,n,W,A,T])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "T"
+    ],
+    "uniquely_definable": [
+      "T"
+    ]
+  },
+  "termAt": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "termAt.mpl",
+    "short_mpl": "(termAt[*,i,W,A,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [
+      "t"
+    ],
+    "uniquely_definable": [
+      "t"
+    ]
+  },
+  "onlyValue": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "onlyValue.mpl",
+    "short_mpl": "(onlyValue[i,x,f])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "complLaw": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "complLaw.mpl",
+    "short_mpl": "(complLaw[N,s,+,*,i0,k,j,W,A,B])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k",
+      "j"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "adderLaw": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "adderLaw.mpl",
+    "short_mpl": "(adderLaw[N,s,+,*,i0,k,j,W,A,B,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k",
+      "j"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "valSumLaw": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valSumLaw.mpl",
+    "short_mpl": "(valSumLaw[N,s,+,*,i0,n,W,X,Y,Z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "sumEq": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumEq.mpl",
+    "short_mpl": "(sumEq[+,a,b,c,d])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b",
+      "c",
+      "d"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valSumTop": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valSumTop.mpl",
+    "short_mpl": "(valSumTop[N,s,+,*,i0,n,W,X,Y,Z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valSumTopLaw": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valSumTopLaw.mpl",
+    "short_mpl": "(valSumTopLaw[N,s,+,*,i0,n,j,W,X,Y,Z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n",
+      "j"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "bitSeq": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bitSeq.mpl",
+    "short_mpl": "(bitSeq[N,+,i2,A])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bitWord": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bitWord.mpl",
+    "short_mpl": "(bitWord[N,+,i0,i2,n,A])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valBound": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valBound.mpl",
+    "short_mpl": "(valBound[N,s,+,*,i0,k,W,A])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "sumCell": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumCell.mpl",
+    "short_mpl": "(sumCell[i0,i1,s,i,A,B,C,x])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i",
+      "x"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "valLe": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valLe.mpl",
+    "short_mpl": "(valLe[N,s,+,*,i0,n,W,X,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valLt": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valLt.mpl",
+    "short_mpl": "(valLt[N,s,+,*,i0,n,W,X,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "halfAdder": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "halfAdder.mpl",
+    "short_mpl": "(halfAdder[i0,i1,a,c,x,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "c"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [
+      "x",
+      "y"
+    ]
+  },
+  "incEq": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "incEq.mpl",
+    "short_mpl": "(incEq[+,*,a,c,x,y,w])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "c",
+      "x",
+      "y",
+      "w"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "incrementer": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "incrementer.mpl",
+    "short_mpl": "(incrementer[N,s,+,i0,i1,n,A,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "incSpec": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "incSpec.mpl",
+    "short_mpl": "(incSpec[N,s,+,*,i0,i1,k,W,A,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "halfAdderChain": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "halfAdderChain.mpl",
+    "short_mpl": "(halfAdderChain[N,s,+,i0,i1,n,A,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "chainSpec": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "chainSpec.mpl",
+    "short_mpl": "(chainSpec[N,s,+,*,i0,k,W,A,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "chainLaw": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "chainLaw.mpl",
+    "short_mpl": "(chainLaw[N,s,+,*,i0,k,j,W,A,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k",
+      "j"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "valEq": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valEq.mpl",
+    "short_mpl": "(valEq[N,s,+,*,i0,k,W,X,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valStep": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "valStep.mpl",
+    "short_mpl": "(valStep[N,s,+,*,i0,r,k,W,A,v])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "r",
+      "k"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "valStepLaw": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "valStepLaw.mpl",
+    "short_mpl": "(valStepLaw[N,s,+,*,i0,r,k,W,A,v])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "r",
+      "k"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "valBoundLaw": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valBoundLaw.mpl",
+    "short_mpl": "(valBoundLaw[N,s,+,*,i0,k,j,W,A])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k",
+      "j"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": []
+  },
+  "agree": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "agree.mpl",
+    "short_mpl": "(agree[N,+,k,A,B])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "xnorGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "xnorGate.mpl",
+    "short_mpl": "(xnorGate[i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "xnorWord": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "xnorWord.mpl",
+    "short_mpl": "(xnorWord[N,+,i0,i1,n,A,B,X])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "andChain": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "andChain.mpl",
+    "short_mpl": "(andChain[N,s,+,i0,i1,n,X,E])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "eqComparator": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "eqComparator.mpl",
+    "short_mpl": "(eqComparator[N,s,+,i0,i1,n,A,B,E])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "muxGate": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "muxGate.mpl",
+    "short_mpl": "(muxGate[i0,i1,q,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "q",
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "no_induction": [
+      "q",
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "muxWord": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "muxWord.mpl",
+    "short_mpl": "(muxWord[N,+,i0,i1,n,q,A,B,C])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "q"
+    ]
+  },
+  "muxCell": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "muxCell.mpl",
+    "short_mpl": "(muxCell[i0,i1,i,q,A,B,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "q",
+      "c"
+    ]
+  },
+  "shiftLeft": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shiftLeft.mpl",
+    "short_mpl": "(shiftLeft[N,+,i0,n,k,A,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shlEq": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shlEq.mpl",
+    "short_mpl": "(shlEq[N,s,+,*,i0,r,t,k,W,A,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "weights": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "weights.mpl",
+    "short_mpl": "(weights[N,s,+,*,i0,i1,i2,n,W])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "valZero": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "valZero.mpl",
+    "short_mpl": "(valZero[N,s,+,*,i0,t,W,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "t"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shifter": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shifter.mpl",
+    "short_mpl": "(shifter[N,s,+,*,i0,i1,i2,n,k,W,A,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shlInv": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shlInv.mpl",
+    "short_mpl": "(shlInv[N,s,+,*,i0,n,r,k,W,A,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "r"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shlCell": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shlCell.mpl",
+    "short_mpl": "(shlCell[*,r,t,k,W,A,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shiftRight": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shiftRight.mpl",
+    "short_mpl": "(shiftRight[N,+,i0,n,k,A,R])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shifterR": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shifterR.mpl",
+    "short_mpl": "(shifterR[N,s,+,*,i0,i1,i2,n,k,W,A,R])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shrInv": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shrInv.mpl",
+    "short_mpl": "(shrInv[N,s,+,*,i0,n,r,k,l,W,A,R])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "r"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shrEq": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shrEq.mpl",
+    "short_mpl": "(shrEq[N,s,+,*,i0,r,t,k,l,W,A,R])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "zeroAbove": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "zeroAbove.mpl",
+    "short_mpl": "(zeroAbove[N,+,i0,d,n,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "tailEq": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "tailEq.mpl",
+    "short_mpl": "(tailEq[N,s,+,*,i0,d,t,W,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "tailInv": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "tailInv.mpl",
+    "short_mpl": "(tailInv[N,s,+,*,i0,n,d,m,W,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "m"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shlSplitEq": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "shlSplitEq.mpl",
+    "short_mpl": "(shlSplitEq[+,*,x,v,q,w,a])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "x",
+      "v",
+      "q",
+      "w",
+      "a"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "dropFrame": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "dropFrame.mpl",
+    "short_mpl": "(dropFrame[s,+,n,m,k,e,j,d])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "shlFull": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "shlFull.mpl",
+    "short_mpl": "(shlFull[N,s,+,*,i0,n,m,k,W,A,S,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bsStage": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bsStage.mpl",
+    "short_mpl": "(bsStage[N,+,i0,i1,n,k,q,A,T])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "zeroBetween": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "zeroBetween.mpl",
+    "short_mpl": "(zeroBetween[N,+,i0,n,b,c,T])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bsStageBy": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bsStageBy.mpl",
+    "short_mpl": "(bsStageBy[N,+,*,i0,i1,i2,n,k,q,m,A,T])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "signedLt": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "signedLt.mpl",
+    "short_mpl": "(signedLt[N,s,+,*,i0,n,W,A,B])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "carryCell": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "carryCell.mpl",
+    "short_mpl": "(carryCell[i0,i1,g,p,c,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "g",
+      "p",
+      "c"
+    ],
+    "output_args": [
+      "y"
+    ],
+    "uniquely_definable": [
+      "y"
+    ],
+    "no_induction": [
+      "g",
+      "p",
+      "c",
+      "y"
+    ]
+  },
+  "generateWord": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "generateWord.mpl",
+    "short_mpl": "(generateWord[N,s,+,i0,i1,n,A,B,U])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "propagateWord": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "propagateWord.mpl",
+    "short_mpl": "(propagateWord[N,s,+,i0,i1,n,A,B,V])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "carrySpan": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "carrySpan.mpl",
+    "short_mpl": "(carrySpan[N,+,*,i0,n,k,X,Z,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "exclPair": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "exclPair.mpl",
+    "short_mpl": "(exclPair[*,i0,X,Z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "prefixLevel": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "prefixLevel.mpl",
+    "short_mpl": "(prefixLevel[N,+,i0,i1,n,k,X,Z,H,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "pairAt": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "pairAt.mpl",
+    "short_mpl": "(pairAt[i0,i1,j,A,B,x,z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "j"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "x",
+      "z"
+    ],
+    "no_induction": [
+      "x",
+      "z"
+    ]
+  },
+  "exclBelow": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "exclBelow.mpl",
+    "short_mpl": "(exclBelow[N,+,*,i0,k,H,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "agreeBelow": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "agreeBelow.mpl",
+    "short_mpl": "(agreeBelow[N,+,k,X,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "carryStep": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "carryStep.mpl",
+    "short_mpl": "(carryStep[+,*,k,X,Z,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "hiCell": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "hiCell.mpl",
+    "short_mpl": "(hiCell[i0,i1,+,k,i,X,Z,h,q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "h",
+      "q"
+    ],
+    "no_induction": [
+      "i",
+      "h",
+      "q"
+    ]
+  },
+  "exclFrom": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "exclFrom.mpl",
+    "short_mpl": "(exclFrom[N,+,*,i0,k,H,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "loCell": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "loCell.mpl",
+    "short_mpl": "(loCell[i0,i1,i,X,Z,h])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "h"
+    ],
+    "no_induction": [
+      "i",
+      "h"
+    ]
+  },
+  "agreeBetween": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "agreeBetween.mpl",
+    "short_mpl": "(agreeBetween[N,+,k,c,X,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "pairStep": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "pairStep.mpl",
+    "short_mpl": "(pairStep[+,*,c,i,Y,h,q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "i",
+      "h",
+      "q"
+    ]
+  },
+  "ks1": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ks1.mpl",
+    "short_mpl": "(ks1[N,+,i0,i1,n,X,Z,H,Q,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "e"
+    ]
+  },
+  "ks2": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ks2.mpl",
+    "short_mpl": "(ks2[N,+,i0,i1,n,X,Z,H,Q,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "e"
+    ]
+  },
+  "ks3": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ks3.mpl",
+    "short_mpl": "(ks3[N,+,i0,i1,n,X,Z,H,Q,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "e"
+    ]
+  },
+  "ks4": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ks4.mpl",
+    "short_mpl": "(ks4[N,+,i0,i1,n,X,Z,H,Q,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "e"
+    ]
+  },
+  "ks5": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ks5.mpl",
+    "short_mpl": "(ks5[N,+,i0,i1,n,X,Z,H,Q,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "e"
+    ]
+  },
+  "ks6": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ks6.mpl",
+    "short_mpl": "(ks6[N,+,i0,i1,n,X,Z,H,Q,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "e"
+    ]
+  },
+  "sumBit": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumBit.mpl",
+    "short_mpl": "(sumBit[i0,i1,a,b,c,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b",
+      "c"
+    ],
+    "output_args": [
+      "t"
+    ],
+    "uniquely_definable": [
+      "t"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c",
+      "t"
+    ]
+  },
+  "sumWord": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "sumWord.mpl",
+    "short_mpl": "(sumWord[N,+,i0,i1,n,A,B,C,T])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "ksAdder3": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ksAdder3.mpl",
+    "short_mpl": "(ksAdder3[N,s,+,i0,i1,n,A,B,c,H,T,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c",
+      "e"
+    ]
+  },
+  "ksAdder4": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ksAdder4.mpl",
+    "short_mpl": "(ksAdder4[N,s,+,i0,i1,n,A,B,c,H,T,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c",
+      "e"
+    ]
+  },
+  "ksAdder5": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ksAdder5.mpl",
+    "short_mpl": "(ksAdder5[N,s,+,i0,i1,n,A,B,c,H,T,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c",
+      "e"
+    ]
+  },
+  "ksAdder6": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "ksAdder6.mpl",
+    "short_mpl": "(ksAdder6[N,s,+,i0,i1,n,A,B,c,H,T,e])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c",
+      "e"
+    ]
+  },
+  "loAndCell": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "loAndCell.mpl",
+    "short_mpl": "(loAndCell[i0,i1,i,Z,q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "q"
+    ],
+    "no_induction": [
+      "i",
+      "q"
+    ]
+  },
+  "exclClass": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "exclClass.mpl",
+    "short_mpl": "(exclClass[N,*,i0,e,X,Z])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "exclClassFrom": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "exclClassFrom.mpl",
+    "short_mpl": "(exclClassFrom[N,+,*,i0,e,k,H,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "classLevel": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "classLevel.mpl",
+    "short_mpl": "(classLevel[N,+,*,i0,i1,n,k,e,X,Z,H,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "exclClassBelow": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "exclClassBelow.mpl",
+    "short_mpl": "(exclClassBelow[N,+,*,i0,e,k,H,Q])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "classSpan": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "classSpan.mpl",
+    "short_mpl": "(classSpan[N,+,*,i0,n,k,X,Z,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "lowerInClass": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "lowerInClass.mpl",
+    "short_mpl": "(lowerInClass[N,+,*,k,e,i])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "finCell": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "finCell.mpl",
+    "short_mpl": "(finCell[N,i0,i1,+,*,k,e,i,X,Z,G,h])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "h"
+    ],
+    "no_induction": [
+      "i",
+      "h"
+    ]
+  },
+  "classCarry": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "classCarry.mpl",
+    "short_mpl": "(classCarry[N,*,e,H,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "downLevel": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "downLevel.mpl",
+    "short_mpl": "(downLevel[N,+,*,i0,i1,n,k,e,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "classCarryLow": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "classCarryLow.mpl",
+    "short_mpl": "(classCarryLow[N,+,*,k,e,H,Y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bk1": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bk1.mpl",
+    "short_mpl": "(bk1[N,+,*,i0,i1,n,k,t,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bk2": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bk2.mpl",
+    "short_mpl": "(bk2[N,+,*,i0,i1,n,k,t,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bk3": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bk3.mpl",
+    "short_mpl": "(bk3[N,+,*,i0,i1,n,k,t,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bk4": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bk4.mpl",
+    "short_mpl": "(bk4[N,+,*,i0,i1,n,k,t,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bk5": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bk5.mpl",
+    "short_mpl": "(bk5[N,+,*,i0,i1,n,k,t,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bk6": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bk6.mpl",
+    "short_mpl": "(bk6[N,+,*,i0,i1,n,k,t,X,Z,G,H])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bkAdder3": {
+    "arity": 13,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bkAdder3.mpl",
+    "short_mpl": "(bkAdder3[N,s,+,*,i0,i1,n,A,B,c,H,T,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bkAdder4": {
+    "arity": 13,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bkAdder4.mpl",
+    "short_mpl": "(bkAdder4[N,s,+,*,i0,i1,n,A,B,c,H,T,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bkAdder5": {
+    "arity": 13,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bkAdder5.mpl",
+    "short_mpl": "(bkAdder5[N,s,+,*,i0,i1,n,A,B,c,H,T,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bkAdder6": {
+    "arity": 13,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bkAdder6.mpl",
+    "short_mpl": "(bkAdder6[N,s,+,*,i0,i1,n,A,B,c,H,T,t])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "faY": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "faY.mpl",
+    "short_mpl": "(faY[N,i0,i1,a,b,c,x])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "faX": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "faX.mpl",
+    "short_mpl": "(faX[N,i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "orOut": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "orOut.mpl",
+    "short_mpl": "(orOut[N,i0,i1,a,b])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "xorOut": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "xorOut.mpl",
+    "short_mpl": "(xorOut[N,i0,i1,a,b])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "andOut": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "andOut.mpl",
+    "short_mpl": "(andOut[N,i0,i1,a,b])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bits01": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bits01.mpl",
+    "short_mpl": "(bits01[i0,i1,A])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "bitWords": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "bitWords.mpl",
+    "short_mpl": "(bitWords[N,+,i0,i2,n,A,B])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "faC": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "faC.mpl",
+    "short_mpl": "(faC[N,i0,i1,a,b,c,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "a",
+      "b",
+      "c"
+    ],
+    "output_args": [
+      "y"
+    ],
+    "uniquely_definable": [
+      "y"
+    ],
+    "no_induction": [
+      "a",
+      "b",
+      "c",
+      "y"
+    ]
+  },
+  "faCOut": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "faCOut.mpl",
+    "short_mpl": "(faCOut[N,i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "carryAt": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "carryAt.mpl",
+    "short_mpl": "(carryAt[N,i0,i1,i,A,B,C,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [
+      "y"
+    ],
+    "uniquely_definable": [
+      "y"
+    ],
+    "no_induction": [
+      "i",
+      "y"
+    ]
+  },
+  "carryAtOut": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "carryAtOut.mpl",
+    "short_mpl": "(carryAtOut[N,i0,i1,k,A,B,D])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "carryLaw": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "carryLaw.mpl",
+    "short_mpl": "(carryLaw[N,s,i0,i1,A,B,C])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "carryRun": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "carryRun.mpl",
+    "short_mpl": "(carryRun[N,s,+,i0,i1,i2,k,A,B,c,C])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [
+      "C"
+    ],
+    "uniquely_definable": [
+      "C"
+    ],
+    "no_induction": [
+      "c"
+    ]
+  },
+  "carryInto": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "carryInto.mpl",
+    "short_mpl": "(carryInto[N,s,+,i0,i1,i2,k,A,B,c,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [
+      "y"
+    ],
+    "uniquely_definable": [
+      "y"
+    ],
+    "no_induction": [
+      "c",
+      "y"
+    ]
+  },
+  "cinOut": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "cinOut.mpl",
+    "short_mpl": "(cinOut[N,s,+,i0,i1,i2,k,A,B,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c"
+    ]
+  },
+  "sumBitOut": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumBitOut.mpl",
+    "short_mpl": "(sumBitOut[N,i0,i1,a,b,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "sumAt": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumAt.mpl",
+    "short_mpl": "(sumAt[i0,i1,i,A,B,C,x])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "i"
+    ],
+    "output_args": [
+      "x"
+    ],
+    "uniquely_definable": [
+      "x"
+    ],
+    "no_induction": [
+      "i",
+      "x"
+    ]
+  },
+  "sumAtOut": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "sumAtOut.mpl",
+    "short_mpl": "(sumAtOut[N,i0,i1,k,A,B,D])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "sumRun": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "sumRun.mpl",
+    "short_mpl": "(sumRun[N,+,i0,i1,k,A,B,C,S])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [
+      "S"
+    ],
+    "uniquely_definable": [
+      "S"
+    ]
+  },
+  "sumTop": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "sumTop.mpl",
+    "short_mpl": "(sumTop[N,+,i0,i1,k,A,B,C,x])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [
+      "x"
+    ],
+    "uniquely_definable": [
+      "x"
+    ],
+    "no_induction": [
+      "x"
+    ]
+  },
+  "sumOut": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "sumOut.mpl",
+    "short_mpl": "(sumOut[N,+,i0,i1,k,A,B,C])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": []
+  },
+  "adderFrame": {
+    "arity": 12,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "(1)",
+        true
+      ],
+      "12": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "adderFrame.mpl",
+    "short_mpl": "(adderFrame[N,s,+,i0,i1,i2,n,m,A,B,c,C])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c"
+    ]
+  },
+  "carryCol": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "carryCol.mpl",
+    "short_mpl": "(carryCol[N,i0,i1,i,A,B,C,y])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "y"
+    ]
+  },
+  "rcTop": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "rcTop.mpl",
+    "short_mpl": "(rcTop[N,s,+,i0,i1,n,A,B,c,x])",
+    "max_count_per_conjecture": 1,
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "x"
+    ],
+    "uniquely_definable": [
+      "x"
+    ],
+    "no_induction": [
+      "c",
+      "x"
+    ]
+  },
+  "rcOut": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "rcOut.mpl",
+    "short_mpl": "(rcOut[N,s,+,i0,i1,n,A,B,c])",
+    "max_count_per_conjecture": 1,
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "no_induction": [
+      "c"
+    ]
+  },
+  "patterns_to_exclude": [],
+  "slot_values": {},
+  "uniform_slots": {},
+  "only_in_head": [],
+  "prohibited_combinations": [],
+  "prohibited_heads": [],
+  "parameters": {
+    "max_distinct_anchor_values_per_type": {
+      "(1)": 2,
+      "P(1)": 1,
+      "P(x(1)(1))": 2,
+      "P(x(1)(x(1)(1)))": 2
+    },
+    "max_number_args_expr": 2,
+    "max_number_simple_expressions": 4,
+    "max_size_binary_list": 8,
+    "max_size_mapping_def_set": 7,
+    "max_values_for_def_sets": {
+      "(1)": 1,
+      "P(1)": 1,
+      "P(x(1)(1))": 0,
+      "P(x(1)(x(1)(1)))": 0
+    },
+    "max_values_for_def_sets_prior_connection": {
+      "(1)": 7,
+      "P(1)": 3,
+      "P(x(1)(1))": 4,
+      "P(x(1)(x(1)(1)))": 0
+    },
+    "max_values_for_uncomb_def_sets": {
+      "(1)": 3,
+      "P(1)": 3,
+      "P(x(1)(1))": 3,
+      "P(x(1)(x(1)(1)))": 4
+    },
+    "operator_threshold": 5,
+    "simple_facts_parameters": [
+      6
+    ],
+    "min_number_simple_expressions": 2,
+    "max_complexity_if_anchor_parameter_connected_building": {
+      "(1)": 4,
+      "P(1)": 10,
+      "P(x(1)(1))": 10,
+      "P(x(1)(x(1)(1)))": 10
+    },
+    "max_complexity_if_anchor_parameter_connected_finished": {
+      "(1)": [
+        1,
+        6
+      ],
+      "P(1)": [
+        10,
+        100
+      ],
+      "P(x(1)(1))": [
+        10,
+        100
+      ],
+      "P(x(1)(x(1)(1)))": [
+        10,
+        100
+      ]
+    },
+    "commutative_operators": [
+      "+",
+      "*"
+    ],
+    "cancellative_operators": [
+      "+"
+    ]
+  },
+  "prover_parameters": {
+    "maxIterationNumberProof": 200,
+    "max_origin_per_expr": 30,
+    "mirror_refutation": true,
+    "strong_induction": false,
+    "try_contradiction_negated_head": true,
+    "compressor_max_origins_per_expr": 30,
+    "debug": false,
+    "inductionMaxAdmissionDepth": 1,
+    "inductionMaxSecondaryNumber": 2,
+    "maxIterationNumberVariable": 1,
+    "maxLenHypoKey": 2,
+    "maxNumberFilteredStatements": 16384,
+    "maxNumberSecondaryVariables": 2,
+    "maxSizeDefSetMapping": 5,
+    "maxSizeTargetSetMapping": 12,
+    "max_or_depth": 1,
+    "minLenLongKey": 5,
+    "minNumOperatorsKey": 2,
+    "sizeAllBinariesAna": 10,
+    "standardMaxSecondaryNumber": 1,
+    "trackHistory": true,
+    "try_contradiction": false,
+    "weak_induction": true,
+    "skip_compression": true
+  }
+}

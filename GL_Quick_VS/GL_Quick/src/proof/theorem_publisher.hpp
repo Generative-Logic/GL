@@ -44,8 +44,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -61,7 +59,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -70,8 +67,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -311,6 +306,20 @@ std::vector<std::string> bridgeOnlyInductionProofs;
 ///            only outside compressor mode (asserted).
 /// @see appendGlobalTheorem, updateGlobalSingleChapter.
 bool publishDirectProof(const std::string& theorem, const Memory* producer);
+
+/// @brief Refresh proof verdicts for the checkers of waiting weak steps.
+///
+/// @details Require an attributed first-class publication and a consistent
+/// premise chain. Preview the batch's premise-pair vacuity certificates once
+/// when at least one required checker is published.
+///
+/// @param proofBurstNumber Completed proof burst, or zero during setup.
+/// @return Nothing.
+/// @invariant Runs single-threaded after ordinary publication and retraction.
+///            Updates checker verdicts without mutating theorem publication.
+/// @see classifyVacuousPremisePairs, ScopeLifecycle::settleWeakTransfers.
+void refreshTransferProofs(int proofBurstNumber);
+
 private:
 /// Publication position of every theorem `appendGlobalTheorem` appended and
 /// of the canonical spelling of every compact the barrier broadcast, which
@@ -349,28 +358,34 @@ private:
 /// form into a higher-level operator head.
 ///
 /// @details
-/// One of the three back-paths gated by `!parameters.ban_disintegration`
-/// per I-7. The other two are Pass B disintegration and
-/// hypo-disintegration. Back-reformulation looks at the head of a theorem
-/// and asks whether it could be re-expressed using a configured operator
-/// from `coreExpressionMap` — converting, for instance, the disintegrated
-/// `(p[a]) ∧ (q[a])` form back into a single-operator equivalent.
+/// Back-reformulation inspects an incubator theorem of the shape
+/// `anchor -> ... -> (op[..., X] -> [!]=[X, target])` and rewrites it to the
+/// direct operator conclusion `anchor -> ... -> [!][op[..., target]]` when
+/// `op` is a configured single-output operator with both
+/// `cfg->incubatorEqualityHead` and `cfg->incubatorBackReformulation` enabled,
+/// `X != target`, and `X` is freshly bound in the `op` premise (absent from
+/// outer premises and other argument positions of `op`).
 ///
 /// Returns `true` iff the back-reformulation succeeded (i.e. the theorem
-/// has a viable higher-level head); `backReformulated` is populated with
-/// the rewritten form. Returns `false` if no operator matches, in which
-/// case `backReformulated` stays unchanged. The function additionally
-/// gates on `parameters.incubator_mode` — non-incubator runs early-exit
-/// false because the back-reformulation product is unsound for the
-/// real-math output set; incubator artefacts are tagged separately as
-/// `incubator back reformulation` and never promoted to the main
-/// theorem list.
+/// matches an eligible positive equality-head operator premise); `backReformulated`
+/// is populated with the rewritten form. Returns `false` if no operator matches
+/// (including when `cfg->incubatorEqualityHead` or
+/// `cfg->incubatorBackReformulation` is `false`, when the operator premise is
+/// negated, or when removing that premise would leave `a_out` or a non-output
+/// argument of the operator unbound per I-4), in which case `backReformulated`
+/// stays unchanged. The function gates on `parameters.incubator_mode`,
+/// per-operator `cfg->incubatorEqualityHead`, and
+/// `cfg->incubatorBackReformulation` — non-incubator runs early-exit `false`
+/// because back-reformulation is for incubator ground tables only; incubator
+/// artefacts are tagged separately as `incubator back reformulation` and
+/// never promoted to the main theorem list.
 ///
 /// @param theorem           Source theorem text.
 /// @param backReformulated  Reformulated form on success; untouched on
 ///                          failure.
 /// @return True iff back-reformulation succeeded.
-/// @invariant I-7 — guarded by `!parameters.ban_disintegration`.
+/// @invariant Gated by `parameters.incubator_mode`, `cfg->incubatorEqualityHead`,
+///            and `cfg->incubatorBackReformulation`.
 bool tryBackReformulateOperatorHead(
             const std::string& theorem,
             std::string& backReformulated);
@@ -914,12 +929,17 @@ std::unique_ptr<MemorySteward>& steward;
 StructuralCompiler& structuralCompiler;
 std::mutex& theoremListMutex;
 std::optional<SealedPageSet>& updateGlobalSingleChapterPages;
+uint64_t globalTheoremNonAppendEpoch_ = 0;
 
 public:
 /// @brief Read the published theorem records.
 /// @details Returns the existing collection without permitting external mutation.
 /// @return Read-only records, valid for the lifetime of the publisher owner.
 const auto& published() const { return globalTheoremList; }
+/// @brief Read the monotonic counter bumped on every non-append mutation of `globalTheoremList`.
+/// @details Plain appends leave this epoch unchanged; upgrades, vacuous retractions, and compression filtering advance it.
+/// @return Current non-append mutation epoch.
+uint64_t nonAppendMutationEpoch() const { return globalTheoremNonAppendEpoch_; }
 /// @brief Read the publication positions of the batch's theorems.
 ///
 /// @details
@@ -990,6 +1010,7 @@ const auto& sortedForProofGraph() {
 /// @return No value.
 void retainCompressionSurvivors(const std::unordered_set<std::string>& survivorSet, const std::set<std::string>& mergeVariantRows) {
                 auto& gtl = globalTheoremList;
+                const std::size_t before = gtl.size();
                 gtl.erase(std::remove_if(gtl.begin(), gtl.end(),
                     [&](const std::tuple<std::string, std::string, std::string, std::string>& t) {
                         // Tier rows and merge variants never entered the
@@ -999,6 +1020,7 @@ void retainCompressionSurvivors(const std::unordered_set<std::string>& survivorS
                         if (mergeVariantRows.count(std::get<0>(t))) return false;
                         return survivorSet.find(std::get<0>(t)) == survivorSet.end();
                     }), gtl.end());
+                if (gtl.size() != before) ++this->globalTheoremNonAppendEpoch_;
 }
 };
 }

@@ -10,13 +10,13 @@ namespace gl {
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
-/// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
+/// @param inductionMemoryBlocks Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param inductionMemoryBlocksMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param updateGlobalMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param updateGlobalSingleChapterMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param updateGlobalSingleChapterPages Borrowed std::vector interface or state; must outlive this component.
-/// @param updateGlobalTuples Borrowed std::vector interface or state; must outlive this component.
+/// @param updateGlobalTuples Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param blockKeyReader Borrowed BlockKeyReader interface or state; must outlive this component.
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param implicationSubproofs Borrowed ImplicationSubproofs interface or state; must outlive this component.
@@ -24,7 +24,7 @@ namespace gl {
 /// @param scopeLifecycle Borrowed ScopeLifecycle interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, std::vector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory) : canonicalizer(canonicalizer), definitions(definitions), inductionMemoryBlocks(inductionMemoryBlocks), inductionMemoryBlocksMutex(inductionMemoryBlocksMutex), parameters(parameters), updateGlobalMutex(updateGlobalMutex), updateGlobalSingleChapterMutex(updateGlobalSingleChapterMutex), updateGlobalSingleChapterPages(updateGlobalSingleChapterPages), updateGlobalTuples(updateGlobalTuples), blockKeyReader(blockKeyReader), caseProcessor(caseProcessor), implicationSubproofs(implicationSubproofs), proofHistory(proofHistory), scopeLifecycle(scopeLifecycle), statementMemory(statementMemory) {}
+GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, StaticStageVector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, StaticStageVector<UpdateGlobalTuple>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory) : canonicalizer(canonicalizer), definitions(definitions), inductionMemoryBlocks(inductionMemoryBlocks), inductionMemoryBlocksMutex(inductionMemoryBlocksMutex), parameters(parameters), updateGlobalMutex(updateGlobalMutex), updateGlobalSingleChapterMutex(updateGlobalSingleChapterMutex), updateGlobalSingleChapterPages(updateGlobalSingleChapterPages), updateGlobalTuples(updateGlobalTuples), blockKeyReader(blockKeyReader), caseProcessor(caseProcessor), implicationSubproofs(implicationSubproofs), proofHistory(proofHistory), scopeLifecycle(scopeLifecycle), statementMemory(statementMemory) {}
 
 /// @brief End-of-burst drain of the settled-goal inbox — close the
 ///        MAIN goal a contradiction twin settled: a disproved goal
@@ -62,8 +62,7 @@ GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinit
 /// 1. the goal row leaves `intToBeProved`;
 /// 2. every MAIN-level scope whose payload embeds the goal — the
 ///    `<goal>_subproof_<bare>` subproof/orint scopes
-///    (I-170) and the `_var…_hypo_<goal>` working
-///    scope — is queued on `pendingWipeScopes` (+ the synchronous
+///    (I-170) — is queued on `pendingWipeScopes` (+ the synchronous
 ///    `intValidityNamesToFilter` insert, D-73), so the existing
 ///    radical subtree wipe removes the whole nested machinery.
 ///    EXCEPTION: a subproof root whose product (the bare compact /
@@ -74,8 +73,7 @@ GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinit
 ///    walker reads;
 /// 3. the goal-template gates leave `integrationPrepared` /
 ///    `integrationPreparedMarker` (MAIN rows matching the goal, its
-///    marker forms, or a goal-prefixed template) and
-///    `integrationStartIntMap`;
+///    marker forms, or a goal-prefixed template);
 /// 4. `exprOriginMap` rows keyed in the wiped subtrees, plus MAIN rows
 ///    whose key CONTAINS the goal text other than as `!goal`
 ///    (`containsUnnegatedSpan`) — excepting the disproof
@@ -144,33 +142,18 @@ void GoalProcessor::drainDisprovedGoals(Memory& body) {
 
     // Shared goal-scope enumeration for both settlement directions below:
     // visit every MAIN-parented scope whose payload embeds `goal` — the
-    // `<goal>_subproof_<bare>` shape (split into gOut/bOut) or the
-    // `_var…_hypo_<goal>` working scope — and hand each hit to
-    // onMatch(id, isSubproof, bOut). The hypothetical-disintegration sentinel
-    // is not visited: it was wiped at the end of the step that made it
-    // (D-496). Non-minting throughout (I-3).
+    // `<goal>_subproof_<bare>` shape (split into gOut/bOut) — and hand each
+    // hit to onMatch(id, isSubproof, bOut). Non-minting throughout (I-3).
     const auto forEachGoalScopeRoot = [&](const StrSpan goal, auto&& onMatch) {
-        static const char HYPO_TOK[] = "_hypo_";
-        const int32_t hypoLen = static_cast<int32_t>(sizeof(HYPO_TOK) - 1);
         for (NameId id = 2; id <= body.nameMap.nameCount(); ++id) {
             if (body.nameMap.stackEmpty(id)) continue;
             if (body.nameMap.parentOf(id) != NameMap::MAIN_ID) continue;
             const StrSpan payload =
                 body.nameMap.decodeSubView(body.nameMap.stackBack(id));
             StrSpan gOut, bOut;
-            if (gl::ScopeSyntax::splitSubproofPayload(payload, gOut, bOut)) {
-                if (equalSpans(gOut, goal))
-                    onMatch(id, /*isSubproof=*/true, bOut);
-            } else if (payload.len > hypoLen + goal.len
-                       && payload.ptr[0] == '_'
-                       && equalSpans(StrSpan(payload.ptr + payload.len
-                                                 - goal.len, goal.len),
-                                     goal)
-                       && std::memcmp(payload.ptr + payload.len - goal.len
-                                          - hypoLen,
-                                      HYPO_TOK,
-                                      static_cast<size_t>(hypoLen)) == 0) {
-                onMatch(id, /*isSubproof=*/false, StrSpan());
+            if (gl::ScopeSyntax::splitSubproofPayload(payload, gOut, bOut)
+                && equalSpans(gOut, goal)) {
+                onMatch(id, /*isSubproof=*/true, bOut);
             }
         }
     };
@@ -295,9 +278,6 @@ void GoalProcessor::drainDisprovedGoals(Memory& body) {
             const StatementKey sk = Codec<StatementKey>::decode(k);
             return sk.validity == NameMap::MAIN_ID && tmplMatches(sk.orig);
         });
-        body.integrationStartIntMap.eraseIf([&](NameId tid) {
-            return tmplMatches(tid);
-        });
 
         // ---- 3b. the goal's parked implication subproofs ----
         // (D-406)
@@ -389,9 +369,12 @@ void GoalProcessor::drainDisprovedGoals(Memory& body) {
         // re-process its ors from scratch (keys are NameMap vids —
         // decode, then the wiped-root text gate like the origin sweeps
         // above).
-        body.processedOrLedger.eraseSetIf([&](NameId vid) {
+        const int32_t erasedLedgerScopes = body.processedOrLedger.eraseSetIf([&](NameId vid) {
             return underWipedRoot(body.nameMap.decodeView(vid));
         });
+        if (erasedLedgerScopes > 0) {
+            body.lbMemory.processedOrLookup.clear();
+        }
     }
     gArena.popTo(gMark);
 }

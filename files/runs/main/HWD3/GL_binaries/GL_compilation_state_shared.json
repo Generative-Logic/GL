@@ -1,0 +1,61 @@
+{
+  "next_counters": {
+    "and": 62,
+    "existence": 143,
+    "implication": 20748,
+    "or": 297
+  },
+  "replacements": {
+    "existence29": {
+      "arguments": [
+        3,
+        4,
+        1,
+        2,
+        5,
+        6,
+        7
+      ],
+      "target": "incEq"
+    },
+    "implication19486": {
+      "arguments": [
+        2,
+        3,
+        4,
+        1,
+        5
+      ],
+      "target": "classCarry"
+    },
+    "implication19921": {
+      "arguments": [
+        4,
+        6,
+        3,
+        1,
+        2,
+        5
+      ],
+      "target": "carryStep"
+    },
+    "implication76": {
+      "arguments": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "target": "agree"
+    },
+    "implication78": {
+      "arguments": [
+        1,
+        2
+      ],
+      "target": "subset"
+    }
+  },
+  "schema": 1
+}

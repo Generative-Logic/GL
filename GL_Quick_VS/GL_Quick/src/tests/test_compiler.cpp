@@ -792,6 +792,87 @@ TEST(compilation_normalizer, canonical_order_head_ties_and_large_groups) {
         == gl::CompilationReuse::canonicalReuseKey(reversed, conclusion).first);
 }
 
+// Conclusion-order dominance pruning collapses factorial backtracking on
+// premise-private variables appearing in the head (e.g. 10-equality star
+// supporting implications) while preserving exact minimal canonical keys.
+TEST(compilation_normalizer, canonical_order_dominates_private_conclusion_variables) {
+    // 1. 10-equality star whose 10 private leaves appear in shuffled order in
+    //    the head: would visit 9! branches without conclusion dominance.
+    std::vector<gl::EncodedExpression> star;
+    for (int i = 1; i <= 10; ++i) {
+        star.emplace_back("(=[u_x" + std::to_string(i) + ",u_two])", "main");
+    }
+    const std::vector<gl::EncodedExpression> starHead{
+        gl::EncodedExpression("(and62[u_x7,u_x2,u_x10,u_x4,u_x1,u_x9,u_x3,u_x8,u_x5,u_x6,u_two])", "main")
+    };
+    const auto ordered = gl::CompilationNormalizer::canonicalCombination(star, starHead);
+    ASSERT_EQ(ordered.size(), std::size_t(10));
+    const std::vector<std::string> expectedStar{
+        "(=[u_x7,u_two])", "(=[u_x2,u_two])", "(=[u_x10,u_two])", "(=[u_x4,u_two])", "(=[u_x1,u_two])",
+        "(=[u_x9,u_two])", "(=[u_x3,u_two])", "(=[u_x8,u_two])", "(=[u_x5,u_two])", "(=[u_x6,u_two])"
+    };
+    for (std::size_t i = 0; i < expectedStar.size(); ++i)
+        ASSERT_EQ(ordered[i].original, expectedStar[i]);
+    std::mt19937 rng(20261221u);
+    auto shuffled = star;
+    std::shuffle(shuffled.begin(), shuffled.end(), rng);
+    const auto orderedShuffled = gl::CompilationNormalizer::canonicalCombination(shuffled, starHead);
+    for (std::size_t i = 0; i < ordered.size(); ++i)
+        ASSERT_EQ(orderedShuffled[i].original, ordered[i].original);
+
+    // 2. Multi-private-variable premises (2+ private variables per premise,
+    //    both bound and u_ kinds) matched against exhaustive brute force.
+    const std::vector<gl::EncodedExpression> multiTail{
+        gl::EncodedExpression("(p[a,u_s,b])", "main"),
+        gl::EncodedExpression("(p[c,u_s,d])", "main"),
+        gl::EncodedExpression("(p[e,u_s,f])", "main"),
+        gl::EncodedExpression("(p[g,u_s,h])", "main")
+    };
+    const std::vector<gl::EncodedExpression> multiHead{
+        gl::EncodedExpression("(q[f,g,a,d,c,e,h,b,u_s])", "main")
+    };
+    auto multiOrdered = gl::CompilationNormalizer::canonicalCombination(multiTail, multiHead);
+    ASSERT_EQ(multiOrdered.size(), multiTail.size());
+    std::vector<gl::EncodedExpression> multiCombined = multiOrdered;
+    multiCombined.insert(multiCombined.end(), multiHead.begin(), multiHead.end());
+    ASSERT_TRUE(canonicalTestTokens(multiCombined) == canonicalTestBruteForce(multiTail, multiHead));
+
+    // 3. Randomized graphs with premise-private variables appearing in head,
+    //    checked against exhaustive brute force.
+    const std::vector<std::string> wideVars{"a", "b", "c", "d", "e", "f", "u_1", "u_2", "u_3", "u_4", "u_5", "u_6"};
+    for (int trial = 0; trial < 200; ++trial) {
+        const int nPrem = 2 + static_cast<int>(rng() % 4u);
+        std::vector<gl::EncodedExpression> tail;
+        std::vector<std::string> usedVars;
+        const std::string hub = (trial % 2 == 0) ? "u_1" : "a";
+        for (int p = 0; p < nPrem; ++p) {
+            const std::string v1 = wideVars[static_cast<std::size_t>(1 + (2 * p) % 5)];
+            const std::string v2 = wideVars[static_cast<std::size_t>(7 + p % 5)];
+            const bool neg = (p == 0 && (trial % 3 == 0));
+            const std::string pred = (trial % 4 == 0) ? "=" : "r";
+            if (pred == "=") {
+                tail.emplace_back(std::string(neg ? "!(" : "(") + "=[" + v2 + "," + hub + "])", "main");
+                usedVars.push_back(v2);
+            } else {
+                tail.emplace_back(std::string(neg ? "!(" : "(") + "r[" + v1 + "," + hub + "," + v2 + "])", "main");
+                usedVars.push_back(v1);
+                usedVars.push_back(v2);
+            }
+        }
+        std::shuffle(usedVars.begin(), usedVars.end(), rng);
+        std::string headExpr = "(h[";
+        for (std::size_t i = 0; i < usedVars.size(); ++i) {
+            if (i > 0) headExpr += ',';
+            headExpr += usedVars[i];
+        }
+        headExpr += "])";
+        const std::vector<gl::EncodedExpression> head{gl::EncodedExpression(headExpr, "main")};
+        auto got = gl::CompilationNormalizer::canonicalCombination(tail, head);
+        got.insert(got.end(), head.begin(), head.end());
+        ASSERT_TRUE(canonicalTestTokens(got) == canonicalTestBruteForce(tail, head));
+    }
+}
+
 // The orientation of an equality is part of the key: a proof states a = b
 // and b = a as two statements, and the verifier and the Lean certificate
 // compare an entity's stored spelling with the proved one literally. A body

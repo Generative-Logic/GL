@@ -34,6 +34,7 @@ and the processing stops on it (`process_proof_graphs.name_book`).
 """
 
 import re
+from functools import lru_cache
 
 # The names the processing gives variables before their book names: v1 and V1 for a
 # variable of a proof or a theorem, w1 and W1 for a variable bound inside one expression.
@@ -41,6 +42,9 @@ PROCESSING_NAME = re.compile(r"[vVwW][0-9]+")
 # A processing name standing anywhere in a cell of the processed graph.
 PROCESSING_NAME_IN_TEXT = re.compile(r"(?<![A-Za-z0-9_])[vVwW][0-9]+(?![0-9])")
 _ARGUMENT = re.compile(r"(?<=[\[,])([^,\[\]]+)(?=[\],])")
+_PROC_ALL_RE = re.compile(r"(?<=[\[,])([vVwW][0-9]+)(?:_copy)*(?=[\],])")
+_PROC_VV_RE = re.compile(r"(?<=[\[,])([vV][0-9]+)(?:_copy)*(?=[\],])")
+_PROC_WW_RE = re.compile(r"(?<=[\[,])([wW][0-9]+)(?:_copy)*(?=[\],])")
 _ATOM = re.compile(r"\(([A-Za-z][A-Za-z0-9_]*|=)\[([^\[\]]+)\]\)")
 _COPY = "_copy"
 # A row or dependency naming an integration goal: the goal's expression with this suffix.
@@ -126,7 +130,9 @@ def split_copy(token):
     @param token An argument of an expression.
     @return The copied name and the suffixes: (`v3`, `_copy`) for `v3_copy`, (`v3`, ``) for `v3`.
     """
-    base = token
+    if not token.endswith(_COPY):
+        return token, ""
+    base = token[:-len(_COPY)]
     while base.endswith(_COPY):
         base = base[:-len(_COPY)]
     return base, token[len(base):]
@@ -417,6 +423,26 @@ class Namer:
         return self.name(expression, processing_names(expression), self.constants)
 
 
+@lru_cache(maxsize=65536)
+def _processing_names_cached(text, kinds="vVwW"):
+    """@brief Cached helper extracting unique processing names from a text.
+
+    @details Matches argument-position `[vVwW][0-9]+(?:_copy)*` tokens directly
+    and deduplicates in first-appearance order as an immutable tuple.
+
+    @param text An expression or a scope text containing `[`.
+    @param kinds The allowed initial characters (default `"vVwW"`).
+    @return Tuple of unique base processing names in order of first appearance.
+    """
+    if kinds == "vVwW":
+        return tuple(dict.fromkeys(_PROC_ALL_RE.findall(text)))
+    if kinds == "vV":
+        return tuple(dict.fromkeys(_PROC_VV_RE.findall(text)))
+    if kinds == "wW":
+        return tuple(dict.fromkeys(_PROC_WW_RE.findall(text)))
+    return tuple(dict.fromkeys(base for base in _PROC_ALL_RE.findall(text) if base[0] in kinds))
+
+
 def processing_names(text, kinds="vVwW"):
     """@brief The processing names a text holds, in order of first appearance.
 
@@ -424,8 +450,9 @@ def processing_names(text, kinds="vVwW"):
     @param kinds The initials to collect: `vV` for proof variables, `wW` for bound ones.
     @return The names (a copy counts as the name it copies), without repeats.
     """
-    found = (split_copy(token)[0] for token in _ARGUMENT.findall(text))
-    return list(dict.fromkeys(base for base in found if base[0] in kinds and PROCESSING_NAME.fullmatch(base)))
+    if "[" not in text:
+        return []
+    return list(_processing_names_cached(text, kinds))
 
 
 def rename(text, names):
@@ -441,9 +468,12 @@ def rename(text, names):
     @param names Processing name → book name.
     @return The renamed text.
     """
+    if not names or "[" not in text:
+        return text
+
     def replace(match):
-        base, copies = split_copy(match.group(1))
-        if base not in names:
-            return match.group(1)
-        return names[base] + copies
+        token = match.group(1)
+        base, copies = split_copy(token)
+        mapped = names.get(base)
+        return token if mapped is None else mapped + copies
     return _ARGUMENT.sub(replace, text)

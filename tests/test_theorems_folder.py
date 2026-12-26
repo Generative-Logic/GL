@@ -114,7 +114,7 @@ def native_patches(root: Path, run: Path, configs: Path, native) -> list:
         patch.object(run_modes, "_find_gl_quick_exe", return_value=root / "gl_quick.exe"),
         patch.object(run_modes, "run_gl_quick", side_effect=prover),
         patch.object(run_modes, "_seed_per_batch_binary"),
-        patch.object(run_modes.compilation_state, "migrate_batch", return_value="unchanged"),
+        patch.object(run_modes.compilation_state, "migrate_batch", return_value={"retired": 0, "rewritten_files": 0}),
         patch.object(run_modes, "_merge_into_shared"),
         contextlib.redirect_stdout(io.StringIO())]
 
@@ -138,15 +138,15 @@ class BatchTheoremsFolderTest(unittest.TestCase):
                         theorems(outside)
 
     def test_a_filtering_batch_reads_and_writes_in_the_folder_its_config_names(self):
-        # FTA1 generates, filters, connects its anchor to Peano's and Gauss's and declares commutative laws. With a
+        # FTAD generates, filters, connects its anchor to Peano's and Gauss's and declares commutative laws. With a
         # folder of its own, every list it reads or writes is there, and the shared folder stays untouched.
         with tempfile.TemporaryDirectory() as directory:
             root, run, configs = scratch_project(directory)
-            shared, own = run / "theorems", run / "fta1_theorems"
+            shared, own = run / "theorems", run / "ftad_theorems"
             for folder in (shared, own):
                 folder.mkdir(parents=True)
-            scratch_configs(configs, "FTA1", theorems_folder="fta1_theorems")
-            config_path = configs / "ConfigFTA1.json"   # with the equivalence round, whose lists lie there too
+            scratch_configs(configs, "FTAD", theorems_folder="ftad_theorems")
+            config_path = configs / "ConfigFTAD.json"   # with the equivalence round, whose lists lie there too
             config = json.loads(config_path.read_text(encoding="utf-8"))
             config["parameters"]["equivalence_round"] = True
             config_path.write_text(json.dumps(config), encoding="utf-8")
@@ -156,11 +156,11 @@ class BatchTheoremsFolderTest(unittest.TestCase):
 
             def conjecturer(command, cwd, check):   # the conjecturer and the merge work in the batch's folder
                 if command[1] == "--merge-conjectures":
-                    self.assertEqual(command[1:], ["--merge-conjectures", "FTA1"])
+                    self.assertEqual(command[1:], ["--merge-conjectures", "FTAD"])
                     self.assertTrue(all((own / name).is_file() for name in round_files), list(own.iterdir()))
                     merges.append(command[2])
                     return
-                self.assertEqual(command[1:], ["--conjecture", "FTA1"])
+                self.assertEqual(command[1:], ["--conjecture", "FTAD"])
                 (own / "conjectures.txt").write_text("(generated)\n", encoding="utf-8")
                 (own / "mirror_pairs.txt").write_text("", encoding="utf-8")
                 for name in round_files[:2]:   # no class: no lemma for the round
@@ -180,14 +180,14 @@ class BatchTheoremsFolderTest(unittest.TestCase):
                                      side_effect=lambda _tag, _laws, theorems, removed:
                                      laws.append((theorems, removed)))]:
                     stack.enter_context(active)
-                run_modes._run_batch("FTA1", prev_tags=["Peano", "Gauss"])
+                run_modes._run_batch("FTAD", prev_tags=["Peano", "Gauss"])
                 folder = run_modes._batch_theorems_folder(
-                    run_modes.configuration_reader(run_modes.batch_config_path("FTA1")))
-                run_modes._check_commutative_laws("FTA1", folder, [own / "compressed_out_theorems.txt"])
+                    run_modes.configuration_reader(run_modes.batch_config_path("FTAD")))
+                run_modes._check_commutative_laws("FTAD", folder, [own / "compressed_out_theorems.txt"])
             self.assertEqual(folder, own)
-            self.assertEqual(merges, ["FTA1"])
-            self.assertTrue((own / "conjectures_FTA1.txt").is_file())
-            self.assertEqual((own / "filtered_conjectures_FTA1.txt").read_text(encoding="utf-8"), "(generated)\n")
+            self.assertEqual(merges, ["FTAD"])
+            self.assertTrue((own / "conjectures_FTAD.txt").is_file())
+            self.assertEqual((own / "filtered_conjectures_FTAD.txt").read_text(encoding="utf-8"), "(generated)\n")
             self.assertEqual(laws, [(own / "theorems.txt", [own / "compressed_out_theorems.txt"])])
             self.assertEqual(list(shared.iterdir()), [])
 
@@ -535,6 +535,7 @@ def run_patches(root: Path, run: Path, configs: Path, run_batch, commands: list,
         # name conjectures files they do not write (tests/test_supplied_conjectures.py covers the check).
         patch.object(run_modes, "check_supplied_batches"),
         patch.object(run_modes, "_finalize_path", return_value=(0, 0)),
+        patch.object(run_modes, "verify_run_hardware", return_value=0),
         contextlib.redirect_stdout(io.StringIO())]
 
 
@@ -575,7 +576,7 @@ class RunFoldersTest(unittest.TestCase):
                 for active in native_patches(root, run, configs, lambda tag: None) + [
                         patch.object(run_modes.compilation_state, "migrate_batch",
                                      side_effect=lambda output_dir, tag, **kwargs:
-                                     migrated.append((output_dir, tag, kwargs)) or {}),
+                                     migrated.append((output_dir, tag, kwargs)) or {"retired": 0, "rewritten_files": 0}),
                         patch.object(run_modes, "_prepare_batch_conjectures"),
                         patch.object(run_modes.subprocess, "run")]:
                     stack.enter_context(active)
@@ -748,8 +749,9 @@ class RunFoldersTest(unittest.TestCase):
             refused = {".": inside, "..": inside, elsewhere: inside,
                        "definitions": "the run's MPL folder", "definitions/sub": "the run's MPL folder",
                        "configs": "the run's config folder", "GL_binaries": "the compiled registries",
-                       "simple_facts": "the simple facts", "processed_proof_graph": "the main proof book",
-                       "incubator/full_proof_graph": "the incubator proof book"}
+                       "simple_facts": "the simple facts", "books": "the proof books",
+                       "processed_proof_graph": "the main proof book",
+                       "incubator/processed_proof_graph": "the incubator proof book"}
             for folder, reason in refused.items():
                 with self.subTest(folder=folder):
                     self.assertTrue(any(reason in problem for problem in problems("peano_theorems", folder)),

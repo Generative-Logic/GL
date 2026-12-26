@@ -1,0 +1,1641 @@
+{
+  "metadata": {
+    "windows_logical_processors": 32,
+    "wsl2_logical_processors": 32,
+    "smt_encoding": "SMT-LIB 2.6 UFDT with native algebraic datatypes Nat/ListNat and define-fun-rec (add, mul, prod, in_list, prime_list, noninc)",
+    "tptp_encoding": "Pure first-order TPTP FOF without induction schema",
+    "solvers": {
+      "vampire": {
+        "version": "5.1.2",
+        "environment": "WSL2 Ubuntu",
+        "cores": 32,
+        "flags": "--input_syntax smtlib2 --mode portfolio --schedule induction --cores 0 -t <timeout_s>"
+      },
+      "eprover": {
+        "version": "3.6.5",
+        "environment": "WSL2 Ubuntu",
+        "cores": 32,
+        "flags": "--auto-schedule=Auto --tstp-format --cpu-limit=<timeout_s> (wall-clock cap timeout -k 3 <timeout_s>)"
+      },
+      "cvc5": {
+        "version": "1.5.0",
+        "environment": "Windows x64",
+        "cores": 1,
+        "flags": "--quant-ind --tlimit=<timeout_ms>",
+        "single_core_reason": "Windows build lacks POSIX <sys/wait.h> for --use-portfolio; individual --quant-ind search is single-threaded"
+      },
+      "z3": {
+        "version": "5.5.0",
+        "environment": "Windows x64",
+        "cores": 1,
+        "flags": "-T:<timeout_s>",
+        "single_core_reason": "Z3 parallel cube-and-conquer targets QF_BV/SAT tactics only; quantified UFDT runs single-threaded"
+      },
+      "thesy": {
+        "environment": "WSL2 Ubuntu",
+        "cores": 1
+      },
+      "cclemma": {
+        "environment": "WSL2 Ubuntu",
+        "cores": 1
+      }
+    }
+  },
+  "suite_a": {
+    "vampire": [
+      {
+        "problem": "M1_div_trans",
+        "status": "proved",
+        "seconds": 0.198,
+        "rc": 0,
+        "snippet": [
+          "% (68295)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for M1_div_trans",
+          "% (68283)Termination reason: Refutation",
+          "% (68257)Success in time 0.032 s"
+        ]
+      },
+      {
+        "problem": "M2_div_add",
+        "status": "proved",
+        "seconds": 0.199,
+        "rc": 0,
+        "snippet": [
+          "% (68370)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for M2_div_add",
+          "% (68367)Termination reason: Refutation",
+          "% (68354)Success in time 0.031 s"
+        ]
+      },
+      {
+        "problem": "M3_rem_exist",
+        "status": "timeout",
+        "seconds": 30.161,
+        "rc": 1,
+        "snippet": [
+          "% (88008)Termination reason: Time limit",
+          "% (89233)Termination reason: Time limit",
+          "% (83912)Proof not found in time 30.004 s",
+          "% (83912)SZS status Timeout for M3_rem_exist"
+        ]
+      },
+      {
+        "problem": "M4_bezout",
+        "status": "timeout",
+        "seconds": 30.163,
+        "rc": 1,
+        "snippet": [
+          "% (93397)Termination reason: Time limit",
+          "% (93379)Termination reason: Time limit",
+          "% (93069)Proof not found in time 30.007 s",
+          "% (93069)SZS status Timeout for M4_bezout"
+        ]
+      },
+      {
+        "problem": "M5_euclid",
+        "status": "timeout",
+        "seconds": 30.189,
+        "rc": 1,
+        "snippet": [
+          "% (93874)Termination reason: Time limit",
+          "% (93982)Termination reason: Time limit",
+          "% (93564)Proof not found in time 30.032 s",
+          "% (93564)SZS status Timeout for M5_euclid"
+        ]
+      },
+      {
+        "problem": "M6_min_div_prime",
+        "status": "timeout",
+        "seconds": 30.248,
+        "rc": 1,
+        "snippet": [
+          "% (997)Termination reason: Time limit",
+          "% (1175)Termination reason: Time limit",
+          "% (719)Proof not found in time 30.033 s",
+          "% (719)SZS status Timeout for M6_min_div_prime"
+        ]
+      },
+      {
+        "problem": "M7_fta_exist",
+        "status": "timeout",
+        "seconds": 30.2,
+        "rc": 1,
+        "snippet": [
+          "% (1477)Termination reason: Time limit",
+          "% (1627)Termination reason: Time limit",
+          "% (1164)Proof not found in time 30.03 s",
+          "% (1164)SZS status Timeout for M7_fta_exist"
+        ]
+      },
+      {
+        "problem": "M8_fta_unique",
+        "status": "timeout",
+        "seconds": 30.19,
+        "rc": 1,
+        "snippet": [
+          "% (3181)Termination reason: Time limit",
+          "% (3129)Termination reason: Time limit",
+          "% (2756)Proof not found in time 30.042 s",
+          "% (2756)SZS status Timeout for M8_fta_unique"
+        ]
+      }
+    ],
+    "cvc5": [
+      {
+        "problem": "M1_div_trans",
+        "status": "proved",
+        "seconds": 0.059,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "M2_div_add",
+        "status": "proved",
+        "seconds": 0.07,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "M3_rem_exist",
+        "status": "timeout",
+        "seconds": 35.554,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "M4_bezout",
+        "status": "timeout",
+        "seconds": 35.3,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "M5_euclid",
+        "status": "timeout",
+        "seconds": 35.421,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "M6_min_div_prime",
+        "status": "timeout",
+        "seconds": 35.649,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "M7_fta_exist",
+        "status": "timeout",
+        "seconds": 34.571,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "M8_fta_unique",
+        "status": "timeout",
+        "seconds": 35.162,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      }
+    ],
+    "z3": [
+      {
+        "problem": "M1_div_trans",
+        "status": "proved",
+        "seconds": 0.053,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "M2_div_add",
+        "status": "timeout",
+        "seconds": 30.34,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "M3_rem_exist",
+        "status": "timeout",
+        "seconds": 30.056,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "M4_bezout",
+        "status": "timeout",
+        "seconds": 30.059,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "M5_euclid",
+        "status": "timeout",
+        "seconds": 30.058,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "M6_min_div_prime",
+        "status": "timeout",
+        "seconds": 30.045,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "M7_fta_exist",
+        "status": "timeout",
+        "seconds": 30.051,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "M8_fta_unique",
+        "status": "timeout",
+        "seconds": 30.053,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      }
+    ],
+    "eprover": [
+      {
+        "problem": "M1_div_trans",
+        "status": "proved",
+        "seconds": 0.204,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "M2_div_add",
+        "status": "proved",
+        "seconds": 0.193,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "M3_rem_exist",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.16,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "M4_bezout",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.259,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "M5_euclid",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.257,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "M6_min_div_prime",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.215,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "M7_fta_exist",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.216,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "M8_fta_unique",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.247,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      }
+    ]
+  },
+  "suite_b": {
+    "vampire": [
+      {
+        "problem": "L01_le_refl",
+        "status": "proved",
+        "seconds": 0.35,
+        "rc": 0,
+        "snippet": [
+          "% (4217)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L01_le_refl",
+          "% (4204)Termination reason: Refutation",
+          "% (4197)Success in time 0.048 s"
+        ]
+      },
+      {
+        "problem": "L02_le_trans",
+        "status": "proved",
+        "seconds": 0.181,
+        "rc": 0,
+        "snippet": [
+          "% (5474)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L02_le_trans",
+          "% (5480)Termination reason: Refutation",
+          "% (5457)Success in time 0.026 s"
+        ]
+      },
+      {
+        "problem": "L03_le_antisym",
+        "status": "proved",
+        "seconds": 1.45,
+        "rc": 0,
+        "snippet": [
+          "% (5882)Termination reason: Time limit",
+          "% SZS status Unsatisfiable for L03_le_antisym",
+          "% (5856)Termination reason: Refutation",
+          "% (5548)Success in time 1.308 s"
+        ]
+      },
+      {
+        "problem": "L04_le_total",
+        "status": "timeout",
+        "seconds": 30.165,
+        "rc": 1,
+        "snippet": [
+          "% (24788)Termination reason: Time limit",
+          "% (30822)Termination reason: Time limit",
+          "% (21894)Proof not found in time 30.032 s",
+          "% (21894)SZS status Timeout for L04_le_total"
+        ]
+      },
+      {
+        "problem": "L05_lt_irrefl",
+        "status": "proved",
+        "seconds": 0.147,
+        "rc": 0,
+        "snippet": [
+          "% (33082)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L05_lt_irrefl",
+          "% (33080)Termination reason: Refutation",
+          "% (33078)Success in time 0.02 s"
+        ]
+      },
+      {
+        "problem": "L06_lt_succ_le",
+        "status": "proved",
+        "seconds": 16.128,
+        "rc": 0,
+        "snippet": [
+          "% (33594)Termination reason: Time limit",
+          "% SZS status Unsatisfiable for L06_lt_succ_le",
+          "% (33643)Termination reason: Refutation",
+          "% (33164)Success in time 16.006 s"
+        ]
+      },
+      {
+        "problem": "L07_le_add_mono",
+        "status": "proved",
+        "seconds": 0.21,
+        "rc": 0,
+        "snippet": [
+          "% (34090)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L07_le_add_mono",
+          "% (34051)Termination reason: Refutation",
+          "% (34024)Success in time 0.045 s"
+        ]
+      },
+      {
+        "problem": "L08_le_mul_mono",
+        "status": "proved",
+        "seconds": 0.164,
+        "rc": 0,
+        "snippet": [
+          "% (34218)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L08_le_mul_mono",
+          "% (34184)Termination reason: Refutation",
+          "% (34161)Success in time 0.032 s"
+        ]
+      },
+      {
+        "problem": "L09_dvd_refl",
+        "status": "proved",
+        "seconds": 0.16,
+        "rc": 0,
+        "snippet": [
+          "% (34312)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L09_dvd_refl",
+          "% (34299)Termination reason: Refutation",
+          "% (34264)Success in time 0.018 s"
+        ]
+      },
+      {
+        "problem": "L10_dvd_trans",
+        "status": "proved",
+        "seconds": 0.153,
+        "rc": 0,
+        "snippet": [
+          "% (35978)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L10_dvd_trans",
+          "% (35983)Termination reason: Refutation",
+          "% (35958)Success in time 0.026 s"
+        ]
+      },
+      {
+        "problem": "L11_dvd_add",
+        "status": "proved",
+        "seconds": 0.148,
+        "rc": 0,
+        "snippet": [
+          "% (36106)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L11_dvd_add",
+          "% (36092)Termination reason: Refutation",
+          "% (36050)Success in time 0.025 s"
+        ]
+      },
+      {
+        "problem": "L12_dvd_sub",
+        "status": "timeout",
+        "seconds": 32.676,
+        "rc": 1,
+        "snippet": [
+          "% (866)Termination reason: Time limit",
+          "% (868)Termination reason: Time limit",
+          "% (483)Proof not found in time 30.071 s",
+          "% (483)SZS status Timeout for L12_dvd_sub"
+        ]
+      },
+      {
+        "problem": "L13_dvd_le",
+        "status": "proved",
+        "seconds": 0.515,
+        "rc": 0,
+        "snippet": [
+          "% (673)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L13_dvd_le",
+          "% (589)Termination reason: Refutation",
+          "% (489)Success in time 0.369 s"
+        ]
+      },
+      {
+        "problem": "L14_mul_lt_factor",
+        "status": "proved",
+        "seconds": 2.054,
+        "rc": 0,
+        "snippet": [
+          "% (537)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L14_mul_lt_factor",
+          "% (517)Termination reason: Refutation",
+          "% (471)Success in time 0.056 s"
+        ]
+      },
+      {
+        "problem": "L15_rem_exist",
+        "status": "timeout",
+        "seconds": 32.407,
+        "rc": 1,
+        "snippet": [
+          "% (864)Termination reason: Time limit",
+          "% (823)Termination reason: Time limit",
+          "% (483)Proof not found in time 30.104 s",
+          "% (483)SZS status Timeout for L15_rem_exist"
+        ]
+      },
+      {
+        "problem": "L16_coprime_step",
+        "status": "proved",
+        "seconds": 2.335,
+        "rc": 0,
+        "snippet": [
+          "% (559)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L16_coprime_step",
+          "% (506)Termination reason: Refutation",
+          "% (487)Success in time 0.049 s"
+        ]
+      },
+      {
+        "problem": "L17_bezout",
+        "status": "timeout",
+        "seconds": 30.193,
+        "rc": 1,
+        "snippet": [
+          "% (1489)Termination reason: Time limit",
+          "% (922)Termination reason: Time limit",
+          "% (594)Proof not found in time 30.065 s",
+          "% (594)SZS status Timeout for L17_bezout"
+        ]
+      },
+      {
+        "problem": "L18_bezout_euclid",
+        "status": "timeout",
+        "seconds": 30.218,
+        "rc": 1,
+        "snippet": [
+          "% (2951)Termination reason: Time limit",
+          "% (2530)Termination reason: Time limit",
+          "% (1706)Proof not found in time 30.067 s",
+          "% (1706)SZS status Timeout for L18_bezout_euclid"
+        ]
+      },
+      {
+        "problem": "L19_prime_not_dvd_coprime",
+        "status": "proved",
+        "seconds": 0.2,
+        "rc": 0,
+        "snippet": [
+          "% (550)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L19_prime_not_dvd_coprime",
+          "% (498)Termination reason: Refutation",
+          "% (493)Success in time 0.034 s"
+        ]
+      },
+      {
+        "problem": "L20_euclid",
+        "status": "proved",
+        "seconds": 0.147,
+        "rc": 0,
+        "snippet": [
+          "% (605)Termination reason: Refutation not found, incomplete strategy",
+          "% SZS status Unsatisfiable for L20_euclid",
+          "% (595)Termination reason: Refutation",
+          "% (585)Success in time 0.025 s"
+        ]
+      },
+      {
+        "problem": "L21_prime_divisor_exists",
+        "status": "timeout",
+        "seconds": 30.196,
+        "rc": 1,
+        "snippet": [
+          "% (985)Termination reason: Time limit",
+          "% (1012)Termination reason: Time limit",
+          "% (673)Proof not found in time 30.073 s",
+          "% (673)SZS status Timeout for L21_prime_divisor_exists"
+        ]
+      },
+      {
+        "problem": "L22_prime_in_prod",
+        "status": "proved",
+        "seconds": 2.273,
+        "rc": 0,
+        "snippet": [
+          "% (4788)Termination reason: Time limit",
+          "% SZS status Unsatisfiable for L22_prime_in_prod",
+          "% (4848)Termination reason: Refutation",
+          "% (4484)Success in time 2.143 s"
+        ]
+      },
+      {
+        "problem": "L23_noninc_head_max",
+        "status": "timeout",
+        "seconds": 30.242,
+        "rc": 1,
+        "snippet": [
+          "% (8376)Termination reason: Time limit",
+          "% (7783)Termination reason: Time limit",
+          "% (7235)Proof not found in time 30.084 s",
+          "% (7235)SZS status Timeout for L23_noninc_head_max"
+        ]
+      },
+      {
+        "problem": "L24_fta_exist",
+        "status": "timeout",
+        "seconds": 30.211,
+        "rc": 1,
+        "snippet": [
+          "% (12043)Termination reason: Time limit",
+          "% (12068)Termination reason: Time limit",
+          "% (11274)Proof not found in time 30.068 s",
+          "% (11274)SZS status Timeout for L24_fta_exist"
+        ]
+      },
+      {
+        "problem": "L25_fta_unique",
+        "status": "timeout",
+        "seconds": 30.246,
+        "rc": 1,
+        "snippet": [
+          "% (22519)Termination reason: Time limit",
+          "% (21070)Termination reason: Time limit",
+          "% (20199)Proof not found in time 30.07 s",
+          "% (20199)SZS status Timeout for L25_fta_unique"
+        ]
+      }
+    ],
+    "cvc5": [
+      {
+        "problem": "L01_le_refl",
+        "status": "proved",
+        "seconds": 0.071,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L02_le_trans",
+        "status": "proved",
+        "seconds": 0.067,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L03_le_antisym",
+        "status": "proved",
+        "seconds": 0.101,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L04_le_total",
+        "status": "proved",
+        "seconds": 0.078,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L05_lt_irrefl",
+        "status": "proved",
+        "seconds": 0.038,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L06_lt_succ_le",
+        "status": "proved",
+        "seconds": 0.067,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L07_le_add_mono",
+        "status": "proved",
+        "seconds": 0.096,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L08_le_mul_mono",
+        "status": "proved",
+        "seconds": 0.081,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L09_dvd_refl",
+        "status": "proved",
+        "seconds": 0.081,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L10_dvd_trans",
+        "status": "proved",
+        "seconds": 0.054,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L11_dvd_add",
+        "status": "proved",
+        "seconds": 0.067,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L12_dvd_sub",
+        "status": "timeout",
+        "seconds": 34.266,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "L13_dvd_le",
+        "status": "proved",
+        "seconds": 0.079,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L14_mul_lt_factor",
+        "status": "proved",
+        "seconds": 0.137,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L15_rem_exist",
+        "status": "timeout",
+        "seconds": 33.86,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "L16_coprime_step",
+        "status": "proved",
+        "seconds": 0.071,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L17_bezout",
+        "status": "timeout",
+        "seconds": 34.266,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "L18_bezout_euclid",
+        "status": "timeout",
+        "seconds": 34.645,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "L19_prime_not_dvd_coprime",
+        "status": "proved",
+        "seconds": 0.05,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L20_euclid",
+        "status": "proved",
+        "seconds": 0.057,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L21_prime_divisor_exists",
+        "status": "timeout",
+        "seconds": 34.661,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "L22_prime_in_prod",
+        "status": "proved",
+        "seconds": 0.219,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L23_noninc_head_max",
+        "status": "proved",
+        "seconds": 0.169,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L24_fta_exist",
+        "status": "timeout",
+        "seconds": 35.242,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      },
+      {
+        "problem": "L25_fta_unique",
+        "status": "timeout",
+        "seconds": 35.479,
+        "rc": 3221226505,
+        "snippet": [
+          "cvc5 interrupted by timeout."
+        ]
+      }
+    ],
+    "z3": [
+      {
+        "problem": "L01_le_refl",
+        "status": "timeout",
+        "seconds": 30.35,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L02_le_trans",
+        "status": "proved",
+        "seconds": 0.049,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L03_le_antisym",
+        "status": "timeout",
+        "seconds": 30.097,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L04_le_total",
+        "status": "timeout",
+        "seconds": 30.052,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L05_lt_irrefl",
+        "status": "proved",
+        "seconds": 0.047,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L06_lt_succ_le",
+        "status": "proved",
+        "seconds": 0.064,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L07_le_add_mono",
+        "status": "proved",
+        "seconds": 0.048,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L08_le_mul_mono",
+        "status": "proved",
+        "seconds": 0.047,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L09_dvd_refl",
+        "status": "timeout",
+        "seconds": 30.227,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L10_dvd_trans",
+        "status": "proved",
+        "seconds": 0.045,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L11_dvd_add",
+        "status": "timeout",
+        "seconds": 30.053,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L12_dvd_sub",
+        "status": "timeout",
+        "seconds": 30.056,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L13_dvd_le",
+        "status": "timeout",
+        "seconds": 30.139,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L14_mul_lt_factor",
+        "status": "timeout",
+        "seconds": 30.046,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L15_rem_exist",
+        "status": "timeout",
+        "seconds": 30.039,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L16_coprime_step",
+        "status": "proved",
+        "seconds": 0.044,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L17_bezout",
+        "status": "timeout",
+        "seconds": 30.058,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L18_bezout_euclid",
+        "status": "timeout",
+        "seconds": 30.055,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L19_prime_not_dvd_coprime",
+        "status": "proved",
+        "seconds": 0.041,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L20_euclid",
+        "status": "proved",
+        "seconds": 0.037,
+        "rc": 0,
+        "snippet": [
+          "unsat"
+        ]
+      },
+      {
+        "problem": "L21_prime_divisor_exists",
+        "status": "timeout",
+        "seconds": 30.054,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L22_prime_in_prod",
+        "status": "timeout",
+        "seconds": 30.131,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L23_noninc_head_max",
+        "status": "timeout",
+        "seconds": 30.207,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L24_fta_exist",
+        "status": "timeout",
+        "seconds": 30.065,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      },
+      {
+        "problem": "L25_fta_unique",
+        "status": "timeout",
+        "seconds": 30.061,
+        "rc": 0,
+        "snippet": [
+          "timeout"
+        ]
+      }
+    ],
+    "eprover": [
+      {
+        "problem": "L01_le_refl",
+        "status": "proved",
+        "seconds": 0.205,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L02_le_trans",
+        "status": "proved",
+        "seconds": 0.163,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L03_le_antisym",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.148,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "L04_le_total",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.234,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "L05_lt_irrefl",
+        "status": "proved",
+        "seconds": 0.244,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L06_lt_succ_le",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.162,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "L07_le_add_mono",
+        "status": "proved",
+        "seconds": 0.317,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L08_le_mul_mono",
+        "status": "proved",
+        "seconds": 0.241,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L09_dvd_refl",
+        "status": "proved",
+        "seconds": 0.191,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L10_dvd_trans",
+        "status": "proved",
+        "seconds": 0.204,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L11_dvd_add",
+        "status": "proved",
+        "seconds": 0.234,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L12_dvd_sub",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.166,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "L13_dvd_le",
+        "status": "proved",
+        "seconds": 2.382,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L14_mul_lt_factor",
+        "status": "proved",
+        "seconds": 0.25,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L15_rem_exist",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.174,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "L16_coprime_step",
+        "status": "proved",
+        "seconds": 0.321,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L17_bezout",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.179,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_208_C18_F1_SE_CS_SOS_SP_PS_S5PRR_RG_S04AN with 690s (23) cores",
+          "% Starting new_bool_3 with 120s (4) cores",
+          "% Starting new_bool_1 with 120s (4) cores",
+          "% Starting sh5l with 30s (1) cores"
+        ]
+      },
+      {
+        "problem": "L18_bezout_euclid",
+        "status": "proved",
+        "seconds": 6.893,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L19_prime_not_dvd_coprime",
+        "status": "proved",
+        "seconds": 0.207,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L20_euclid",
+        "status": "proved",
+        "seconds": 0.193,
+        "rc": 0,
+        "snippet": [
+          "% Proof found!",
+          "% SZS status Theorem"
+        ]
+      },
+      {
+        "problem": "L21_prime_divisor_exists",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.188,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_207_C18_F1_SE_CS_SP_PI_PS_S5PRR_S2S with 600s (20) cores",
+          "% Starting new_bool_3 with 150s (5) cores",
+          "% Starting new_bool_1 with 150s (5) cores",
+          "% Starting sh5l with 60s (2) cores"
+        ]
+      },
+      {
+        "problem": "L22_prime_in_prod",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.222,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_207_C18_F1_SE_CS_SP_PI_PS_S5PRR_S2S with 600s (20) cores",
+          "% Starting new_bool_3 with 150s (5) cores",
+          "% Starting new_bool_1 with 150s (5) cores",
+          "% Starting sh5l with 60s (2) cores"
+        ]
+      },
+      {
+        "problem": "L23_noninc_head_max",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.202,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_207_C18_F1_SE_CS_SP_PI_PS_S5PRR_S2S with 600s (20) cores",
+          "% Starting new_bool_3 with 150s (5) cores",
+          "% Starting new_bool_1 with 150s (5) cores",
+          "% Starting sh5l with 60s (2) cores"
+        ]
+      },
+      {
+        "problem": "L24_fta_exist",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.211,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_207_C18_F1_SE_CS_SP_PI_PS_S5PRR_S2S with 600s (20) cores",
+          "% Starting new_bool_3 with 150s (5) cores",
+          "% Starting new_bool_1 with 150s (5) cores",
+          "% Starting sh5l with 60s (2) cores"
+        ]
+      },
+      {
+        "problem": "L25_fta_unique",
+        "status": "timeout_or_gaveup",
+        "seconds": 30.194,
+        "rc": 124,
+        "snippet": [
+          "% Starting G-E--_207_C18_F1_SE_CS_SP_PI_PS_S5PRR_S2S with 600s (20) cores",
+          "% Starting new_bool_3 with 150s (5) cores",
+          "% Starting new_bool_1 with 150s (5) cores",
+          "% Starting sh5l with 60s (2) cores"
+        ]
+      }
+    ]
+  },
+  "suite_c": {
+    "thesy_nat": {
+      "seconds": 60.228,
+      "state": "finished",
+      "exit_code": 0,
+      "discovered_count": 20,
+      "sample_lemmas": [
+        "(plus ?ts_ph_Nat_0 zero) => ?ts_ph_Nat_0",
+        "(mult ?ts_ph_Nat_0 zero) => zero",
+        "(minus ?ts_ph_Nat_0 ?ts_ph_Nat_0) => zero",
+        "(plus ?ts_ph_Nat_0 (succ ?ts_ph_Nat_1)) => (succ (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1))",
+        "(succ (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1)) => (plus ?ts_ph_Nat_0 (succ ?ts_ph_Nat_1))",
+        "(minus ?ts_ph_Nat_0 (succ ?ts_ph_Nat_0)) => zero",
+        "(minus (succ ?ts_ph_Nat_0) ?ts_ph_Nat_0) => (succ zero)",
+        "(plus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_2)) => (plus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_2)",
+        "(plus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_2) => (plus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_2))",
+        "(minus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_0) => ?ts_ph_Nat_1",
+        "(minus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1)) => zero",
+        "(mult (succ ?ts_ph_Nat_0) (succ zero)) => (succ ?ts_ph_Nat_0)",
+        "(succ ?ts_ph_Nat_0) => (mult (succ ?ts_ph_Nat_0) (succ zero))",
+        "(minus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) (succ ?ts_ph_Nat_0)) => (minus ?ts_ph_Nat_1 (succ zero))",
+        "(minus (succ zero) ?ts_ph_Nat_0) => (minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "(minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ zero) ?ts_ph_Nat_0)",
+        "(minus (succ zero) ?ts_ph_Nat_0) => (minus (succ zero) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "(minus (succ zero) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ zero) ?ts_ph_Nat_0)",
+        "(minus (succ zero) (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "(minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ zero) (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0))"
+      ],
+      "tail": [
+        "11:45:48 [WARN] proved: (plus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_2)) => (plus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_2)",
+        "11:45:48 [WARN] proved: (plus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_2) => (plus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_2))",
+        "11:45:48 [WARN] proved: (minus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_0) => ?ts_ph_Nat_1",
+        "11:45:48 [WARN] proved: (minus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1)) => zero",
+        "11:45:48 [WARN] proved: (mult (succ ?ts_ph_Nat_0) (succ zero)) => (succ ?ts_ph_Nat_0)",
+        "11:45:48 [WARN] proved: (succ ?ts_ph_Nat_0) => (mult (succ ?ts_ph_Nat_0) (succ zero))",
+        "11:45:48 [WARN] proved: (minus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) (succ ?ts_ph_Nat_0)) => (minus ?ts_ph_Nat_1 (succ zero))",
+        "11:45:48 [WARN] proved: (minus (succ zero) ?ts_ph_Nat_0) => (minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "11:45:48 [WARN] proved: (minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ zero) ?ts_ph_Nat_0)",
+        "11:45:49 [WARN] proved: (minus (succ zero) ?ts_ph_Nat_0) => (minus (succ zero) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "11:45:49 [WARN] proved: (minus (succ zero) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ zero) ?ts_ph_Nat_0)",
+        "11:45:58 [WARN] proved: (minus (succ zero) (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "11:45:58 [WARN] proved: (minus (succ ?ts_ph_Nat_0) (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (minus (succ zero) (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "---RES---",
+        ""
+      ]
+    },
+    "thesy_peano_gl": {
+      "seconds": 60.169,
+      "state": "finished",
+      "exit_code": 0,
+      "discovered_count": 23,
+      "sample_lemmas": [
+        "(mult ?ts_ph_Nat_0 zero) => zero",
+        "(plus ?ts_ph_Nat_0 zero) => ?ts_ph_Nat_0",
+        "(plus ?ts_ph_Nat_0 (succ zero)) => (succ ?ts_ph_Nat_0)",
+        "(succ ?ts_ph_Nat_0) => (plus ?ts_ph_Nat_0 (succ zero))",
+        "(plus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_2)) => (plus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_2)",
+        "(plus (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) ?ts_ph_Nat_2) => (plus ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_2))",
+        "(mult (succ ?ts_ph_Nat_0) (succ zero)) => (succ ?ts_ph_Nat_0)",
+        "(succ ?ts_ph_Nat_0) => (mult (succ ?ts_ph_Nat_0) (succ zero))",
+        "(mult ?ts_ph_Nat_0 ?ts_ph_Nat_0) => (mult (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0) (succ zero))",
+        "(mult (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0) (succ zero)) => (mult ?ts_ph_Nat_0 ?ts_ph_Nat_0)",
+        "(mult (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0) (succ zero)) => (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)",
+        "(plus ?ts_ph_Nat_0 ?ts_ph_Nat_0) => (mult (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0) (succ zero))",
+        "(plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) => (plus ?ts_ph_Nat_1 ?ts_ph_Nat_0)",
+        "(plus ?ts_ph_Nat_1 ?ts_ph_Nat_0) => (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1)",
+        "(mult ?ts_ph_Nat_0 (succ zero)) => ?ts_ph_Nat_0",
+        "(plus ?ts_ph_Nat_0 (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1)) => (mult ?ts_ph_Nat_0 (succ ?ts_ph_Nat_1))",
+        "(mult ?ts_ph_Nat_0 (succ ?ts_ph_Nat_1)) => (plus ?ts_ph_Nat_0 (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1))",
+        "(mult ?ts_ph_Nat_1 ?ts_ph_Nat_0) => (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1)",
+        "(mult ?ts_ph_Nat_0 ?ts_ph_Nat_1) => (mult ?ts_ph_Nat_1 ?ts_ph_Nat_0)",
+        "(mult ?ts_ph_Nat_1 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (mult ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_1))"
+      ],
+      "tail": [
+        "11:46:47 [WARN] proved: (mult (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0) (succ zero)) => (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)",
+        "11:46:47 [WARN] proved: (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0) => (mult (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0) (succ zero))",
+        "11:46:47 [WARN] proved: (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1) => (plus ?ts_ph_Nat_1 ?ts_ph_Nat_0)",
+        "11:46:47 [WARN] proved: (plus ?ts_ph_Nat_1 ?ts_ph_Nat_0) => (plus ?ts_ph_Nat_0 ?ts_ph_Nat_1)",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_0 (succ zero)) => ?ts_ph_Nat_0",
+        "11:46:47 [WARN] proved: (plus ?ts_ph_Nat_0 (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1)) => (mult ?ts_ph_Nat_0 (succ ?ts_ph_Nat_1))",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_0 (succ ?ts_ph_Nat_1)) => (plus ?ts_ph_Nat_0 (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1))",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_1 ?ts_ph_Nat_0) => (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1)",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1) => (mult ?ts_ph_Nat_1 ?ts_ph_Nat_0)",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_1 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0)) => (mult ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_1))",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_0 (plus ?ts_ph_Nat_1 ?ts_ph_Nat_1)) => (mult ?ts_ph_Nat_1 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_0))",
+        "11:46:47 [WARN] proved: (mult ?ts_ph_Nat_1 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_2)) => (plus (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1) (mult ?ts_ph_Nat_2 ?ts_ph_Nat_1))",
+        "11:46:47 [WARN] proved: (plus (mult ?ts_ph_Nat_0 ?ts_ph_Nat_1) (mult ?ts_ph_Nat_2 ?ts_ph_Nat_1)) => (mult ?ts_ph_Nat_1 (plus ?ts_ph_Nat_0 ?ts_ph_Nat_2))",
+        "---RES---",
+        ""
+      ]
+    },
+    "cclemma_add": {
+      "seconds": 0.241,
+      "state": "finished",
+      "exit_code": 0,
+      "valid_count": 6,
+      "other_count": 0,
+      "output_lines": [
+        "Proving begin add_commutative: (add n m) === (add m n)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall n: Nat. m: Nat. (add n m) === (add m n) (add (S n_40) (S m_90)) === (add (S m_90) (S n_40))",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_commutative uncyclic: VALID (1 ms)",
+        "Proving begin add_accum_move_s: (addAccum a b (S c)) === (S (addAccum a b c))",
+        "Property accepted by cvec analysis",
+        "proved lemma forall a: Nat. b: Nat. c: Nat. (addAccum a b (S c)) === (S (addAccum a b c)) (addAccum Z (S b_80) (S c)) === (S (addAccum Z (S b_80) c))",
+        "(uncyclic) Theorized 1 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_accum_move_s uncyclic: VALID (2 ms)",
+        "Proving begin add_accum_lemma: (addAccum a b c) === (add (add a b) c)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall a: Nat. b: Nat. c: Nat. (addAccum a b c) === (add (add a b) c) (addAccum Z (S b_80) c) === (add (add Z (S b_80)) c)",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_accum_lemma uncyclic: VALID (1 ms)",
+        "Proving begin add_accum: (addAccum a b c) === (add (add a b) c)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: Nat. v1: Nat. (S (add v0 v1)) === (add v0 (S v1)) (S (add (S v0_60) v1)) === (add (S v0_60) (S v1))",
+        "proved lemma forall a: Nat. b: Nat. c: Nat. (addAccum a b c) === (add (add a b) c) (addAccum Z (S b_80) c) === (add (add Z (S b_80)) c)",
+        "(uncyclic) Theorized 1 lemmas, fully attempted 1 lemmas, proved 1 lemmas",
+        "add_accum uncyclic: VALID (3 ms)",
+        "Proving begin add_accum_commutative: (addAccum a b c) === (addAccum b a c)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall a: Nat. b: Nat. c: Nat. (addAccum a b c) === (addAccum b a c) (addAccum (S a_50) (S b_120) c) === (addAccum (S b_120) (S a_50) c)",
+        "(uncyclic) Theorized 1 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_accum_commutative uncyclic: VALID (4 ms)",
+        "Proving begin add_accum2_commutative: (addAccum2 a b) === (addAccum2 b a)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: Nat. v1: Nat. (addAccum v0 Z v1) === (addAccum Z v0 v1) (addAccum (S v0_50) Z v1) === (addAccum Z (S v0_50) v1)",
+        "proved lemma forall v0: Nat. v1: Nat. v2: Nat. (addAccum v0 v1 (S v2)) === (addAccum v0 (S v1) v2) (addAccum (S v0_70) v1 (S v2)) === (addAccum (S v0_70) (S v1) v2)",
+        "proved lemma forall v0: Nat. v1: Nat. (addAccum v0 (S v1) Z) === (addAccum v1 (S v0) Z)",
+        "proved lemma forall v0: Nat. v1: Nat. (addAccum v0 v1 (S Z)) === (addAccum v1 v0 (S Z))",
+        "proved lemma forall a: Nat. b: Nat. (addAccum2 a b) === (addAccum2 b a)",
+        "(uncyclic) Theorized 23 lemmas, fully attempted 5 lemmas, proved 4 lemmas",
+        "add_accum2_commutative uncyclic: VALID (69 ms)",
+        "Attempted 6 goals:",
+        "  6 solved (no cyclic)"
+      ]
+    },
+    "cclemma_mtp": {
+      "seconds": 0.244,
+      "state": "finished",
+      "exit_code": 0,
+      "valid_count": 1,
+      "other_count": 0,
+      "output_lines": [
+        "Proving begin mtp_optimize: (maximum (mapproduct (tails xs))) === (fst (fold (MakePair (S Z) (S Z)) xs))",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: (List Nat). (product v0) === (snd (fold (MakePair (S Z) (S Z)) v0)) (product (Cons v0_70 v0_71)) === (snd (fold (MakePair (S Z) (S Z)) (Cons v0_70 v0_71)))",
+        "proved lemma forall v0: Nat. v1: (List Nat). (mult v0 (product v1)) === (mult v0 (snd (fold (MakePair (S Z) (S Z)) v1))) (mult v0 (product v1)) === (mult v0 (snd (fold (MakePair (S Z) (S Z)) v1)))",
+        "proved lemma forall v0: Nat. v1: Nat. (max v0 (S v1)) === (max (S v1) v0) (max (S v0_50) (S (S v1_130))) === (max (S (S v1_130)) (S v0_50))",
+        "proved lemma forall v0: Nat. v1: (List Nat). (max v0 (maximum (mapproduct (tails v1)))) === (max (maximum (mapproduct (tails v1))) v0)",
+        "proved lemma forall v0: Nat. v1: (List Nat). (max (S v0) (maximum v1)) === (max (maximum v1) (S v0))",
+        "proved lemma forall xs: (List Nat). (maximum (mapproduct (tails xs))) === (fst (fold (MakePair (S Z) (S Z)) xs))",
+        "(uncyclic) Theorized 11 lemmas, fully attempted 9 lemmas, proved 5 lemmas",
+        "mtp_optimize uncyclic: VALID (107 ms)",
+        "Attempted 1 goals:",
+        "  1 solved (no cyclic)"
+      ]
+    },
+    "cclemma_peano_gl": {
+      "seconds": 0.212,
+      "state": "finished",
+      "exit_code": 0,
+      "valid_count": 9,
+      "other_count": 0,
+      "output_lines": [
+        "Proving begin add_zero_r: (add x Z) === x",
+        "Property accepted by cvec analysis",
+        "proved lemma forall x: Nat. (add x Z) === x (add (S x_30) Z) === (S x_30)",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_zero_r uncyclic: VALID (0 ms)",
+        "Proving begin add_comm: (add x y) === (add y x)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall x: Nat. y: Nat. (add x y) === (add y x) (add (S x_40) (S y_90)) === (add (S y_90) (S x_40))",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_comm uncyclic: VALID (1 ms)",
+        "Proving begin add_assoc: (add (add x y) z) === (add x (add y z))",
+        "Property accepted by cvec analysis",
+        "proved lemma forall x: Nat. y: Nat. z: Nat. (add (add x y) z) === (add x (add y z)) (add (add (S x_70) y) z) === (add (S x_70) (add y z))",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "add_assoc uncyclic: VALID (0 ms)",
+        "Proving begin mul_zero_r: (mul x Z) === Z",
+        "Property accepted by cvec analysis",
+        "proved lemma forall x: Nat. (mul x Z) === Z (mul (S x_30) Z) === Z",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "mul_zero_r uncyclic: VALID (0 ms)",
+        "Proving begin mul_one_l: (mul (S Z) x) === x",
+        "Property accepted by cvec analysis",
+        "proved lemma forall x: Nat. (mul (S Z) x) === x (mul (S Z) x) === x",
+        "(uncyclic) Theorized 0 lemmas, fully attempted 0 lemmas, proved 0 lemmas",
+        "mul_one_l uncyclic: VALID (0 ms)",
+        "Proving begin mul_one_r: (mul x (S Z)) === x",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: Nat. (S v0) === (add v0 (S Z)) (S (S v0_50)) === (add (S v0_50) (S Z))",
+        "proved lemma forall x: Nat. (mul x (S Z)) === x",
+        "(uncyclic) Theorized 1 lemmas, fully attempted 1 lemmas, proved 1 lemmas",
+        "mul_one_r uncyclic: VALID (1 ms)",
+        "Proving begin mul_distrib_r: (mul (add x y) z) === (add (mul x z) (mul y z))",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: Nat. v1: Nat. v2: Nat. (add (add v0 v1) v2) === (add (add v0 v2) v1) (add (add Z (S v1_100)) (S v2_170)) === (add (add Z (S v2_170)) (S v1_100))",
+        "proved lemma forall x: Nat. y: Nat. z: Nat. (mul (add x y) z) === (add (mul x z) (mul y z))",
+        "(uncyclic) Theorized 2 lemmas, fully attempted 1 lemmas, proved 1 lemmas",
+        "mul_distrib_r uncyclic: VALID (6 ms)",
+        "Proving begin mul_comm: (mul x y) === (mul y x)",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: Nat. (S v0) === (add v0 (S Z)) (S (S v0_50)) === (add (S v0_50) (S Z))",
+        "proved lemma forall v0: Nat. v1: Nat. (S (add v0 v1)) === (add v0 (S v1)) (S (add (S v0_110) v1)) === (add (S v0_110) (S v1))",
+        "proved lemma forall v0: Nat. v1: Nat. v2: Nat. (add (add v0 v1) (S v2)) === (add (add v0 v2) (S v1))",
+        "proved lemma forall x: Nat. y: Nat. (mul x y) === (mul y x)",
+        "(uncyclic) Theorized 3 lemmas, fully attempted 3 lemmas, proved 3 lemmas",
+        "mul_comm uncyclic: VALID (34 ms)",
+        "Proving begin mul_assoc: (mul (mul x y) z) === (mul x (mul y z))",
+        "Property accepted by cvec analysis",
+        "proved lemma forall v0: Nat. Z === (mul v0 Z) Z === (mul (S v0_30) Z)",
+        "proved lemma forall v0: Nat. v1: Nat. v2: Nat. (add (add v0 v1) v2) === (add (add v0 v2) v1) (add (add Z (S v1_100)) (S v2_170)) === (add (add Z (S v2_170)) (S v1_100))",
+        "proved lemma forall v0: Nat. v1: Nat. v2: Nat. (add (mul v0 v1) (mul v2 v1)) === (mul (add v0 v2) v1)",
+        "proved lemma forall x: Nat. y: Nat. z: Nat. (mul (mul x y) z) === (mul x (mul y z))",
+        "(uncyclic) Theorized 6 lemmas, fully attempted 4 lemmas, proved 3 lemmas",
+        "mul_assoc uncyclic: VALID (12 ms)",
+        "Attempted 9 goals:",
+        "  9 solved (no cyclic)"
+      ]
+    }
+  }
+}

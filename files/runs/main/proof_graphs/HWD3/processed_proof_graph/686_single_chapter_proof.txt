@@ -1,0 +1,24 @@
+(bitSeq[N,+,i2,g])	main	contradiction	!(strictOrder[N,+,m,i2])	main	(strictOrder[N,+,m,i2])	main	!(bitSeq[N,+,i2,g])	main
+(strictOrder[N,+,m,i2])	main	equality1	(strictOrder[N,+,a,i2])	main	(=[a,m])	main
+(=[a,m])	main	symmetry of equality	(=[m,a])	main
+(=[m,a])	main	disintegration	(&(=[x,n])(=[m,a]))	main
+(&(=[x,n])(=[m,a]))	main	expansion	(and23[x,n,m,a])	main
+(and23[x,n,m,a])	main	implication	(>[]!(in2[x,m,P])(and23[x,n,m,a]))	main	!(in2[x,m,P])	main
+!(in2[x,m,P])	main	contradiction	(strictOrder[N,+,m,i2])	main_boundary_ordis_(or13[x,m,P,n,a])_((in2[x,m,P]))	!(strictOrder[N,+,m,i2])	main
+(>[]!(in2[x,m,P])(and23[x,n,m,a]))	main	expansion	(implication6545[x,m,P,n,a])	main
+(implication6545[x,m,P,n,a])	main	disintegration	!(&!(in2[x,m,P])!(and23[x,n,m,a]))	main
+!(&!(in2[x,m,P])!(and23[x,n,m,a]))	main	expansion	(or13[x,m,P,n,a])	main
+(strictOrder[N,+,m,i2])	main_boundary_ordis_(or13[x,m,P,n,a])_((in2[x,m,P]))	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(strictOrder[N,+,ỹ,i2]))	main	(in2[x,m,P])	main_boundary_ordis_(or13[x,m,P,n,a])_((in2[x,m,P]))
+(in2[x,m,P])	main_boundary_ordis_(or13[x,m,P,n,a])_((in2[x,m,P]))	or disintegration	(or13[x,m,P,n,a])	main
+(or13[x,m,P,n,a])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(or13[x̃,ỹ,P,n,a]))	main	(in2[x,m,g])	main
+!(strictOrder[N,+,m,i2])	main	disintegration	!(>[x,m](in2[x,m,g])(strictOrder[N,+,m,i2]))	main
+(in2[x,m,g])	main	disintegration	!(>[x,m](in2[x,m,g])(strictOrder[N,+,m,i2]))	main
+!(>[x,m](in2[x,m,g])(strictOrder[N,+,m,i2]))	main	expansion	!(bitSeq[N,+,i2,g])	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(or13[x̃,ỹ,P,n,a]))	main	expansion	(implication6546[g,P,n,a])	main
+(implication6546[g,P,n,a])	main	disintegration	(&(implication6546[g,P,n,a])(implication6547[P,n,a,g]))	main
+(&(implication6546[g,P,n,a])(implication6547[P,n,a,g]))	main	expansion	(appendToSequence[n,a,P,g])	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(strictOrder[N,+,ỹ,i2]))	main	expansion	(bitSeq[N,+,i2,P])	main
+!(bitSeq[N,+,i2,g])	main	task formulation
+(strictOrder[N,+,a,i2])	main	task formulation
+(appendToSequence[n,a,P,g])	main	task formulation
+(bitSeq[N,+,i2,P])	main	task formulation

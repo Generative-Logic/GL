@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(existence12[N,+,i1,f,i0,y]))))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[f̃,g̃](limitSequence[N,+,i1,f̃,g̃])(>[](sequence[N,+,i0,x̃,f̃])!(sequence[N,+,i0,ỹ,g̃])))))	main

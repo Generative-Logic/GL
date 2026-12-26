@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -623,11 +624,22 @@ class SourceArrayTest(unittest.TestCase):
     def test_array_definition_names_the_roles_of_the_parameters(self) -> None:
         parameters, body = split_mpl_definition((DEFINITIONS / "rippleCarry.mpl").read_text(encoding="utf-8"), "rippleCarry")
         self.assertEqual(rc.array_definition(parameters, re.sub(r"\s+", "", body)),
-                         {"successor": "s", "set": "N", "plus": "+", "top": "n", "words": ["A", "B", "C", "S"]})
+                         {"successor": "s", "shift": None, "set": "N", "plus": "+", "top": "n", "words": ["A", "B", "C", "S"], "bits": [],
+                          "ports": ["A", "B", "C", "S"]})
+        # The existence form of a long typing (the AND chain) and a bit every cell reads (the multiplexer's select).
+        self.assertEqual(rc.array_definition(["N", "s", "+", "i0", "i1", "n", "X", "E"], body_of("andChain")),
+                         {"successor": "s", "shift": None, "set": "N", "plus": "+", "top": "n", "words": ["X", "E"], "bits": [],
+                          "ports": ["X", "E"]})
+        self.assertEqual(rc.array_definition(["N", "+", "i0", "i1", "n", "q", "A", "B", "C"], body_of("muxWord")),
+                         {"successor": None, "shift": None, "set": "N", "plus": "+", "top": "n", "words": ["A", "B", "C"], "bits": ["q"],
+                          "ports": ["q", "A", "B", "C"]})
+        mixed = body_of("andChain").replace("!(sequence[N,+,i0,m,E])", "(sequence[N,+,i0,m,E])")
+        self.assertIsNone(rc.array_definition(["N", "s", "+", "i0", "i1", "n", "X", "E"], mixed))
         renamed = ("(&(sequence[M,p,i0,k,X])(&(sequence[M,p,i0,k,Y])"
                    "(>[i,a](in2[i,a,X])(>[c](in2[i,c,Y])(andGate[i0,i1,a,i1,c])))))")
         self.assertEqual(rc.array_definition(["M", "p", "i0", "i1", "k", "Y", "X"], renamed),
-                         {"successor": None, "set": "M", "plus": "p", "top": "k", "words": ["Y", "X"]})
+                         {"successor": None, "shift": None, "set": "M", "plus": "p", "top": "k", "words": ["Y", "X"], "bits": [],
+                          "ports": ["Y", "X"]})
         self.assertIsNone(rc.array_definition(["i0", "i1", "a", "b", "c", "x", "y"], body_of("fullAdder")))
         self.assertIsNone(rc.array_definition(["M", "p", "i0", "i1", "k", "Y", "X", "extra"], renamed))
         other = ("(&(sequence[M,p,i0,k,X])(&(sequence[M,p,i0,k,Y])(&(in[k,M])"
@@ -636,7 +648,8 @@ class SourceArrayTest(unittest.TestCase):
         self.assertIsNone(rc.array_definition(["N", "+", "i0", "n", "A"], "(sequence[N,+,i0,n,A])"))
 
     def test_an_array_matches_a_definition_by_the_roles_of_its_parameters(self) -> None:
-        roles = {"successor": "f", "set": "M", "plus": "p", "top": "k", "words": ["X", "Y", "Z", "W"]}
+        roles = {"successor": "f", "shift": None, "set": "M", "plus": "p", "top": "k", "words": ["X", "Y", "Z", "W"], "bits": [],
+                 "ports": ["X", "Y", "Z", "W"]}
         own = (["M", "f", "p", "i0", "i1", "k", "X", "Y", "Z", "W"], "(rippleCarry[M,f,p,i0,i1,k,X,Y,Z,W])", roles)
         definitions = {"fullAdder": (["i0", "i1", "a", "b", "c", "x", "y"], FULL_ADDER_COMPACT, None),
                        "rippleCarry": own,
@@ -658,6 +671,13 @@ class SourceArrayTest(unittest.TestCase):
         adder = self.modules["fullAdder"]
         bits = rc.Recovered(adder, "netlist", rc.variable_names(adder), status="existing", compact=FULL_ADDER_COMPACT)
         self.assertEqual(rc.definition_matches(bits, definitions), ["fullAdder"])
+        # A bit every cell reads is a port of the statement: it must stand where the definition's bit stands.
+        mux_roles = {"successor": None, "shift": None, "set": "N", "plus": "+", "top": "n", "words": ["A", "B", "C"], "bits": ["q"],
+                     "ports": ["q", "A", "B", "C"]}
+        muxes = {"muxWord": (["N", "+", "i0", "i1", "n", "q", "A", "B", "C"], "(muxWord[N,+,i0,i1,n,q,A,B,C])", mux_roles)}
+        self.assertEqual(rc.array_matches("(muxWord[N,+,i0,i1,n,q,A,B,C])", "n", ["q", "A", "B", "C"], muxes), ["muxWord"])
+        self.assertEqual(rc.array_matches("(muxWord[N,+,i0,i1,n,q,A,B,C])", "n", ["A", "q", "B", "C"], muxes), [])
+        self.assertEqual(rc.array_matches("(muxWord[N,+,i0,i1,n,A,q,B,C])", "n", None, muxes), ["muxWord"])
 
 
 # An array of AND gates with one input tied to 1, as GL's binary holds it.
@@ -719,8 +739,9 @@ class WordMplWriterTest(unittest.TestCase):
                          "(>[t,u](in2[t,u,A])(>[v](in2[t,v,X])(andGate[i0,i1,u,i1,v])))))\n")
         self.assertIsNotNone(written["reading"])
         self.assertEqual(written["array"], {
-            "cell": "andGate", "parameter": "n", "parameters": ["N", "s", "+", "i0", "i1", "n", "A", "X"], "cells": 3,
-            "cells_checked": [3], "words": [{"name": "A", "long": False, "inner": False},
+            "cell": "andGate", "read_from": "its loop", "parameter": "n", "shift": None,
+            "parameters": ["N", "s", "+", "i0", "i1", "n", "A", "X"], "cells": 3,
+            "cells_checked": [3], "shifts_checked": [], "points_checked": [], "words": [{"name": "A", "long": False, "inner": False},
                                             {"name": "X", "long": False, "inner": False}], "facts": [], "part": None})
         passed, lines = rc.round_trip(report)
         self.assertFalse(passed)
@@ -821,3 +842,835 @@ class ArrayRoundTripTest(unittest.TestCase):
         self.assertEqual((entry["status"], entry["mpl"], entry["mpl_written"]), ("new", "noCarryIn", True))
         self.assertEqual(entry["array"]["facts"], ["(in2[i0,i0,C])"])
         self.assertIsNotNone(entry["reading"])
+
+
+# The ladder's multiplexer word as the compiler emits it: q is one input every cell reads.
+MUX_WORD = (HEAD.format(name="muxWord", ports="    input  logic q,\n    input  logic [n:0] A,\n    input  logic [n:0] B,\n"
+                                              "    output logic [n:0] C")
+            + "    for (genvar i = 0; i <= n; i++) begin : gen_muxGate\n"
+              "        muxGate muxGate_1 (.q(q), .a(A[i]), .b(B[i]), .c(C[i]));\n    end\nendmodule\n")
+MUX_GATE_PORTS = {"q": port("input", 2), "a": port("input", 3), "b": port("input", 4), "c": port("output", 5)}
+
+
+def mux_word(count: int) -> dict:
+    """The multiplexer word of `count` cells as Yosys writes the circuit: q is net 1, every cell's select."""
+    cells = {f"gen_muxGate[{k}].muxGate_1": cell("muxGate", q=1, a=2 + k, b=20 + k, c=40 + k) for k in range(count)}
+    return {"ports": {"q": port("input", 1), "A": word("input", range(2, 2 + count)), "B": word("input", range(20, 20 + count)),
+                      "C": word("output", range(40, 40 + count))}, "cells": cells}
+
+
+class WordFormsTest(unittest.TestCase):
+    """The long typings' two forms, and a bit every cell reads: the multiplexer word and the AND chain of ladder 2."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="gl_revc_forms_"))
+        self.modules = rc.load_circuit(write_circuit(self.folder, dict(
+            BIT_MODULES, muxGate={"ports": MUX_GATE_PORTS, "cells": {}}, muxWord=mux_word(4))))
+
+    def test_typing_forms_offer_every_choice_the_for_all_form_first(self) -> None:
+        words = [rc.ArrayWord("A", "A", False, 0), rc.ArrayWord("C_word", "C", True, 1), rc.ArrayWord("E", "E", True, 2)]
+        self.assertEqual(rc.typing_forms(rc.ArrayNet("x", words[:1], {})), [frozenset()])
+        self.assertEqual(rc.typing_forms(rc.ArrayNet("x", words, {})),
+                         [frozenset(), frozenset({"E"}), frozenset({"C"}), frozenset({"C", "E"})])
+
+    def test_long_typing_writes_the_for_all_and_the_existence_form(self) -> None:
+        self.assertEqual(rc.long_typing("C", "n", "m", False), "(>[m](in2[n,m,s])(sequence[N,+,i0,m,C]))")
+        self.assertEqual(rc.long_typing("E", "n", "m", True), "!(>[m](in2[n,m,s])!(sequence[N,+,i0,m,E]))")
+        self.assertIn(rc.long_typing("E", "n", "m", True), body_of("andChain"))
+
+    def test_the_and_chain_offers_its_carry_word_in_both_forms(self) -> None:
+        net_ = rc.ArrayNet("andGate", [rc.ArrayWord("X", "X", False, 0, "input"), rc.ArrayWord("E_word", "E", True, 2, "output")],
+                           {"a": ("word", "E_word", 0), "b": ("word", "X", 0), "c": ("word", "E_word", 1)})
+        gate = self.modules["andGate"]
+        forms = [rc.array_body(net_, "(andGate[i0,i1,a,b,c])", gate, rc.variable_names(gate), "n", existence=forms)
+                 for forms in rc.typing_forms(net_)]
+        self.assertIn("(&(sequence[N,+,i0,n,X])(&(>[m](in2[n,m,s])(sequence[N,+,i0,m,E]))(>[i,a](in2[i,a,E])", forms[0])
+        self.assertIn("(&(sequence[N,+,i0,n,X])(&!(>[m](in2[n,m,s])!(sequence[N,+,i0,m,E]))(>[i,a](in2[i,a,E])", forms[1])
+        self.assertEqual(forms[0].split("(>[i,a]")[1], forms[1].split("(>[i,a]")[1])
+
+    def test_a_bit_every_cell_reads_is_a_parameter_of_the_statement(self) -> None:
+        array = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), MUX_WORD)["muxWord"]
+        self.assertEqual(array.pins, {"q": ("bit", "q"), "a": ("word", "A", 0), "b": ("word", "B", 0), "c": ("word", "C", 0)})
+        net_ = rc.array_statement(array, rc.variable_names(self.modules["muxWord"]), "n")
+        self.assertEqual((net_.pins["q"], net_.bits, net_.facts, net_.witness), (("bit", "q"), [(0, "q", "input")], [], None))
+        self.assertEqual(rc.array_parameters(net_, "n"), ["N", "s", "+", "i0", "i1", "n", "q", "A", "B", "C"])
+        self.assertEqual(rc.statement_ports(net_), ["q", "A", "B", "C"])
+        mux = self.modules["muxGate"]
+        self.assertEqual(rc.array_body(net_, "(muxGate[i0,i1,q,a,b,c])", mux, rc.variable_names(mux), "n"), body_of("muxWord"))
+        for count in (1, 4):
+            modules = rc.load_circuit(write_circuit(self.folder, dict(
+                BIT_MODULES, muxGate={"ports": MUX_GATE_PORTS, "cells": {}}, muxWord=mux_word(count))))
+            self.assertEqual(rc.array_instance(array, modules["muxWord"], modules), count - 1)
+        loose = mux_word(3)
+        loose["cells"]["gen_muxGate[1].muxGate_1"]["connections"]["q"] = [99]
+        modules = rc.load_circuit(write_circuit(self.folder, dict(
+            BIT_MODULES, muxGate={"ports": MUX_GATE_PORTS, "cells": {}}, muxWord=loose)))
+        with self.assertRaisesRegex(AssertionError, r"pin q of gen_muxGate\[1\]\.muxGate_1 is not the input q"):
+            rc.array_instance(array, modules["muxWord"], modules)
+        # A one-bit output no cell reads stays a loose bit; a bit on a cell is read from an input only.
+        with self.assertRaisesRegex(rc.Unsupported, "the one-bit ports z are no element of a word and no bit the cells read"):
+            rc.array_statement(read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), MUX_WORD.replace(
+                "    input  logic q,", "    input  logic q,\n    output logic z,"))["muxWord"],
+                {"q": "q", "z": "z", "A": "A", "B": "B", "C": "C"}, "n")
+        with self.assertRaisesRegex(rc.Unsupported, r"the connection \.q\(q\) is no element of a word"):
+            read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                        MUX_WORD.replace("input  logic q,", "output logic q,"))
+
+
+# A scratch structure over the incrementer: S = NOT(A + 1), its carry word C tied inside the incrementer.
+INC_NOT_BODY = "!(>[E](incrementer[N,s,+,i0,i1,n,A,C,E])!(notWord[N,+,i0,i1,n,E,S]))"
+
+
+class LadderTwoRoundTripTest(unittest.TestCase):
+    """Ladder 2's multiplexer word (its eight-row gate and its shared select) and AND chain forward and back."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from configurator import hardware
+        cls.hardware = hardware
+        cls.root = Path(tempfile.mkdtemp(prefix="gl_revc_ladder2_"))
+        cls.mpls = make_array_folder(cls.root / "mpls", ("muxWord", "andChain", "incrementer", "subtractor", "eqComparator",
+                                                         "shiftLeft", "shiftRight", "bsStage"))
+        # A scratch definition over the incrementer, whose carry in is tied inside it: S = NOT(A + 1).
+        (cls.mpls / "incNot.mpl").write_text("(incNot[N,s,+,i0,i1,n,A,C,S]) :=\n" + INC_NOT_BODY + "\n", encoding="utf-8")
+        document = json.loads((cls.mpls / "interfaces.json").read_text(encoding="utf-8"))
+        entry = next(entry for entry in document["interfaces"] if entry["name"] == "incrementer")
+        document["interfaces"].append(dict(json.loads(json.dumps(entry)), name="incNot", notation={
+            "reads": "{A} + 1 \\to ({S}, {C}) \\text{ is an inverted incrementer on } \\mbox{[0, {n}]}",
+            "negated": "{A} + 1 \\to ({S}, {C}) \\text{ is not an inverted incrementer on } \\mbox{[0, {n}]}"}))
+        (cls.mpls / "interfaces.json").write_text(json.dumps(document, indent=2), encoding="utf-8")
+
+    def round_trip(self, name: str) -> dict:
+        design = self.root / f"design_{name}"
+        design.mkdir()
+        line, compiled = self.hardware.compile_design(self.mpls, name, design)
+        self.assertTrue(compiled, line)
+        return rc.round_trip_design(design / f"{name}.sv", name, self.mpls, self.root / f"out_{name}", SUITE, EXECUTABLE)
+
+    def test_the_multiplexer_word_and_its_eight_row_gate_round_trip(self) -> None:
+        trip = self.round_trip("muxWord")
+        self.assertTrue(trip["passed"], trip["lines"])
+        self.assertEqual(trip["lines"], ["muxGate: is GL's muxGate ((muxGate[i0,i1,q,a,b,c]))",
+                                         "muxWord: is GL's muxWord ((muxWord[N,+,i0,i1,n,q,A,B,C])), read from its loop; "
+                                         "Yosys's circuit agrees at 1, 2, 4 cells"])
+        circuit = json.loads((self.root / "out_muxWord" / "circuit" / "muxWord.circuit.json").read_text(encoding="utf-8"))
+        self.assertEqual({entry["type"] for entry in circuit["modules"]["muxGate"]["cells"].values()}, {"$_AND_", "$_NOT_"})
+
+    def test_the_and_chain_comes_back_in_the_existence_form_of_its_mpl(self) -> None:
+        trip = self.round_trip("andChain")
+        self.assertTrue(trip["passed"], trip["lines"])
+        entries = {entry["module"]: entry for entry in json.loads(Path(trip["report"]).read_text(encoding="utf-8"))["modules"]}
+        self.assertIn("!(>[m](in2[n,m,s])!(sequence[N,+,i0,m,E]))", entries["andChain"]["expression"])
+        self.assertEqual(entries["andChain"]["matches"], ["andChain"])
+
+    def test_the_structures_of_arrays_round_trip(self) -> None:
+        for name, parts in (("incrementer", ["halfAdderChain"]), ("subtractor", ["notWord", "rippleCarry"]),
+                            ("eqComparator", ["andChain", "xnorWord"])):
+            with self.subTest(name=name):
+                trip = self.round_trip(name)
+                self.assertTrue(trip["passed"], trip["lines"])
+                self.assertEqual(trip["lines"][-1], f"{name}: is GL's {name} (({name}[N,s,+,i0,i1,n,"
+                                 + {"incrementer": "A,C,S", "subtractor": "A,B,C,D", "eqComparator": "A,B,E"}[name]
+                                 + "])), read from its instances; Yosys's circuit agrees at 1, 2, 4 cells")
+                for part in parts:
+                    self.assertTrue(any(line.startswith(f"{part}: is GL's {part} ") and line.endswith("agrees at 1, 2, 4 cells")
+                                        for line in trip["lines"]), trip["lines"])
+                entries = {e["module"]: e for e in json.loads(Path(trip["report"]).read_text(encoding="utf-8"))["modules"]}
+                self.assertEqual(entries[name]["expression"], body_of(name))
+
+    def test_a_structure_over_a_word_its_callee_ties_round_trips(self) -> None:
+        trip = self.round_trip("incNot")
+        self.assertTrue(trip["passed"], trip["lines"])
+        self.assertTrue(trip["lines"][-1].startswith("incNot: is GL's incNot (("), trip["lines"])
+        entries = {e["module"]: e for e in json.loads(Path(trip["report"]).read_text(encoding="utf-8"))["modules"]}
+        self.assertEqual(entries["incNot"]["expression"], INC_NOT_BODY)
+        self.assertEqual(entries["incNot"]["array"]["facts"], [])
+        self.assertNotIn("C_0", (self.root / "design_incNot" / "incNot.sv").read_text(encoding="utf-8")
+                         .split("module incNot")[1])
+
+    def test_mutated_wiring_circuits_fail_the_round_trip(self) -> None:
+        mutants = {
+            "read_shifted_left": ("shiftLeft", "assign S[i + k] = A[i];", "assign S[i + k] = A[i + k];"),
+            "read_shifted_right": ("shiftRight", "assign R[j - k] = A[j];", "assign R[j - k] = A[j - k];"),
+            "condition_changed": ("shiftLeft", "if (i + k <= n) begin", "if (i + k < n) begin"),
+            "offset_changed": ("shiftRight", "if (n < i + k && i <= n) begin", "if (n < i - k && i <= n) begin"),
+            "targets_swapped": ("shiftLeft", None, None),
+        }
+        for label, (name, old, new) in mutants.items():
+            with self.subTest(mutant=label):
+                design = self.root / f"mutant_{label}"
+                design.mkdir()
+                line, compiled = self.hardware.compile_design(self.mpls, name, design)
+                self.assertTrue(compiled, line)
+                sv = design / f"{name}.sv"
+                text = sv.read_text(encoding="utf-8")
+                if old is None:
+                    old_text = "assign S[i] = 1'b0;"
+                    self.assertEqual(text.count(old_text), 1)
+                    self.assertEqual(text.count("assign S[i + k] = A[i];"), 1)
+                    text = text.replace(old_text, "@").replace("assign S[i + k] = A[i];", "assign S[i] = A[i];") \
+                        .replace("@", "assign S[i + k] = 1'b0;")
+                else:
+                    self.assertEqual(text.count(old), 1, old)
+                    text = text.replace(old, new)
+                sv.write_text(text, encoding="utf-8")
+                trip = rc.round_trip_design(sv, name, self.mpls, self.root / f"out_mutant_{label}", SUITE, EXECUTABLE)
+                self.assertFalse(trip["passed"], trip["lines"])
+                if label == "targets_swapped":
+                    self.assertRegex(trip["lines"][0], r"^shiftLeft: the round trip cannot read the circuit: shiftLeft: "
+                                                       r"(two loops set S\[\d\] at|a loop sets S\[\d\] at .*outside the word)")
+                else:
+                    self.assertTrue(trip["lines"][-1].startswith(f"{name}: is NOT GL's {name}: GL reads it as "),
+                                    trip["lines"])
+
+    def test_the_shifts_and_the_barrel_shifter_stage_round_trip(self) -> None:
+        shifts = "Yosys's circuit agrees at 1, 2, 4 cells, each with the shift amounts 0, 1, 2, 5"
+        for name, read in (("shiftLeft", "its clauses"), ("shiftRight", "its clauses"), ("bsStage", "its instances")):
+            with self.subTest(name=name):
+                trip = self.round_trip(name)
+                self.assertTrue(trip["passed"], trip["lines"])
+                self.assertTrue(trip["lines"][-1].startswith(f"{name}: is GL's {name} (("), trip["lines"])
+                self.assertTrue(trip["lines"][-1].endswith(f", read from {read}; {shifts}"), trip["lines"])
+                entries = {e["module"]: e for e in json.loads(Path(trip["report"]).read_text(encoding="utf-8"))["modules"]}
+                self.assertEqual(entries[name]["expression"], body_of(name))
+                self.assertEqual(entries[name]["array"]["shifts_checked"], [0, 1, 2, 5])
+                self.assertEqual(entries[name]["array"]["points_checked"],
+                                 [[cells, shift] for cells in (1, 2, 4) for shift in (0, 1, 2, 5)])
+        self.assertTrue(any(line.startswith("shiftLeft: is GL's shiftLeft ") and line.endswith(shifts)
+                            for line in trip["lines"]), trip["lines"])
+
+
+# Ladder 2's NOT word and subtractor as the compiler emits them; the subtractor is a structure of arrays.
+NOT_WORD = (HEAD.format(name="notWord", ports="    input  logic [n:0] A,\n    output logic [n:0] B")
+            + "    for (genvar i = 0; i <= n; i++) begin : gen_notGate\n"
+              "        notGate notGate_1 (.a(A[i]), .c(B[i]));\n    end\nendmodule\n")
+SUBTRACTOR = (HEAD.format(name="subtractor", ports="    input  logic [n:0] A,\n    input  logic [n:0] B,\n"
+                                                   "    output logic [n+1:1] C,\n    output logic [n:0] D")
+              + "    logic [n:0] E;\n\n    notWord #(.n(n)) notWord_1 (.A(B), .B(E));\n"
+                "    rippleCarry #(.n(n)) rippleCarry_1 (.A(A), .B(E), .C_0(1'b1), .C(C), .S(D));\nendmodule\n")
+NOT_GATE = {"ports": {"a": port("input", 2), "c": port("output", 3)}, "cells": {"n": cell("$_NOT_", A=2, Y=3)}}
+
+
+def not_word(count: int, first: int = 2, out: int = 20) -> dict:
+    """The NOT word of `count` cells as Yosys writes it: A is nets first.., B nets out.."""
+    cells = {f"gen_notGate[{k}].notGate_1": cell("notGate", a=first + k, c=out + k) for k in range(count)}
+    return {"ports": {"A": word("input", range(first, first + count)), "B": word("output", range(out, out + count))},
+            "cells": cells}
+
+
+def subtractor(count: int) -> dict:
+    """The subtractor of `count` cells: A nets 100.., B nets 200.., C (from 1) 300.., D 400.., the inner E 500.."""
+    span = lambda start: list(range(start, start + count))  # noqa: E731
+    return {"ports": {"A": word("input", span(100)), "B": word("input", span(200)), "C": word("output", span(300), 1),
+                      "D": word("output", span(400))},
+            "cells": {"notWord_1": {"hide_name": 0, "type": "notWord", "parameters": {}, "attributes": {},
+                                    "connections": {"A": span(200), "B": span(500)}},
+                      "rippleCarry_1": {"hide_name": 0, "type": "rippleCarry", "parameters": {}, "attributes": {},
+                                        "connections": {"A": span(100), "B": span(500), "C_0": ["1"], "C": span(300),
+                                                        "S": span(400)}}}}
+
+
+class StructureOfArraysTest(unittest.TestCase):
+    """A structure of arrays read from its source, stated over its callees, checked against Yosys's circuit."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="gl_revc_soa_"))
+        self.source = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                                  GATES_SV + EMITTED.split("// rippleCarry.mpl")[1].split("\n", 1)[1] + NOT_WORD + SUBTRACTOR)
+        self.modules = rc.load_circuit(write_circuit(self.folder, dict(
+            BIT_MODULES, notGate=NOT_GATE, notWord=not_word(4, 200, 500), rippleCarry=ripple(4), subtractor=subtractor(4))))
+
+    def test_the_source_reads_the_structure_its_inner_word_and_its_instances(self) -> None:
+        read = self.source["subtractor"]
+        self.assertIsInstance(read, rc.SourceStructure)
+        self.assertEqual((read.parameter, read.shift, read.order, read.bits), ("n", None, ["A", "B", "C", "D"], {}))
+        self.assertEqual({name: (w.direction, w.high, w.low) for name, w in read.words.items()},
+                         {"A": ("input", 0, 0), "B": ("input", 0, 0), "C": ("output", 1, 1), "D": ("output", 0, 0),
+                          "E": ("inner", 0, 0)})
+        self.assertEqual([(i.callee, i.name, i.parameters, i.pins) for i in read.instances],
+                         [("notWord", "notWord_1", {"n": "n"}, {"A": ("name", "B"), "B": ("name", "E")}),
+                          ("rippleCarry", "rippleCarry_1", {"n": "n"},
+                           {"A": ("name", "A"), "B": ("name", "E"), "C_0": ("const", "i1"), "C": ("name", "C"),
+                            "S": ("name", "D")})])
+        self.assertIsInstance(self.source["rippleCarry"], rc.SourceArray)
+
+    def test_the_statement_of_the_subtractor_is_its_mpl(self) -> None:
+        items = {item.module.name: item for item in rc.recover(self.modules, "subtractor", self.source)}
+        item = items["subtractor"]
+        self.assertEqual((item.kind, item.top, item.shift, item.cells), ("array_structure", "n", None, 4))
+        self.assertEqual(item.parameters, ["N", "s", "+", "i0", "i1", "n", "A", "B", "C", "D"])
+        self.assertEqual([(w.port, w.name, w.long, w.direction) for w in item.array.words],
+                         [("A", "A", False, "input"), ("B", "B", False, "input"), ("C", "C", True, "output"),
+                          ("D", "D", False, "output"), ("E", "E", False, "inner")])
+        self.assertEqual(item.array.facts, [(("zero",), "i1", "C")])
+        self.assertEqual(rc.port_roles(item), {"A": ("word", "A", "whole"), "B": ("word", "B", "whole"),
+                                               "C": ("word", "C", "rest"), "D": ("word", "D", "whole")})
+        self.assertEqual(rc.port_roles(items["rippleCarry"])["C_0"], ("word", "C", "zero"))
+        items["notWord"].compact = "(notWord[N,+,i0,i1,n,A,B])"
+        items["rippleCarry"].compact = RIPPLE_COMPACT
+        self.assertEqual(rc.structure_body(item.array, items, "n"), body_of("subtractor"))
+        self.assertEqual(self.source["subtractor"].checked, [4])
+
+    def test_yosys_circuit_is_checked_against_the_instances(self) -> None:
+        def differs(pattern: str, circuit: dict) -> None:
+            modules = rc.load_circuit(write_circuit(self.folder, dict(BIT_MODULES, subtractor=circuit)))
+            with self.assertRaisesRegex(AssertionError, pattern):
+                rc.structure_instance(self.source["subtractor"], modules["subtractor"], modules)
+
+        self.assertEqual(rc.structure_instance(self.source["subtractor"], self.modules["subtractor"], self.modules), 3)
+        open_carry = subtractor(3)
+        open_carry["cells"]["rippleCarry_1"]["connections"]["C_0"] = ["0"]
+        differs("no cell of rippleCarry meets the instance rippleCarry_1", open_carry)
+        crossed = subtractor(3)
+        crossed["cells"]["notWord_1"]["connections"]["A"] = list(range(100, 103))
+        differs("no cell of notWord meets the instance notWord_1", crossed)
+        other = subtractor(3)
+        other["cells"]["notWord_1"]["type"] = "rippleCarry"
+        differs("its cells are", other)
+
+    def test_yosys_names_a_parametrized_module_by_its_source(self) -> None:
+        paramod = "$paramod\\notWord\\n=s32'00000000000000000000000000000011"
+        paramod2 = "$paramod\\notWord\\n=s32'00000000000000000000000000000001"
+        circuit = dict(BIT_MODULES, notGate=NOT_GATE,
+                       **{paramod: dict(not_word(4), attributes={"hdlname": "notWord"},
+                                        parameter_default_values={"n": format(3, "032b")})},
+                       top={"ports": {"X": word("input", [2, 3, 4, 5]), "Y": word("output", [6, 7, 8, 9])},
+                            "cells": {"u": {"hide_name": 0, "type": paramod, "parameters": {}, "attributes": {},
+                                            "connections": {"A": [2, 3, 4, 5], "B": [6, 7, 8, 9]}}}})
+        modules = rc.load_circuit(write_circuit(self.folder, circuit))
+        self.assertIn("notWord", modules)
+        self.assertNotIn(paramod, modules)
+        self.assertEqual(modules["top"].cells[0].type, "notWord")
+        self.assertEqual(modules["top"].cells[0].callee_parameters, {"n": 3})
+        self.assertEqual(len(modules["notWord"].all_elaborations()), 1)
+        twice = dict(circuit, **{paramod2: dict(not_word(2), attributes={"hdlname": "notWord"},
+                                                parameter_default_values={"n": format(1, "032b")})})
+        grouped = rc.load_circuit(write_circuit(self.folder, twice))
+        self.assertEqual(len(grouped["notWord"].all_elaborations()), 2)
+        self.assertEqual([len(m.ports[0].bits) for m in grouped["notWord"].all_elaborations()], [4, 2])
+        # check_circuit checks every elaboration of a multi-$paramod source module.
+        source = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), GATES_SV + NOT_WORD)
+        rc.check_circuit(source, grouped)
+        self.assertEqual(source["notWord"].checked, [4, 2])
+        # Without source, a module elaborated twice with two parameter values is still refused in recover.
+        with self.assertRaisesRegex(rc.Unsupported, "notWord: elaborated twice in one circuit"):
+            rc.recover(grouped, "notWord", None)
+
+    def test_sources_that_are_no_structure_of_arrays_are_defined_results(self) -> None:
+        def refused(pattern: str, text: str) -> None:
+            with self.assertRaisesRegex(rc.Unsupported, pattern):
+                read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), text)
+
+        refused("the parameter \\.n\\(k\\) is not passed on by name as a parameter of the module",
+                SUBTRACTOR.replace("notWord #(.n(n))", "notWord #(.n(k))"))
+        refused(r"the connection \.A\(B\[0\]\) is no port or inner word of subtractor, whole",
+                SUBTRACTOR.replace(".A(B)", ".A(B[0])"))
+        refused("the word ranges name \\['k', 'n'\\]; a structure of arrays has one top index",
+                SUBTRACTOR.replace("parameter int n = 0", "parameter int n = 0,\n    parameter int k = 0")
+                .replace("logic [n:0] E;", "logic [k:0] E;"))
+        refused("is not read in a structure of arrays", SUBTRACTOR.replace("    logic [n:0] E;", "    assign D = A;\n    logic [n:0] E;"))
+
+    def test_structure_definition_names_the_roles_through_its_callees(self) -> None:
+        known = {name: (split_mpl_definition((DEFINITIONS / f"{name}.mpl").read_text(encoding="utf-8"), name)[0],
+                        rc.array_definition(split_mpl_definition((DEFINITIONS / f"{name}.mpl").read_text(encoding="utf-8"),
+                                                                 name)[0], body_of(name)))
+                 for name in ("notWord", "rippleCarry", "halfAdderChain", "xnorWord", "andChain")}
+        params = lambda name: split_mpl_definition((DEFINITIONS / f"{name}.mpl").read_text(encoding="utf-8"), name)[0]  # noqa: E731
+        self.assertEqual(rc.structure_definition(params("subtractor"), body_of("subtractor"), known),
+                         {"set": "N", "plus": "+", "successor": "s", "top": "n", "shift": None,
+                          "words": ["A", "B", "C", "D"], "bits": [], "ports": ["A", "B", "C", "D"]})
+        self.assertEqual(rc.structure_definition(params("eqComparator"), body_of("eqComparator"), known)["ports"],
+                         ["A", "B", "E"])
+        self.assertEqual(rc.structure_definition(params("incrementer"), body_of("incrementer"), known)["top"], "n")
+        self.assertIsNone(rc.structure_definition(params("muxCell"), body_of("muxCell"), known))
+        self.assertIsNone(rc.structure_definition(params("subtractor"), body_of("subtractor"), {}))
+        self.assertIsNone(rc.structure_definition(params("subtractor"), body_of("subtractor").replace("(in2[i0,i1,C])",
+                                                                                                    "(in2[n,i1,C])"), known))
+
+
+# Ladder 2's shifts as the compiler emits them: wiring arrays with the top index n and the shift amount k.
+SHIFT_HEAD = "module {name} #(\n    parameter int n = 0,\n    parameter int k = 0\n) (\n{ports}\n);\n"
+SHIFT_LEFT = (SHIFT_HEAD.format(name="shiftLeft", ports="    input  logic [n:0] A,\n    output logic [n:0] S")
+              + "    for (genvar i = 0; i <= n; i++) begin : gen_S_1\n        if (i < k && i <= n) begin\n"
+                "            assign S[i] = 1'b0;\n        end\n    end\n"
+                "    for (genvar i = 0; i <= n; i++) begin : gen_S_2\n        if (i + k <= n) begin\n"
+                "            assign S[i + k] = A[i];\n        end\n    end\nendmodule\n")
+SHIFT_RIGHT = (SHIFT_HEAD.format(name="shiftRight", ports="    input  logic [n:0] A,\n    output logic [n:0] R")
+               + "    for (genvar i = 0; i <= n; i++) begin : gen_R_1\n        if (n < i + k && i <= n) begin\n"
+                 "            assign R[i] = 1'b0;\n        end\n    end\n"
+                 "    for (genvar j = 0; j <= n; j++) begin : gen_R_2\n        if (k <= j) begin\n"
+                 "            assign R[j - k] = A[j];\n        end\n    end\nendmodule\n")
+
+
+def shift_left(count: int, k: int) -> dict:
+    """The left shift of `count` elements by `k` as Yosys writes it: A nets 2.., S constants and A's nets, no cell."""
+    a = list(range(2, 2 + count))
+    return {"ports": {"A": word("input", a), "S": word("output", ["0" if i < k else a[i - k] for i in range(count)])},
+            "cells": {}, "parameter_default_values": {"n": format(count - 1, "032b"), "k": format(k, "032b")}}
+
+
+class WiringTest(unittest.TestCase):
+    """A wiring array read from its source, stated as its clauses, checked against Yosys's circuit."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="gl_revc_wiring_"))
+        self.source = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), SHIFT_LEFT + SHIFT_RIGHT)
+
+    def test_the_source_reads_the_clauses_of_both_shifts(self) -> None:
+        left = self.source["shiftLeft"]
+        self.assertIsInstance(left, rc.SourceWiring)
+        self.assertEqual((left.parameter, left.shift, left.order), ("n", "k", ["A", "S"]))
+        self.assertEqual(left.clauses, [
+            rc.SourceClause("i", [(("loop", 0), "<", ("param", "k")), (("loop", 0), "<=", ("param", "n"))],
+                            ("S", ("loop", 0)), ("const", "i0")),
+            rc.SourceClause("i", [(("loop", 1), "<=", ("param", "n"))], ("S", ("loop", 1)), ("word", "A", ("loop", 0)))])
+        self.assertEqual(self.source["shiftRight"].clauses[1],
+                         rc.SourceClause("j", [(("param", "k"), "<=", ("loop", 0))], ("R", ("loop", -1)),
+                                         ("word", "A", ("loop", 0))))
+
+    def test_the_statements_of_the_shifts_are_their_mpls(self) -> None:
+        modules = rc.load_circuit(write_circuit(self.folder, {"shiftLeft": shift_left(4, 1)}))
+        item = rc.recover(modules, "shiftLeft", self.source)[-1]
+        self.assertEqual((item.kind, item.top, item.shift, item.cells), ("wiring", "n", "k", 4))
+        self.assertEqual(item.parameters, ["N", "s", "+", "i0", "i1", "n", "k", "A", "S"])
+        self.assertEqual(rc.wiring_body(item.array, "n"), body_of("shiftLeft"))
+        self.assertEqual((self.source["shiftLeft"].checked, self.source["shiftLeft"].shifts), ([4], [1]))
+        self.assertEqual(rc.port_roles(item), {"A": ("word", "A", "whole"), "S": ("word", "S", "whole")})
+        right = rc.wiring_statement(self.source["shiftRight"], {"A": "A", "R": "R"}, "n", "k")
+        self.assertEqual(rc.wiring_body(right, "n"), body_of("shiftRight"))
+        self.assertEqual(rc.wiring_clause_text(self.source["shiftLeft"].clauses[0], {"A": "B", "S": "T"},
+                                               {"n": "m", "k": "d"}, "d"),
+                         "(>[i](strictOrder[N,+,i,d])(>[](preorder[N,+,i,m])(in2[i,i0,T])))")
+
+    def test_yosys_circuit_is_checked_against_the_clauses_at_every_shift_amount(self) -> None:
+        def check(circuit: dict) -> int:
+            modules = rc.load_circuit(write_circuit(self.folder, {"shiftLeft": circuit}))
+            return rc.wiring_instance(self.source["shiftLeft"], modules["shiftLeft"], modules)
+
+        for k in range(6):
+            self.assertEqual(check(shift_left(4, k)), 3)
+        self.assertEqual(check(shift_left(1, 1)), 0)
+        self.assertEqual(self.source["shiftLeft"].shifts, [0, 1, 2, 3, 4, 5, 1])
+        wrong = shift_left(4, 1)
+        wrong["ports"]["S"]["bits"][0] = "1"
+        with self.assertRaisesRegex(AssertionError, r"S\[0\] is '1', the loops say '0'"):
+            check(wrong)
+        crossed = shift_left(4, 1)
+        crossed["ports"]["S"]["bits"][1:3] = crossed["ports"]["S"]["bits"][2:0:-1]
+        with self.assertRaisesRegex(AssertionError, r"S\[1\] is 3, the loops say 2"):
+            check(crossed)
+        gated = dict(shift_left(4, 1), cells={"g": cell("$_NOT_", A=2, Y=9)})
+        with self.assertRaisesRegex(AssertionError, "it has cells"):
+            check(gated)
+        merged = shift_left(4, 1)
+        merged["ports"]["A"]["bits"][3] = 2
+        with self.assertRaisesRegex(AssertionError, "an input word's bit is a constant or another input's net"):
+            check(merged)
+
+    def test_sources_that_are_no_wiring_array_are_defined_results(self) -> None:
+        def refused(pattern: str, text: str) -> None:
+            with self.assertRaisesRegex(rc.Unsupported, pattern):
+                read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), text)
+
+        refused("the condition i\+k!=n is no comparison < or <=", SHIFT_LEFT.replace("i + k <= n", "i + k != n"))
+        refused("i\+1 is not the loop index i, i \+ k, i - k, n or k", SHIFT_LEFT.replace("S[i + k] = A[i]", "S[i + 1] = A[i]"))
+        refused("sets an element to ~A\[i\], no element of an input word and no bit constant",
+                SHIFT_LEFT.replace("= A[i];", "= ~A[i];"))
+        refused("the port S is no word \[n:0\]", SHIFT_LEFT.replace("output logic [n:0] S", "output logic [n+1:0] S"))
+        refused("sets A\[i\], no element of an output word", SHIFT_LEFT.replace("assign S[i] = 1'b0", "assign A[i] = 1'b0"))
+
+    def test_source_term_wiring_element_source_text_kinds_and_shift_name(self) -> None:
+        minus = {"kind": "SubtractExpression", "left": name_node("i"), "operatorToken": "-", "right": name_node("k")}
+        self.assertEqual(rc.source_term(name_node("i"), "i", "n", "k", "x"), ("loop", 0))
+        self.assertEqual(rc.source_term(plus_node(name_node("k"), name_node("i")), "i", "n", "k", "x"), ("loop", 1))
+        self.assertEqual(rc.source_term(minus, "i", "n", "k", "x"), ("loop", -1))
+        self.assertEqual(rc.source_term({"kind": "ParenthesizedExpression", "expression": name_node("n")}, "i", "n", "k", "x"),
+                         ("param", "n"))
+        with self.assertRaisesRegex(rc.Unsupported, "x: i\\+1 is not the loop index i, i \\+ k, i - k, n or k"):
+            rc.source_term(plus_node(name_node("i"), number_node("1")), "i", "n", "k", "x")
+        with self.assertRaisesRegex(rc.Unsupported, "x: i-k is not the loop index i or n$"):
+            rc.source_term(minus, "i", "n", None, "x")
+        self.assertEqual(rc.wiring_element(element_node("S", plus_node(name_node("i"), name_node("k"))), "i", "n", "k", "x"),
+                         ("S", ("loop", 1)))
+        self.assertIsNone(rc.wiring_element(name_node("S"), "i", "n", "k", "x"))
+        self.assertEqual(rc.source_text_kinds([{"kind": "A", "x": {"kind": "B", "y": ["t", {"kind": "C"}]}}, "u"]),
+                         {"A", "B", "C"})
+        self.assertEqual(rc.shift_name({"A": "A"}, "n"), "k")
+        self.assertEqual(rc.shift_name({"A": "A", "k": "k"}, "n"), "shift")
+
+    def test_wiring_definition_names_the_shift_amount(self) -> None:
+        params = lambda name: split_mpl_definition((DEFINITIONS / f"{name}.mpl").read_text(encoding="utf-8"), name)[0]  # noqa: E731
+        self.assertEqual(rc.wiring_definition(params("shiftLeft"), body_of("shiftLeft")),
+                         {"successor": None, "shift": "k", "set": "N", "plus": "+", "top": "n", "words": ["A", "S"],
+                          "bits": [], "ports": ["A", "S"]})
+        self.assertEqual(rc.wiring_definition(params("shiftRight"), body_of("shiftRight"))["ports"], ["A", "R"])
+        self.assertIsNone(rc.array_definition(params("shiftLeft"), body_of("shiftLeft")))
+        self.assertIsNone(rc.wiring_definition(params("rippleCarry"), body_of("rippleCarry")))
+        self.assertIsNone(rc.wiring_definition(params("muxCell"), body_of("muxCell")))
+        known = {name: (params(name), rc.array_definition(params(name), body_of(name)) or
+                        rc.wiring_definition(params(name), body_of(name))) for name in ("shiftLeft", "muxWord")}
+        self.assertEqual(rc.structure_definition(params("bsStage"), body_of("bsStage"), known),
+                         {"set": "N", "plus": "+", "successor": None, "top": "n", "shift": "k", "words": ["A", "T"],
+                          "bits": ["q"], "ports": ["q", "A", "T"]})
+
+
+class WiringReadIndexTest(unittest.TestCase):
+    """A wiring loop's statement says where it reads; the circuit check, the undriven and the malformed elements."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="gl_revc_read_"))
+        self.mutant = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                                  SHIFT_LEFT.replace("assign S[i + k] = A[i];", "assign S[i + k] = A[i + k];"))["shiftLeft"]
+        self.gap = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                               SHIFT_LEFT.replace("if (i + k <= n)", "if (i + k < n)"))["shiftLeft"]
+        self.twice = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                                 SHIFT_LEFT.replace("if (i < k && i <= n)", "if (i <= k && i <= n)"))["shiftLeft"]
+
+    def check(self, read, circuit: dict) -> int:
+        modules = rc.load_circuit(write_circuit(self.folder, {"shiftLeft": circuit}))
+        return rc.wiring_instance(read, modules["shiftLeft"], modules)
+
+    def test_a_read_away_from_the_loop_index_is_stated_where_it_reads(self) -> None:
+        self.assertEqual(rc.wiring_clause_text(self.mutant.clauses[1], {"A": "A", "S": "S"}, {"n": "n", "k": "k"}, "k"),
+                         "(>[i,j](in3[i,k,j,+])(>[a](in2[j,a,A])(>[](preorder[N,+,j,n])(in2[j,a,S]))))")
+        self.assertNotEqual(rc.wiring_body(rc.wiring_statement(self.mutant, {"A": "A", "S": "S"}, "n", "k"), "n"),
+                            body_of("shiftLeft"))
+        right = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                            SHIFT_RIGHT.replace("= A[j];", "= A[j - k];"))["shiftRight"]
+        self.assertEqual(rc.wiring_clause_text(right.clauses[1], {"A": "A", "R": "R"}, {"n": "n", "k": "k"}, "k"),
+                         "(>[i,j](in3[i,k,j,+])(>[a](in2[i,a,A])(in2[i,a,R])))")
+
+    def test_the_circuit_check_reads_the_value_at_the_sources_index(self) -> None:
+        # The mutant's own circuit at n = 3, k = 1: S = 0, A[2], A[3], A[4 is outside]; with the right shift's nets it fails.
+        mutant = {"ports": {"A": word("input", [2, 3, 4, 5]), "S": word("output", ["0", 3, 4, 5])}, "cells": {},
+                  "parameter_default_values": {"n": format(3, "032b"), "k": format(1, "032b")}}
+        self.assertEqual(self.check(self.mutant, mutant), 3)
+        with self.assertRaisesRegex(AssertionError, r"S\[1\] is 2, the loops say 3"):
+            self.check(self.mutant, shift_left(4, 1))
+
+    def test_an_element_no_loop_sets_must_be_an_undriven_net(self) -> None:
+        undriven = shift_left(4, 1)
+        undriven["ports"]["S"]["bits"][3] = 9
+        self.assertEqual(self.check(self.gap, undriven), 3)
+        with self.assertRaisesRegex(AssertionError, r"no loop sets S\[3\] at n = 3, k = 1, yet it is 4, not an undriven net"):
+            self.check(self.gap, shift_left(4, 1))
+
+    def test_a_source_that_drives_an_element_twice_or_outside_its_word_is_unsupported(self) -> None:
+        with self.assertRaisesRegex(rc.Unsupported, r"shiftLeft: two loops set S\[1\] at n = 3, k = 1; an element has one "
+                                                    r"driver"):
+            self.check(self.twice, shift_left(4, 1))
+        outside = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)),
+                              SHIFT_LEFT.replace("if (i + k <= n) begin", "if (i <= n) begin"))["shiftLeft"]
+        with self.assertRaisesRegex(rc.Unsupported, r"shiftLeft: a loop sets S\[4\] at n = 3, k = 1, outside the word"):
+            self.check(outside, shift_left(4, 1))
+
+    def test_check_circuit_checks_every_module_of_words_the_circuit_holds(self) -> None:
+        source = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=self.folder)), SHIFT_LEFT + SHIFT_RIGHT)
+        modules = rc.load_circuit(write_circuit(self.folder, {"shiftLeft": shift_left(2, 1)}))
+        rc.check_circuit(source, modules)
+        self.assertEqual((source["shiftLeft"].checked, source["shiftLeft"].shifts, source["shiftRight"].checked), ([2], [1], []))
+        wrong = shift_left(2, 1)
+        wrong["ports"]["S"]["bits"][0] = "1"
+        with self.assertRaisesRegex(AssertionError, r"S\[0\] is '1', the loops say '0'"):
+            rc.check_circuit(source, rc.load_circuit(write_circuit(self.folder, {"shiftLeft": wrong})))
+
+
+class NamedDefinitionsTest(unittest.TestCase):
+    """The MPLs the reverse compiler writes by name must mean in the folder what it writes them for."""
+
+    def test_the_named_definitions_are_the_folders_today(self) -> None:
+        for name, (parameters, body) in rc.NAMED_DEFINITIONS.items():
+            with self.subTest(name=name):
+                own_parameters, own_body = split_mpl_definition((DEFINITIONS / f"{name}.mpl").read_text(encoding="utf-8"),
+                                                                name)
+                self.assertEqual((own_parameters, re.sub(r"\s+", "", own_body)), (parameters, body))
+        rc.check_named_definitions(DEFINITIONS, list(rc.NAMED_DEFINITIONS))
+
+    def test_a_folder_that_defines_one_otherwise_or_lacks_it_is_unsupported(self) -> None:
+        changed = {"sequence": "(sequence[N,+,n,seq,m]) :=\n!(>[I](interval[N,+,n,m,I])!(fXY[seq,I,N]))\n",
+                   "strictOrder": "(strictOrder[N,+,n,m]) :=\n(preorder[N,+,n,m])\n",
+                   "preorder": "(preorder[N,+,n,m]) :=\n!(>[p](in[p,N])!(in3[m,p,n,+]))\n"}
+        for name, text in changed.items():
+            with self.subTest(name=name):
+                folder = Path(tempfile.mkdtemp(prefix="gl_revc_named_"))
+                (folder / f"{name}.mpl").write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(rc.Unsupported, rf"^{name}: the MPL folder defines \({re.escape(name)}\["
+                                                            rf".*; the reverse compiler writes {name} with the meaning"):
+                    rc.check_named_definitions(folder, [name])
+        with self.assertRaisesRegex(rc.Unsupported, "preorder: the MPL folder has no preorder.mpl"):
+            rc.check_named_definitions(Path(tempfile.mkdtemp(prefix="gl_revc_named_")), ["preorder"])
+
+
+class StructureDirectTest(unittest.TestCase):
+    """source_structure and structure_statement called directly."""
+
+    def test_source_structure_reads_one_module_of_the_syntax_tree(self) -> None:
+        folder = Path(tempfile.mkdtemp(prefix="gl_revc_direct_"))
+        design = folder / "design.sv"
+        design.write_text(NOT_WORD + SUBTRACTOR, encoding="utf-8")
+        tree = rc.source_tree(design, folder / "source", SUITE)
+        module = next(member for unit in tree["syntaxTrees"] for member in unit["root"]["members"]
+                      if isinstance(member, dict) and member.get("kind") == "ModuleDeclaration"
+                      and member["header"]["name"] == "subtractor")
+        read = rc.source_structure(module)
+        self.assertEqual((read.module, read.parameter, read.shift, read.order), ("subtractor", "n", None, ["A", "B", "C", "D"]))
+        self.assertEqual([(i.callee, i.name) for i in read.instances], [("notWord", "notWord_1"), ("rippleCarry", "rippleCarry_1")])
+
+    def test_structure_statement_maps_each_instance_onto_its_callee(self) -> None:
+        folder = Path(tempfile.mkdtemp(prefix="gl_revc_direct_"))
+        source = read_source(Path(tempfile.mkdtemp(prefix="gl_revc_sv_", dir=folder)),
+                             GATES_SV + EMITTED.split("// rippleCarry.mpl")[1].split("\n", 1)[1] + NOT_WORD + SUBTRACTOR)
+        modules = rc.load_circuit(write_circuit(folder, dict(
+            BIT_MODULES, notGate=NOT_GATE, notWord=not_word(4, 200, 500), rippleCarry=ripple(4), subtractor=subtractor(4))))
+        items = {item.module.name: item for item in rc.recover(modules, "rippleCarry", source)}
+        items.update({item.module.name: item for item in rc.recover(modules, "notWord", source)})
+        net = rc.structure_statement(source["subtractor"], {"A": "A", "B": "B", "C": "C", "D": "D"}, "n", None, items)
+        self.assertEqual([(a.callee, a.drives, a.reads) for a in net.applications],
+                         [("notWord", ["E"], []), ("rippleCarry", [], ["E"])])
+        self.assertEqual(net.applications[1].variables["C"], "C")
+        self.assertEqual(net.facts, [(("zero",), "i1", "C")])
+        with self.assertRaisesRegex(rc.Unsupported, "the instance notWord_1 of notWord is no module of words"):
+            rc.structure_statement(source["subtractor"], {"A": "A", "B": "B", "C": "C", "D": "D"}, "n", None,
+                                   {"rippleCarry": items["rippleCarry"]})
+
+
+class LadderThreeDirectTest(unittest.TestCase):
+    """Direct unit tests for HWD ladder 3 reverse-compiler helpers: guarded arrays, untyped words, and prefix structures."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="gl_revc_l3_"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_source_header_parameters_unwrap_and_parse_mod_zero(self) -> None:
+        header = {"parameters": {"declarations": [
+            {"declarators": [{"name": "n", "initializer": {"expr": number_node("0")}},
+                             {"name": "k", "initializer": {"expr": number_node("1")}}]}]}}
+        self.assertEqual(rc.source_header_parameters(header, "m"), [("n", 0), ("k", 1)])
+        bad_header = {"parameters": {"declarations": [
+            {"declarators": [{"name": "k", "initializer": {"expr": name_node("n")}}]}]}}
+        with self.assertRaisesRegex(rc.Unsupported, "is not an integer literal"):
+            rc.source_header_parameters(bad_header, "m")
+        wrapped = {"kind": "ParenthesizedExpression", "expression": name_node("i")}
+        self.assertEqual(rc._unwrap_source_node(wrapped), name_node("i"))
+        div_node = {"kind": "EqualityExpression",
+                    "left": {"kind": "ModExpression", "left": name_node("i"), "right": name_node("e")},
+                    "right": number_node("0")}
+        self.assertEqual(rc._parse_mod_zero(div_node, "i", ["k", "e"]), ("div", None, "e"))
+        lower_node = {"kind": "EqualityExpression",
+                      "left": {"kind": "ModExpression",
+                               "left": {"kind": "SubtractExpression", "left": name_node("i"), "right": name_node("k")},
+                               "right": name_node("e")},
+                      "right": number_node("0")}
+        self.assertEqual(rc._parse_mod_zero(lower_node, "i", ["k", "e"]), ("lower_div_mod", "k", "e"))
+        self.assertIsNone(rc._parse_mod_zero(name_node("i"), "i", ["k", "e"]))
+        self.assertEqual(rc.modulus_name({"X": "X"}, "n", "k"), "e")
+        self.assertEqual(rc.modulus_name({"e": "e"}, "n", "k"), "mod")
+
+    def test_untyped_forms_and_sum_word_array_definition(self) -> None:
+        params, body = split_mpl_definition((DEFINITIONS / "sumWord.mpl").read_text(encoding="utf-8"), "sumWord")
+        roles = rc.array_definition(params, re.sub(r"\s+", "", body))
+        self.assertEqual(roles, {"successor": None, "shift": None, "set": "N", "plus": "+", "top": "n",
+                                 "words": ["A", "B", "C", "T"], "bits": [], "ports": ["A", "B", "C", "T"]})
+        net = rc.ArrayNet("sumBit", [rc.ArrayWord("A", "A", False, 0, "input"),
+                                     rc.ArrayWord("B", "B", False, 1, "input"),
+                                     rc.ArrayWord("C", "C", False, 2, "input"),
+                                     rc.ArrayWord("T", "T", False, 3, "output")], {})
+        self.assertEqual(rc.untyped_forms(net), [frozenset(), frozenset({"A"}), frozenset({"B"}), frozenset({"C"})])
+        net_with_witness = rc.ArrayNet("sumBit", net.words, {}, witness="C")
+        self.assertEqual(rc.untyped_forms(net_with_witness), [frozenset()])
+
+    def test_guarded_array_definition_and_structure_definition_on_ladder3(self) -> None:
+        def load_mpl(name: str):
+            params, body = split_mpl_definition((DEFINITIONS / f"{name}.mpl").read_text(encoding="utf-8"), name)
+            return params, re.sub(r"\s+", "", body)
+
+        self.assertEqual(rc.guarded_array_definition(*load_mpl("prefixLevel")),
+                         {"successor": None, "shift": "k", "set": "N", "plus": "+", "top": "n",
+                          "words": ["X", "Z", "H", "Q"], "bits": [], "ports": ["X", "Z", "H", "Q"]})
+        self.assertEqual(rc.guarded_array_definition(*load_mpl("classLevel")),
+                         {"successor": None, "shift": "k", "set": "N", "plus": "+", "top": "n",
+                          "multiply": "*", "modulus": "e",
+                          "words": ["X", "Z", "H", "Q"], "bits": [], "ports": ["X", "Z", "H", "Q"]})
+        self.assertEqual(rc.guarded_array_definition(*load_mpl("downLevel")),
+                         {"successor": None, "shift": "k", "set": "N", "plus": "+", "top": "n",
+                          "multiply": "*", "modulus": "e",
+                          "words": ["X", "Z", "G", "H"], "bits": [], "ports": ["X", "Z", "G", "H"]})
+        self.assertIsNone(rc.guarded_array_definition(*load_mpl("rippleCarry")))
+        self.assertIsNone(rc.guarded_array_definition(*load_mpl("shiftLeft")))
+        self.assertIsNone(rc.guarded_array_definition(*load_mpl("loCell")))
+
+        known = {}
+        for name in ("generateWord", "propagateWord", "sumWord"):
+            p, b = load_mpl(name)
+            known[name] = (p, rc.array_definition(p, b))
+        for name in ("prefixLevel", "classLevel", "downLevel"):
+            p, b = load_mpl(name)
+            known[name] = (p, rc.guarded_array_definition(p, b))
+        for name in ("ks1", "ks2", "ks3", "ksAdder3", "bk1", "bk2", "bk3", "bkAdder3"):
+            p, b = load_mpl(name)
+            roles = rc.structure_definition(p, b, known)
+            self.assertIsNotNone(roles, name)
+            known[name] = (p, roles)
+        self.assertEqual(known["ks1"][1]["computed"], "e")
+        self.assertEqual(known["ksAdder3"][1]["ports"], ["A", "B", "c", "H", "T"])
+        self.assertEqual(known["bk1"][1]["computed"], "t")
+        self.assertEqual(known["bk2"][1]["multiply"], "*")
+        self.assertEqual(known["bkAdder3"][1]["ports"], ["A", "B", "c", "H", "T"])
+
+    def test_guarded_array_source_statement_helpers_bodies_and_instance(self) -> None:
+        from configurator import hardware
+        design = self.folder / "design"
+        design.mkdir()
+        line, compiled = hardware.compile_design(DEFINITIONS, "downLevel", design)
+        self.assertTrue(compiled, line)
+        tree = rc.source_tree(design / "downLevel.sv", self.folder / "src", SUITE)
+        mod_node = next(m for u in tree["syntaxTrees"] for m in u["root"]["members"]
+                        if isinstance(m, dict) and m.get("kind") == "ModuleDeclaration" and m["header"]["name"] == "downLevel")
+        ga = rc.source_guarded_array(mod_node)
+        self.assertEqual((ga.module, ga.parameter, ga.shift, ga.modulus, ga.shift_default), ("downLevel", "n", "k", "e", 1))
+        self.assertEqual(len(ga.clauses), 2)
+        self.assertEqual(ga.clauses[0].conditions, [rc.SourceGuardedCondition("div", modulus="e")])
+        self.assertEqual(ga.clauses[1].conditions, [rc.SourceGuardedCondition("lower_div", shift="k", modulus="e")])
+        # Guarded array without k <= i before ((i - k) % e) == 0 is refused.
+        bad_sv = (design / "downLevel.sv").read_text(encoding="utf-8").replace(
+            "(k <= i) && (((i - k) % e) == 0)", "(((i - k) % e) == 0)")
+        bad_dir = self.folder / "bad_ga"
+        bad_dir.mkdir()
+        with self.assertRaisesRegex(rc.Unsupported, "requires k <= i"):
+            read_source(bad_dir, bad_sv)
+        # Check guarded_array_statement, guarded_array_helper_bodies, guarded_array_bodies, guarded_array_instance.
+        circuit_path = rc.circuit_from_sv(design / "downLevel.sv", "downLevel", self.folder / "circ", SUITE,
+                                          {"n": 3, "k": 1, "e": 2})
+        modules = rc.load_circuit(circuit_path)
+        self.assertEqual(rc.guarded_array_instance(ga, modules["downLevel"], modules), 3)
+        self.assertEqual((ga.checked, ga.shifts, ga.moduli), ([4], [1], [2]))
+        net = rc.guarded_array_statement(ga, {"X": "X", "Z": "Z", "G": "G", "H": "H"}, "n", "k", "e")
+        self.assertTrue(net.uses_multiply and net.uses_lower_div)
+        carry_item = rc.Recovered(modules["carryCell"], "netlist", rc.variable_names(modules["carryCell"]),
+                                  compact="(carryCell[i0,i1,g,p,c,y])")
+        idx_var, out_pairs, cands = rc.guarded_array_helper_bodies(net, 1, {"carryCell": carry_item})
+        self.assertEqual((idx_var, out_pairs, len(cands)), ("i", [("H", "h")], 2))
+        self.assertIn("(preorder[N,*,e,l])", cands[1])
+        bodies = rc.guarded_array_bodies(net, "n", {1: (idx_var, out_pairs, "(finCell[N,i0,i1,+,*,k,e,i,X,Z,G,h])")})
+        self.assertEqual(len(bodies), 3)
+        self.assertEqual(bodies[1], body_of("downLevel"))
+        # Broken circuit fails guarded_array_instance.
+        broken = json.loads(circuit_path.read_text(encoding="utf-8"))
+        broken["modules"]["downLevel"]["ports"]["H"]["bits"][0] = 999
+        broken_path = self.folder / "broken.json"
+        broken_path.write_text(json.dumps(broken), encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, r"H\[0\] is 999"):
+            rc.guarded_array_instance(ga, rc.load_circuit(broken_path)["downLevel"], rc.load_circuit(broken_path))
+
+
+class LadderThreeRoundTripTest(unittest.TestCase):
+    """All 28 circuits introduced in HWD ladder 3 forward-compile and reverse-compile with exact identity, and mutants fail."""
+
+    HWD3_CIRCUITS = (
+        "carryCell", "sumBit", "generateWord", "propagateWord", "sumWord",
+        "prefixLevel", "classLevel", "downLevel",
+        "ks1", "ks2", "ks3", "ks4", "ks5", "ks6",
+        "ksAdder3", "ksAdder4", "ksAdder5", "ksAdder6",
+        "bk1", "bk2", "bk3", "bk4", "bk5", "bk6",
+        "bkAdder3", "bkAdder4", "bkAdder5", "bkAdder6",
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from configurator import hardware
+        cls.hardware = hardware
+        cls.root = Path(tempfile.mkdtemp(prefix="gl_revc_l3_rt_"))
+        cls.config_dir = cls.root / "shared_config"
+        cls.config_dir.mkdir()
+        cls.tag = rc.folder_batch(DEFINITIONS, list(cls.HWD3_CIRCUITS), cls.config_dir)
+        cls.definitions = rc.definition_compacts(EXECUTABLE, rc.PROJECT_ROOT, cls.config_dir, cls.tag, None,
+                                                 DEFINITIONS, cls.root / "shared_defs")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def test_all_twenty_eight_ladder_three_circuits_round_trip_with_exact_identity(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def check_one(name: str):
+            design = self.root / f"design_{name}"
+            design.mkdir()
+            line, compiled = self.hardware.compile_design(DEFINITIONS, name, design)
+            if not compiled:
+                return name, False, [line]
+            trip = rc.round_trip_design(design / f"{name}.sv", name, DEFINITIONS, self.root / f"out_{name}",
+                                        SUITE, EXECUTABLE, config_dir=self.config_dir, tag=self.tag,
+                                        definitions=self.definitions)
+            return name, trip["passed"], trip["lines"]
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(check_one, self.HWD3_CIRCUITS))
+        for name, passed, lines in results:
+            with self.subTest(circuit=name):
+                self.assertTrue(passed, f"{name}: {lines}")
+
+    def test_mutated_ladder_three_circuits_fail_round_trip(self) -> None:
+        mutants = {
+            "sumWord_wrong_carry_pin": ("sumWord", ".c(C[i])", ".c(A[i])"),
+            "prefixLevel_overlap_guard": ("prefixLevel", "if (i < k) begin", "if (i <= k) begin"),
+            "downLevel_wrong_pass_word": ("downLevel", "assign H[i] = G[i];", "assign H[i] = X[i];"),
+            "ks2_wrong_stride_const": ("ks2", "localparam int d = 2;", "localparam int d = 4;"),
+            "bkAdder3_wrong_init_carry": ("bkAdder3", "assign V[0] = 1'b0;", "assign V[0] = 1'b1;"),
+        }
+        for label, (name, old, new) in mutants.items():
+            with self.subTest(mutant=label):
+                design = self.root / f"mutant_{label}"
+                design.mkdir()
+                line, compiled = self.hardware.compile_design(DEFINITIONS, name, design)
+                self.assertTrue(compiled, line)
+                sv = design / f"{name}.sv"
+                text = sv.read_text(encoding="utf-8")
+                self.assertGreaterEqual(text.count(old), 1, old)
+                sv.write_text(text.replace(old, new, 1), encoding="utf-8")
+                trip = rc.round_trip_design(sv, name, DEFINITIONS, self.root / f"out_mutant_{label}",
+                                            SUITE, EXECUTABLE, config_dir=self.config_dir, tag=self.tag,
+                                            definitions=self.definitions)
+                self.assertFalse(trip["passed"], f"{label} unexpectedly passed: {trip['lines']}")
+
+    def test_cell_compacts_and_batched_reverse_compile_handle_dual_gate_aliases(self) -> None:
+        """`cell_compacts`, `prepare_round_trip_design` and `reverse_compile_recovered` round-trip dual-gate arrays together."""
+        dummy_mod = rc.CircuitModule("mystery", [rc.Port("a", "input", 1), rc.Port("b", "input", 2), rc.Port("c", "output", 3)], [], {})
+        dummy = rc.Recovered(dummy_mod, "table", {"a": "a", "b": "b", "c": "c"})
+        dummy.compact = "(xorGate[i1,i0,a,b,c])"
+        dummy.matches = ["xnorGate"]
+        self.assertEqual(rc.cell_compacts(dummy), ["(xorGate[i1,i0,a,b,c])", "(xnorGate[i0,i1,a,b,c])"])
+
+        # Shared batch holding BOTH xorGate and xnorGate (where xnorGate is an alias of xorGate):
+        shared_cfg = self.root / "dual_cfg"
+        shared_cfg.mkdir()
+        tag = rc.folder_batch(DEFINITIONS, ["xorGate", "xnorWord", "eqComparator"], shared_cfg)
+        defs = rc.definition_compacts(EXECUTABLE, REPO_ROOT, shared_cfg, tag, None, DEFINITIONS, self.root / "dual_defs")
+        prepared = []
+        for name in ("xnorWord", "eqComparator"):
+            design = self.root / f"dual_{name}"
+            design.mkdir()
+            line, compiled = self.hardware.compile_design(DEFINITIONS, name, design)
+            self.assertTrue(compiled, line)
+            prepared.append(rc.prepare_round_trip_design(design / f"{name}.sv", name, DEFINITIONS,
+                                                         self.root / f"dual_out_{name}", SUITE))
+        reports = rc.reverse_compile_recovered(prepared, EXECUTABLE, REPO_ROOT, shared_cfg, tag, None, DEFINITIONS,
+                                               self.root / "dual_shared", definitions=defs)
+        for name, report in zip(("xnorWord", "eqComparator"), reports):
+            passed, lines = rc.round_trip(report)
+            self.assertTrue(passed, f"{name} failed under shared dual-gate batch: {lines}")
+
+        # Negative: flipping xnorGate's truth table inside xnorWord must still fail under the shared batch.
+        mut_dir = self.root / "dual_mut"
+        mut_dir.mkdir()
+        line, compiled = self.hardware.compile_design(DEFINITIONS, "xnorWord", mut_dir)
+        self.assertTrue(compiled, line)
+        sv = mut_dir / "xnorWord.sv"
+        text = sv.read_text(encoding="utf-8")
+        self.assertIn("2'b00: c = 1'b1;", text)
+        sv.write_text(text.replace("2'b00: c = 1'b1;", "2'b00: c = 1'b0;", 1), encoding="utf-8")
+        mut_trip = rc.round_trip_design(sv, "xnorWord", DEFINITIONS, self.root / "dual_mut_out", SUITE, EXECUTABLE,
+                                        config_dir=shared_cfg, tag=tag, definitions=defs)
+        self.assertFalse(mut_trip["passed"], f"mutated xnorWord unexpectedly passed: {mut_trip['lines']}")

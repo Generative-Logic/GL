@@ -1,0 +1,14 @@
+(=[i1,m])	main	contradiction	!(preorder[N,+,i2,m])	main	(preorder[N,+,i2,m])	main	!(=[i1,m])	main
+(preorder[N,+,i2,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[m̃](strictOrder[N,+,x̃,m̃])(preorder[N,+,ỹ,m̃]))))	main	(AnchorFTA[N,i0,s,+,*,1_copy,2_copy,id])	main	(in2[i1,i2,s])	main	(strictOrder[N,+,i1,m])	main
+(strictOrder[N,+,i1,m])	main	implication	(>[]!(=[i1,m])(strictOrder[N,+,i1,m]))	main	!(=[i1,m])	main
+(>[]!(=[i1,m])(strictOrder[N,+,i1,m]))	main	expansion	(implication6811[i1,m,N,+])	main
+(implication6811[i1,m,N,+])	main	disintegration	!(&!(=[i1,m])!(strictOrder[N,+,i1,m]))	main
+!(&!(=[i1,m])!(strictOrder[N,+,i1,m]))	main	expansion	(or15[i1,m,N,+])	main
+(or15[i1,m,N,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(or15[ñ,m̃,N,+])))	main	(AnchorFTA[N,i0,s,+,*,1_copy,2_copy,id])	main	(preorder[N,+,i1,m])	main
+(AnchorFTA[N,i0,s,+,*,1_copy,2_copy,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+!(=[i1,m])	main	task formulation
+!(preorder[N,+,i2,m])	main	task formulation
+(preorder[N,+,i1,m])	main	task formulation
+(in2[i1,i2,s])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

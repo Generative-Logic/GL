@@ -1,0 +1,22 @@
+(strictOrder[N,+,x,i2])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](xorGate[i0,i1,ã,b̃,c̃])(strictOrder[N,+,c̃,i2])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(xorGate[i0,i1,a,b,x])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(strictOrder[N,+,c,i2])))	main	theorem
+(xorGate[i0,i1,a,b,x])	main	disintegration	(&(xorGate[i0,i1,a,b,x])(orGate[i0,i1,a₁,b₁,c]))	main
+(&(xorGate[i0,i1,a,b,x])(orGate[i0,i1,a₁,b₁,c]))	main	expansion	(and32[i0,i1,a,b,x,a₁,b₁,c])	main
+(and32[i0,i1,a,b,x,a₁,b₁,c])	main	disintegration	!(>[b₁](andGate[i0,i1,a,b,b₁])!(and32[i0,i1,a,b,x,a₁,b₁,c]))	main
+!(>[b₁](andGate[i0,i1,a,b,b₁])!(and32[i0,i1,a,b,x,a₁,b₁,c]))	main	expansion	(existence37[i0,i1,a,b,x,a₁,c])	main
+(existence37[i0,i1,a,b,x,a₁,c])	main	disintegration	!(>[a₁](andGate[i0,i1,a₂,b₂,a₁])!(existence37[i0,i1,a,b,x,a₁,c]))	main
+!(>[a₁](andGate[i0,i1,a₂,b₂,a₁])!(existence37[i0,i1,a,b,x,a₁,c]))	main	expansion	(existence38[i0,i1,a₂,b₂,a,b,x,c])	main
+(existence38[i0,i1,a₂,b₂,a,b,x,c])	main	disintegration	!(>[a](xorGate[i0,i1,a₂,b₂,a])!(existence38[i0,i1,a₂,b₂,a,b,x,c]))	main
+!(>[a](xorGate[i0,i1,a₂,b₂,a])!(existence38[i0,i1,a₂,b₂,a,b,x,c]))	main	expansion	(fullAdder[i0,i1,a₂,b₂,b,x,c])	main
+(fullAdder[i0,i1,a₂,b₂,b,x,c])	main	disintegration	!(>[c](in2[y,c,R])!(fullAdder[i0,i1,a₂,b₂,b,x,c]))	main
+!(>[c](in2[y,c,R])!(fullAdder[i0,i1,a₂,b₂,b,x,c]))	main	expansion	(existence63[y,R,i0,i1,a₂,b₂,b,x])	main
+(existence63[y,R,i0,i1,a₂,b₂,b,x])	main	disintegration	!(>[y](in2[i,y,s])!(existence63[y,R,i0,i1,a₂,b₂,b,x]))	main
+!(>[y](in2[i,y,s])!(existence63[y,R,i0,i1,a₂,b₂,b,x]))	main	expansion	(existence64[i,s,R,i0,i1,a₂,b₂,b,x])	main
+(existence64[i,s,R,i0,i1,a₂,b₂,b,x])	main	disintegration	!(>[b](in2[i,b,R])!(existence64[i,s,R,i0,i1,a₂,b₂,b,x]))	main
+!(>[b](in2[i,b,R])!(existence64[i,s,R,i0,i1,a₂,b₂,b,x]))	main	expansion	(existence65[i,R,s,i0,i1,a₂,b₂,x])	main
+(existence65[i,R,s,i0,i1,a₂,b₂,x])	main	disintegration	!(>[b₂](in2[i,b₂,Q])!(existence65[i,R,s,i0,i1,a₂,b₂,x]))	main
+!(>[b₂](in2[i,b₂,Q])!(existence65[i,R,s,i0,i1,a₂,b₂,x]))	main	expansion	(existence66[i,Q,R,s,i0,i1,a₂,x])	main
+(existence66[i,Q,R,s,i0,i1,a₂,x])	main	disintegration	!(>[a₂](in2[i,a₂,P])!(existence66[i,Q,R,s,i0,i1,a₂,x]))	main
+!(>[a₂](in2[i,a₂,P])!(existence66[i,Q,R,s,i0,i1,a₂,x]))	main	expansion	(sumCell[i0,i1,s,i,P,Q,R,x])	main
+(sumCell[i0,i1,s,i,P,Q,R,x])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

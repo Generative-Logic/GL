@@ -5,10 +5,9 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
-#include "../memory.hpp"
 #include "../memory_infra/temporary_witness_store.hpp"
 namespace gl {
-namespace tests { struct RuntimeSupportFixture; }
+namespace tests { struct DisintegrationProcessorFixture; struct RuntimeSupportFixture; }
 class CaseProcessor;
 class DisintegrationProcessor;
 class EqualityPropagation;
@@ -27,6 +26,7 @@ friend class CaseProcessor;
 friend class DisintegrationProcessor;
 friend class EqualityPropagation;
 friend class Prover;
+friend struct tests::DisintegrationProcessorFixture;
 friend struct tests::RuntimeSupportFixture;
 
             bool publishing = false;

@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y,f](in2[x,y,f])(>[z](in2[x,z,s])(>[](sequence[N,+,i0,x,f])(existence449[N,+,z,f,x,y])))))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ,f̃](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,s])(>[g̃](limitSequence[N,+,z̃,f̃,g̃])(>[](sequence[N,+,i0,x̃,f̃])(appendToSequence[x̃,ỹ,g̃,f̃]))))))	main

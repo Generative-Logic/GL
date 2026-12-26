@@ -245,4 +245,81 @@ class LayoutSearchTests(unittest.TestCase):
         for i in range(11):
             delta=state.adjacent(i);self.assertTrue(delta is None or delta>=0)
 
+    def test_ensure_cache_reuses_active_scope_and_opens_isolated_fallback(self):
+        from unittest.mock import patch
+        import proof_layout_search as module
+        order = list(range(10))
+        edges = {(0, 4), (1, 4), (4, 9)}
+        with patch.object(module, "_search_layout", wraps=module._search_layout) as actual:
+            with module.layout_search_cache():
+                with module._ensure_layout_search_cache():
+                    first = module.search_layout(order, edges)
+                with module._ensure_layout_search_cache():
+                    second = module.search_layout(order, edges)
+                self.assertEqual(first, second)
+                self.assertEqual(actual.call_count, 1)
+            with module._ensure_layout_search_cache():
+                module.search_layout(order, edges)
+                self.assertEqual(actual.call_count, 2)
+            with module._ensure_layout_search_cache():
+                module.search_layout(order, edges)
+                self.assertEqual(actual.call_count, 3)
+
+    def test_tiny_topological_dfs_matches_bruteforce_permutations_and_tiebreaks(self):
+        rng = random.Random(60412)
+        for size in (2, 4, 6, 7):
+            for trial in range(12):
+                order = [("n", i) for i in range(size)]
+                rng.shuffle(order)
+                possible = list(itertools.combinations(order, 2))
+                edges = {e for e in possible if rng.random() < 0.25}
+                precedence = {e for e in possible if rng.random() < 0.1}
+                terminal = order[-1] if trial % 2 else None
+                movable = order[:-1] if terminal is not None else order
+                expected = list(order)
+                best_score = layout_score(order, edges)
+                for prefix in itertools.permutations(movable):
+                    candidate = list(prefix) + ([terminal] if terminal is not None else [])
+                    positions = {v: i for i, v in enumerate(candidate)}
+                    if not all(positions[a] < positions[b] for a, b in edges | precedence):
+                        continue
+                    value = layout_score(candidate, edges)
+                    if value < best_score:
+                        expected, best_score = candidate, value
+                self.assertEqual(search_layout(order, edges, precedence, terminal=terminal), expected)
+
+    def test_dense_state_step0_early_exit_parents_and_pos_mask(self):
+        order = list(range(7))
+        edges = {(0, 6), (1, 6), (2, 6), (3, 5), (0, 4)}
+        state = LayoutState(order, edges, precedence={(1, 2)}, terminal=6)
+        self.assertEqual(state.linear_balance[0], state._lin_bal[0])
+        before_counts = list(state.frontier_counts)
+        state.improve_insertion(1, 1, 3)
+        state.improve_insertion(0, -1, 3)
+        state.improve_insertion(5, 1, 2)
+        self.assertEqual(state.frontier_counts, before_counts)
+        state.improve_insertion(6, -1, 4)
+        self.assertEqual(state.score, layout_score(state.order, edges))
+        self.assertEqual(state.frontier_counts, [state.frontier.count(n) for n in range(len(order) + 1)])
+
+    def test_score_dense_order_matches_layout_score_directly(self):
+        from proof_layout_search import _score_dense_order
+        order = ["x0", "x1", "x2", "x3", "x4"]
+        edges = {("x0", "x3"), ("x1", "x4"), ("x2", "x4")}
+        state = LayoutState(order, edges)
+        self.assertEqual(
+            _score_dense_order(
+                list(range(len(order))), len(order), state._out, state._out_len, state.weights
+            ),
+            layout_score(order, edges),
+        )
+        reordered_ids = [1, 0, 2, 4, 3]
+        reordered = [order[i] for i in reordered_ids]
+        self.assertEqual(
+            _score_dense_order(
+                reordered_ids, len(order), state._out, state._out_len, state.weights
+            ),
+            layout_score(reordered, edges),
+        )
+
 if __name__=='__main__':unittest.main()

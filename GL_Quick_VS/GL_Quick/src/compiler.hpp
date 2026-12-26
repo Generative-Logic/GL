@@ -155,8 +155,8 @@ inline const std::filesystem::path DEFINITIONS_FOLDER =
 /// - `fixedElementIndices` — zero-based positions of the definition's fixed
 ///   element parameters: slots typed `(1)` whose combinable flag is off, a
 ///   structure constant such as `power`'s `i0` and `i1`. Every rule binds
-///   them to the anchor's own variables, so the equivalence-class closure
-///   never rewrites them (`EqualityPropagation::stageEquiClosure`,
+///   them to the anchor's own variables, so equivalence-class rewriting
+///   never rewrites them (`EqualityPropagation::stageReadSpellings`,
 ///   D-774). Computed at load time for the
 ///   configured definitions; empty for compiled compacts.
 /// - `inputIndices` / `outputIndices` / `uniquelyDefinableIndices` /
@@ -172,6 +172,23 @@ inline const std::filesystem::path DEFINITIONS_FOLDER =
 ///   argument takes the type its context gives it, while a fixed formal
 ///   types the same either way. False for every name of the batch
 ///   configuration.
+/// - `incubatorEqualityHead` — controls whether incubator mode rewrites
+///   positive single-output operator conclusions into equality heads and routes
+///   contradiction seeding / back-reformulation through `=[...]` (loaded from
+///   optional boolean `incubator_equality_head`, default `true`).
+/// - `incubatorBackReformulation` — controls whether proved incubator
+///   equality-head theorems (`anchor -> ... -> (op[..., x] -> [!]=[x, a])`)
+///   are back-reformulated into direct `[!]op[..., a]` conclusions (loaded from
+///   optional boolean `incubator_back_reformulation`, default `true`).
+/// - `incubatorBroadcast` — controls whether incubator mode broadcasts proved
+///   lemmas of this expression (and their `existenceNNN` reformulations) as
+///   rules to other logic blocks (loaded from optional boolean
+///   `incubator_broadcast`, default `true`).
+/// - `incubatorNegatedHeadContradiction` — controls whether incubator mode
+///   spawns a negated-head contradiction LB (`__contradiction__!head`) for
+///   conjectures whose head predicate is this expression, independently of
+///   batch-wide `try_contradiction_negated_head` (loaded from optional boolean
+///   `incubator_negated_head_contradiction`, default `false`).
 ///
 /// @see [`AnchorInfo`](#anchorinfo) — the per-anchor view derived from
 ///      the `Anchor<ID>` entry of a `CoreExpressionConfig` map.
@@ -202,6 +219,18 @@ struct CoreExpressionConfig {
     // A compact with a formal only `=` reaches: typed through its elements in context (I-267).
     bool typedThroughElements;
 
+    /// @brief Rewrite positive operator conclusions into equality heads in incubator mode (default `true`).
+    bool incubatorEqualityHead;
+
+    /// @brief Back-reformulate proved incubator equality-head theorems into direct operator conclusions (default `true`).
+    bool incubatorBackReformulation;
+
+    /// @brief Broadcast proved lemmas of this expression as rules in incubator mode (default `true`).
+    bool incubatorBroadcast;
+
+    /// @brief Spawn a negated-head contradiction LB for conjectures with this head in incubator mode (default `false`).
+    bool incubatorNegatedHeadContradiction;
+
     CoreExpressionConfig()
         : arity(0),
         definition(std::string()),
@@ -217,7 +246,11 @@ struct CoreExpressionConfig {
         uniquelyDefinableIndices(),
         noInductionIndices(),
         fixedElementIndices(),
-        typedThroughElements(false) {
+        typedThroughElements(false),
+        incubatorEqualityHead(true),
+        incubatorBackReformulation(true),
+        incubatorBroadcast(true),
+        incubatorNegatedHeadContradiction(false) {
     }
 
     CoreExpressionConfig(int arity_,
@@ -237,7 +270,11 @@ struct CoreExpressionConfig {
         uniquelyDefinableIndices(),
         noInductionIndices(),
         fixedElementIndices(),
-        typedThroughElements(false) {
+        typedThroughElements(false),
+        incubatorEqualityHead(true),
+        incubatorBackReformulation(true),
+        incubatorBroadcast(true),
+        incubatorNegatedHeadContradiction(false) {
     }
 };
 
@@ -298,16 +335,48 @@ using CoreExpressionMap = std::map<std::string, CoreExpressionConfig, std::less<
 ///
 /// @see `initAnchor`, `findAnchorKey`, `makeAnchorSignature`.
 struct AnchorInfo {
+    /// @brief Fixed maximum byte length of an anchor name stored in `staticNameBuf`.
+    static constexpr int32_t kMaxAnchorNameBytes = 128;
+
     std::string exampleExpression;
     int arity;
     std::map<std::string, std::string> definitionSets;
     std::string name;
+    char staticNameBuf[kMaxAnchorNameBytes]{};
+    int32_t staticNameLen = 0;
+
+    /// @brief Copy `name` into the fixed inline buffer `staticNameBuf`.
+    /// @details Must be called whenever `name` is assigned directly outside the
+    ///          constructors so Phase 1/2/3 readers calling `nameSpan()` observe
+    ///          the current anchor name with zero heap access. Asserts `name`
+    ///          fits inside `kMaxAnchorNameBytes`.
+    /// @return Nothing.
+    void syncStatic() {
+        assert(name.size() <= static_cast<std::size_t>(kMaxAnchorNameBytes)
+            && "AnchorInfo::syncStatic: anchor name exceeds kMaxAnchorNameBytes");
+        staticNameLen = static_cast<int32_t>(name.size());
+        if (staticNameLen > 0) {
+            std::memcpy(staticNameBuf, name.data(), static_cast<std::size_t>(staticNameLen));
+        }
+    }
+
+    /// @brief Return a zero-heap span over the synced inline anchor name.
+    /// @details Reads solely from `staticNameBuf` and `staticNameLen` without
+    ///          touching the host `std::string name`. Asserts `staticNameLen`
+    ///          lies within `[0, kMaxAnchorNameBytes]`.
+    /// @return Non-owning span over the anchor name bytes.
+    gl::StrSpan nameSpan() const {
+        assert(staticNameLen >= 0 && staticNameLen <= kMaxAnchorNameBytes
+            && "AnchorInfo::nameSpan: staticNameLen out of bounds");
+        return staticNameLen == 0 ? gl::StrSpan() : gl::StrSpan(staticNameBuf, staticNameLen);
+    }
 
     AnchorInfo()
         : exampleExpression(),
         arity(0),
         definitionSets(),
         name() {
+        syncStatic();
     }
 
     AnchorInfo(const std::string& exampleExpression_,
@@ -318,6 +387,7 @@ struct AnchorInfo {
         arity(arity_),
         definitionSets(definitionSets_),
         name(name_) {
+        syncStatic();
     }
 };
 
@@ -960,6 +1030,26 @@ modifyCoreExpressionMap(const std::filesystem::path& configPath)
         if (relation) {
             assert(spec["symmetric"].is_boolean() && "modifyCoreExpressionMap: symmetric is a boolean");
             cfg.symmetric = spec["symmetric"].get<bool>();
+        }
+        if (spec.contains("incubator_equality_head")) {
+            assert(spec["incubator_equality_head"].is_boolean()
+                && "modifyCoreExpressionMap: incubator_equality_head must be boolean");
+            cfg.incubatorEqualityHead = spec["incubator_equality_head"].get<bool>();
+        }
+        if (spec.contains("incubator_back_reformulation")) {
+            assert(spec["incubator_back_reformulation"].is_boolean()
+                && "modifyCoreExpressionMap: incubator_back_reformulation must be boolean");
+            cfg.incubatorBackReformulation = spec["incubator_back_reformulation"].get<bool>();
+        }
+        if (spec.contains("incubator_broadcast")) {
+            assert(spec["incubator_broadcast"].is_boolean()
+                && "modifyCoreExpressionMap: incubator_broadcast must be boolean");
+            cfg.incubatorBroadcast = spec["incubator_broadcast"].get<bool>();
+        }
+        if (spec.contains("incubator_negated_head_contradiction")) {
+            assert(spec["incubator_negated_head_contradiction"].is_boolean()
+                && "modifyCoreExpressionMap: incubator_negated_head_contradiction must be boolean");
+            cfg.incubatorNegatedHeadContradiction = spec["incubator_negated_head_contradiction"].get<bool>();
         }
 
         std::vector<std::string> signatureParams = getArgs(cfg.signature);

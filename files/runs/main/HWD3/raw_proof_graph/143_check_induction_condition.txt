@@ -1,0 +1,34 @@
+(preorder[1,5,10,9])	main	implication	(>[pi_lev_3_3](in[pi_lev_3_3,u_1])(>[](in3[u_10,pi_lev_3_3,u_9,u_5])(preorder[u_1,u_5,u_10,u_9])))	main	(in3[10,it_0_lev_3_10,9,5])	main	(in[it_0_lev_3_10,1])	main
+(>[pi_lev_3_3](in[pi_lev_3_3,u_1])(>[](in3[u_10,pi_lev_3_3,u_9,u_5])(preorder[u_1,u_5,u_10,u_9])))	main	expansion	(implication39[1,10,9,5])	main
+(implication39[1,10,9,5])	main	reformulation for integration >[bound]	!(>[pi_lev_3_2](in[pi_lev_3_2,1])!(in3[10,pi_lev_3_2,9,5]))_integration_goal	main
+!(>[pi_lev_3_2](in[pi_lev_3_2,1])!(in3[10,pi_lev_3_2,9,5]))_integration_goal	main	expansion for integration	(preorder[1,5,10,9])_integration_goal	main
+(in3[10,it_0_lev_3_10,9,5])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10,11](in2[10,11,3])(>[](in3[8,11,9,5])(in3[8,10,7,5])))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in2[it_0_lev_3_10,force_lev_2_0,3])	main	(in3[10,force_lev_2_0,11,5])	main	(in3[9,10,11,4])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in2[it_0_lev_3_10,force_lev_2_0,3])	main	disintegration	!(>[it_0_lev_3_10](in[it_0_lev_3_10,1])!(in2[it_0_lev_3_10,force_lev_2_0,3]))	main
+!(>[it_0_lev_3_10](in[it_0_lev_3_10,1])!(in2[it_0_lev_3_10,force_lev_2_0,3]))	main	expansion	(inSequence[1,force_lev_2_0,3])	main
+(inSequence[1,force_lev_2_0,3])	main	implication	(>[]!(=[u_2,u_force_lev_2_0])(inSequence[u_1,u_force_lev_2_0,u_3]))	main	!(=[2,force_lev_2_0])	main
+(>[]!(=[u_2,u_force_lev_2_0])(inSequence[u_1,u_force_lev_2_0,u_3]))	main	expansion	(implication5154[2,force_lev_2_0,1,3])	main
+(implication5154[2,force_lev_2_0,1,3])	main	disintegration	!(&!(inSequence[1,force_lev_2_0,3])!(=[2,force_lev_2_0]))	main
+!(&!(inSequence[1,force_lev_2_0,3])!(=[2,force_lev_2_0]))	main	expansion	(or0[1,force_lev_2_0,3,2])	main
+(or0[1,force_lev_2_0,3,2])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(or0[1,7,3,2])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in[force_lev_2_0,1])	main
+(in[force_lev_2_0,1])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[10,force_lev_2_0,11,5]))	main
+!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[10,force_lev_2_0,11,5]))	main	expansion	(preorder[1,5,10,11])	main
+(preorder[1,5,10,11])	main	task formulation
+!(=[2,force_lev_2_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[](preorder[1,4,6,10])!(=[2,9]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,6,11])	main	(preorder[1,5,force_lev_2_0,11])	main
+(preorder[1,4,6,11])	main	implication	(>[]!(=[u_11,u_rec])(preorder[u_1,u_4,u_6,u_11]))	main	!(=[11,rec])	main
+(>[]!(=[u_11,u_rec])(preorder[u_1,u_4,u_6,u_11]))	main	expansion	(implication7014[11,rec,1,4,6])	main
+(implication7014[11,rec,1,4,6])	main	disintegration	!(&!(=[11,rec])!(preorder[1,4,6,11]))	main
+!(&!(=[11,rec])!(preorder[1,4,6,11]))	main	expansion	(or22[11,rec,1,4,6])	main
+(or22[11,rec,1,4,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or22[10,9,1,4,6])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,rec,11])	main
+(preorder[1,4,rec,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,12,10])(preorder[1,4,12,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[9,10,11,4])	main	(preorder[1,4,rec,10])	main
+(in3[9,10,11,4])	main	task formulation
+(preorder[1,4,rec,10])	main	disintegration	(&(preorder[1,4,rec,10])!(=[rec,10]))	main
+(&(preorder[1,4,rec,10])!(=[rec,10]))	main	expansion	(strictOrder[1,4,rec,10])	main
+(strictOrder[1,4,rec,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[rec,10,3])	main
+(in2[rec,10,3])	main	recursion
+!(=[11,rec])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](strictOrder[1,4,11,9])!(=[10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,10,11])	main	(strictOrder[1,4,rec,10])	main
+(preorder[1,4,10,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(preorder[1,4,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[9,10,11,4])	main
+(preorder[1,5,force_lev_2_0,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(preorder[1,5,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[10,force_lev_2_0,11,5])	main
+(in3[10,force_lev_2_0,11,5])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[10,force_lev_2_0,11,5]))	main
+(in[it_0_lev_3_10,1])	main	disintegration	!(>[it_0_lev_3_10](in[it_0_lev_3_10,1])!(in2[it_0_lev_3_10,force_lev_2_0,3]))	main

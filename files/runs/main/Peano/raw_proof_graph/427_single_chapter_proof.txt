@@ -1,0 +1,12 @@
+(=[7,9])	main	equality2	(=[7,8])	main	(=[8,9])	main
+(=[7,8])	main	equality2	(=[7,8_copy])	main	(=[8_copy,8])	main
+(=[7,8_copy])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[2,7,8,4])(=[7,8])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[2,7,8_copy,4])	main
+(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[2,7,8,4])(=[7,8])))	main	theorem
+(AnchorPeano[1,2,3,4,5,6])	main	task formulation
+(in3[2,7,8_copy,4])	main	equality1	(in3[2,7,8,4])	main	(=[8,8_copy])	main
+(in3[2,7,8,4])	main	task formulation
+(=[8,8_copy])	main	variable copy
+(=[8_copy,8])	main	symmetry of equality	(=[8,8_copy])	main
+(=[8,9])	main	symmetry of equality	(=[9,8])	main
+(=[9,8])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[2,7,8,4])(=[7,8])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[2,9,8,4])	main
+(in3[2,9,8,4])	main	task formulation

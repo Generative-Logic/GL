@@ -1,0 +1,26 @@
+(shiftLeft[N,+,i0,n,k,A,S]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,S])
+		(&
+			(>[i]
+				(strictOrder[N,+,i,k])
+				(>[]
+					(preorder[N,+,i,n])
+					(in2[i,i0,S])
+				)
+			)
+			(>[i,a]
+				(in2[i,a,A])
+				(>[j]
+					(in3[i,k,j,+])
+					(>[]
+						(preorder[N,+,j,n])
+						(in2[j,a,S])
+					)
+				)
+			)
+		)
+	)
+)

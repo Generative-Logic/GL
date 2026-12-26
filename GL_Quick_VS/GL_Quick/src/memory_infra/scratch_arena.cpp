@@ -102,6 +102,22 @@ namespace gl {
     void initGenScratchArenas(unsigned slotCount) {
         genScratchArenas().init(&staticMemory(), slotCount,
                                 PoolPurpose::ScratchGen);
+        workQueueScratchArenas().init(&staticMemory(), slotCount,
+                                      PoolPurpose::ScratchGen);
+    }
+
+    /// @brief The process-wide work-queue scratch-arena registry.
+    ///
+    /// @details
+    /// Isolated per-worker scratch registry backing `LogicalBlockWorkQueue`
+    /// pages and copied deferred-task payloads so inner string/gen scratch
+    /// scopes never invalidate queued work items.
+    ///
+    /// @return The singleton (constructed on first use; initialized alongside
+    ///         `genScratchArenas` in `initGenScratchArenas`).
+    ScratchArenaRegistry& workQueueScratchArenas() {
+        static ScratchArenaRegistry instance;
+        return instance;
     }
 
     /// @brief The process-wide compaction scratch-arena registry.

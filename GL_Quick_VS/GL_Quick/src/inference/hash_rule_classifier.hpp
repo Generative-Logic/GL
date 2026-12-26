@@ -84,7 +84,7 @@ bool isOrIntroInstall(const StrSpan* keyRun, int32_t keyN,
         /// @see `flattenRegistryOrLeaves` — the heap twin (barrier seams);
         ///      `isSubsetExclusionInstall`, `consumeOrLeavesCohort` — the
         ///      statified consumers.
-int32_t flattenRegistryOrLeavesScratch(const LogicalEntity& orLe,
+int32_t flattenRegistryOrLeavesScratch(const StaticLogicalEntity& orLe,
                                                StrSpan instance,
                                                StrSpan* out, int32_t cap,
                                                ScratchArena& sArena);
@@ -130,13 +130,15 @@ int32_t flattenRegistryOrLeavesScratch(const LogicalEntity& orLe,
         /// @param keyN     Number of premises; 1..kMaxReducedOrLeaves−2.
         /// @param headSpan The head (implication consequent).
         /// @return Whether the install is subset-exclusion-shaped.
-        /// @invariant Heap-free: compiled-map read-out scans plus
+        /// @invariant Heap-free: queries `StaticDefinitionImage::compiledOr` and
+        ///            `StaticDefinitionImage::forEachCompiledOrWithShape` plus
         ///            scratch-arena builds under per-call `ScratchScope`s
         ///            (Rule 28); the embed walk is capped by
         ///            `kSubsetExclusionEmbedCap` (Rule 19 tripwire).
         /// @see `consumeOrLeavesCohort` — the emission;
         ///      `addToHashMemory` — the sole production caller;
-        ///      `forEachCompiledOr` — the registry scan fence;
+        ///      `StaticDefinitionImage::compiledOr`,
+        ///      `StaticDefinitionImage::forEachCompiledOrWithShape` — the registry lookup index;
         ///      `LmvBlobView::subsetExclusion` — the derived flag.
 bool isSubsetExclusionInstall(const StrSpan* keyRun, int32_t keyN,
                                       StrSpan headSpan);

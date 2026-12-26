@@ -422,6 +422,7 @@ std::string DefinitionExpansion::replaceUSubstrings(const std::string& s) {
 /// @param expr Expression text.
 /// @return Transformed expression text.
 std::string DefinitionExpansion::stripUPrefixAST(const std::string& expr) {
+            if (expr.find("u_") == std::string::npos) return expr;
             std::set<std::string> tokens;
             ce::TreeNode1* root = ce::parseExpr(expr);
 

@@ -32,14 +32,14 @@ public:
         ///
         /// @param lb The LB to classify.
         /// @return True iff the key carries the anchor prefix.
-        /// @invariant Pure; reads only `anchorInfo.name` and the LB's key.
+        /// @invariant Pure; reads only `anchorInfo.nameSpan()` and the LB's key.
 bool isAnchorLb(const Memory& lb) const {
-            const std::string& anchorName = this->anchorInfo.name;
+            const StrSpan anchorName = this->anchorInfo.nameSpan();
             const StrSpan key = lb.exprKeyView();
-            return key.len > static_cast<int32_t>(anchorName.size())
+            return key.len > anchorName.len
                 && key.len > 0 && key.ptr[0] == '('
-                && std::memcmp(key.ptr + 1, anchorName.data(),
-                               anchorName.size()) == 0;
+                && std::memcmp(key.ptr + 1, anchorName.ptr,
+                               static_cast<std::size_t>(anchorName.len)) == 0;
         }
 
 public:

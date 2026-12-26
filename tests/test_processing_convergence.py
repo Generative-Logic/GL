@@ -39,4 +39,31 @@ class ProcessingConvergenceTests(unittest.TestCase):
    with patch('proof_convergence.compact_main_equalities',side_effect=grow):
     with self.assertRaisesRegex(AssertionError,'row growth'):process_to_fixed_point(theorems,{name:[[P,'main','premise']]},_build_fname_list,set(),binary)
 
+ def test_early_exits_and_active_files_filtering(self):
+  import proof_processing as pp
+  import proof_shortcuts as ps
+  import proof_rewrite_placement as pr
+  import proof_goal_slice as pg
+  simple=[['(Q[a])','main','task formulation']]
+  self.assertEqual(pp.fuse_equality_chains(simple),simple)
+  self.assertEqual(ps.shorten_equality_paths(simple,{}),simple)
+  self.assertEqual(pr.place_conclusion_rewrite(simple),simple)
+  self.assertEqual(pg.slice_unused_main_rows(simple),simple)
+  dup=[['(A[x])','main','task formulation'],['(A[x])','main','task formulation']]
+  with self.assertRaisesRegex(AssertionError,'ambiguous'):
+   pp.fuse_equality_chains(dup)
+  with self.assertRaisesRegex(AssertionError,'ambiguous'):
+   ps.shorten_equality_paths(dup,{})
+  with self.assertRaisesRegex(AssertionError,'ambiguous'):
+   pr.place_conclusion_rewrite(dup)
+  theorems=[[P,'single chapter proof','-1']];name=_build_fname_list(theorems)[0][0]
+  original=rows()
+  with tempfile.TemporaryDirectory() as directory:
+   binary=Path(directory);(binary/'GL_binary_Peano.json').write_text('{}',encoding='utf-8')
+   self.assertEqual(pp.compact_main_equalities(theorems,{name:original},[[name]],active_files=set())[name],original)
+   self.assertEqual(ps.shortcut_main_equalities(theorems,{name:original},[[name]],binary,active_files=set())[name],original)
+   self.assertEqual(pg.apply_main_rows(theorems,{name:original},[[name]],active_files=set())[name],original)
+   self.assertEqual(pr.apply_main_rows(theorems,{name:original},[[name]],active_files=set())[name],original)
+   self.assertEqual(pp.order_main_scope_rows(theorems,{name:original},[[name]],set(),active_files=set())[name],original)
+
 if __name__=='__main__':unittest.main()

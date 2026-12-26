@@ -64,6 +64,64 @@ class SliceTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             lean_pages.slice_theorem_source(MODULE, "peano_source_999")
 
+    def test_module_index_prefix_matching_and_missing_end_assert(self) -> None:
+        text = MODULE + """
+theorem peano_source_01
+    {α : Type u}
+    : True := by
+  exact trivial
+
+end GLExport
+"""
+        indexed = lean_pages._index_module_declarations(text)
+        # Underscore boundary: peano_source_01 must not slice peano_source_010.
+        short_src = indexed.slice("peano_source_01")
+        self.assertIn("theorem peano_source_01\n", short_src)
+        self.assertNotIn("peano_source_010", short_src)
+        # Helper + main theorem match MODULE expectations.
+        self.assertEqual(indexed.slice("peano_source_001"), lean_pages.slice_theorem_source(text, "peano_source_001"))
+        # Missing `end ` after last theorem asserts cleanly.
+        broken = "theorem only_one : True := by\n  exact trivial\n"
+        with self.assertRaisesRegex(AssertionError, "no end line"):
+            lean_pages._index_module_declarations(broken).slice("only_one")
+
+
+class CertificateHeaderReaderTests(unittest.TestCase):
+    def test_reads_compact_pretty_multi_chunk_and_rejects_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            compact = root / "compact.json"
+            compact.write_text('{"theorems":[],"source":{"theorem_list_sha256":"ABC123"}}', encoding="utf-8")
+            self.assertEqual(lean_pages._read_certificate_theorem_list_sha256(compact), "ABC123")
+
+            pretty = root / "pretty.json"
+            pretty.write_text('{\n  "source" : {\n    "theorem_list_sha256" : "DEF456"\n  },\n  "theorems": []\n}', encoding="utf-8")
+            self.assertEqual(lean_pages._read_certificate_theorem_list_sha256(pretty), "DEF456")
+
+            # Span across the 262144-byte streaming chunk boundary with nested braces in prefix.
+            pad = "x" * 262130
+            spanning = root / "spanning.json"
+            spanning.write_text(
+                f'{{"binary_definitions":{{"a":{{"k":"{pad}"}}}},"source":{{"config":"c","theorem_list_sha256":"CHUNK789"}},"theorems":[]}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(lean_pages._read_certificate_theorem_list_sha256(spanning), "CHUNK789")
+
+            missing = root / "missing.json"
+            missing.write_text('{"binary_definitions":{},"theorems":[]}', encoding="utf-8")
+            with self.assertRaises(KeyError):
+                lean_pages._read_certificate_theorem_list_sha256(missing)
+
+            # Nested "source" object and a binary definition literally named "source" must be skipped.
+            nested = root / "nested.json"
+            ws = " " * 96
+            quoted_val = r'"v \"quote\""'
+            nested.write_text(
+                f'{{"binary_definitions":{{"source":{{"arity":1}},"other":{{"source":{{"theorem_list_sha256":"WRONG"}},"k":{quoted_val}}}}},"source"{ws}:{ws}{{"theorem_list_sha256":"RIGHT"}},"theorems":[]}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(lean_pages._read_certificate_theorem_list_sha256(nested), "RIGHT")
+
 
 class HighlightTests(unittest.TestCase):
     def test_comments_and_keywords_are_marked_and_html_is_escaped(self) -> None:
@@ -76,6 +134,17 @@ class HighlightTests(unittest.TestCase):
     def test_keywords_inside_comments_are_not_marked(self) -> None:
         rendered = lean_pages.highlight_lean("-- exact here\n")
         self.assertEqual(rendered, '<span class="lc">-- exact here</span>')
+
+    def test_multiline_mixed_quotes_and_comment_keywords(self) -> None:
+        src = 'theorem foo & "bar" : Prop := by\n  -- private have exact\n  have h : True := by exact trivial\r\n'
+        rendered = lean_pages.highlight_lean(src)
+        lines = rendered.split("\n")
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], '<span class="lk">theorem</span> foo &amp; &quot;bar&quot; : <span class="lk">Prop</span> := <span class="lk">by</span>')
+        self.assertEqual(lines[1], '  <span class="lc">-- private have exact</span>')
+        self.assertEqual(lines[2], '  <span class="lk">have</span> h : <span class="lk">True</span> := <span class="lk">by</span> <span class="lk">exact</span> trivial')
+        self.assertEqual(lean_pages.highlight_lean("by--exact\n"), '<span class="lk">by</span><span class="lc">--exact</span>')
+        self.assertEqual(lean_pages.highlight_lean(""), "")
 
 
 def _write_export(root: Path, graph_hash: str, kernel_exit: int = 0, folder: str = lean_pages.EXPORT_FOLDER) -> None:

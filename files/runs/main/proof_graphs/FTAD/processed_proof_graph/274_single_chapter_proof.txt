@@ -1,0 +1,6 @@
+(prime[N,+,*,i1,i2,p])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(prime[N,+,*,i1,i2,ỹ]))	main	(in2[x,p,P])	main
+(in2[x,p,P])	main	disintegration	!(>[x](in[x,N])!(in2[x,p,P]))	main
+!(>[x](in[x,N])!(in2[x,p,P]))	main	expansion	(inSequence[N,p,P])	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(prime[N,+,*,i1,i2,ỹ]))	main	expansion	(primeseq[N,+,*,i1,i2,P])	main
+(primeseq[N,+,*,i1,i2,P])	main	task formulation
+(inSequence[N,p,P])	main	task formulation

@@ -521,3 +521,163 @@ TEST(compile_conjecture, load_supplied_conjectures_reads_the_configured_file) {
         (void)run_modes::loadSuppliedConjectures((directory / "missing.txt").string(), none);
     std::filesystem::remove_all(directory);
 }
+
+TEST(compile_conjecture, supporting_families_dirty_flag_rebuilds_on_mint_and_fixture_mutation) {
+    gl::tests::ProverFixture engine("Peano");
+    engine.structuralCompiler.compileSupportingFamilies();
+    std::string loaded = kAnchor + "(>[7](in[7,1])(in[7,1])))";
+    engine.structuralCompiler.compileLoadedTheorem(loaded);
+    ASSERT_EQ(loaded, kAnchor + "(>[7](in[7,1])(in[7,1])))");
+
+    // Mutating through CompiledDefinitionFixture marks supporting families dirty again.
+    gl::CompiledDefinitionFixture::compiledExpressions(engine.definitions)["exSynthDirty"] = gl::LogicalEntity(
+        "existence",
+        { "(in2[u_1,w1,u_2])", "(in2[w1,u_4,u_3])" },
+        "(exSynthDirty[u_1,u_2,u_3,u_4])", 4);
+    engine.structuralCompiler.compileSupportingFamilies();
+    const auto* ent = engine.definitions.compiledEntity(gl::StrSpan("exSynthDirty", 12));
+    ASSERT_TRUE(ent != nullptr && ent->shotsPrepared);
+}
+
+TEST(compile_conjecture, parser_and_strip_u_fastpaths_match_compound_cases) {
+    // Expressions without "(&" or whitespace bypass smoothenExpr/groomExpr AST rebuilds identically.
+    const std::string imp = "(>[1,2](in[1,2])!(>[3](in[3,1])(in[3,2])))";
+    ASSERT_EQ(gl::ExpressionParser::smoothenExpr(imp), imp);
+    ASSERT_TRUE((gl::ExpressionParser::groomExpr(imp) == std::vector<std::string>{ imp }));
+
+    // Compound "(&" premise and "(&" conclusion still flatten/split properly.
+    const std::string conjPrem = "(>[1,2](&(a[1])(b[2]))(c[1,2]))";
+    ASSERT_EQ(gl::ExpressionParser::smoothenExpr(conjPrem), std::string("(>[1,2](a[1])(>[](b[2])(c[1,2])))"));
+    const std::string conjHead = "(>[1](a[1])(&(b[1])(c[1])))";
+    ASSERT_TRUE((gl::ExpressionParser::groomExpr(conjHead)
+        == std::vector<std::string>{ "(>[1](a[1])(b[1]))", "(>[1](a[1])(c[1]))" }));
+
+    // stripUPrefixAST preserves strings without "u_" and strips "u_" when present.
+    ASSERT_EQ(gl::DefinitionExpansion::stripUPrefixAST(imp), imp);
+    ASSERT_EQ(gl::DefinitionExpansion::stripUPrefixAST("(>[1](in[1,u_2])(in[1,u_3]))"),
+              std::string("(>[1](in[1,2])(in[1,3]))"));
+}
+
+TEST(compile_conjecture, broadcast_theorems_skip_installed_spellings_matches_store_and_mail) {
+    const std::string thm = kAnchor + "(>[7](in[7,1])(in[7,1])))";
+    gl::tests::ProverFixture collectOn("Peano");
+    std::string c1 = thm;
+    collectOn.structuralCompiler.compileLoadedTheorem(c1);
+    const auto spellings = collectOn.blockMailProcessor.broadcastTheorems(
+        { c1 }, "broadcast", collectOn.body, nullptr, true);
+    ASSERT_EQ(spellings.size(), static_cast<std::size_t>(1));
+
+    gl::tests::ProverFixture collectOff("Peano");
+    std::string c2 = thm;
+    collectOff.structuralCompiler.compileLoadedTheorem(c2);
+    const auto emptySpellings = collectOff.blockMailProcessor.broadcastTheorems(
+        { c2 }, "broadcast", collectOff.body, nullptr, false);
+    ASSERT_TRUE(emptySpellings.empty());
+
+    const std::string compact = collectOff.structuralCompiler.compileImplicationToCompact(c2);
+    ASSERT_TRUE(collectOn.theoremStore.holds(collectOn.body, gl::StrSpan(compact)));
+    ASSERT_TRUE(collectOff.theoremStore.holds(collectOff.body, gl::StrSpan(compact)));
+}
+
+TEST(compile_conjecture, try_lookup_repetition_is_read_only_on_hits_and_misses) {
+    gl::tests::ProverFixture engine("FTA");
+    const std::vector<gl::EncodedExpression> tail = {
+        gl::EncodedExpression("(in[comp_0,1])", "main"),
+        gl::EncodedExpression("(remainder[1,4,5,9,10,comp_0])", "main")
+    };
+    auto markFree = [](std::vector<gl::EncodedExpression> chain, const std::vector<std::string>& freeVars) {
+        for (gl::EncodedExpression& ee : chain) {
+            for (const std::string& fv : freeVars) {
+                for (std::vector<std::string>& desc : ee.arguments) {
+                    if (desc[1] == fv) desc[0] = "True";
+                }
+            }
+        }
+        return chain;
+    };
+    const auto markedTail = markFree(tail, { "1", "4", "5", "9", "10" });
+
+    std::string emptyOut = "untouched";
+    ASSERT_FALSE(engine.compilationReuse.tryLookupRepetition({}, {}, "existence", emptyOut));
+    ASSERT_EQ(emptyOut, std::string("untouched"));
+
+    std::string missOut = "untouched";
+    ASSERT_FALSE(engine.compilationReuse.tryLookupRepetition(markedTail, {}, "existence", missOut));
+    ASSERT_EQ(missOut, std::string("untouched"));
+
+    // Compile the existence operator once, then verify read-only lookup hits even with permuted vars.
+    const std::string compiled =
+        engine.structuralCompiler.compileExpression("!(>[11](in[11,1])!(remainder[1,4,5,9,10,11]))");
+    const std::size_t entriesAfterCompile = engine.compilationReuse.entries().size();
+    const std::size_t exprsAfterCompile = engine.definitions.entries().size();
+
+    std::string hitOut;
+    ASSERT_TRUE(engine.compilationReuse.tryLookupRepetition(markedTail, {}, "existence", hitOut));
+    ASSERT_EQ(hitOut, compiled);
+
+    // Permuted variable names still hit with instantiated args.
+    const std::vector<gl::EncodedExpression> permuted = markFree({
+        gl::EncodedExpression("(remainder[1,4,5,21,22,w])", "main"),
+        gl::EncodedExpression("(in[w,1])", "main")
+    }, { "1", "4", "5", "21", "22" });
+    std::string permutedOut;
+    ASSERT_TRUE(engine.compilationReuse.tryLookupRepetition(permuted, {}, "existence", permutedOut));
+    const std::string core = coreName(compiled);
+    ASSERT_EQ(permutedOut, "(" + core + "[1,4,5,21,22])");
+    ASSERT_EQ(engine.compilationReuse.entries().size(), entriesAfterCompile);
+    ASSERT_EQ(engine.definitions.entries().size(), exprsAfterCompile);
+}
+
+TEST(compile_conjecture, try_resolve_existence_head_for_ce_preserves_registry_and_handles_all_cases) {
+    gl::tests::ProverFixture engine("FTA");
+    const std::string row3Raw =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](preorder[1,4,6,10])"
+        "!(>[11](in[11,1])!(remainder[1,4,5,9,10,11])))))";
+
+    // Before compiling remainder existence, lookup misses cleanly without mutating state.
+    const std::size_t entriesBefore = engine.compilationReuse.entries().size();
+    const std::size_t exprsBefore = engine.definitions.entries().size();
+    const int varBefore = engine.definitions.nextVariable();
+    const int exBefore = engine.definitions.nextExistence();
+    ASSERT_EQ(engine.structuralCompiler.tryResolveExistenceHeadForCe(row3Raw), row3Raw);
+    ASSERT_EQ(engine.compilationReuse.entries().size(), entriesBefore);
+    ASSERT_EQ(engine.definitions.entries().size(), exprsBefore);
+    ASSERT_EQ(engine.definitions.nextVariable(), varBefore);
+    ASSERT_EQ(engine.definitions.nextExistence(), exBefore);
+
+    // Compile the remainder existence head into the registry.
+    const std::string compiledHead =
+        engine.structuralCompiler.compileExpression("!(>[11](in[11,1])!(remainder[1,4,5,9,10,11]))");
+    const std::string core = coreName(compiledHead);
+    const std::size_t entriesAfter = engine.compilationReuse.entries().size();
+    const std::size_t exprsAfter = engine.definitions.entries().size();
+    const int varAfter = engine.definitions.nextVariable();
+    const int exAfter = engine.definitions.nextExistence();
+
+    // Hit: resolves head to `(existence<N>[1,4,5,9,10])` without mutating any counter/registry.
+    const std::string expectedResolved =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](preorder[1,4,6,10])("
+        + core + "[1,4,5,9,10]))))";
+    ASSERT_EQ(engine.structuralCompiler.tryResolveExistenceHeadForCe(row3Raw), expectedResolved);
+
+    // Unregistered existence head, non-existence head, 0-binder, and compound body return raw text.
+    const std::string unregEx =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])"
+        "!(>[11](in[11,1])!(in3[9,11,9,4]))))";
+    const std::string plainAtom =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(=[9,9])))";
+    const std::string zeroBinder =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])!(>[](in[9,1])!(in[9,1]))))";
+    const std::string compoundInner =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])"
+        "!(>[11](&(in[11,1])(in[9,1]))!(remainder[1,4,5,9,9,11]))))";
+    ASSERT_EQ(engine.structuralCompiler.tryResolveExistenceHeadForCe(unregEx), unregEx);
+    ASSERT_EQ(engine.structuralCompiler.tryResolveExistenceHeadForCe(plainAtom), plainAtom);
+    ASSERT_EQ(engine.structuralCompiler.tryResolveExistenceHeadForCe(zeroBinder), zeroBinder);
+    ASSERT_EQ(engine.structuralCompiler.tryResolveExistenceHeadForCe(compoundInner), compoundInner);
+
+    ASSERT_EQ(engine.compilationReuse.entries().size(), entriesAfter);
+    ASSERT_EQ(engine.definitions.entries().size(), exprsAfter);
+    ASSERT_EQ(engine.definitions.nextVariable(), varAfter);
+    ASSERT_EQ(engine.definitions.nextExistence(), exAfter);
+}

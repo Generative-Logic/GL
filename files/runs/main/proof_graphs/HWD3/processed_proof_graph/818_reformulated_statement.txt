@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q,R,x](sumAt[i0,i1,i0,P,Q,R,x])(>[](in[x,N])(existence140[i0,x,N,+,i1,P,Q,R]))))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃,f̃](EnumerationRelationSet1[i0,b̃,f̃])(>[P̃,Q̃,R̃](sumAt[i0,i1,i0,P̃,Q̃,R̃,b̃])(>[](in[b̃,N])(sumRun[N,+,i0,i1,i0,P̃,Q̃,R̃,f̃])))))	main

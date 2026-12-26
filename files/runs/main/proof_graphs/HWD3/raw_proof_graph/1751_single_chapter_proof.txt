@@ -1,0 +1,16 @@
+(=[11,2])	main	contradiction	!(=[11,6])	main	(=[11,6])	main	!(=[11,2])	main
+!(=[11,6])	main	task formulation
+(=[11,6])	main	disintegration	(&(&(=[9,6])(=[10,6]))(=[11,6]))	main
+(&(&(=[9,6])(=[10,6]))(=[11,6]))	main	expansion	(and30[9,6,10,11])	main
+(and30[9,6,10,11])	main	implication	(>[]!(and30[u_9,u_2,u_10,u_11])(>[]!(and31[u_9,u_2,u_10,u_6,u_11])(>[]!(and31[u_10,u_2,u_9,u_6,u_11])(and30[u_9,u_6,u_10,u_11]))))	main	!(and30[9,2,10,11])	main	!(and31[10,2,9,6,11])	main	!(and31[9,2,10,6,11])	main
+(>[]!(and30[u_9,u_2,u_10,u_11])(>[]!(and31[u_9,u_2,u_10,u_6,u_11])(>[]!(and31[u_10,u_2,u_9,u_6,u_11])(and30[u_9,u_6,u_10,u_11]))))	main	expansion	(implication7137[9,2,10,11,6])	main
+(implication7137[9,2,10,11,6])	main	disintegration	!(&(&(&!(and30[9,2,10,11])!(and31[9,2,10,6,11]))!(and31[10,2,9,6,11]))!(and30[9,6,10,11]))	main
+!(&(&(&!(and30[9,2,10,11])!(and31[9,2,10,6,11]))!(and31[10,2,9,6,11]))!(and30[9,6,10,11]))	main	expansion	(andGate[2,6,9,10,11])	main
+(andGate[2,6,9,10,11])	main	task formulation
+!(and30[9,2,10,11])	main	implication	(>[]!(=[11,2])!(and30[9,2,10,11]))	main	!(=[11,2])	main
+(>[]!(=[11,2])!(and30[9,2,10,11]))	main	expansion	(andGate[2,6,9,10,11])	main
+!(=[11,2])	main	task formulation
+!(and31[10,2,9,6,11])	main	implication	(>[]!(=[11,2])!(and31[10,2,9,6,11]))	main	!(=[11,2])	main
+(>[]!(=[11,2])!(and31[10,2,9,6,11]))	main	expansion	(andGate[2,6,9,10,11])	main
+!(and31[9,2,10,6,11])	main	implication	(>[]!(=[11,2])!(and31[9,2,10,6,11]))	main	!(=[11,2])	main
+(>[]!(=[11,2])!(and31[9,2,10,6,11]))	main	expansion	(andGate[2,6,9,10,11])	main

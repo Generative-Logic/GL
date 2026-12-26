@@ -508,7 +508,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 2,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": [],
@@ -839,7 +839,6 @@
     "minNumOperatorsKey": 2,
     "mirror_refutation": true,
     "sizeAllBinariesAna": 10,
-    "sizeAllPermutationsAna": 7,
     "standardMaxSecondaryNumber": 1,
     "trackHistory": true
   }

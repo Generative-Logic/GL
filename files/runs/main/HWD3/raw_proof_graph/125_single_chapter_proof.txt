@@ -1,0 +1,8 @@
+(rcOut[1,3,4,2,6,9,10,11,13])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](bitWords[1,4,2,7,9,10,11])(>[12](in2[9,12,3])(>[13,14](carryInto[1,3,4,2,6,7,12,10,11,13,14])(rcOut[1,3,4,2,6,9,10,11,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(bitWords[1,4,2,7,9,10,11])	main	(carryInto[1,3,4,2,6,7,12,10,11,13,force_lev_3_0])	main	(in2[9,12,3])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](bitWords[1,4,2,7,9,10,11])(>[12](in2[9,12,3])(>[13,14](carryInto[1,3,4,2,6,7,12,10,11,13,14])(rcOut[1,3,4,2,6,9,10,11,13])))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(bitWords[1,4,2,7,9,10,11])	main	task formulation
+(carryInto[1,3,4,2,6,7,12,10,11,13,force_lev_3_0])	main	disintegration	!(>[force_lev_3_0](in[force_lev_3_0,1])!(carryInto[1,3,4,2,6,7,12,10,11,13,force_lev_3_0]))	main
+!(>[force_lev_3_0](in[force_lev_3_0,1])!(carryInto[1,3,4,2,6,7,12,10,11,13,force_lev_3_0]))	main	expansion	(cinOut[1,3,4,2,6,7,12,10,11,13])	main
+(cinOut[1,3,4,2,6,7,12,10,11,13])	main	task formulation
+(in2[9,12,3])	main	task formulation

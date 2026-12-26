@@ -1,0 +1,11 @@
+(in[m,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,X])	main
+(interval[N,+,i0,m,X])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,m,f])	main
+(sequence[N,+,i0,m,f])	main	disintegration	(&(sequence[N,+,i0,m,f])(implication7081[f,*,U,P]))	main
+(&(sequence[N,+,i0,m,f])(implication7081[f,*,U,P]))	main	expansion	(termSeq[N,+,*,i0,m,U,P,f])	main
+(termSeq[N,+,*,i0,m,U,P,f])	main	disintegration	!(>[f](termSeq[N,+,*,i0,m,U,P,f])!(fold[N,s,+,+,f,i0,m,p]))	main
+!(>[f](termSeq[N,+,*,i0,m,U,P,f])!(fold[N,s,+,+,f,i0,m,p]))	main	expansion	(placeVal[N,s,+,*,i0,m,U,P,p])	main
+(placeVal[N,s,+,*,i0,m,U,P,p])	main	disintegration	!(>[p](placeVal[N,s,+,*,i0,m,U,P,p])!(placeVal[N,s,+,*,i0,m,U,P₁,p]))	main
+!(>[p](placeVal[N,s,+,*,i0,m,U,P,p])!(placeVal[N,s,+,*,i0,m,U,P₁,p]))	main	expansion	(valEq[N,s,+,*,i0,m,U,P,P₁])	main
+(valEq[N,s,+,*,i0,m,U,P,P₁])	main	task formulation

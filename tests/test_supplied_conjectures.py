@@ -318,6 +318,32 @@ class NativeCheckTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "without an assertion"):
             run_modes.assertion_message("[check-conjectures] ready\nSegmentation fault")
 
+    def test_the_line_before_an_assertion(self):
+        family = "Uncovered contraposition family: bitWord source (implication5[x]) premise (in2[i,a,A])"
+        stop = 'Assertion failed: false && "contraposition: disintegration family cannot cover every binder", file a.cpp'
+        output = "\n".join(["[INIT] compiling core expression map...", "", family, stop, ""])
+        self.assertEqual(run_modes.line_before_assertion(output), family)
+        self.assertEqual(run_modes.line_before_assertion(stop + "\n"), "")
+        with self.assertRaisesRegex(AssertionError, "without an assertion"):
+            run_modes.line_before_assertion("Segmentation fault")
+
+    def test_a_stop_on_the_definitions_names_what_the_compiler_stopped_on(self):
+        family = "Uncovered contraposition family: bitWord source (implication5[x]) premise (in2[i,a,A])"
+        stop = 'Assertion failed: false && "contraposition: disintegration family cannot cover every binder", file a.cpp'
+
+        class Stopped:
+            returncode = 3
+            stdout = "[INIT] compiling core expression map...\n"
+            stderr = family + "\n" + stop + "\n"
+
+        with patch.object(run_modes.subprocess, "run", return_value=Stopped()):
+            with self.assertRaises(AssertionError) as stopped:
+                run_modes.check_supplied_rows("Peano", [CANCELLATION_NUMBERED])
+        message = str(stopped.exception)
+        self.assertIn("the native compiler stopped on the batch's definitions", message)
+        self.assertIn("cannot cover every binder", message)
+        self.assertIn(family, message)
+
     def test_the_rows_after_one_that_does_not_compile_are_checked(self):
         rows = [CANCELLATION_NUMBERED, TWO_WITNESSES_PEANO, CANCELLATION_NUMBERED, TWO_WITNESSES_PEANO]
         failures = run_modes.check_supplied_rows("Peano", rows)

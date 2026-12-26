@@ -204,8 +204,8 @@ namespace gl {
         /// @return Sum of all `alloc` lengths.
         int64_t bytesAllocated() const { return bytesAllocated_; }
 
-        /// @brief Append one staging record to the set's record chain;
-        ///        `Filling` only.
+        /// @brief Append one record and return a mutable reference to its
+        ///        stable payload inside the `Filling` window.
         ///
         /// @details
         /// One page-set allocation carries the intrusive `SealedRecordNode`
@@ -218,25 +218,30 @@ namespace gl {
         /// every later one (the realistic-mistake tripwire). The whole
         /// node+payload allocation must fit one arena block; the explicit
         /// fits-assert mirrors `LbArena::alloc`'s own `bytes <= blockBytes`
-        /// bound and names the sizing knob.
+        /// bound and names the sizing knob. Returning a mutable reference
+        /// lets producer-side in-chunk deduplication refine flags, levels,
+        /// and origin citations on an already-emitted record without
+        /// appending a duplicate node.
         ///
+        /// @tparam T Trivially copyable record type matching the chain stride.
         /// @param rec Record to copy in; `T` must be trivially copyable
         ///            (memcpy-filled, never constructed).
-        /// @return Reference to the stored payload copy.
+        /// @return Mutable reference to the stored payload copy.
         /// @invariant The returned reference (and its address) is stable
         ///            until `freePages` — `forEachRecord`, the cursor, and
         ///            any pointer-permutation sort over the records rely on
         ///            this address stability.
         /// @invariant Append order is the chain's frozen iteration order.
-        /// @see `forEachRecord`, `SealedRecordCursor`, `SealedSpan::copyFrom`.
+        /// @see `appendRecord`, `forEachRecord`, `SealedRecordCursor`,
+        ///      `SealedSpan::copyFrom`.
         template <typename T>
-        const T& appendRecord(const T& rec) {
+        T& appendRecordMutable(const T& rec) {
             static_assert(std::is_trivially_copyable<T>::value,
-                "SealedPageSet::appendRecord requires a trivially copyable "
+                "SealedPageSet::appendRecordMutable requires a trivially copyable "
                 "record type — the payload is memcpy-filled, never "
                 "constructed");
             assert(state_ == State::Filling
-                && "SealedPageSet::appendRecord outside the Filling window");
+                && "SealedPageSet::appendRecordMutable outside the Filling window");
             if (recordCount_ == 0) {
                 recordStride_ = static_cast<int32_t>(sizeof(T));
             } else {
@@ -254,7 +259,7 @@ namespace gl {
                 + (kPayloadAlign - 1)
                 + static_cast<int32_t>(sizeof(T));
             assert(global_ != nullptr
-                && "SealedPageSet::appendRecord before bind");
+                && "SealedPageSet::appendRecordMutable before bind");
             assert(bytes <= bump_.blockBytes()
                 && "record + chain node exceed one arena block — raise "
                    "static_block_bytes");
@@ -277,6 +282,25 @@ namespace gl {
             recordTail_ = node;
             ++recordCount_;
             return *payload;
+        }
+
+        /// @brief Append one staging record to the set's record chain and
+        ///        return a read-only reference; `Filling` only.
+        ///
+        /// @details
+        /// Delegates to `appendRecordMutable` and narrows the returned
+        /// reference to `const T&` for callers that never revise a record
+        /// after emitting it.
+        ///
+        /// @tparam T Trivially copyable record type matching the chain stride.
+        /// @param rec Record to copy in; `T` must be trivially copyable.
+        /// @return Const reference to the stored payload copy.
+        /// @invariant Identical layout, lifetime, and chain-order guarantees
+        ///            to `appendRecordMutable`.
+        /// @see `appendRecordMutable`, `forEachRecord`, `SealedRecordCursor`.
+        template <typename T>
+        const T& appendRecord(const T& rec) {
+            return appendRecordMutable(rec);
         }
 
         /// @brief Number of records appended to the chain so far.

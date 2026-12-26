@@ -5,6 +5,7 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include <unordered_map>
 #include "theorem_usage_graph.hpp"
 #include "../proof/theorem_publisher.hpp"
 #include "../proof/proof_grid_builder.hpp"
@@ -48,8 +49,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -65,7 +64,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -74,8 +72,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -108,6 +104,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -173,9 +170,25 @@ private:
 /// names the scope the row refutes, so it keeps that scope even when an
 /// ancestor derives the same statement too (a contradictory parent): lifted,
 /// the row would cite no scope, a layout `verifier.check_contradiction`
-/// rejects. The second citation, and every dependency of any other line,
-/// lifts (I-39); a statement recorded inside the scope keeps it through the
-/// scope's lift barrier as well (D-561, D-693).
+/// rejects.
+///
+/// An `or disintegration` or `or convergence` line cites the cohort's OR
+/// expression at the cohort's parent scope as its first dependency (`index == 0`).
+/// When that same OR expression also holds an origin record at `main` or
+/// another ancestor, lifting `index == 0` above the cohort parent violates
+/// `verifier.check_or_disintegration` (`branch_ns == rest[1] + "_boundary_ordis_..."`)
+/// and `verifier.check_or_convergence` (`line.namespace == rest[1]`), so that
+/// first citation keeps its recorded cohort-parent scope. An `expansion` or
+/// `expansion for integration` line keeps the compact's recorded scope to
+/// match `verifier.check_expansion` and
+/// `verifier.check_expansion_for_integration` (`line.namespace == rest[1]`).
+/// Every remaining citation lifts (I-39); a statement recorded inside the
+/// scope keeps it through the scope's lift barrier as well (D-561, D-693).
+///
+/// A single-dependency `expansion` or `compilation` line whose dependency is
+/// recorded at @p product's own scope keeps that scope because both
+/// `verifier.check_expansion` / `verifier.check_compilation` and the Lean
+/// renderer require `line.namespace == dep.namespace`.
 ///
 /// @param tag          The line's origin tag.
 /// @param product      The statement the line derives, at the scope its
@@ -185,11 +198,37 @@ private:
 ///                     about.
 /// @return True when the dependency is cited at its own scope.
 /// @invariant @p index is a position in @p dependencies (asserted).
-/// @see settleChapter, emitDegraded, liftToShallowestOriginAncestor.
+/// @see settleChapter, emitDegraded, liftToShallowestOriginAncestor,
+///      implicationLiftsAllDepsAboveProduct.
 static bool citesAtOwnScope(const std::string& tag,
         const ExpressionWithValidity& product,
         const std::vector<ExpressionWithValidity>& dependencies,
         std::size_t index);
+
+/// @brief Whether lifting every `implication` dependency leaves a non-`main`
+///        product deeper than every lifted constituent.
+///
+/// @details
+/// An `implication` row satisfies `I-38` (`verifier.check_implication`:
+/// `result_ns` must equal one constituent namespace `impl_ns` or `premise_nss`).
+/// When the product lives at a non-`main` scope `S` and its recorded origin line
+/// had at least one constituent at `S`, lifting every constituent independently
+/// can move every `S`-recorded constituent to `main` if those expressions also
+/// carry records at `main`. When that happens, all lifted constituents sit strictly
+/// above `S` and fail `check_implication`.
+///
+/// @param mb           Logical block holding the origin records used to compute
+///                     shallowest origin ancestors.
+/// @param product      Derived statement of the `implication` line, at its scope.
+/// @param dependencies Recorded dependencies of the `implication` line.
+/// @return True iff @p product is not at `"main"`, at least one dependency sits at
+///         @p product's scope, and every dependency at @p product's scope lifts
+///         to a scope distinct from @p product's scope.
+/// @invariant Read-only on @p mb; preserves all records when @p product is at `"main"`.
+/// @see settleChapter, emitDegraded, citesAtOwnScope, liftToShallowestOriginAncestor.
+static bool implicationLiftsAllDepsAboveProduct(const Memory& mb,
+        const ExpressionWithValidity& product,
+        const std::vector<ExpressionWithValidity>& dependencies);
 
 private:
 /// @brief List every scope at which an expression carries origin records,
@@ -236,9 +275,11 @@ private:
 /// are found by a scan of the block's origin map for keys at the goal's
 /// scope, in key order (the order the opening recorded them).
 ///
-/// @param mb         Logical block whose history holds the subproof.
-/// @param closedGoal The goal the closing record cites, at the subproof's
-///                   scope.
+/// @param mb                Logical block whose history holds the subproof.
+/// @param closedGoal        The goal the closing record cites, at the subproof's
+///                          scope.
+/// @param closedTemplateOut Optional output receiving the closed opening's
+///                          `<template>_integration_goal` key.
 /// @return The closed opening's premise elements, in recording order; never
 ///         empty.
 /// @invariant A closed subproof assumed at least one premise element in the
@@ -247,15 +288,136 @@ private:
 /// @see settleChapter, emitSettled.
 static std::vector<ExpressionWithValidity> subproofPremiseElements(
         const Memory& mb,
-        const ExpressionWithValidity& closedGoal);
+        const ExpressionWithValidity& closedGoal,
+        std::string* closedTemplateOut = nullptr);
 
+private:
+/// @brief Inspect one `exprOriginMap` key id and append it to @p premises if
+///        it carries a `premiseElement` record whose template concludes in
+///        @p closedGoal.
+///
+/// @details Shared per-key body for both the uncached scan
+/// (`subproofPremiseElements`) and the scope-indexed cache
+/// (`subproofPremiseElementsCached`), asserting the single-template and
+/// `_integration_goal` suffix invariants identically across both paths.
+/// @param mb             Logical block owning `exprOriginMap` and `originInterner`.
+/// @param id             Positive key id inside `mb.exprOriginMap`.
+/// @param scope          Subproof scope name matching @p closedGoal.validityName.
+/// @param closedGoal     Closed subproof goal being matched against template heads.
+/// @param closedTemplate Running matched `<template>_integration_goal` key; updated
+///                       on the first match and asserted equal on later matches.
+/// @param premises       Output vector receiving matching premise elements in key order.
+/// @return No value.
+/// @invariant Any `premiseElement` record has exactly one `_integration_goal`
+///            dependency, and at most one template of the scope concludes in
+///            @p closedGoal (asserted).
+/// @see subproofPremiseElements, subproofPremiseElementsCached.
+static void collectSubproofPremiseFromKeyId(
+        const Memory& mb,
+        int32_t id,
+        const std::string& scope,
+        const ExpressionWithValidity& closedGoal,
+        std::string& closedTemplate,
+        std::vector<ExpressionWithValidity>& premises);
+
+/// @brief Return the closed opening's premise elements using a bounded
+///        multi-block index mapping scope ids to `premiseElement` key ids.
+///
+/// @details Keeps up to `kMaxSubproofPremiseCacheBlocks` block snapshots keyed
+/// by block pointer in `subproofPremiseCache_`, clearing the map whenever
+/// `simpleMapStore.clearEpoch()` advances or when the map reaches capacity
+/// before inserting a new block. Rebuilds a block's entry in one zero-copy pass
+/// over `mb.exprOriginMap` whenever `deloadOrdinal`, `writeEpoch()`, key count,
+/// or `originInterner.internedCount()` changes. Delegates each candidate id to
+/// `collectSubproofPremiseFromKeyId` for identical semantics and assertions.
+/// @param mb                Logical block whose history holds the subproof.
+/// @param closedGoal        The goal the closing record cites, at the subproof's scope.
+/// @param closedTemplateOut Optional output receiving the closed opening's
+///                          `<template>_integration_goal` key.
+/// @return The closed opening's premise elements, in recording order; never empty.
+/// @invariant Matches `subproofPremiseElements` identically; asserts non-empty
+///            result and valid interned scope. Single-threaded proof export only
+///            (reads and updates mutable `subproofPremiseCache_`).
+/// @see subproofPremiseElements, collectSubproofPremiseFromKeyId, settleChapter, clearCaches.
+std::vector<ExpressionWithValidity> subproofPremiseElementsCached(
+        const Memory& mb,
+        const ExpressionWithValidity& closedGoal,
+        std::string* closedTemplateOut = nullptr) const;
+
+
+/// @brief Split a validity name into zero-copy ancestor spans and record its
+///        OR-branch and contradiction barrier indices.
+///
+/// @details Shared scope-prefix parser for `liftToShallowestOriginAncestor`,
+/// `originScopeAlternatives`, and `settleChapter`'s per-walk scope cache.
+/// Always emits `"main"` at index 0; splits subsequent `_boundary_` segments
+/// only when @p validity begins with `"main_boundary_"`, matching the exact
+/// historical barrier rules (`orint_`, `ordis_`, and `contradiction_`, stripped
+/// via `ScopeSyntax::stripSubproofPrefixView`). Returned spans alias
+/// @p validity bytes and require @p validity to outlive them.
+///
+/// @param validity               Scope validity text to split.
+/// @param ancestorsOut           Cleared and filled with prefix spans, shallowest first.
+/// @param orBarrierOut           Set to the deepest OR-branch ancestor index, or `0` if none.
+/// @param contradictionIdxsOut   Cleared and filled with contradiction-scope ancestor indices.
+/// @return No value.
+/// @see liftToShallowestOriginAncestor, originScopeAlternatives, settleChapter.
+static void parseScopeLiftSpans(StrSpan validity,
+                                std::vector<StrSpan>& ancestorsOut,
+                                std::size_t& orBarrierOut,
+                                std::vector<std::size_t>& contradictionIdxsOut);
+
+/// @brief Zero-copy `OriginTag` peer of `citesAtOwnScope` for `settleChapter`.
+///
+/// @details Mirrors `citesAtOwnScope` identically without allocating tag or
+/// dependency strings: `zoomIn`, `inductionScope`, `intScope`, `expansion`, and
+/// `expansionForIntegration` keep all dependencies at their own scope;
+/// `orDisintegration` and `orConvergence` keep index 0; `compilation` with one
+/// dependency keeps index 0 when its validity equals @p prodVal; `contradiction` with
+/// two dependencies keeps index 0 only when its validity equals
+/// `<prodVal>_boundary_contradiction_<prodExpr>`.
+///
+/// @param tag       Origin tag of the recorded line.
+/// @param prodExpr  Derived statement expression span.
+/// @param prodVal   Derived statement validity span.
+/// @param depPks    Packed `(exprId, valId)` dependency keys.
+/// @param depCount  Number of entries in @p depPks.
+/// @param index     Position in `[0, depCount)` to test.
+/// @param oi        Owning read-only origin interner.
+/// @return `true` iff dependency @p index stays at its recorded scope.
+/// @invariant @p depPks != nullptr and @p index < @p depCount (asserted).
+/// @see citesAtOwnScope, settleChapter.
+static bool citesAtOwnScopeTag(OriginTag tag,
+                               StrSpan prodExpr,
+                               StrSpan prodVal,
+                               const int64_t* depPks,
+                               std::size_t depCount,
+                               std::size_t index,
+                               const ValueInterner& oi);
+
+/// @brief Hash functor for `ExpressionWithValidity` used by `ChapterSettle::ids`.
+/// @details Combines `std::hash<std::string>` on `original` and `validityName`
+/// so statement lookup inside `settleChapter` and `emitDegraded` stays O(1).
+struct ExpressionWithValidityHash {
+    /// @brief Hash one `(original, validityName)` pair.
+    /// @details Hashes `v.original` and `v.validityName` with `std::hash<std::string>`
+    /// and folds the two digests using the standard Boost-style mix so
+    /// `ChapterSettle::ids` lookups stay O(1) without extra allocations.
+    /// @param v Key to hash.
+    /// @return Combined hash value.
+    std::size_t operator()(const ExpressionWithValidity& v) const noexcept {
+        const std::size_t h1 = std::hash<std::string>{}(v.original);
+        const std::size_t h2 = std::hash<std::string>{}(v.validityName);
+        return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+    }
+};
 
 private:
 /// @brief One recorded history line of a statement, as the chapter walk
 ///        reads it.
 struct WalkLine {
     /// The line's origin tag.
-    std::string tag;
+    OriginTag tag = OriginTag::taskFormulation;
     /// One slot per dependency: the statements (indices into
     /// `ChapterSettle::statements`) the dependency may be cited as,
     /// preferred first — one in the shallowest-scope walk, the
@@ -298,7 +460,7 @@ private:
 ///        bottom-up.
 struct ChapterSettle {
     /// Statement key to index into `statements`.
-    std::map<ExpressionWithValidity, int32_t> ids;
+    std::unordered_map<ExpressionWithValidity, int32_t, ExpressionWithValidityHash> ids;
     /// In discovery order; the walk's conclusion is index 0.
     std::vector<WalkStatement> statements;
 };
@@ -322,7 +484,15 @@ public:
 /// @return No value.
 static void leaveChapterGoal(const ExpressionWithValidity& goal);
 
-private:
+public:
+/// @brief Clear per-block reconstruction caches held by this reconstructor.
+/// @details Releases every entry of the bounded multi-block
+/// `subproofPremiseCache_` map so no stale block snapshot outlives an export
+/// pass or test run.
+/// @return No value.
+void clearCaches();
+
+public:
 /// @brief Probe whether a `__contradiction__` twin LB holds a record for
 ///        the walk's conclusion before the walk switches into it.
 ///
@@ -336,7 +506,7 @@ private:
 /// @return true if the twin holds at least one origin record for
 ///         `proved`, lifted within the twin; false otherwise.
 /// @invariant Non-minting (I-91).
-/// @see walkBlock — the only caller.
+/// @see walkBlock, ProofGraphWriter.
 bool contradictionLbHoldsRecord(Memory& contraLB, const ExpressionWithValidity& proved);
 
 private:
@@ -369,7 +539,12 @@ private:
 /// join bound both sides of an equality premise to one name or a
 /// `!(=[x,x])` met its witness (D-864,
 /// D-866); its recorded lines, if any, are not read.
-/// A chapter goal never settles. So the chapter follows every
+/// A chapter goal never settles. Each closed subproof scope locks onto its first
+/// discovered closing opening's integration-goal template (skipping any later
+/// `validity name` line with another template for the same scope), and any
+/// `premise element` line at that scope whose template differs is excluded after
+/// discovery so settling uses only the closed opening's derivation. So the
+/// chapter follows every
 /// statement's first recorded derivation wherever those close, and a later
 /// one only where every earlier one fails; every settled statement is
 /// justified by a line citing only statements settled before it, so the
@@ -544,6 +719,18 @@ public:
 std::vector<ExpressionWithValidity> sortByValuesDesc(const std::vector<ExpressionWithValidity>& expressions,
             const std::vector<int>& values);
 private:
+
+/// @brief Cached scope-to-`premiseElement` key-id index for one block snapshot (single-threaded export use).
+struct SubproofPremiseCacheEntry {
+    int64_t deloadOrdinal = -1;
+    uint64_t writeEpoch = 0;
+    int32_t originKeyCount = -1;
+    int32_t internerCount = -1;
+    std::unordered_map<int32_t, std::vector<int32_t>> idsByScope;
+};
+static constexpr std::size_t kMaxSubproofPremiseCacheBlocks = 64;
+mutable std::uint64_t subproofPremiseGridEpoch_ = 0;
+mutable std::unordered_map<const Memory*, SubproofPremiseCacheEntry> subproofPremiseCache_;
 
 SimpleMapStore& simpleMapStore;
 TheoremUsageGraph& exportTheoremUsage;

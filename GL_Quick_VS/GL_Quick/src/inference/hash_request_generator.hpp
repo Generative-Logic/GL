@@ -10,6 +10,8 @@
 #include "hash_rule_index.hpp"
 #include "hash_key_builder.hpp"
 #include "request_gate_state.hpp"
+#include "../logical_block/canonical_member_change.hpp"
+#include "../logical_block/unknown_value.hpp"
 #include "../infra/rt_tracker.hpp"
 namespace gl {
 namespace tests { struct HashRequestGeneratorFixture; }
@@ -75,20 +77,72 @@ static inline void resetRequestGateState(RequestGateState& state) {
         }
 
 private:
+/// @brief The value one argument of a premise adds to the secondary count:
+        ///        the class representative of an ordinary witness, or 0 when the
+        ///        argument is no unknown of the firing or a named value.
+        ///
+        /// @details
+        /// The secondary count bounds the unknowns one firing combines, so it
+        /// counts values, not names ([D-1037](../../docs/agentic_swdd/40_decisions.md#d-1037)).
+        /// The argument's value is the shared per-name answer `unknownValueOf`
+        /// at the premise's own scope with the named values not counted: the
+        /// name or its class representative there, or 0 when the argument is
+        /// no unknown. A value that a statement known at `main` names (a
+        /// witness in `LbMemory::namedValueIds`: the value of a compound
+        /// operator at arguments that are no unknowns, or of a given function
+        /// at a named index) is no unknown either:
+        /// the argument is not counted when its name is in the set or when its
+        /// representative is
+        /// ([D-1038](../../docs/agentic_swdd/40_decisions.md#d-1038),
+        /// [D-1039](../../docs/agentic_swdd/40_decisions.md#d-1039)).
+        /// The statement registration and the other readers of the cap ask
+        /// the same function through `AdmissionPolicy::countPatternOccurrences`
+        /// ([D-1040](../../docs/agentic_swdd/40_decisions.md#d-1040)).
+        ///
+        /// The set is written only in phases 1 and 3 and at the
+        /// single-threaded seams; here it is read by a non-minting probe, so
+        /// the call stays safe on the shared block that the split parts read in
+        /// parallel ([I-83](../../docs/agentic_swdd/30_invariants.md#i-83)).
+        ///
+        /// @param e    Premise holding the argument.
+        /// @param a    Argument position, `0 <= a < e.arity`.
+        /// @param body Owning LB — read for `productsOfRecursionIds`, the
+        ///             recorded representatives, the representative's name and
+        ///             the named values.
+        /// @return The id to count (the argument's name or its class
+        ///         representative), or 0 when the argument is no unknown.
+        /// @invariant Allocates nothing and touches no arena
+        ///            ([I-130](../../docs/agentic_swdd/30_invariants.md#i-130)).
+        /// @see `foldExprIntoRequestGates` — the caller.
+        /// @see `unknownValueOf` (`logical_block/unknown_value.hpp`) — the
+        ///      value of one name.
+static inline NameId secondaryValueOf(const IntEncodedExpr& e, NameId a,
+                                      const Memory& body) {
+            assert(a >= 0 && a < e.arity
+                && "secondaryValueOf: the argument position lies inside the premise");
+            return unknownValueOf(e.argFullId[a], e.argIteration[a], e.validityId, body,
+                NamedValues::NotCounted);
+        }
+
+private:
 /// @brief Fold one premise into a gate summary.
         ///
         /// @details
         /// The single per-premise body of the request gates: `requestGatesPass`
         /// runs it over a whole candidate, one premise at a time.
         ///
-        /// The `productsOfRecursionIds` membership probe — the most expensive
-        /// thing the gates do — happens here, once per argument of THIS premise,
-        /// which is why folding beats re-scanning the whole candidate.
+        /// The per-argument probes — the `productsOfRecursionIds` membership
+        /// and, for an ordinary witness, the recorded class representative
+        /// (`secondaryValueOf`) — happen here, once per argument of THIS
+        /// premise, which is why folding beats re-scanning the whole candidate.
+        /// The secondary dedup collects values: an argument's class
+        /// representative, so several names of one value count once.
         ///
         /// @param e               Premise to fold in.
         /// @param state           Summary to advance, in place.
-        /// @param prodRecIds      The LB's recursion-product id set; an argument
-        ///                        in it is not a secondary variable.
+        /// @param body            Owning LB — read for the recursion products,
+        ///                        the recorded class representatives and the
+        ///                        names (`secondaryValueOf`).
         /// @param mainValidityId  `NameMap::MAIN_ID`; an anchor at this scope is
         ///                        exempt from the hypothesis scope agreement.
         /// @return `false` when @p e is a hypothesis premise at a scope that
@@ -97,9 +151,10 @@ private:
         ///         `requestGateStateAccepts`.
         /// @invariant Allocates nothing.
         /// @see `requestGatesPass` — the whole-candidate entry.
+        /// @see `secondaryValueOf` — the value one argument counts as.
 static inline bool foldExprIntoRequestGates(
                 const IntEncodedExpr& e, RequestGateState& state,
-                const TypedColdSet<NameId>& prodRecIds,
+                const Memory& body,
                 NameId mainValidityId) {
             if (e.isHypo) {
                 if (state.hypoFound && e.validityId != state.hypoValidityId)
@@ -121,19 +176,20 @@ static inline bool foldExprIntoRequestGates(
                 }
             }
 
-            // Secondary variables are counted DISTINCT across the whole request:
-            // the same it_/int_ variable in several premises is one secondary.
+            // Secondary values are counted DISTINCT across the whole request:
+            // one value, under however many names and in however many
+            // premises, is one secondary.
             for (NameId a = 0; a < e.arity; ++a) {
-                if (e.argIteration[a] > -1
-                 && !prodRecIds.contains(e.argFullId[a])) {
-                    const NameId id = e.argFullId[a];
+                const NameId id = secondaryValueOf(e, a, body);
+                if (id != 0) {
                     bool found = false;
                     for (int s = 0; s < state.secondaryCount; ++s) {
                         if (state.seenSecondary[s] == id) { found = true; break; }
                     }
                     if (!found) {
                         assert(state.secondaryCount
-                               < RequestGateState::kMaxSeenSecondary);
+                               < RequestGateState::kMaxSeenSecondary
+                            && "foldExprIntoRequestGates: more secondary variables than a rule of the storage cap holds");
                         state.seenSecondary[state.secondaryCount++] = id;
                     }
                 }
@@ -215,11 +271,18 @@ public:
         ///    never fire. When a hypothesis is present the request may not exceed
         ///    `parameters.maxLenHypoKey`, and every remaining premise must either
         ///    sit at that hypothesis scope or be a `main`-scope anchor.
-        /// 2. **Distinct secondary variables.** The number of DISTINCT secondary
-        ///    variables across the whole request (`argIteration > -1`, products of
-        ///    recursion excluded) may not exceed
-        ///    `parameters.maxNumberSecondaryVariables`. Dedup is by `argFullId`, so
-        ///    one variable occurring in several premises counts once.
+        /// 2. **Distinct secondary values.** The number of DISTINCT secondary
+        ///    values across the whole request may not exceed
+        ///    `parameters.maxNumberSecondaryVariables`. An argument contributes
+        ///    when it is an ordinary witness (`argIteration > -1`, products of
+        ///    recursion excluded); its value is its class representative in the
+        ///    classes visible at the premise's scope (the recorded normal
+        ///    representative, `secondaryValueOf`), and an argument whose
+        ///    representative is no ordinary witness (a name of the goal or of a
+        ///    premise, a number, an integration or a forced name) or a product
+        ///    of recursion contributes nothing. Dedup is by that value, so one
+        ///    value counts once, however many of its names occur and in however
+        ///    many premises ([D-1037](../../docs/agentic_swdd/40_decisions.md#d-1037)).
         ///    **Scoped widening:** when every premise sits at ONE shared validity
         ///    scope and that scope is an `_orint_` branch, the cap is
         ///    `parameters.maxNumberSecondaryVariablesOrint` instead (default equal
@@ -235,7 +298,8 @@ public:
         /// The join runs them on each complete binding.
         ///
         /// The distinct-secondary dedup runs on a stack array sized by
-        /// `(MAX_EXPRESSIONS + 2) * MAX_ARITY`: the distinct count is tiny in
+        /// `(MAX_ADMISSION_KEY_ELEMENTS + 2) * MAX_ARITY`, the arguments of
+        /// the longest rule the join fires: the distinct count is tiny in
         /// practice (2-3), so a linear insert-if-absent beats a hash set's per-node
         /// allocation on the hottest burst path. Overflow is a loud assert, never a
         /// truncation.
@@ -244,15 +308,20 @@ public:
         ///                        comparability is the caller's precondition.
         /// @param count           Premise count (`>= 1`).
         /// @param body            Owning LB — read for `overallHashMemory`'s
-        ///                        `productsOfRecursionIds`.
+        ///                        `productsOfRecursionIds`, the recorded class
+        ///                        representatives
+        ///                        (`lbMemory.canonicalMemberRepresentatives`) and
+        ///                        names (`nameMap`).
         /// @param mainValidityId  `NameMap::MAIN_ID`; anchors at this scope are
         ///                        admitted alongside a hypothesis scope.
         /// @return `true` when the binding may fire; `false` when it can never
         ///         fire and must be dropped.
-        /// @invariant Reads only `const` LB state and touches no arena, so it is
-        ///            safe on the shared read-only LB that the phase-2 split parts
-        ///            run over in parallel
-        ///            ([I-83](../../docs/agentic_swdd/30_invariants.md#i-83)).
+        /// @invariant Reads only `const` LB state through non-minting probes and
+        ///            touches no arena, so it is safe on the shared read-only LB
+        ///            that the phase-2 split parts run over in parallel
+        ///            ([I-83](../../docs/agentic_swdd/30_invariants.md#i-83));
+        ///            the classes and their representatives change only in
+        ///            phases 1 and 3.
         /// @invariant Allocates nothing — bounded stack scratch only
         ///            ([I-130](../../docs/agentic_swdd/30_invariants.md#i-130)).
         /// @see `JoinFiring::fireBlock` — the caller.
@@ -264,10 +333,8 @@ inline bool requestGatesPass(const IntEncodedExpr* const* exprs,
 
             RequestGateState state;
             resetRequestGateState(state);
-            const TypedColdSet<NameId>& prodRecIds =
-                body.overallHashMemory.productsOfRecursionIds;
             for (NameId i = 0; i < count; ++i) {
-                if (!foldExprIntoRequestGates(*exprs[i], state, prodRecIds,
+                if (!foldExprIntoRequestGates(*exprs[i], state, body,
                                               mainValidityId)) {
                     return false;
                 }

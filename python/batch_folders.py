@@ -51,13 +51,12 @@ STANDARD_FOLDERS = (
 # The folders the run keeps something else in, relative to a batch's folder or the view's root (D-696): the run's
 # compiled configs, the compiled registries, the simple facts and the proof books' processed and full graphs.
 RESERVED_FOLDERS = (
+    ("books", "the proof books"),
     ("configs", "the run's config folder"),
     ("GL_binaries", "the compiled registries"),
     ("simple_facts", "the simple facts"),
     ("processed_proof_graph", "the main proof book"),
-    ("full_proof_graph", "the main proof book"),
     ("incubator/processed_proof_graph", "the incubator proof book"),
-    ("incubator/full_proof_graph", "the incubator proof book"),
 )
 
 

@@ -129,7 +129,10 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::loadMirrorPartners;
     using Prover::ceFactJoin;
     using Prover::ceHeldOutConjectures;
+    using Prover::ceFiringsByConjecture;
+    using Prover::cePassCount;
     using Prover::runCeFactJoinRound;
+    using Prover::runUnneededPremiseTest;
     using Prover::definitions;
     using Prover::integrationBuilder;
     using Prover::unaryMemory;
@@ -137,8 +140,7 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::canonicalTemplates;
     using Prover::rejectedSources;
     using Prover::hashRuleClassifier;
-    using Prover::implicationMultiplier;
-    using Prover::admissionPolicy;
+        using Prover::admissionPolicy;
     using Prover::admissionMarkers;
     using Prover::anchorInfo;
     using Prover::bracketOpeningProcessor;
@@ -152,6 +154,7 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::mailArena;
     using Prover::mailDirty;
     using Prover::mailLog;
+    using Prover::stagedMailOut;
     using Prover::dormantLogicBlocksAtGridBuild;
     using Prover::rollingMailHistoryEnabled;
     using Prover::routingMailInBlocksInFlight;
@@ -161,8 +164,16 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::proofBurstNumber;
     using Prover::lastSweptCount;
     using Prover::lastSkippedCount;
+    using Prover::stratumLevels;
+    using Prover::activeStratumIndex;
+    using Prover::burstsSinceStratumProgress;
+    using Prover::stratumLastTheoremCount;
+    using Prover::kStratumQuietBursts;
+    using Prover::kFinalStratumReserveBursts;
+    using Prover::maybeAdvanceStratum;
     using Prover::lbStore;
     using Prover::theoremStore;
+    using Prover::discoveryTemplateStore;
     using Prover::simpleMapArena;
     using Prover::simpleMapDirty;
     using Prover::simpleMapStore;
@@ -210,6 +221,7 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::contradictionDemand;
     using Prover::rejectedSourceReplay;
     using Prover::hashRuleInstaller;
+    using Prover::goalBacktrack;
     using Prover::compactRuleProcessor;
     using Prover::statementMemory;
     using Prover::equivalenceProcessor;
@@ -240,17 +252,24 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::proofGraphWriter;
     using Prover::phase2Executor;
     using Prover::proofBarrier;
+    using Prover::memoryCompressionActive;
+    using Prover::batchBytesPendingDrain;
     using Prover::proverInitialization;
     using Prover::proofRunReporter;
     using Prover::performElemPhase1;
     using Prover::performElemPhase3;
-    using Prover::executeJoinBurst;
+    using Prover::adoptDiscoveryTemplates;
+    using Prover::alignDiscoveryTemplates;
+    using Prover::runSingleBlockBurst;
+    using Prover::executeFusedBurst;
     using Prover::proveKernel;
     using Prover::filterConjecturesWithCE;
     using Prover::startsWithStr;
     using Prover::protectedRegistered_;
     using Prover::suppliedRegistered_;
     using Prover::bridgeOnlyConjectures_;
+    using Prover::ceFactFiles_;
+    using Prover::retireSubsumedOpenConjectures;
     using Prover::intermittentEquivalenceRetired;
     using Prover::equivalenceRuleChecks;
     using Prover::recordSurvivorSpellings;
@@ -258,5 +277,7 @@ struct ProverFixture : JoinModeRestore, Prover {
     using Prover::unprotectedRows;
     using Prover::rejoinProtectedRows;
     using Prover::refutedProtectedRows;
+    using Prover::installParkedGridPressureValve;
+    using Prover::relieveParkedGridPressure;
 };
 }

@@ -8,6 +8,60 @@
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
 namespace gl {
+namespace {
+
+/// @brief Zero-allocation parsed view of one query leaf in OR-shape detection.
+struct ParsedQueryLeaf {
+    StrSpan headPrefix;
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    uint64_t shapeHash = 0;
+    int32_t arity = 0;
+    bool negated = false;
+    bool hasBrackets = false;
+    bool exactFlat = false;
+};
+
+/// @brief Parse a flat expression leaf into polarity, bracket prefix, arguments, and shape digest.
+///
+/// @details Splits @p text lexically at the first `'['` after an optional `'!'`
+/// (matching `matchParsedLeaf`) and computes `CompiledDefinitionRegistry::orLeafShapeHash`
+/// without heap allocation.
+/// @param text Leaf span (lifetime owned by caller).
+/// @param out Destination parsed leaf view.
+/// @return None.
+void parseCandidateLeaf(StrSpan text, ParsedQueryLeaf& out) {
+    out.negated = (text.len > 0 && text.ptr[0] == '!');
+    const StrSpan body = out.negated
+        ? StrSpan(text.ptr + 1, text.len - 1) : text;
+    int32_t lb = -1;
+    for (int32_t i = 0; i < body.len; ++i) {
+        if (body.ptr[i] == '[') {
+            lb = i;
+            break;
+        }
+    }
+    if (lb < 0) {
+        out.hasBrackets = false;
+        out.headPrefix = body;
+        out.arity = 0;
+        out.exactFlat = false;
+    } else {
+        out.hasBrackets = true;
+        out.headPrefix = StrSpan(body.ptr, lb);
+        out.arity = getArgsSpans(body, out.args, ExecutionParameters::MAX_ARITY);
+        bool flat = (body.len >= lb + 3 && body.ptr[body.len - 2] == ']'
+            && body.ptr[body.len - 1] == ')');
+        for (int32_t i = lb + 1; i < body.len - 2 && flat; ++i) {
+            if (body.ptr[i] == ']') flat = false;
+        }
+        out.exactFlat = flat;
+    }
+    out.shapeHash = CompiledDefinitionRegistry::orLeafShapeHash(
+        out.negated, out.hasBrackets, out.arity, out.headPrefix);
+}
+
+} // namespace
+
 /// @brief Bind compiled definitions used to classify rule shapes.
 /// @details The registry outlives this reader; construction performs no analysis.
 /// @param definitions Read-only compiled definitions and configurations.
@@ -54,53 +108,58 @@ bool HashRuleClassifier::isOrIntroInstall(const StrSpan* keyRun,
                                               StrSpan headSpan) {
         if (keyN != 1) return false;
         if (headSpan.len < 1 || headSpan.ptr[0] != '(') return false;
-        const LogicalEntity* orLe =
-            definitions.compiledEntity(extractExpressionUniversalSpan(headSpan));
-        if (orLe == nullptr || orLe->category != "or") return false;
+        const StaticCompiledOrEntry* orEntry =
+            definitions.staticImage().compiledOr(extractExpressionUniversalSpan(headSpan));
+        if (orEntry == nullptr) return false;
 
-        const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-            ? static_cast<unsigned>(gl::WorkerContext::coreId())
-            : scratchArenas().slotCount() - 1;
-        ScratchArena& sArena = scratchArenas().forSlot(slot);
-        ScratchScope scope(sArena);
+        StrSpan instArgs[ExecutionParameters::MAX_ARITY];
+        const int32_t instN = getArgsSpans(headSpan, instArgs, ExecutionParameters::MAX_ARITY);
+        assert(orEntry->arity == instN
+            && "isOrIntroInstall: instance arity differs from compiled or");
+        (void)instN;
 
-        const StrSpan premise = keyRun[0];
-        bool matched = false;
-        const auto walk = [&](const LogicalEntity& node, StrSpan instance,
-                              const auto& self) -> void {
-            StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t sigN = getArgsSpans(StrSpan(node.signature), sigArgs,
-                                              ExecutionParameters::MAX_ARITY);
-            StrSpan instArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t instN = getArgsSpans(instance, instArgs,
-                                               ExecutionParameters::MAX_ARITY);
-            assert(sigN == instN
-                && "isOrIntroInstall: instance arity differs from compiled or");
-            StrReplacement pairs[ExecutionParameters::MAX_ARITY];
-            int32_t pairN = 0;
-            for (int32_t a = 0; a < sigN; ++a) {
-                pairs[pairN].key = sigArgs[a];
-                pairs[pairN].value = instArgs[a];
-                ++pairN;
-            }
-            for (const std::string& rawElem : node.elements) {
-                if (matched) return;
-                const ScratchString subst =
-                    replaceKeysScratch(sArena, StrSpan(rawElem), pairs, pairN);
-                const StrSpan substSpan(subst);
-                const LogicalEntity* childLe =
-                    (substSpan.len >= 1 && substSpan.ptr[0] == '(')
-                    ? definitions.compiledEntity(extractExpressionUniversalSpan(substSpan))
-                    : nullptr;
-                if (childLe != nullptr && childLe->category == "or") {
-                    self(*childLe, substSpan, self);
-                } else if (equalSpans(substSpan, premise)) {
-                    matched = true;
+        ParsedQueryLeaf prem;
+        parseCandidateLeaf(keyRun[0], prem);
+
+        ScratchArena* sArena = nullptr;
+        StrReplacement pairs[ExecutionParameters::MAX_ARITY];
+        int32_t pairN = 0;
+
+        for (const StaticCompiledOrLeaf& leaf : orEntry->leaves) {
+            if (leaf.simpleAtom && prem.exactFlat) {
+                if (leaf.shapeHash != prem.shapeHash || leaf.negated != prem.negated
+                    || !prem.hasBrackets || leaf.arity != prem.arity) {
+                    continue;
                 }
+                if (!equalSpans(leaf.headPrefix, prem.headPrefix)) continue;
+                bool argsMatch = true;
+                for (int32_t a = 0; a < leaf.arity && argsMatch; ++a) {
+                    const int32_t slot = leaf.sigSlot[a];
+                    const StrSpan expected = slot >= 0
+                        ? instArgs[slot]
+                        : leaf.argTexts[a];
+                    argsMatch = equalSpans(expected, prem.args[a]);
+                }
+                if (argsMatch) return true;
+            } else {
+                if (sArena == nullptr) {
+                    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                        ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                        : scratchArenas().slotCount() - 1;
+                    sArena = &scratchArenas().forSlot(slot);
+                    for (int32_t a = 0; a < orEntry->arity; ++a) {
+                        pairs[pairN].key = orEntry->sigArgs[a];
+                        pairs[pairN].value = instArgs[a];
+                        ++pairN;
+                    }
+                }
+                ScratchScope leafScope(*sArena);
+                const ScratchString subst =
+                    replaceKeysScratch(*sArena, leaf.rawText, pairs, pairN);
+                if (equalSpans(StrSpan(subst), keyRun[0])) return true;
             }
-        };
-        walk(*orLe, headSpan, walk);
-        return matched;
+        }
+        return false;
     }
 
 /// @brief Scratch-arena twin of `flattenRegistryOrLeaves` — flatten
@@ -132,47 +191,76 @@ bool HashRuleClassifier::isOrIntroInstall(const StrSpan* keyRun,
         ///      `isSubsetExclusionInstall`, `consumeOrLeavesCohort` — the
         ///      statified consumers.
 int32_t HashRuleClassifier::flattenRegistryOrLeavesScratch(
-        const LogicalEntity& orLe, StrSpan instance,
+        const StaticLogicalEntity& orLe, StrSpan instance,
         StrSpan* out, int32_t cap, ScratchArena& sArena) {
 
-        assert(orLe.category == "or"
+        assert(orLe.category == EntityCategory::Or
             && "flattenRegistryOrLeavesScratch: entity must be or-category");
+        struct Frame {
+            const StaticLogicalEntity* node;
+            StrReplacement pairs[ExecutionParameters::MAX_ARITY];
+            int32_t pairN;
+            int32_t elemIdx;
+        };
+        const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : genScratchArenas().slotCount() - 1;
+        ScratchArena& frameArena = (&sArena == &genScratchArenas().forSlot(slot))
+            ? scratchArenas().forSlot(slot)
+            : genScratchArenas().forSlot(slot);
+        ScratchScope frameScope(frameArena);
+        Frame* frames = allocScratchArray<Frame>(
+            frameArena, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
         int32_t outN = 0;
-        const auto walk = [&](const LogicalEntity& node, StrSpan inst,
-                              const auto& self) -> void {
+        int32_t sp = -1;
+
+        const auto pushNode = [&](const StaticLogicalEntity& node, StrSpan inst) {
+            assert(sp + 1 < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                && "flattenRegistryOrLeavesScratch: or nesting exceeds cap");
+            ++sp;
+            Frame& f = frames[sp];
+            f.node = &node;
             StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t sigN = getArgsSpans(StrSpan(node.signature), sigArgs,
+            const int32_t sigN = getArgsSpans(node.signature, sigArgs,
                                               ExecutionParameters::MAX_ARITY);
             StrSpan instArgs[ExecutionParameters::MAX_ARITY];
             const int32_t instN = getArgsSpans(inst, instArgs,
                                                ExecutionParameters::MAX_ARITY);
             assert(sigN == instN
                 && "flattenRegistryOrLeavesScratch: instance arity differs from compiled or");
-            StrReplacement pairs[ExecutionParameters::MAX_ARITY];
-            int32_t pairN = 0;
+            f.pairN = 0;
             for (int32_t a = 0; a < sigN; ++a) {
-                pairs[pairN].key = sigArgs[a];
-                pairs[pairN].value = instArgs[a];
-                ++pairN;
+                f.pairs[f.pairN].key = sigArgs[a];
+                f.pairs[f.pairN].value = instArgs[a];
+                ++f.pairN;
             }
-            for (const std::string& rawElem : node.elements) {
-                const ScratchString subst =
-                    replaceKeysScratch(sArena, StrSpan(rawElem), pairs, pairN);
-                const StrSpan substSpan(subst);
-                const LogicalEntity* childLe =
-                    (substSpan.len >= 1 && substSpan.ptr[0] == '(')
-                    ? definitions.compiledEntity(extractExpressionUniversalSpan(substSpan))
-                    : nullptr;
-                if (childLe != nullptr && childLe->category == "or") {
-                    self(*childLe, substSpan, self);
-                } else {
-                    assert(outN < cap
-                        && "flattenRegistryOrLeavesScratch: leaf count exceeds cap");
-                    out[outN++] = substSpan;
-                }
-            }
+            f.elemIdx = 0;
         };
-        walk(orLe, instance, walk);
+
+        pushNode(orLe, instance);
+        while (sp >= 0) {
+            Frame& f = frames[sp];
+            const int32_t elemN = f.node->elements.size();
+            bool descended = false;
+            while (f.elemIdx < elemN) {
+                const ScratchString subst = replaceKeysScratch(
+                    sArena, f.node->elements[f.elemIdx++], f.pairs, f.pairN);
+                const StrSpan substSpan(subst);
+                const StaticLogicalEntity* childLe =
+                    (substSpan.len >= 1 && substSpan.ptr[0] == '(')
+                    ? definitions.staticImage().compiledEntity(extractExpressionUniversalSpan(substSpan))
+                    : nullptr;
+                if (childLe != nullptr && childLe->category == EntityCategory::Or) {
+                    pushNode(*childLe, substSpan);
+                    descended = true;
+                    break;
+                }
+                assert(outN < cap
+                    && "flattenRegistryOrLeavesScratch: leaf count exceeds cap");
+                out[outN++] = substSpan;
+            }
+            if (!descended) --sp;
+        }
         assert(outN >= 2
             && "flattenRegistryOrLeavesScratch: or entity flattens to fewer than two leaves");
         return outN;
@@ -219,13 +307,15 @@ int32_t HashRuleClassifier::flattenRegistryOrLeavesScratch(
         /// @param keyN     Number of premises; 1..kMaxReducedOrLeaves−2.
         /// @param headSpan The head (implication consequent).
         /// @return Whether the install is subset-exclusion-shaped.
-        /// @invariant Heap-free: compiled-map read-out scans plus
+        /// @invariant Heap-free: queries `StaticDefinitionImage::compiledOr` and
+        ///            `StaticDefinitionImage::forEachCompiledOrWithShape` plus
         ///            scratch-arena builds under per-call `ScratchScope`s
         ///            (Rule 28); the embed walk is capped by
         ///            `kSubsetExclusionEmbedCap` (Rule 19 tripwire).
         /// @see `consumeOrLeavesCohort` — the emission;
         ///      `addToHashMemory` — the sole production caller;
-        ///      `forEachCompiledOr` — the registry scan fence;
+        ///      `StaticDefinitionImage::compiledOr`,
+        ///      `StaticDefinitionImage::forEachCompiledOrWithShape` — the registry lookup index;
         ///      `LmvBlobView::subsetExclusion` — the derived flag.
 bool HashRuleClassifier::isSubsetExclusionInstall(const StrSpan* keyRun,
                                                       int32_t keyN,
@@ -235,9 +325,13 @@ bool HashRuleClassifier::isSubsetExclusionInstall(const StrSpan* keyRun,
             return false;
         }
         if (headSpan.len < 1 || headSpan.ptr[0] != '(') return false;
-        const LogicalEntity* redLe =
-            definitions.compiledEntity(extractExpressionUniversalSpan(headSpan));
-        if (redLe == nullptr || redLe->category != "or") return false;
+        const StaticCompiledOrEntry* redOr =
+            definitions.staticImage().compiledOr(extractExpressionUniversalSpan(headSpan));
+        if (redOr == nullptr) return false;
+
+        const int32_t leafN = redOr->leafCount;
+        const int32_t parentN = leafN + keyN;
+        if (parentN > ExecutionParameters::kMaxReducedOrLeaves) return false;
 
         const unsigned slot = (gl::WorkerContext::coreId() >= 0)
             ? static_cast<unsigned>(gl::WorkerContext::coreId())
@@ -245,159 +339,193 @@ bool HashRuleClassifier::isSubsetExclusionInstall(const StrSpan* keyRun,
         ScratchArena& sArena = scratchArenas().forSlot(slot);
         ScratchScope scope(sArena);
 
+        uint64_t queryShapeSum = 0;
+
         // The excluded-disjunct candidates: negate each premise with
-        // double-negation cancellation — the emission builds premises as
-        // DefinitionExpansion::negateScratch(leaf), so negating recovers the TRUE-polarity leaf
-        // whatever its sign (I-175). Premise ORDER is deliberately ignored:
-        // the mail-compact round-trip stores only the first-seen body and
-        // dedups whole name-sorted permutation families (I-52), so a
-        // reinstalled rule's premises may arrive in any order.
-        StrSpan dSpans[ExecutionParameters::kMaxReducedOrLeaves];
-        for (int32_t p = 0; p < keyN; ++p)
-            dSpans[p] = DefinitionExpansion::negateScratch(sArena, keyRun[p]);
+        // double-negation cancellation (I-175). Premise ORDER is ignored (I-52).
+        ParsedQueryLeaf dLeaves[ExecutionParameters::kMaxReducedOrLeaves];
+        for (int32_t p = 0; p < keyN; ++p) {
+            const StrSpan dSpan = DefinitionExpansion::negateScratch(sArena, keyRun[p]);
+            parseCandidateLeaf(dSpan, dLeaves[p]);
+            queryShapeSum += dLeaves[p].shapeHash;
+        }
 
-        // The head's leaves in INSTANCE terms. Bytes sit below the
-        // per-entry scopes and survive the whole registry scan.
-        StrSpan leaves[ExecutionParameters::kMaxReducedOrLeaves];
-        const int32_t leafN = flattenRegistryOrLeavesScratch(
-            *redLe, headSpan, leaves,
-            ExecutionParameters::kMaxReducedOrLeaves, sArena);
-        const int32_t parentN = leafN + keyN;
-        if (parentN > ExecutionParameters::kMaxReducedOrLeaves) return false;
+        // The head's leaves in INSTANCE terms, pre-flattened from redOr->leaves.
+        StrSpan instArgs[ExecutionParameters::MAX_ARITY];
+        const int32_t instN = getArgsSpans(headSpan, instArgs, ExecutionParameters::MAX_ARITY);
+        assert(redOr->arity == instN
+            && "isSubsetExclusionInstall: instance arity differs from compiled or");
+        (void)instN;
 
-        // Token->arg binding for one registry entry: registry-term leaves
-        // carry the entity's canonical u_<digits> signature tokens; the
-        // binding is INJECTIVE (two distinct tokens never bind one arg),
-        // which reproduces the first-appearance-canonicalization verdict —
-        // in particular a DEGENERATE repeated-arg instance stays untagged
-        // (D-270 keeps its head safe to
-        // flat-consume).
+        StrReplacement rootPairs[ExecutionParameters::MAX_ARITY];
+        int32_t rootPairN = 0;
+        bool rootPairsReady = false;
+
+        ParsedQueryLeaf headLeaves[ExecutionParameters::kMaxReducedOrLeaves];
+        for (int32_t i = 0; i < leafN; ++i) {
+            const StaticCompiledOrLeaf& leaf = redOr->leaves[i];
+            if (leaf.simpleAtom) {
+                ParsedQueryLeaf& hl = headLeaves[i];
+                hl.negated = leaf.negated;
+                hl.hasBrackets = leaf.hasBrackets;
+                hl.headPrefix = leaf.headPrefix;
+                hl.arity = leaf.arity;
+                hl.shapeHash = leaf.shapeHash;
+                for (int32_t a = 0; a < leaf.arity; ++a) {
+                    const int32_t s = leaf.sigSlot[a];
+                    hl.args[a] = s >= 0
+                        ? instArgs[s]
+                        : leaf.argTexts[a];
+                }
+            } else {
+                if (!rootPairsReady) {
+                    for (int32_t a = 0; a < redOr->arity; ++a) {
+                        rootPairs[rootPairN].key = redOr->sigArgs[a];
+                        rootPairs[rootPairN].value = instArgs[a];
+                        ++rootPairN;
+                    }
+                    rootPairsReady = true;
+                }
+                const ScratchString subst =
+                    replaceKeysScratch(sArena, leaf.rawText, rootPairs, rootPairN);
+                parseCandidateLeaf(StrSpan(subst), headLeaves[i]);
+            }
+            queryShapeSum += headLeaves[i].shapeHash;
+        }
+
+        // Injective signature-token-to-instance-arg binding (D-270).
         StrSpan boundArg[ExecutionParameters::MAX_ARITY + 1];
         bool boundSet[ExecutionParameters::MAX_ARITY + 1] = {};
         int32_t dfsSteps = 0;
 
-        // Match one registry-term element against one instance-term
-        // candidate under the growing binding. Newly bound token indices
-        // are appended to undo[]; the CALLER unbinds them when its branch
-        // fails (a failed match may leave partial binds behind — the undo
-        // log covers them).
-        const auto matchElem = [&](StrSpan regElem, StrSpan cand,
-                                   int32_t* undo, int32_t& undoN) -> bool {
-            const bool regNeg = (regElem.len > 0 && regElem.ptr[0] == '!');
-            const bool candNeg = (cand.len > 0 && cand.ptr[0] == '!');
-            if (regNeg != candNeg) return false;
-            const StrSpan r = regNeg
-                ? StrSpan(regElem.ptr + 1, regElem.len - 1) : regElem;
-            const StrSpan c = candNeg
-                ? StrSpan(cand.ptr + 1, cand.len - 1) : cand;
-            int32_t rb = -1, cb = -1;
-            for (int32_t i = 0; i < r.len && rb < 0; ++i)
-                if (r.ptr[i] == '[') rb = i;
-            for (int32_t i = 0; i < c.len && cb < 0; ++i)
-                if (c.ptr[i] == '[') cb = i;
-            if ((rb < 0) != (cb < 0)) return false;
-            if (rb < 0) return equalSpans(r, c);
-            if (rb != cb
-                || std::memcmp(r.ptr, c.ptr, static_cast<std::size_t>(rb)) != 0) {
+        const auto matchParsedLeaf = [&](const StaticCompiledOrLeaf& regLeaf,
+                                         const ParsedQueryLeaf& candLeaf,
+                                         int32_t* undo, int32_t& undoN) -> bool {
+            if (regLeaf.shapeHash != candLeaf.shapeHash) return false;
+            if (regLeaf.negated != candLeaf.negated
+                || regLeaf.hasBrackets != candLeaf.hasBrackets
+                || regLeaf.arity != candLeaf.arity) {
                 return false;
             }
-            StrSpan rArgs[ExecutionParameters::MAX_ARITY];
-            StrSpan cArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t rN = getArgsSpans(r, rArgs,
-                                            ExecutionParameters::MAX_ARITY);
-            const int32_t cN = getArgsSpans(c, cArgs,
-                                            ExecutionParameters::MAX_ARITY);
-            if (rN != cN) return false;
-            for (int32_t a = 0; a < rN; ++a) {
-                const StrSpan t = rArgs[a];
-                int32_t idx = 0;
-                bool isTok = (t.len >= 3 && t.ptr[0] == 'u' && t.ptr[1] == '_');
-                for (int32_t d = 2; d < t.len && isTok; ++d) {
-                    isTok = (t.ptr[d] >= '0' && t.ptr[d] <= '9');
-                    if (isTok) idx = idx * 10 + (t.ptr[d] - '0');
-                }
-                if (!isTok || idx < 1
-                    || idx > ExecutionParameters::MAX_ARITY) {
-                    // A non-signature token (shared literal) matches by
-                    // bytes only.
-                    if (!equalSpans(t, cArgs[a])) return false;
+            if (!equalSpans(regLeaf.headPrefix, candLeaf.headPrefix)) return false;
+            if (!regLeaf.hasBrackets) return true;
+            for (int32_t a = 0; a < regLeaf.arity; ++a) {
+                const int32_t idx = regLeaf.sigTokIdx[a];
+                const StrSpan cArg = candLeaf.args[a];
+                if (idx == 0) {
+                    if (!equalSpans(regLeaf.argTexts[a], cArg))
+                        return false;
                     continue;
                 }
                 if (boundSet[idx]) {
-                    if (!equalSpans(boundArg[idx], cArgs[a])) return false;
+                    if (!equalSpans(boundArg[idx], cArg)) return false;
                     continue;
                 }
                 bool argTaken = false;
                 for (int32_t s = 1;
                      s <= ExecutionParameters::MAX_ARITY && !argTaken; ++s) {
-                    argTaken = boundSet[s] && equalSpans(boundArg[s], cArgs[a]);
+                    argTaken = boundSet[s] && equalSpans(boundArg[s], cArg);
                 }
                 if (argTaken) return false;
                 boundSet[idx] = true;
-                boundArg[idx] = cArgs[a];
+                boundArg[idx] = cArg;
                 undo[undoN++] = idx;
             }
             return true;
         };
 
-        // Embed walk over one registry entry's flattened leaf list pl[]:
-        // element ei matches either the next head leaf (order preserved) or
-        // any unused premise negation (order free). At ei == plN the counts
-        // force hi == leafN and a full usedMask, so reaching the end IS
-        // acceptance.
-        const auto embed = [&](int32_t ei, int32_t hi, uint32_t usedMask,
-                               const StrSpan* pl, int32_t plN,
-                               const auto& self) -> bool {
+        struct EmbedFrame {
+            int32_t hi;
+            uint32_t usedMask;
+            int32_t nextP;
+            int32_t undo[ExecutionParameters::MAX_ARITY];
+            int32_t undoN;
+        };
+        const auto embed = [&](const StaticCompiledOrLeaf* pl,
+                               int32_t plN) -> bool {
+            assert(plN <= ExecutionParameters::kMaxReducedOrLeaves
+                && "isSubsetExclusionInstall: parent leaf count exceeds kMaxReducedOrLeaves");
             ++dfsSteps;
             assert(dfsSteps <= ExecutionParameters::kSubsetExclusionEmbedCap
                 && "isSubsetExclusionInstall: embed search exceeds the Rule-19 cap");
-            if (ei == plN) return true;
-            int32_t undo[ExecutionParameters::MAX_ARITY];
-            if (hi < leafN) {
-                int32_t undoN = 0;
-                const bool m = matchElem(pl[ei], leaves[hi], undo, undoN);
-                if (m && self(ei + 1, hi + 1, usedMask, pl, plN, self))
-                    return true;
-                for (int32_t u = 0; u < undoN; ++u) boundSet[undo[u]] = false;
-            }
-            for (int32_t p = 0; p < keyN; ++p) {
-                if (usedMask & (1u << p)) continue;
-                int32_t undoN = 0;
-                const bool m = matchElem(pl[ei], dSpans[p], undo, undoN);
-                if (m && self(ei + 1, hi, usedMask | (1u << p), pl, plN, self))
-                    return true;
-                for (int32_t u = 0; u < undoN; ++u) boundSet[undo[u]] = false;
+            if (plN == 0) return true;
+            EmbedFrame frames[ExecutionParameters::kMaxReducedOrLeaves];
+            int32_t sp = 0;
+            frames[0].hi = 0;
+            frames[0].usedMask = 0u;
+            frames[0].nextP = -1;
+            frames[0].undoN = 0;
+            while (sp >= 0) {
+                EmbedFrame& f = frames[sp];
+                bool descended = false;
+                if (f.nextP < 0) {
+                    f.nextP = 0;
+                    if (f.hi < leafN) {
+                        f.undoN = 0;
+                        if (matchParsedLeaf(pl[sp], headLeaves[f.hi], f.undo, f.undoN)) {
+                            ++dfsSteps;
+                            assert(dfsSteps <= ExecutionParameters::kSubsetExclusionEmbedCap
+                                && "isSubsetExclusionInstall: embed search exceeds the Rule-19 cap");
+                            if (sp + 1 == plN) return true;
+                            ++sp;
+                            frames[sp].hi = f.hi + 1;
+                            frames[sp].usedMask = f.usedMask;
+                            frames[sp].nextP = -1;
+                            frames[sp].undoN = 0;
+                            descended = true;
+                        } else {
+                            for (int32_t u = 0; u < f.undoN; ++u) boundSet[f.undo[u]] = false;
+                            f.undoN = 0;
+                        }
+                    }
+                }
+                if (descended) continue;
+                while (f.nextP < keyN) {
+                    const int32_t p = f.nextP++;
+                    if (f.usedMask & (1u << p)) continue;
+                    f.undoN = 0;
+                    if (matchParsedLeaf(pl[sp], dLeaves[p], f.undo, f.undoN)) {
+                        ++dfsSteps;
+                        assert(dfsSteps <= ExecutionParameters::kSubsetExclusionEmbedCap
+                            && "isSubsetExclusionInstall: embed search exceeds the Rule-19 cap");
+                        if (sp + 1 == plN) return true;
+                        ++sp;
+                        frames[sp].hi = f.hi;
+                        frames[sp].usedMask = f.usedMask | (1u << p);
+                        frames[sp].nextP = -1;
+                        frames[sp].undoN = 0;
+                        descended = true;
+                        break;
+                    }
+                    for (int32_t u = 0; u < f.undoN; ++u) boundSet[f.undo[u]] = false;
+                    f.undoN = 0;
+                }
+                if (!descended) {
+                    --sp;
+                    if (sp >= 0) {
+                        for (int32_t u = 0; u < frames[sp].undoN; ++u) boundSet[frames[sp].undo[u]] = false;
+                        frames[sp].undoN = 0;
+                    }
+                }
             }
             return false;
         };
 
-        // ONE order-free registry scan: a parent candidate is any or entry
-        // whose FLATTENED leaf count equals leafN + keyN (flatten-based on
-        // both sides, so a nested parent's flat form matches — the same
-        // flattened-cohort discipline the emission uses, I-166). The
-        // element-count prefilter is sound because flattening only grows
-        // the count.
+        // Multiset-indexed shape lookup: visits only pre-flattened compiled OR
+        // entries whose (leafCount, leafShapeSum) match (parentN, queryShapeSum)
+        // (D-935).
         bool found = false;
-        definitions.forEachCompiledOr([&](const std::string& name,
-                              const LogicalEntity& le) -> bool {
-            (void)name;
-            if (static_cast<int32_t>(le.elements.size()) > parentN)
+        definitions.staticImage().forEachCompiledOrWithShape(parentN, queryShapeSum,
+            [&](const StaticCompiledOrEntry& parent) -> bool {
+                for (int32_t s = 0; s <= ExecutionParameters::MAX_ARITY; ++s)
+                    boundSet[s] = false;
+                dfsSteps = 0;
+                if (embed(parent.leaves.ptr, parent.leafCount)) {
+                    found = true;
+                    return true;
+                }
                 return false;
-            ScratchScope entScope(sArena);
-            StrSpan pl[ExecutionParameters::kMaxReducedOrLeaves];
-            const int32_t plN = flattenRegistryOrLeavesScratch(
-                le, StrSpan(le.signature), pl,
-                ExecutionParameters::kMaxReducedOrLeaves, sArena);
-            if (plN != parentN) return false;
-            for (int32_t s = 0; s <= ExecutionParameters::MAX_ARITY; ++s)
-                boundSet[s] = false;
-            dfsSteps = 0;
-            if (embed(0, 0, 0u, pl, plN, embed)) {
-                found = true;
-                return true;
-            }
-            return false;
-        });
+            });
         return found;
     }
 }

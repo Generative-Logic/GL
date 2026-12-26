@@ -1,0 +1,21 @@
+(bitWord[1,4,2,7,9,13])	main	implication	(>[](sequence[u_1,u_4,u_2,u_9,u_13])(>[](bitSeq[u_1,u_4,u_7,u_13])(bitWord[u_1,u_4,u_2,u_7,u_9,u_13])))	main	(bitSeq[1,4,7,13])	main	(sequence[1,4,2,9,13])	main
+(>[](sequence[u_1,u_4,u_2,u_9,u_13])(>[](bitSeq[u_1,u_4,u_7,u_13])(bitWord[u_1,u_4,u_2,u_7,u_9,u_13])))	main	expansion	(implication7684[1,4,2,9,13,7])	main
+(implication7684[1,4,2,9,13,7])	main	reformulation for integration and	(&(sequence[1,4,2,9,13])(bitSeq[1,4,7,13]))_integration_goal	main
+(&(sequence[1,4,2,9,13])(bitSeq[1,4,7,13]))_integration_goal	main	expansion for integration	(bitWord[1,4,2,7,9,13])_integration_goal	main
+(bitSeq[1,4,7,13])	main	contradiction	(strictOrder[1,4,force_lev_2_3,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])	!(strictOrder[1,4,force_lev_2_3,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])
+(strictOrder[1,4,force_lev_2_3,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](sumCell[2,6,3,9,10,11,12,13])(strictOrder[1,4,13,7])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sumCell[2,6,3,force_lev_2_2,10,11,12,force_lev_2_3])	main_boundary_contradiction_(bitSeq[1,4,7,13])
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](sumCell[2,6,3,9,10,11,12,13])(strictOrder[1,4,13,7])))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(sumCell[2,6,3,force_lev_2_2,10,11,12,force_lev_2_3])	main_boundary_contradiction_(bitSeq[1,4,7,13])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](rippleCarry[1,3,4,2,6,9,10,11,12,13])(>[14](in2[9,14,3])(>[](sequence[1,4,2,14,12])(>[15,16](in2[15,16,13])(sumCell[2,6,3,15,10,11,12,16]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[9,14,3])	main	(in2[force_lev_2_2,force_lev_2_3,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])	(rippleCarry[1,3,4,2,6,9,10,11,12,13])	main	(sequence[1,4,2,14,12])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](rippleCarry[1,3,4,2,6,9,10,11,12,13])(>[14](in2[9,14,3])(>[](sequence[1,4,2,14,12])(>[15,16](in2[15,16,13])(sumCell[2,6,3,15,10,11,12,16]))))))	main	theorem
+(in2[9,14,3])	main	task formulation
+(in2[force_lev_2_2,force_lev_2_3,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])	disintegration	!(>[force_lev_2_2,force_lev_2_3](in2[force_lev_2_2,force_lev_2_3,13])(strictOrder[1,4,force_lev_2_3,7]))	main_boundary_contradiction_(bitSeq[1,4,7,13])
+!(>[force_lev_2_2,force_lev_2_3](in2[force_lev_2_2,force_lev_2_3,13])(strictOrder[1,4,force_lev_2_3,7]))	main_boundary_contradiction_(bitSeq[1,4,7,13])	expansion	!(bitSeq[1,4,7,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])
+!(bitSeq[1,4,7,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])	task formulation
+(rippleCarry[1,3,4,2,6,9,10,11,12,13])	main	task formulation
+(sequence[1,4,2,14,12])	main	implication	(>[1](in2[u_9,1,u_3])(sequence[u_1,u_4,u_2,1,u_12]))	main	(in2[9,14,3])	main
+(>[1](in2[u_9,1,u_3])(sequence[u_1,u_4,u_2,1,u_12]))	main	expansion	(implication7189[9,3,1,4,2,12])	main
+(implication7189[9,3,1,4,2,12])	main	disintegration	(&(&(&(&(sequence[1,4,2,9,10])(sequence[1,4,2,9,11]))(sequence[1,4,2,9,13]))(implication7189[9,3,1,4,2,12]))(implication7190[10,11,12,13,3,2,6]))	main
+(&(&(&(&(sequence[1,4,2,9,10])(sequence[1,4,2,9,11]))(sequence[1,4,2,9,13]))(implication7189[9,3,1,4,2,12]))(implication7190[10,11,12,13,3,2,6]))	main	expansion	(rippleCarry[1,3,4,2,6,9,10,11,12,13])	main
+!(strictOrder[1,4,force_lev_2_3,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])	disintegration	!(>[force_lev_2_2,force_lev_2_3](in2[force_lev_2_2,force_lev_2_3,13])(strictOrder[1,4,force_lev_2_3,7]))	main_boundary_contradiction_(bitSeq[1,4,7,13])
+(sequence[1,4,2,9,13])	main	disintegration	(&(&(&(&(sequence[1,4,2,9,10])(sequence[1,4,2,9,11]))(sequence[1,4,2,9,13]))(implication7189[9,3,1,4,2,12]))(implication7190[10,11,12,13,3,2,6]))	main

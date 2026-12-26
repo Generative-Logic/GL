@@ -587,6 +587,7 @@ TEST(prover_span_twins, find_digit_args_matches_heap) {
     };
     for (const std::string& theorem : cases) {
         const std::set<std::string> oracle = findDigitArgsOracle(ea, theorem, ea.anchorInfo);
+        gl::CompiledDefinitionFixture::sync(ea.definitions);
         gl::StrSpan out[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
         const int32_t n = ea.scopeTypes.findDigitArgs(theorem, ea.anchorInfo, out,
             gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS);
@@ -634,16 +635,20 @@ TEST(prover_span_twins, find_digit_args_span_matches_string) {
 // retired).
 TEST(induction_variables, find_digit_args_keeps_only_always_input_arguments) {
     gl::tests::ProverFixture ea("FTA");
+    std::string compiledI4 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,7,9])"
+        "!(>[10](in[10,1])(>[11](sequence[1,4,2,10,11])!(primeFactorSeq[1,3,4,5,2,6,7,10,11,9])))))";
+    ea.structuralCompiler.compileConjecture(compiledI4);
     struct Case { const char* theorem; std::vector<std::string> expected; };
     const std::vector<Case> cases = {
-        // FTA2 row 20: primeFactorSeq with inputs P and k and output n, so k
-        // (9) only; P and Q are relation-valued and `=` between them types no
-        // digit.
-        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](primeFactorSeq[1,3,4,5,2,6,7,9,10,11])(>[12](primeFactorSeq[1,3,4,5,2,6,7,9,12,11])(=[10,12]))))",
+        // Twin fold premises with numeric output p and inputs P/k: k (9) only.
+        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](fold[1,3,4,5,10,2,9,11])(>[12](fold[1,3,4,5,12,2,9,11])(=[10,12]))))",
           { "9" } },
-        // I4's row 15: hasPrimeFactorization's numeric parameters 2, 6, 7 are
-        // anchor arguments; n (9) is its input and preorder's.
-        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,7,9])(hasPrimeFactorization[1,3,4,5,2,6,7,9])))",
+        // 10-arg I5: primeFactorSeq has free numeric parameter k (9, 12), input P (10, 13), and output n (11).
+        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](primeFactorSeq[1,3,4,5,2,6,7,9,10,11])(>[12,13](primeFactorSeq[1,3,4,5,2,6,7,12,13,11])(=[10,13]))))",
+          { "12", "9" } },
+        // 10-arg I4 (compiled): preorder's input n (9) survives; inner existential k (10) is not an outer binder.
+        { compiledI4.c_str(),
           { "9" } },
         // FTA2 row 6: appendToSequence is an operator in FTA2 (inputs n, a,
         // f; output g), so its index (9) and appended value (10) are inputs
@@ -651,22 +656,20 @@ TEST(induction_variables, find_digit_args_keeps_only_always_input_arguments) {
         // candidate.
         { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](appendToSequence[9,10,11,12])(>[](ordered[1,4,12])(ordered[1,4,11]))))",
           { "10", "9" } },
-        // in2's output 10 discards the input k (10) of primeFactorSeq; its n
-        // (12) is an output.
-        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](primeFactorSeq[1,3,4,5,2,6,7,10,11,12])(ordered[1,4,11]))))",
+        // in2's output 10 discards the input m (10) of fold; its p (12) is an output.
+        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](fold[1,3,4,5,11,2,10,12])(ordered[1,4,11]))))",
           { "9" } },
-        // sequence and fold take the end point (9) as their input; sequence's
-        // start is the anchor's zero.
+        // fold takes the end point (9) as its input; sequence has input seq (`10`) and free parameter m (`9`).
         { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11](fold[1,3,4,5,10,2,9,11])(ordered[1,4,10]))))",
           { "9" } },
-        // A property's start slot (9) is no candidate; the input end point
-        // (10) is one.
+        // sequence has non-combinable start n (`9`, excluded), combinable free parameter m (`10`, allowed), and input seq (`11`).
         { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](sequence[1,4,9,10,11])(ordered[1,4,11])))",
           { "10" } },
-        // interval's end point slot and minimum's value slot are neither
-        // input nor output, so 9 and 11 are discarded although preorder and
-        // prime take them as inputs.
+        // Both `interval` and `minimum` have zero configured inputs, so their
+        // free parameters (`m`) do not qualify as induction candidates (`D-580`).
         { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,7,9])(>[10](interval[1,4,2,9,10])(>[11](minimum[1,4,10,11])(prime[1,4,5,6,7,11])))))",
+          { } },
+        { "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,7,9])(>[10](interval[1,4,9,2,10])(ordered[1,4,10]))))",
           { } },
         // in's element slot is its input: x (9) stays; s(x) (10) is in2's
         // output.
@@ -695,14 +698,17 @@ TEST(induction_variables, occurs_outside_input_slot_reports_output_and_neither_s
     };
     const gl::StrSpan chain[] = {
         span("(preorder[1,4,7,9])"),
-        span("(interval[1,4,2,9,10])"),
+        span("(interval[1,4,11,9,10])"),
         span("(in2[12,13,3])"),
         span("(in[12,1])"),
         span("(notConfiguredCore[14])"),
     };
     const int32_t chainN = static_cast<int32_t>(sizeof(chain) / sizeof(chain[0]));
-    // interval's end point slot is neither input nor output.
+    // `interval` has zero configured inputs, so `interval.m` (`9`) is a
+    // non-input slot and disqualifies the candidate (`D-580`).
     ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("9")));
+    // `interval.n` (`11`) also disqualifies.
+    ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("11")));
     // in2's value slot is its output.
     ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("13")));
     // in2's and in's element slots are inputs.
@@ -711,4 +717,118 @@ TEST(induction_variables, occurs_outside_input_slot_reports_output_and_neither_s
     ASSERT_FALSE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("14")));
     // A name that does not occur is not reported.
     ASSERT_FALSE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("15")));
+}
+
+// A compiled existence head minted in an earlier batch receives a synthetic
+// CoreExpressionConfig entry (empty inputIndices) via extendCoreExpressionMap
+// without entering configuredNames(). Both occursOutsideInputSlot and
+// findDigitArgs must ignore that synthetic entry so induction variables on the
+// existence head's arguments remain eligible.
+TEST(induction_variables, extended_compiled_existence_head_does_not_disqualify_digits) {
+    gl::tests::ProverFixture ea("FTA");
+    const std::string remEx =
+        ea.structuralCompiler.compileExpression("!(>[11](in[11,1])!(remainder[1,4,5,9,10,11]))");
+    const std::string exCore = ce::extractExpression(remEx);
+    const gl::LogicalEntity* entity = ea.definitions.compiledEntity(gl::StrSpan(exCore));
+    ASSERT_TRUE(entity != nullptr);
+
+    ce::CoreExpressionConfig extended;
+    extended.arity = entity->arity;
+    extended.signature = entity->signature;
+    extended.definition = entity->signature;
+    gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions)[exCore] = extended;
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+
+    ASSERT_TRUE(ea.definitions.coreConfig(gl::StrSpan(exCore)) != nullptr);
+    ASSERT_TRUE(ea.definitions.configuredNames().count(exCore) == 0);
+
+    const auto span = [](const char* s) {
+        return gl::StrSpan(s, static_cast<int32_t>(std::strlen(s)));
+    };
+    const gl::StrSpan chain[] = {
+        span("(in[9,1])"),
+        span("(preorder[1,4,6,10])"),
+        gl::StrSpan(remEx),
+    };
+    const int32_t chainN = static_cast<int32_t>(sizeof(chain) / sizeof(chain[0]));
+    ASSERT_FALSE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("9")));
+    ASSERT_FALSE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("10")));
+
+    const std::string conjecture =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](preorder[1,4,6,10])"
+        + remEx + ")))";
+    gl::StrSpan out[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+    const int32_t n = ea.scopeTypes.findDigitArgs(conjecture, ea.anchorInfo, out,
+        gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS);
+    std::vector<std::string> digits;
+    digits.reserve(static_cast<std::size_t>(n));
+    for (int32_t i = 0; i < n; ++i) digits.push_back(out[i].toStdString());
+    ASSERT_EQ(digits, (std::vector<std::string>{ "10", "9" }));
+}
+
+TEST(induction_variables, occurs_outside_input_slot_allows_domain_free_param_slot) {
+    gl::tests::ProverFixture ea("FTA");
+    auto& coreMap = gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions);
+    ASSERT_TRUE(coreMap.count("sequence") > 0);
+    auto& seqCfg = coreMap.at("sequence");
+    seqCfg.inputIndices = { 4 };  // `seq` (`P(x(1)(1))`)
+    seqCfg.outputIndices.clear();
+    seqCfg.definitionSets["3"] = { "(1)", false };
+    seqCfg.definitionSets["4"] = { "(1)", true };  // combinable free parameter `m`
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+
+    const auto span = [](const char* s) {
+        return gl::StrSpan(s, static_cast<int32_t>(std::strlen(s)));
+    };
+    const gl::StrSpan chain[] = {
+        span("(in[10,1])"),
+        span("(sequence[1,4,2,10,11])"),
+        span("(interval[1,4,2,12,13])"),
+        span("(in2[14,15,3])"),
+    };
+    const int32_t chainN = static_cast<int32_t>(sizeof(chain) / sizeof(chain[0]));
+
+    // `10` appears at `in[10,1]` (input) and combinable `sequence.m` (`sequence` has
+    // non-`(1)` input `seq`) -> allowed.
+    ASSERT_FALSE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("10")));
+    // `interval` has zero configured inputs, so `interval.m` (`12`) is disqualified (`D-580`).
+    ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("12")));
+    // Non-combinable `interval.n` (`2`) disqualifies when occupied by a candidate.
+    const gl::StrSpan nonCombInterval[] = { span("(interval[1,4,16,12,13])") };
+    ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(nonCombInterval, 1, span("16")));
+    // `in2` output (`15`) still disqualifies because `in2` is an operator.
+    ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("15")));
+
+    // Direct unit checks on ScopeTypeResolver::isFreeNumericParamSlot.
+    ea.definitions.syncStaticImage();
+    ASSERT_TRUE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("sequence")), 3));   // sequence.m (higher-order input seq)
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("sequence")), 2));  // sequence.n (combinable=false)
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("sequence")), 4));  // sequence.seq (input P(x(1)(1)))
+    ASSERT_TRUE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("primeFactorSeq")), 7));  // k (higher-order input P)
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("primeFactorSeq")), 9)); // n (output)
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("interval")), 3));       // interval has 0 inputs
+
+    // A `(1)`-only-input predicate must NOT promote free `(1)` slots.
+    const gl::StaticCoreConfig* seqStatic = ea.definitions.staticImage().coreConfig(span("sequence"));
+    ASSERT_TRUE(seqStatic != nullptr);
+    gl::StaticCoreConfig firstOrderOnly = *seqStatic;
+    const int32_t firstOrderInputs[1] = { 2 };
+    const gl::StaticDefSetEntry firstOrderDefs[1] = { { span("3"), span("(1)"), true } };
+    firstOrderOnly.inputIndices = gl::StaticSpan<int32_t>{ firstOrderInputs, 1 };
+    firstOrderOnly.definitionSets = gl::StaticSpan<gl::StaticDefSetEntry>{ firstOrderDefs, 1 };
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(firstOrderOnly, 3));
+
+    // A slot marked `noInductionIndices` on a higher-order carrier is excluded.
+    seqCfg.noInductionIndices = { 3 };
+    ea.definitions.markStaticImageDirty();
+    ea.definitions.syncStaticImage();
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("sequence")), 3));
+    seqCfg.noInductionIndices.clear();
+
+    // Non-combinable `sequence.m` (`false`) disqualifies `10` as a neither slot.
+    seqCfg.definitionSets["4"] = { "(1)", false };
+    ea.definitions.markStaticImageDirty();
+    ea.definitions.syncStaticImage();
+    ASSERT_FALSE(gl::ScopeTypeResolver::isFreeNumericParamSlot(*ea.definitions.staticImage().coreConfig(span("sequence")), 3));
+    ASSERT_TRUE(ea.scopeTypes.occursOutsideInputSlot(chain, chainN, span("10")));
 }

@@ -242,20 +242,22 @@ them with the same join core that matches the prover's rules.</figcaption>
 
 <!-- ===================== 11.2 ===================== -->
 <h2 id="ce">11.2 &nbsp;The counterexample filter</h2>
-<p>The full proof run processes <b>Peano → Gauss → FTA1 → FTA2</b>, then two branches below
-FTA2: <b>ENT1 → ENT2</b> and <b>HWD1</b>. Peano, Gauss and
-FTA1 generate conjectures. FTA1 compresses its proved pool intermittently and at
-batch end; FTA2 reads the supplied conjecture list and that compressed pool, with
-compression off. FTA2's goals are the supplied conjectures only: a conjecture FTA1
-keeps but cannot prove stays unproved, so a lemma FTA1 finds whose proof needs a
-supplied lemma waits until FTA1 generates that lemma too. ENT1, the first batch of
-elementary number theory, reads its own supplied list on the pool FTA2 leaves, under
-FTA's anchor, and ENT2 reads its own on the pool ENT1 leaves; HWD1, the first batch of
-hardware design, reads its own supplied list on the pool FTA2 leaves, also under FTA's
-anchor. Supplied conjectures are goals, never assumed theorems. The full run
-produces the connected Lean certificate of each branch. Run main's shortcut runs ENT1 and
-ENT2 again, the batches the Shortcut boxes of its branch ENT2 tick, from the folders
-the full run left for the batches above ENT1 (<a href="index.html#shortcut">§1.2, the shortcut</a>).</p>
+<p>The full proof run processes <b>Peano → Gauss</b>, then two branches below
+Gauss: the fast minimal supplied trunk <b>FTA1 → FTA2</b>, which forks into
+<b>ENT1 → ENT2</b> and <b>HWD1 → HWD2 → HWD3</b>, and the parallel autonomous-discovery
+branch <b>FTAD</b> (with its incubator batches <b>IncubatorFTA1 → IncubatorFTA2</b>).
+Peano, Gauss and FTAD generate conjectures. FTA1 proves its 45 supplied minimal
+supporting FTA lemmas with compression on, and FTA2 reads its 51 supplied downstream
+FTA lemmas on that compressed pool with compression off; ENT1, ENT2 and HWD1 to HWD3
+read their own supplied lists on the pool FTA2 leaves (HWD2 follows HWD1, HWD3 follows HWD2),
+under FTA's anchor. In parallel, FTAD discovers and proves the full FTA theorem set
+on Gauss's pool. Supplied conjectures are goals, never assumed theorems. The full
+run produces a self-contained proof book and connected Lean certificate for each
+branch tip (<code>books/ENT2/</code>, <code>books/HWD3/</code>, <code>books/FTAD/</code>),
+listed together in the Proof Library (<code>books/index.html</code>). Run main's
+shortcut runs ENT1 and ENT2 again, the batches the Shortcut boxes of branch ENT2
+tick, from the folders the full run left for the batches above ENT1 (<a
+href="index.html#shortcut">§1.2, the shortcut</a>).</p>
 <p>When several proofs establish the same statement, the export retains every
 proof declaration. Its selection names one of those proofs as the citation
 source, using the lowest source index. Citation dependencies determine the
@@ -263,9 +265,9 @@ declaration order; missing proofs, ambiguous choices and cycles are errors.</p>
 <p>A compiled theorem about all structures keeps its own structure parameters
 and induction premise. A projection from a negated conjunction uses the stated
 premise directly, including reflexive equalities.</p>
-<figure><svg viewBox="0 0 760 110" role="img" aria-label="Peano proofs feed Gauss and FTA, and FTA2 feeds the branches ENT1 to ENT2 and HWD1; all proof declarations are retained and each equivalent statement has one explicit citation source">
-<text x="30" y="30" fill="currentColor">Peano → Gauss → FTA1 → FTA2 → (ENT1 → ENT2 | HWD1) → connected Lean check per branch</text>
-<text x="30" y="62" fill="currentColor">FTA1: generated · FTA2, ENT1, ENT2, HWD1: supplied conjectures</text>
+<figure><svg viewBox="0 0 760 110" role="img" aria-label="Peano proofs feed Gauss, which branches into the minimal FTA1 to FTA2 trunk feeding ENT1 to ENT2 and HWD1 to HWD3, and the parallel autonomous-discovery branch FTAD; each branch gets its own book and connected Lean check">
+<text x="30" y="30" fill="currentColor">Peano → Gauss → (FTA1 → FTA2 → (ENT1 → ENT2 | HWD1 → HWD2 → HWD3) | FTAD) → book &amp; Lean check per branch</text>
+<text x="30" y="62" fill="currentColor">Peano, Gauss, FTAD: generated · FTA1, FTA2, ENT1, ENT2, HWD1, HWD2, HWD3: supplied conjectures</text>
 <text x="30" y="94" fill="currentColor">All proofs retained · one citation source per equivalent statement</text>
 </svg></figure>
 <p>
@@ -293,7 +295,12 @@ it must be an input of one of them. The prover reads the same declaration: a
 demand for a missing input of such an operator is filed in both input orders.
 A batch may also declare operators cancellative (FTA1, FTA2 and ENT1 declare +): the result
 and one input then fix the other input, and before the prover names a new value in
-such an input it looks for a known one.
+such an input it looks for a known one. Relations declared <code>symmetric</code>
+(such as <code>coprime</code> and <code>bez1</code>) are likewise folded modulo
+argument swaps by the conjecturer — emitting any missing symmetry law automatically when
+not yet proved — and deduplicated across symmetric variants in the filter and compressor,
+while unneeded bound-set memberships <code>x ∈ S</code> are pruned when the incubator
+fact tables supply a valid empty-set witness.
 </p>
 <p>
 The small-numeral test cannot see one kind of wrong conjecture: one that is true of
@@ -339,7 +346,7 @@ and stays.
 
   <rect x="22" y="172" width="716" height="60" rx="9" fill="#1C1F2B" stroke="#3A3D4A"/>
   <text x="380" y="194" fill="#F0E8DC" font-size="11" text-anchor="middle">All processor cores search one shared, sorted fact table, each for its own candidates.</text>
-  <text x="380" y="212" fill="#8B8FA5" font-size="10" text-anchor="middle">A candidate with a nested “and”, “or” or “there exists” is kept untested and goes on to the prover.</text>
+  <text x="380" y="212" fill="#8B8FA5" font-size="10" text-anchor="middle">Compiled single-witness existence conclusions are resolved read-only for testing; other nested shapes pass through untested.</text>
 </svg>
 <figcaption><b>The cheap test before the expensive proof.</b> A
 counterexample on five elements rules out a candidate forever; running it
@@ -411,7 +418,7 @@ nothing new: one of its premises may follow from the others
 <code>x</code> and <code>u</code> one number), or they may pin a variable to
 one of the anchor's numbers. In a batch that has earlier
 theorems and turns it on (<code>redundancy_filter_hash_bursts</code>; Gauss,
-FTA1 and FTA2 in the main run), the survivors pass a second filter that lets
+FTA1, FTA2 and FTAD in the main run), the survivors pass a second filter that lets
 the prover decide, the way the compressor does (11.4): every candidate gets
 small independent throwaway blocks, one per premise holding the other
 premises with the missing one as goal, and one holding every premise. The
@@ -434,6 +441,21 @@ so a rule may use the anchor's own numbers (<code>s(1) = 2</code> gives
 repeat. Each dropped candidate is logged with its reason.
 </p>
 <p>
+Before any of these blocks is built, a cheaper test asks the facts whether
+every premise of a candidate is needed. The candidate is tested once without
+each of its premises, against the same fact tables as the counterexample
+filter: when the shorter candidate is contradicted by none of them and its
+remaining premises hold together for some numbers, the left-out premise adds
+nothing, and the candidate is dropped (<code>s(a) = b, 2 ∣ a ⇒ a ≠ b</code>
+holds without <code>2 ∣ a</code>). A premise that only says a variable is a
+number is never left out, since the facts cannot show that it matters, nor
+is a premise without which the conclusion would name a variable no premise
+mentions; a supplied candidate takes no part. The shorter candidates are tested
+by the fact search alone and change nothing the counterexample filter
+recorded. The risk is that
+a premise needed only for numbers beyond the fact tables looks unneeded.
+</p>
+<p>
 Then the survivors are compared with each other. A candidate is dropped when
 another survivor reaches the same conclusion from some of its premises, fewer
 of them: the same statement with its variables renamed one to one, its
@@ -443,12 +465,26 @@ as <code>a + b = c</code> in either order
 <code>a + b = c, 1 ≤ b ⇒ a &lt; c</code> survives too and says more). Only a
 sum or product is read both ways: an operation defined through one, such as
 the residual <code>p</code> with <code>p + m = n</code>, does not let its two
-inputs trade places. Both passed the counterexample filter, so both are
-probably true; the small risk is that the shorter one is false, and then the
-longer one is gone with it. A candidate the user supplied, such as a
+inputs trade places. A candidate also goes when it is another survivor with
+one of the anchor's numbers put for a variable
+(<code>a + b = c, 2 ∣ b, 2 ∣ c ⇒ 2 ∣ a</code> goes beside
+<code>a + b = c, d ∣ b, d ∣ c ⇒ d ∣ a</code>); the general candidate is
+judged first, so it is the one that stays. Both passed the counterexample
+filter, so both are probably true; the small risk is that the shorter or more
+general one is false, and then the other is gone with it. A candidate the user supplied, such as a
 commutative law, is never dropped this way, though it can drop a generated
 candidate; a bridge between two anchors has no premise and takes no part. The
 comparison runs once, before the proof: it depends on the texts alone.
+</p>
+<p>
+For operator-existence special shapes (generated when an operator is flagged for
+special shapes over configured unary domain predicates), the counterexample filter
+looks up matching compiled single-witness existence definitions read-only without
+minting new names, so false domain combinations are refuted directly against
+incubator existence facts. Surviving candidates in the same operator group then
+undergo domain-extension subsumption across the fact tables: a candidate whose
+domain premises are covered on every input slot by another survivor stays out of
+the prover, keeping only the maximal (and lowest-arity on ties) domain formulation.
 </p>
 <p>
 Many candidates turn out useless only through lemmas the batch proves
@@ -473,7 +509,7 @@ Two different expressions can say the same thing about numbers: <code>x ≠ 0</c
 and <code>1 ≤ x</code>, or <code>x &lt; y</code> and “<code>y ≤ x</code> does not
 hold”. Conjectures written with one or the other are then one statement in
 several spellings, and the prover would work on each. A batch that turns it on
-(<code>equivalence_round</code>; FTA1 in the main run) looks for such pairs right
+(<code>equivalence_round</code>; FTAD in the main run) looks for such pairs right
 after it generates its conjectures. It evaluates every expression shape of its
 conjectures on the fact table, true, false or unknown at each choice of small
 numbers, and groups the shapes whose tables agree under some matching of their
@@ -505,7 +541,7 @@ logged with the conjecture it fell to or the lemmas it used.
 <p>
 A lemma the round does not prove is not given up. It becomes a <b>bridge</b>: a
 goal of the batch's main run, added to its conjectures unless one of them states
-it already (FTA1's round lacks the totality of <code>≤</code>, so
+it already (FTAD's round lacks the totality of <code>≤</code>, so
 “<code>y ≤ x</code> does not hold ⇒ <code>x &lt; y</code>” goes to the main
 run, which proves totality). Until it is proved, a bridge is safe from the
 filters that judge redundancy. A counterexample removes it, because then it is
@@ -516,9 +552,9 @@ class, the batch merges again right after that step of the prover, and the open
 conjectures that became twins of a kept one stop there; no compression is needed
 for it, and a supplied conjecture is never stopped this way. A bridge that no
 conjecture states is no goal of the batch: once proved it is recorded but never
-broadcast (a proof in one step keeps its chapter; an induction only closes its
+broadcast (a proof in one step keeps its chapter's proof; an induction only closes its
 goal), so it serves the merge alone: it never becomes a rule, and no other
-theorem is derived from it. Broadcast, FTA1's bridge built the case split
+theorem is derived from it. Broadcast, FTAD's bridge built the case split
 “<code>x ≤ y</code> or <code>y &lt; x</code>” for every pair of numbers, which
 slowed the later batches. A conjecture whose twin with the opposite
 conclusion stays open is never stopped: closing it would close that twin too. A
@@ -656,7 +692,7 @@ stored in every combination of them, so one rule could match 1 + 1 = 2 as
 <code>i1 + j1 = i2</code>. The FTA table then held 17,087 rows for 899 facts,
 and every candidate was tested against all of them, each in a throwaway
 block with its rule installed. With one name per number and the search over the
-fact rows, the FTA1 filter pass takes 0.015 seconds instead of fourteen.
+fact rows, the FTAD filter pass takes 0.015 seconds instead of fourteen.
 </div>
 
 <p>
@@ -741,8 +777,8 @@ independent logic-block tree. Into the tree:
 </p>
 <ul class="inv">
 <li>The node reads the other proved theorems from one immutable shared rule
-source. Its own theorem is excluded from keys, multiplied copies, markers and
-chain preparation. Copies supplied by another theorem remain usable. The node
+source. Its own theorem is excluded from keys, markers and
+chain preparation. Rules supplied by another theorem remain usable. The node
 keeps its own proof history and identifiers. With <code>ban_disintegration=true</code>,
 Pass&nbsp;B remains disabled. A bracket lemma is an ordinary rule in the source and in
 every node; a node is no direct proof, so it opens no bracket
@@ -774,11 +810,11 @@ induction, no integration. A negated head is a goal like any other, but the tree
 does not assume its opposite to refute it, and the goal prepares nothing — no
 subproof, no case split. A later batch holds the premises as facts, never the
 head as a goal, so it cannot repeat such a proof. Trees that refuted a negated
-head this way removed FTA1's asymmetry of &lt; (from a &lt; b follows
-b &#8814; a): the tree assumed b &lt; a and reached a contradiction, while
-FTA2, which needs the asymmetry as a fact to show that a new sequence index
-s(n) lies outside [0, n], could not, and lost the step that appends to a
-sequence and, with it, the existence of the prime factorization.
+head this way earlier removed the asymmetry of &lt; (from a &lt; b follows
+b &#8814; a): the tree assumed b &lt; a and reached a contradiction, so later
+prime-factorization proofs that need the asymmetry as a fact to show that a new
+sequence index s(n) lies outside [0, n] could not fire it, and lost the step
+that appends to a sequence and, with it, the existence of the prime factorization.
 </p>
 <p>
 A tree receives <b>no copy of its anchor</b>. In the main prover a theorem's own

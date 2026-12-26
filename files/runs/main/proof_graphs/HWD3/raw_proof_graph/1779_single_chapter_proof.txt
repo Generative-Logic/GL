@@ -1,0 +1,10 @@
+(carryAtOut[1,2,6,9,11,13,15])	main	implication	(>[pi_lev_4_14](in[pi_lev_4_14,u_1])(>[pi_lev_4_15](in2[u_9,pi_lev_4_15,u_11])(>[pi_lev_4_16](in2[u_9,pi_lev_4_16,u_13])(>[pi_lev_4_17](in2[u_9,pi_lev_4_17,u_15])(>[](faC[u_1,u_2,u_6,pi_lev_4_15,pi_lev_4_16,pi_lev_4_17,pi_lev_4_14])(carryAtOut[u_1,u_2,u_6,u_9,u_11,u_13,u_15]))))))	main	(faC[1,2,6,10,12,14,force_lev_4_0])	main	(in2[9,10,11])	main	(in2[9,12,13])	main	(in2[9,14,15])	main	(in[force_lev_4_0,1])	main
+(>[pi_lev_4_14](in[pi_lev_4_14,u_1])(>[pi_lev_4_15](in2[u_9,pi_lev_4_15,u_11])(>[pi_lev_4_16](in2[u_9,pi_lev_4_16,u_13])(>[pi_lev_4_17](in2[u_9,pi_lev_4_17,u_15])(>[](faC[u_1,u_2,u_6,pi_lev_4_15,pi_lev_4_16,pi_lev_4_17,pi_lev_4_14])(carryAtOut[u_1,u_2,u_6,u_9,u_11,u_13,u_15]))))))	main	expansion	(implication19913[1,9,11,13,15,2,6])	main
+(implication19913[1,9,11,13,15,2,6])	main	reformulation for integration flattened	(carryAtOut[1,2,6,9,11,13,15])_integration_goal	main
+(faC[1,2,6,10,12,14,force_lev_4_0])	main	disintegration	!(>[force_lev_4_0](in[force_lev_4_0,1])!(faC[1,2,6,10,12,14,force_lev_4_0]))	main
+!(>[force_lev_4_0](in[force_lev_4_0,1])!(faC[1,2,6,10,12,14,force_lev_4_0]))	main	expansion	(faCOut[1,2,6,10,12,14])	main
+(faCOut[1,2,6,10,12,14])	main	task formulation
+(in2[9,10,11])	main	task formulation
+(in2[9,12,13])	main	task formulation
+(in2[9,14,15])	main	task formulation
+(in[force_lev_4_0,1])	main	disintegration	!(>[force_lev_4_0](in[force_lev_4_0,1])!(faC[1,2,6,10,12,14,force_lev_4_0]))	main

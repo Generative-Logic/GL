@@ -44,6 +44,9 @@ namespace gl {
         /// The job of a round, called once by each participant with the
         /// round's context.
         using Job = void (*)(void* context);
+        /// The job of an indexed round, called once by each participant with
+        /// its dense 0-based participant index (`0..helpers`) and context.
+        using IndexedJob = void (*)(unsigned participant, void* context);
 
         /// The most workers a pool holds.
         static constexpr unsigned kMaxWorkers = 512;
@@ -116,6 +119,22 @@ namespace gl {
         ///            a round whose job makes this call (asserted).
         void run(unsigned helpers, Job job, void* context);
 
+        /// @brief Run one indexed round: the calling thread (`participant =
+        ///        @p helpers`) and up to @p helpers parked workers (`participant`
+        ///        in `0..helpers-1`) each call @p job once with @p context.
+        ///
+        /// @details
+        /// Each participant runs with `WorkerContext::coreId()` equal to its
+        /// dense `participant` index (`0..helpers`) and restores the thread's
+        /// prior `coreId()` on return. With zero helpers, runs on the caller
+        /// alone as participant `0`.
+        ///
+        /// @param helpers Workers that may join; at most `workerCount()`.
+        /// @param job     The round's indexed job; not null.
+        /// @param context The job's argument, valid until `runIndexed` returns.
+        /// @return Once every participant has returned from @p job.
+        void runIndexed(unsigned helpers, IndexedJob job, void* context);
+
     private:
         /// @brief The body of worker @p slot: park, join rounds with a free
         ///        seat, stop on request.
@@ -149,6 +168,7 @@ namespace gl {
         // Workers running the current round's job.
         unsigned active_ = 0;
         Job job_ = nullptr;
+        IndexedJob indexedJob_ = nullptr;
         void* context_ = nullptr;
     };
 
@@ -175,5 +195,11 @@ namespace gl {
     /// @return Nothing.
     /// @see ceJoinWorkerPool, ProverInitialization::initialize.
     void startCeJoinWorkerPool(unsigned logicalCores);
+
+    /// @brief Start `ceJoinWorkerPool()` if not yet started and return its
+    ///        worker count (`hardware_concurrency() - 1`).
+    /// @details Uses `std::thread::hardware_concurrency()` when starting lazily; safe across repeated calls.
+    /// @return Pool worker count (excluding calling main/coordinator thread).
+    unsigned ensureCeJoinWorkerPoolStarted();
 
 }  // namespace gl

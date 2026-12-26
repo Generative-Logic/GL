@@ -85,6 +85,8 @@ namespace {
         gl::PodKeyStore<int32_t> ks;
         gl::PagedHashIndex idx;
         uint32_t insertEpoch;
+        uint64_t writeEpoch;
+        uint64_t eraseEpoch;
     };
 }
 
@@ -2677,6 +2679,7 @@ TEST(cold_hash_map, batch_dictionary_promotes_repeated_nominations_and_resolves_
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::BatchByteDictionary dictionary(&global);
     dictionary.activate();
+    ASSERT_EQ(dictionary.referenceOf(gl::StrSpan("missing"), gl::coldKeyHash(gl::StrSpan("missing"))), 0);
     gl::BatchByteCandidateRegistry candidates;
     candidates.init(&global, 4);
     candidates.init(&global, 4);
@@ -2792,6 +2795,7 @@ TEST(cold_hash_map, batch_sharing_converts_pending_rows_compacts_and_nominates_o
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::BatchByteDictionary dictionary(&global);
     dictionary.activate();
+    ASSERT_EQ(dictionary.referenceOf(gl::StrSpan("missing"), gl::coldKeyHash(gl::StrSpan("missing"))), 0);
     gl::BatchByteCandidateRegistry candidates;
     candidates.init(&global, 2);
     using Bytes = gl::ColdHashSet<gl::BytesKeyStore>;
@@ -2848,6 +2852,7 @@ TEST(cold_hash_map, batch_sharing_marks_follow_stable_erase) {
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::BatchByteDictionary dictionary(&global);
     dictionary.activate();
+    ASSERT_EQ(dictionary.referenceOf(gl::StrSpan("missing"), gl::coldKeyHash(gl::StrSpan("missing"))), 0);
     gl::BatchByteCandidateRegistry candidates;
     candidates.init(&global, 1);
     gl::ColdHashSet<gl::BytesKeyStore> keys(&arena, &dirty);
@@ -2886,6 +2891,7 @@ TEST(cold_hash_map, batch_sharing_repacks_prefix_packed_local_rows) {
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::BatchByteDictionary dictionary(&global);
     dictionary.activate();
+    ASSERT_EQ(dictionary.referenceOf(gl::StrSpan("missing"), gl::coldKeyHash(gl::StrSpan("missing"))), 0);
     gl::BatchByteCandidateRegistry candidates;
     candidates.init(&global, 4);
     gl::PrefixKeyMetadata prefixes(&arena, &dirty);
@@ -2933,6 +2939,7 @@ TEST(cold_hash_map, shared_native_pool_payload_rows_take_part_in_batch_sharing) 
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::BatchByteDictionary dictionary(&global);
     dictionary.activate();
+    ASSERT_EQ(dictionary.referenceOf(gl::StrSpan("missing"), gl::coldKeyHash(gl::StrSpan("missing"))), 0);
     gl::BatchByteCandidateRegistry candidates;
     candidates.init(&global, 2);
     gl::SharedBytePool firstPool(&firstArena, &dirty), secondPool(&secondArena, &dirty);
@@ -3293,4 +3300,80 @@ TEST(cold_hash_map, single_format_pod_columns_reproduce_lookups) {
             ASSERT_EQ(setValues[j], sets.valueAt(setId, j - setStarts[setId - 1]));
     }
     ASSERT_EQ(podLookup(slots, keys, int64_t{ -5 }), 0);
+}
+
+TEST(cold_hash_map, blob_map_replace_blob_in_run) {
+    // replaceBlobInRun(id, j, bytes, len) replaces ONE blob inside key id's
+    // run without touching sibling blobs or shifting runStarts_. Every
+    // replacement (same size, grow, shrink, empty, first/middle/last slot,
+    // private and shared-pool stores) must match assignBlobs byte-for-byte.
+    gl::GlobalMemoryManager g;
+    g.init(kMapTestCfg);
+    gl::LbArena lbA(&g), lbB(&g);
+    gl::DirtyState dA = gl::DirtyState::Clean, dB = gl::DirtyState::Clean;
+    PodBlobMap viaReplace(&lbA, &dA), viaAssign(&lbB, &dB);
+    std::vector<std::vector<std::string>> runs = {
+        { "aa", "bbbb", "cc", "" }, { "tail1", "tail2", "tail3" }, { "solo" } };
+    for (int32_t k = 0; k < 3; ++k) {
+        assignBlobs(viaReplace, 100 * (k + 1), runs[k]);
+        assignBlobs(viaAssign, 100 * (k + 1), runs[k]);
+    }
+    const auto sameColumns = [&]() {
+        std::vector<char> x, y;
+        viaReplace.appendRunStartBytes(x, 0); viaAssign.appendRunStartBytes(y, 0); ASSERT_TRUE(x == y);
+        x.clear(); y.clear();
+        viaReplace.appendBlobStartBytes(x, 0); viaAssign.appendBlobStartBytes(y, 0); ASSERT_TRUE(x == y);
+        x.clear(); y.clear();
+        viaReplace.appendBlobPoolBytes(x, 0); viaAssign.appendBlobPoolBytes(y, 0); ASSERT_TRUE(x == y);
+        ASSERT_EQ(viaReplace.count(), 3);
+        for (int32_t id = 1; id <= 3; ++id) {
+            ASSERT_EQ(viaReplace.runLen(id), static_cast<int32_t>(runs[id - 1].size()));
+            for (int32_t j = 0; j < viaReplace.runLen(id); ++j)
+                ASSERT_EQ(readBlobStr(viaReplace, id, j), runs[id - 1][j]);
+        }
+    };
+    const auto replace = [&](int32_t id, int32_t j, const std::string& val) {
+        const uint64_t epochBefore = viaReplace.writeEpoch();
+        viaReplace.replaceBlobInRun(id, j, val.data(), static_cast<int32_t>(val.size()));
+        ASSERT_EQ(viaReplace.writeEpoch(), epochBefore + 1);
+        runs[id - 1][static_cast<std::size_t>(j)] = val;
+        assignBlobs(viaAssign, 100 * id, runs[id - 1]);
+        sameColumns();
+    };
+    replace(1, 1, "XXXX");         // same size, middle blob of non-tail key
+    replace(1, 0, "longer_head");  // grow first blob
+    replace(1, 3, "was_empty");    // grow empty blob
+    replace(1, 2, "");             // shrink to empty
+    replace(2, 2, "t3_extended_blob"); // grow last blob of key 2
+    replace(3, 0, "s");            // shrink tail key's sole blob
+
+    // SharedBytePool mode: sibling ids stay intact and logical columns match oracle.
+    gl::GlobalMemoryManager gShared;
+    gShared.init(gl::StaticMemoryConfig{16 << 20, 1 << 18, 2048});
+    gl::LbArena arenaS(&gShared), arenaO(&gShared);
+    gl::DirtyState dS = gl::DirtyState::Clean, dO = gl::DirtyState::Clean;
+    gl::SharedBytePool pool(&arenaS, &dS);
+    PodBlobMap shared(&arenaS, &dS), oracle(&arenaO, &dO);
+    shared.bindSharedBlobBytes(pool, true);
+    const std::string a(64, 'a'), b(80, 'b'), c(96, 'c'), rep(112, 'r');
+    std::vector<std::vector<std::string>> sRuns = { { a, b }, { c } };
+    for (int32_t k = 0; k < 2; ++k) {
+        assignBlobs(shared, k + 1, sRuns[k]);
+        assignBlobs(oracle, k + 1, sRuns[k]);
+    }
+    shared.replaceBlobInRun(1, 0, rep.data(), static_cast<int32_t>(rep.size()));
+    sRuns[0][0] = rep;
+    assignBlobs(oracle, 1, sRuns[0]);
+    std::vector<char> sx, sy;
+    shared.appendRunStartBytes(sx, 0); oracle.appendRunStartBytes(sy, 0); ASSERT_TRUE(sx == sy);
+    sx.clear(); sy.clear();
+    shared.appendBlobStartBytes(sx, 0); oracle.appendBlobStartBytes(sy, 0); ASSERT_TRUE(sx == sy);
+    sx.clear(); sy.clear();
+    shared.appendBlobPoolBytes(sx, 0); oracle.appendBlobPoolBytes(sy, 0); ASSERT_TRUE(sx == sy);
+    ASSERT_EQ(shared.poolByteCount(), oracle.poolByteCount());
+    ASSERT_EQ(readBlobStr(shared, 1, 0), rep);
+    ASSERT_EQ(readBlobStr(shared, 1, 1), b);
+    ASSERT_EQ(readBlobStr(shared, 2, 0), c);
+    shared.release();
+    pool.release();
 }

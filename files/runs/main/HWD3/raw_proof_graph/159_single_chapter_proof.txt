@@ -1,0 +1,22 @@
+(sumRun[1,4,2,6,2,11,12,13,10])	main	implication	(>[](sequence[u_1,u_4,u_2,u_2,u_10])(>[](implication20205[u_10,u_2,u_6,u_11,u_12,u_13])(sumRun[u_1,u_4,u_2,u_6,u_2,u_11,u_12,u_13,u_10])))	main	(implication20205[10,2,6,11,12,13])	main	(sequence[1,4,2,2,10])	main
+(>[](sequence[u_1,u_4,u_2,u_2,u_10])(>[](implication20205[u_10,u_2,u_6,u_11,u_12,u_13])(sumRun[u_1,u_4,u_2,u_6,u_2,u_11,u_12,u_13,u_10])))	main	expansion	(implication20206[1,4,2,2,10,6,11,12,13])	main
+(implication20206[1,4,2,2,10,6,11,12,13])	main	reformulation for integration and	(&(sequence[1,4,2,2,10])(implication20205[10,2,6,11,12,13]))_integration_goal	main
+(&(sequence[1,4,2,2,10])(implication20205[10,2,6,11,12,13]))_integration_goal	main	expansion for integration	(sumRun[1,4,2,6,2,11,12,13,10])_integration_goal	main
+(implication20205[10,2,6,11,12,13])	main	validity name	(sumAt[2,6,repl_lev_3_10,11,12,13,repl_lev_3_11])	main_boundary_(implication20205[10,2,6,11,12,13])
+(sumAt[2,6,repl_lev_3_10,11,12,13,repl_lev_3_11])	main_boundary_(implication20205[10,2,6,11,12,13])	equality1	(sumAt[2,6,2,11,12,13,9])	main	(=[2,repl_lev_3_10])	main_boundary_(implication20205[10,2,6,11,12,13])	(=[9,repl_lev_3_11])	main_boundary_(implication20205[10,2,6,11,12,13])
+(sumAt[2,6,2,11,12,13,9])	main	task formulation
+(=[2,repl_lev_3_10])	main_boundary_(implication20205[10,2,6,11,12,13])	symmetry of equality	(=[repl_lev_3_10,2])	main_boundary_(implication20205[10,2,6,11,12,13])
+(=[repl_lev_3_10,2])	main_boundary_(implication20205[10,2,6,11,12,13])	implication	(>[1,2](in2[1,2,u_10])(=[1,u_2]))	main	(in2[repl_lev_3_10,repl_lev_3_11,10])	main_boundary_(implication20205[10,2,6,11,12,13])
+(>[1,2](in2[1,2,u_10])(=[1,u_2]))	main	expansion	(implication6531[10,2])	main
+(implication6531[10,2])	main	disintegration	(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main
+(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main	expansion	(EnumerationRelationSet1[2,9,10])	main
+(EnumerationRelationSet1[2,9,10])	main	task formulation
+(in2[repl_lev_3_10,repl_lev_3_11,10])	main_boundary_(implication20205[10,2,6,11,12,13])	premise element	(>[repl_lev_3_10,repl_lev_3_11](in2[repl_lev_3_10,repl_lev_3_11,10])(sumAt[2,6,repl_lev_3_10,11,12,13,repl_lev_3_11]))_integration_goal	main
+(>[repl_lev_3_10,repl_lev_3_11](in2[repl_lev_3_10,repl_lev_3_11,10])(sumAt[2,6,repl_lev_3_10,11,12,13,repl_lev_3_11]))_integration_goal	main	expansion for integration	(implication20205[10,2,6,11,12,13])_integration_goal	main
+(=[9,repl_lev_3_11])	main_boundary_(implication20205[10,2,6,11,12,13])	symmetry of equality	(=[repl_lev_3_11,9])	main_boundary_(implication20205[10,2,6,11,12,13])
+(=[repl_lev_3_11,9])	main_boundary_(implication20205[10,2,6,11,12,13])	implication	(>[1,2](in2[1,2,u_10])(=[2,u_9]))	main	(in2[repl_lev_3_10,repl_lev_3_11,10])	main_boundary_(implication20205[10,2,6,11,12,13])
+(>[1,2](in2[1,2,u_10])(=[2,u_9]))	main	expansion	(implication6532[10,9])	main
+(implication6532[10,9])	main	disintegration	(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main
+(sequence[1,4,2,2,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(EnumerationRelationSet1[2,9,10])	main	(in[9,1])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in[9,1])	main	task formulation

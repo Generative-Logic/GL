@@ -1,0 +1,7 @@
+(=[6,7])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,6,8,4])(>[9](in3[7,9,8,5])(=[6,7]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[7,6,8,4])	main	(in3[7,9,8,5])	main
+(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,6,8,4])(>[9](in3[7,9,8,5])(=[6,7]))))	main	theorem
+(AnchorPeano[1,2,3,4,5,6])	main	task formulation
+(in3[7,6,8,4])	main	task formulation
+(in3[7,9,8,5])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(in3[8,7,9,5])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,7,8,5])	main
+(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(in3[8,7,9,5])))	main	theorem
+(in3[9,7,8,5])	main	task formulation

@@ -1,0 +1,16 @@
+(existence0[1,11,10])	main	implication	(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_9])(existence0[u_1,1,u_10])))	main	(preorder[1,4,11,9])	main	(preorder[1,4,2,11])	main
+(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_9])(existence0[u_1,1,u_10])))	main	implication composition	(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_9])(in[1,u_force_lev_1_0])))	main	(>[1](in[1,u_force_lev_1_0])(existence0[u_1,1,u_10]))	main
+(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_9])(in[1,u_force_lev_1_0])))	main	expansion	(implication43[1,4,2,9,force_lev_1_0])	main
+(implication43[1,4,2,9,force_lev_1_0])	main	disintegration	(&(&(&(&(implication41[force_lev_1_0,1,4,2])(implication42[force_lev_1_0,1,4,9]))(implication43[1,4,2,9,force_lev_1_0]))(in[2,1]))(in[9,1]))	main
+(&(&(&(&(implication41[force_lev_1_0,1,4,2])(implication42[force_lev_1_0,1,4,9]))(implication43[1,4,2,9,force_lev_1_0]))(in[2,1]))(in[9,1]))	main	expansion	(interval[1,4,2,9,force_lev_1_0])	main
+(interval[1,4,2,9,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](interval[1,4,2,9,force_lev_1_0])!(fXY[10,force_lev_1_0,1]))	main
+!(>[force_lev_1_0](interval[1,4,2,9,force_lev_1_0])!(fXY[10,force_lev_1_0,1]))	main	expansion	(sequence[1,4,2,9,10])	main
+(sequence[1,4,2,9,10])	main	task formulation
+(>[1](in[1,u_force_lev_1_0])(existence0[u_1,1,u_10]))	main	expansion	(implication6[force_lev_1_0,1,10])	main
+(implication6[force_lev_1_0,1,10])	main	disintegration	(&(&(&(implication0[10,force_lev_1_0])(implication1[10,1]))(implication6[force_lev_1_0,1,10]))(implication7[force_lev_1_0,10]))	main
+(&(&(&(implication0[10,force_lev_1_0])(implication1[10,1]))(implication6[force_lev_1_0,1,10]))(implication7[force_lev_1_0,10]))	main	expansion	(fXY[10,force_lev_1_0,1])	main
+(fXY[10,force_lev_1_0,1])	main	disintegration	!(>[force_lev_1_0](interval[1,4,2,9,force_lev_1_0])!(fXY[10,force_lev_1_0,1]))	main
+(preorder[1,4,11,9])	main	task formulation
+(preorder[1,4,2,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[1,4,2,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in[11,1])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in[11,1])	main	task formulation

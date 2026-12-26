@@ -1,0 +1,71 @@
+(sequence[1,4,2,2,10])	main	implication	(>[pi_lev_2_9](interval[u_1,u_4,u_2,u_2,pi_lev_2_9])(>[](implication0[u_10,pi_lev_2_9])(>[](implication1[u_10,u_1])(>[](implication6[pi_lev_2_9,u_1,u_10])(>[](implication7[pi_lev_2_9,u_10])(sequence[u_1,u_4,u_2,u_2,u_10]))))))	main	(implication0[10,int_0_lev_2_0])	main	(implication1[10,1])	main	(implication6[int_0_lev_2_0,1,10])	main	(implication7[int_0_lev_2_0,10])	main	(interval[1,4,2,2,int_0_lev_2_0])	main
+(>[pi_lev_2_9](interval[u_1,u_4,u_2,u_2,pi_lev_2_9])(>[](implication0[u_10,pi_lev_2_9])(>[](implication1[u_10,u_1])(>[](implication6[pi_lev_2_9,u_1,u_10])(>[](implication7[pi_lev_2_9,u_10])(sequence[u_1,u_4,u_2,u_2,u_10]))))))	main	expansion	(implication49[1,4,2,2,10])	main
+(implication49[1,4,2,2,10])	main	reformulation for integration flattened	(sequence[1,4,2,2,10])_integration_goal	main
+(implication0[10,int_0_lev_2_0])	main	validity name	(in[repl_lev_2_2,int_0_lev_2_0])	main_boundary_(implication0[10,int_0_lev_2_0])
+(in[repl_lev_2_2,int_0_lev_2_0])	main_boundary_(implication0[10,int_0_lev_2_0])	equality1	(in[2,int_0_lev_2_0])	main	(=[2,repl_lev_2_2])	main_boundary_(implication0[10,int_0_lev_2_0])
+(in[2,int_0_lev_2_0])	main	equality1	(in[2_copy,int_0_lev_2_0])	main	(=[2_copy,2])	main
+(in[2_copy,int_0_lev_2_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(in[9,10])))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,2_copy,int_0_lev_2_0])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[](NaturalNumbers[u_1,u_2,u_3,u_4,u_5])(>[](in2[u_2,u_6,u_3])(>[](in2[u_6,u_7,u_3])(>[](identity[u_1,u_8])(AnchorGauss[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])))))	main	(NaturalNumbers[1,2,3,4,5])	main	(identity[1,8])	main	(in2[2,6,3])	main	(in2[6,7,3])	main
+(>[](NaturalNumbers[u_1,u_2,u_3,u_4,u_5])(>[](in2[u_2,u_6,u_3])(>[](in2[u_6,u_7,u_3])(>[](identity[u_1,u_8])(AnchorGauss[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])))))	main	expansion	(implication33[1,2,3,4,5,6,7,8])	main
+(implication33[1,2,3,4,5,6,7,8])	main	reformulation for integration and	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))_integration_goal	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))_integration_goal	main	expansion for integration	(AnchorGauss[1,2,3,4,5,6,7,8])_integration_goal	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(identity[1,8])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(in2[2,6,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(in2[6,7,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(interval[1,4,2,2_copy,int_0_lev_2_0])	main	equality1	(interval[1,4,2,2,int_0_lev_2_0])	main	(=[2,2_copy])	main
+(interval[1,4,2,2,int_0_lev_2_0])	main	disintegration	!(>[int_0_lev_2_0](EnumerationSet1[2,int_0_lev_2_0])!(interval[1,4,2,2,int_0_lev_2_0]))	main
+!(>[int_0_lev_2_0](EnumerationSet1[2,int_0_lev_2_0])!(interval[1,4,2,2,int_0_lev_2_0]))	main	expansion	(existence19[2,1,4])	main
+(existence19[2,1,4])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(existence19[2,1,4]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(existence19[2,1,4]))	main	theorem
+(=[2,2_copy])	main	variable copy
+(=[2_copy,2])	main	symmetry of equality	(=[2,2_copy])	main
+(=[2,repl_lev_2_2])	main_boundary_(implication0[10,int_0_lev_2_0])	symmetry of equality	(=[repl_lev_2_2,2])	main_boundary_(implication0[10,int_0_lev_2_0])
+(=[repl_lev_2_2,2])	main_boundary_(implication0[10,int_0_lev_2_0])	implication	(>[1,2](in2[1,2,u_10])(=[1,u_2]))	main	(in2[repl_lev_2_2,repl_lev_2_3,10])	main_boundary_(implication0[10,int_0_lev_2_0])
+(>[1,2](in2[1,2,u_10])(=[1,u_2]))	main	expansion	(implication6531[10,2])	main
+(implication6531[10,2])	main	disintegration	(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main
+(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main	expansion	(EnumerationRelationSet1[2,9,10])	main
+(EnumerationRelationSet1[2,9,10])	main	task formulation
+(in2[repl_lev_2_2,repl_lev_2_3,10])	main_boundary_(implication0[10,int_0_lev_2_0])	premise element	(>[repl_lev_2_2,repl_lev_2_3](in2[repl_lev_2_2,repl_lev_2_3,10])(in[repl_lev_2_2,int_0_lev_2_0]))_integration_goal	main
+(>[repl_lev_2_2,repl_lev_2_3](in2[repl_lev_2_2,repl_lev_2_3,10])(in[repl_lev_2_2,int_0_lev_2_0]))_integration_goal	main	expansion for integration	(implication0[10,int_0_lev_2_0])_integration_goal	main
+(implication1[10,1])	main	validity name	(in[repl_lev_2_1,1])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])
+(in[repl_lev_2_1,1])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])	equality1	(in[9,1])	main	(=[9,repl_lev_2_1])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])
+(in[9,1])	main	task formulation
+(=[9,repl_lev_2_1])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])	symmetry of equality	(=[repl_lev_2_1,9])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])
+(=[repl_lev_2_1,9])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])	implication	(>[1,2](in2[1,2,u_10])(=[2,u_9]))	main	(in2[repl_lev_2_0,repl_lev_2_1,10])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])
+(>[1,2](in2[1,2,u_10])(=[2,u_9]))	main	expansion	(implication6532[10,9])	main
+(implication6532[10,9])	main	disintegration	(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main
+(in2[repl_lev_2_0,repl_lev_2_1,10])	main_boundary_(sequence[1,4,2,2,10])_subproof_(implication1[10,1])	premise element	(>[repl_lev_2_0,repl_lev_2_1](in2[repl_lev_2_0,repl_lev_2_1,10])(in[repl_lev_2_1,1]))_integration_goal	main
+(>[repl_lev_2_0,repl_lev_2_1](in2[repl_lev_2_0,repl_lev_2_1,10])(in[repl_lev_2_1,1]))_integration_goal	main	expansion for integration	(implication1[10,1])_integration_goal	main
+(implication6[int_0_lev_2_0,1,10])	main	validity name	(existence0[1,repl_lev_2_4,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(existence0[1,repl_lev_2_4,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])	equality1	(existence0[1,2,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])	(=[2,repl_lev_2_4])	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(existence0[1,2,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])	implication	(>[pi_lev_2_58](in[pi_lev_2_58,u_1])(>[](in2[u_2,pi_lev_2_58,u_10])(existence0[u_1,u_2,u_10])))	main_boundary_(implication6[int_0_lev_2_0,1,10])	(in2[2,9,10])	main	(in[9,1])	main
+(>[pi_lev_2_58](in[pi_lev_2_58,u_1])(>[](in2[u_2,pi_lev_2_58,u_10])(existence0[u_1,u_2,u_10])))	main_boundary_(implication6[int_0_lev_2_0,1,10])	expansion	(implication4[1,2,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(implication4[1,2,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])	equality1	(implication4[1,repl_lev_2_4,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])	(=[repl_lev_2_4,2])	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(implication4[1,repl_lev_2_4,10])	main_boundary_(implication6[int_0_lev_2_0,1,10])	reformulation for integration >[bound]	!(>[pi_lev_2_42](in[pi_lev_2_42,1])!(in2[repl_lev_2_4,pi_lev_2_42,10]))_integration_goal	main_boundary_(implication6[int_0_lev_2_0,1,10])
+!(>[pi_lev_2_42](in[pi_lev_2_42,1])!(in2[repl_lev_2_4,pi_lev_2_42,10]))_integration_goal	main_boundary_(implication6[int_0_lev_2_0,1,10])	expansion for integration	(existence0[1,repl_lev_2_4,10])_integration_goal	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(=[repl_lev_2_4,2])	main_boundary_(implication6[int_0_lev_2_0,1,10])	implication	(>[1](in[1,u_int_0_lev_2_0])(=[1,u_2]))	main	(in[repl_lev_2_4,int_0_lev_2_0])	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(>[1](in[1,u_int_0_lev_2_0])(=[1,u_2]))	main	expansion	(implication6535[int_0_lev_2_0,2])	main
+(implication6535[int_0_lev_2_0,2])	main	disintegration	(&(implication6535[int_0_lev_2_0,2])(implication6536[2,int_0_lev_2_0]))	main
+(&(implication6535[int_0_lev_2_0,2])(implication6536[2,int_0_lev_2_0]))	main	expansion	(EnumerationSet1[2,int_0_lev_2_0])	main
+(EnumerationSet1[2,int_0_lev_2_0])	main	disintegration	!(>[int_0_lev_2_0](EnumerationSet1[2,int_0_lev_2_0])!(interval[1,4,2,2,int_0_lev_2_0]))	main
+(in[repl_lev_2_4,int_0_lev_2_0])	main_boundary_(implication6[int_0_lev_2_0,1,10])	premise element	(>[repl_lev_2_4](in[repl_lev_2_4,int_0_lev_2_0])(existence0[1,repl_lev_2_4,10]))_integration_goal	main
+(>[repl_lev_2_4](in[repl_lev_2_4,int_0_lev_2_0])(existence0[1,repl_lev_2_4,10]))_integration_goal	main	expansion for integration	(implication6[int_0_lev_2_0,1,10])_integration_goal	main
+(in2[2,9,10])	main	equality1	(in2[2_copy,9_copy,10])	main	(=[2_copy,2])	main	(=[9_copy,9])	main
+(in2[2_copy,9_copy,10])	main	implication	(>[1](=[1,u_2])(>[2](=[2,u_9])(in2[1,2,u_10])))	main	(=[2_copy,2])	main	(=[9_copy,9])	main
+(>[1](=[1,u_2])(>[2](=[2,u_9])(in2[1,2,u_10])))	main	expansion	(implication6533[2,9,10])	main
+(implication6533[2,9,10])	main	disintegration	(&(&(implication6531[10,2])(implication6532[10,9]))(implication6533[2,9,10]))	main
+(=[9_copy,9])	main	symmetry of equality	(=[9,9_copy])	main
+(=[9,9_copy])	main	variable copy
+(=[2,repl_lev_2_4])	main_boundary_(implication6[int_0_lev_2_0,1,10])	symmetry of equality	(=[repl_lev_2_4,2])	main_boundary_(implication6[int_0_lev_2_0,1,10])
+(implication7[int_0_lev_2_0,10])	main	validity name	(=[repl_lev_2_6,repl_lev_2_7])	main_boundary_(implication7[int_0_lev_2_0,10])
+(=[repl_lev_2_6,repl_lev_2_7])	main_boundary_(implication7[int_0_lev_2_0,10])	equality2	(=[repl_lev_2_6,9])	main_boundary_(implication7[int_0_lev_2_0,10])	(=[9,repl_lev_2_7])	main_boundary_(implication7[int_0_lev_2_0,10])
+(=[repl_lev_2_6,9])	main_boundary_(implication7[int_0_lev_2_0,10])	implication	(>[1,2](in2[1,2,u_10])(=[2,u_9]))	main	(in2[repl_lev_2_5,repl_lev_2_6,10])	main_boundary_(implication7[int_0_lev_2_0,10])
+(in2[repl_lev_2_5,repl_lev_2_6,10])	main_boundary_(implication7[int_0_lev_2_0,10])	premise element	(>[repl_lev_2_5](in[repl_lev_2_5,int_0_lev_2_0])(>[repl_lev_2_6](in2[repl_lev_2_5,repl_lev_2_6,10])(>[repl_lev_2_7](in2[repl_lev_2_5,repl_lev_2_7,10])(=[repl_lev_2_6,repl_lev_2_7]))))_integration_goal	main
+(>[repl_lev_2_5](in[repl_lev_2_5,int_0_lev_2_0])(>[repl_lev_2_6](in2[repl_lev_2_5,repl_lev_2_6,10])(>[repl_lev_2_7](in2[repl_lev_2_5,repl_lev_2_7,10])(=[repl_lev_2_6,repl_lev_2_7]))))_integration_goal	main	expansion for integration	(implication7[int_0_lev_2_0,10])_integration_goal	main
+(=[9,repl_lev_2_7])	main_boundary_(implication7[int_0_lev_2_0,10])	symmetry of equality	(=[repl_lev_2_7,9])	main_boundary_(implication7[int_0_lev_2_0,10])
+(=[repl_lev_2_7,9])	main_boundary_(implication7[int_0_lev_2_0,10])	implication	(>[1,2](in2[1,2,u_10])(=[2,u_9]))	main	(in2[repl_lev_2_5,repl_lev_2_7,10])	main_boundary_(implication7[int_0_lev_2_0,10])
+(in2[repl_lev_2_5,repl_lev_2_7,10])	main_boundary_(implication7[int_0_lev_2_0,10])	premise element	(>[repl_lev_2_5](in[repl_lev_2_5,int_0_lev_2_0])(>[repl_lev_2_6](in2[repl_lev_2_5,repl_lev_2_6,10])(>[repl_lev_2_7](in2[repl_lev_2_5,repl_lev_2_7,10])(=[repl_lev_2_6,repl_lev_2_7]))))_integration_goal	main
+(in[repl_lev_2_5,int_0_lev_2_0])	main_boundary_(implication7[int_0_lev_2_0,10])	premise element	(>[repl_lev_2_5](in[repl_lev_2_5,int_0_lev_2_0])(>[repl_lev_2_6](in2[repl_lev_2_5,repl_lev_2_6,10])(>[repl_lev_2_7](in2[repl_lev_2_5,repl_lev_2_7,10])(=[repl_lev_2_6,repl_lev_2_7]))))_integration_goal	main

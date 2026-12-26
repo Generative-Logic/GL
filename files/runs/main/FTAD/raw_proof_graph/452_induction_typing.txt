@@ -1,0 +1,10 @@
+(in[9,1])	main	implication	(>[1,2](in2[1,2,u_10])(in[2,u_1]))	main	(in2[force_lev_1_0,9,10])	main
+(>[1,2](in2[1,2,u_10])(in[2,u_1]))	main	expansion	(implication1[10,1])	main
+(implication1[10,1])	main	disintegration	(&(&(&(implication0[10,force_lev_2_0])(implication1[10,1]))(implication6[force_lev_2_0,1,10]))(implication7[force_lev_2_0,10]))	main
+(&(&(&(implication0[10,force_lev_2_0])(implication1[10,1]))(implication6[force_lev_2_0,1,10]))(implication7[force_lev_2_0,10]))	main	expansion	(fXY[10,force_lev_2_0,1])	main
+(fXY[10,force_lev_2_0,1])	main	disintegration	!(>[force_lev_2_0](interval[1,4,2,11,force_lev_2_0])!(fXY[10,force_lev_2_0,1]))	main
+!(>[force_lev_2_0](interval[1,4,2,11,force_lev_2_0])!(fXY[10,force_lev_2_0,1]))	main	expansion	(sequence[1,4,2,11,10])	main
+(sequence[1,4,2,11,10])	main	task formulation
+(in2[force_lev_1_0,9,10])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(in2[force_lev_1_0,9,10]))	main
+!(>[force_lev_1_0](in[force_lev_1_0,1])!(in2[force_lev_1_0,9,10]))	main	expansion	(inSequence[1,9,10])	main
+(inSequence[1,9,10])	main	task formulation

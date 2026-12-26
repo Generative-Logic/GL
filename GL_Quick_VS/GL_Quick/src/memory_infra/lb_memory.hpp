@@ -26,6 +26,8 @@
 #include "canonical_use_index.hpp"
 #include "unary_composition_store.hpp"
 #include "contradiction_fact_index.hpp"
+#include "own_join_rule_index.hpp"
+#include "processed_or_lookup.hpp"
 #include "join_rule_store.hpp"
 
 #include <cassert>
@@ -46,6 +48,52 @@ namespace gl {
     struct ValidityNode {
         NameId parentId;
         NameId ownSubId;
+    };
+
+    /// @brief Cached unary contraposition rule compiled from an active
+    ///        single-premise `joinRules` record for `EquivalenceProcessor`.
+    struct UnaryContraCachedRule {
+        int32_t ruleIndex = -1;
+        int32_t origImplId = 0;
+        int32_t patArity = 0;
+        int32_t patNegation = 0;
+        int32_t boundCount = 0;
+        int32_t premOff = 0;
+        int32_t premLen = 0;
+        int32_t headOff = 0;
+        int32_t headLen = 0;
+        NameId validityId = 0;
+        NameId patNameId = 0;
+        int8_t argSlot[ExecutionParameters::MAX_ARITY]{};
+        int32_t argOff[ExecutionParameters::MAX_ARITY]{};
+        int32_t argLen[ExecutionParameters::MAX_ARITY]{};
+        int32_t boundOff[ExecutionParameters::MAX_ARITY]{};
+        int32_t boundLen[ExecutionParameters::MAX_ARITY]{};
+        int32_t headArity = 0;
+        int32_t negHeadNegation = 0;
+        int32_t headPredOff = 0;
+        int32_t headPredLen = 0;
+        int32_t headArgOff[ExecutionParameters::MAX_ARITY]{};
+        int32_t headArgLen[ExecutionParameters::MAX_ARITY]{};
+        int8_t headArgSlot[ExecutionParameters::MAX_ARITY]{};
+        uint8_t headFlat = 0;
+    };
+    static_assert(ExecutionParameters::MAX_ARITY <= 64,
+                  "UnaryContraCachedRule diffMask requires MAX_ARITY <= 64");
+
+    /// @brief Cached flat `u_`-free known statement row backing incremental
+    ///        `EquivalenceProcessor::deriveUnaryRuleContrapositions`.
+    ///
+    /// @details Fixed-size trivially-copyable record populated incrementally
+    ///          from `Memory::intKnownStatements` (including rows pruned from
+    ///          `intEncodedStatements` under `[I-58]`) so contraposition scans
+    ///          only newly inserted known keys per burst.
+    struct UnaryContraKnownHead {
+        NameId nameId = 0;
+        NameId originalId = 0;
+        int32_t arity = 0;
+        int32_t negation = 0;
+        NameId argFullId[ExecutionParameters::MAX_ARITY]{};
     };
 
     /// @brief One integration trial: a gated integration admission made in
@@ -84,9 +132,9 @@ namespace gl {
         /// @brief `status`: the gate became known; the parent admits the source.
         static constexpr int32_t kPassed = 1;
         /// @brief Capacity of `groupEnd` — gated instructions per trial.
-        static constexpr int32_t kMaxGroups = 8;
+        static constexpr int32_t kMaxGroups = 64;
         /// @brief Capacity of `gates` — gate elements per trial.
-        static constexpr int32_t kMaxGates = 16;
+        static constexpr int32_t kMaxGates = 128;
 
         NameId trialScope = 0;
         NameId source = 0;
@@ -99,6 +147,91 @@ namespace gl {
         NameId gates[kMaxGates] = {};
         int32_t witnessCount = 0;
         int32_t expressionCount = 0;
+    };
+
+    /// @brief One wanted statement of goal back tracking: the record of
+    ///        `LbMemory::goalBacktrackWanted`.
+    ///
+    /// @details
+    /// Keyed by `packInt32Pair` of the statement's text (`valueInterner` id,
+    /// high half) and its scope (NameMap id, low half). The text is a positive
+    /// flat predicate application or a positive equality with every argument
+    /// in the canonical form of the scope's classes, an equality with its two
+    /// sides in byte order, so `(=[a,b])` and `(=[b,a])` are one record.
+    /// `step` is 0 for an open goal and n + 1 for an equality raised by a
+    /// served catcher of a step-n statement; `retired` is 1 once the
+    /// statement retired: it became known at its scope, its canonical form
+    /// under the scope's present classes is no longer its text, or its block
+    /// has no open goal left. The four marks record how far
+    /// its search visited the rules: the block's own chains up to
+    /// `ownChainMark` (with `HashMemory::originalsErasedChains` at that time
+    /// in `ownErasedAtMark`) and the received theorem-store chains up to
+    /// `storeChainMark` (with `Memory::theoremStoreRefills` at that time in
+    /// `storeRefillsAtMark`).
+    ///
+    /// Every field is a 32-bit integer, so the record is padding-free and its
+    /// deload bytes are a pure function of its content.
+    ///
+    /// @see GoalBacktrack::wantStatement, GoalBacktrack::searchWanted.
+    struct GoalBacktrackWanted {
+        int32_t step = 0;
+        int32_t retired = 0;
+        int32_t ownChainMark = 0;
+        int32_t ownErasedAtMark = 0;
+        int32_t storeChainMark = 0;
+        int32_t storeRefillsAtMark = 0;
+    };
+
+    /// @brief One one-shot catcher of goal back tracking: the record of
+    ///        `LbMemory::goalBacktrackCatchers`.
+    ///
+    /// @details
+    /// Keyed by the catcher's rule owner, `packRuleOwner` of its identity text
+    /// (`ruleInterner` id, high half) and its install scope (NameMap id, low
+    /// half): the owner of its join records. `wanted` is the key of the
+    /// wanted statement it serves (`LbMemory::goalBacktrackWanted`, same
+    /// scope); `spent` is 1 once its rules were removed (after its first
+    /// firing, or when its wanted statement retired), so it is never
+    /// installed again.
+    ///
+    /// Two 32-bit fields after the 64-bit key leave no padding.
+    ///
+    /// @see GoalBacktrack::installCatcher, GoalBacktrack::spendCatcher.
+    struct GoalBacktrackCatcher {
+        int64_t wanted = 0;
+        int32_t spent = 0;
+        int32_t reserved = 0;
+    };
+
+    /// @brief One waiting premise of goal back tracking: the record of
+    ///        `LbMemory::goalBacktrackWaiting`.
+    ///
+    /// @details
+    /// One record per missing premise P, scope and wanted statement: keyed by
+    /// `packInt32Pair` of the identity text (`valueInterner` id of P's
+    /// canonical text, a space and the wanted statement's text, high half;
+    /// `GoalBacktrack::waitingKey`) and the scope (NameMap id, low half), so
+    /// two wanted statements that ask for one premise have two records.
+    /// `premise` is the `valueInterner` id of P; `markedKey` that of K, P with
+    /// `marker` at its output slot; `value` that of the value P has there;
+    /// `wanted` the key of the wanted statement whose catcher gave P, `step`
+    /// that statement's step; `filed` is 1 once the goal back tracking
+    /// admission of K was filed for a parked source (it is removed when the
+    /// last filed record of K at the scope is resolved or dropped).
+    ///
+    /// The 64-bit field first and six 32-bit fields (the last one reserved)
+    /// leave no padding.
+    ///
+    /// @see GoalBacktrack::serveMissingPremise, GoalBacktrack::reviewAtPhase3End,
+    ///      GoalBacktrack::releaseAdmission.
+    struct GoalBacktrackWaiting {
+        int64_t wanted = 0;
+        int32_t premise = 0;
+        int32_t markedKey = 0;
+        int32_t value = 0;
+        int32_t step = 0;
+        int32_t filed = 0;
+        int32_t reserved = 0;
     };
 
     /// @brief Kind of one listed expression of an integration trial: a
@@ -172,8 +305,7 @@ namespace gl {
             PendingWipeScopes = 23,
             OrDisjunctCountKeys = 24,
             OrDisjunctCountValues = 25,
-            IntegrationStartIntMapKeys = 26,
-            IntegrationStartIntMapValues = 27,
+            // 26 and 27 are retired integrationStartIntMap container tags.
             IntLocalEncodedStatementsSet = 28,
             IntWeakVariables = 29,
             IntegrationPrepared = 30,
@@ -467,6 +599,32 @@ namespace gl {
             LocalDeltaPremisePatternsRunStarts = 953,
             LocalDeltaPremisePatternsBlobStarts = 954,
             LocalDeltaPremisePatternsBlobPool = 955,
+            // The integrations a join batch prepared at an OR case for the
+            // canonical form of an ancestor goal
+            // (D-921): a dischargeable
+            // side table.
+            CaseGoalIntegrations = 956,
+            // Depth-0 counterexample witnesses materialized from lemma-input
+            // negative implications in a strong step block: dischargeable side
+            // table.
+            LemmaCounterexampleWitnesses = 957,
+            // Implication-defined ground goal near-misses: dischargeable side table.
+            GoalNearMisses = 958,
+            // Goal back tracking: the wanted statements, the one-shot
+            // catchers and the waiting premises (`GoalBacktrack`), a key and
+            // a value tag each: dischargeable side tables.
+            GoalBacktrackWantedKeys = 959,
+            GoalBacktrackWantedValues = 960,
+            GoalBacktrackCatchersKeys = 961,
+            GoalBacktrackCatchersValues = 962,
+            GoalBacktrackWaitingKeys = 963,
+            GoalBacktrackWaitingValues = 964,
+            // The named values of the block: the witnesses that a statement
+            // known at `main` gives as the value of a compound operator at
+            // arguments that are no unknowns, which the request gate does not
+            // count (D-1038): a
+            // dischargeable side table.
+            NamedValueIds = 965,
             // Append new tags here - never renumber, reorder, or reuse.
             // Tags 4..18 survive discharge (survivesDischarge): the cold STRING
             // tags (4..17) plus the NameMap validity-node forest (18). Tag 28
@@ -523,9 +681,6 @@ namespace gl {
               orDisjunctCount(&manager, &dirty),
               orDisjunctCountKeys(&orDisjunctCount),
               orDisjunctCountValues(&orDisjunctCount),
-              integrationStartIntMap(&manager, &dirty),
-              integrationStartIntMapKeys(&integrationStartIntMap),
-              integrationStartIntMapValues(&integrationStartIntMap),
               intLocalEncodedStatementsSet(&manager, &dirty),
               intLocalEncodedStatementsSetKeys(&intLocalEncodedStatementsSet),
               intWeakVariables(&manager, &dirty),
@@ -793,16 +948,11 @@ namespace gl {
         ColdHashSet<PodKeyStore<NameId>> pendingWipeScopes;
         ColdHashSet<PodKeyStore<NameId>>::KeysView pendingWipeScopesKeys;
         // Batch 1 write-once int->int maps (D-170):
-        // ColdHashMap with a key facet + a value facet (two tags each). Both
-        // dischargeable. orDisjunctCount: parent-scoped OR cohort id
-        // (lbStateInterner) -> disjunct count; integrationStartIntMap: template
-        // id -> startInt snapshot.
+        // ColdHashMap with a key facet + a value facet (two tags). Dischargeable.
+        // orDisjunctCount: parent-scoped OR cohort id (lbStateInterner) -> disjunct count.
         ColdHashMap<PodKeyStore<int32_t>, int> orDisjunctCount;
         ColdHashMap<PodKeyStore<int32_t>, int>::KeysView orDisjunctCountKeys;
         ColdHashMap<PodKeyStore<int32_t>, int>::ValuesView orDisjunctCountValues;
-        ColdHashMap<PodKeyStore<NameId>, int> integrationStartIntMap;
-        ColdHashMap<PodKeyStore<NameId>, int>::KeysView integrationStartIntMapKeys;
-        ColdHashMap<PodKeyStore<NameId>, int>::ValuesView integrationStartIntMapValues;
         // Batch 1 erase-needing packed int64 sets (D-170):
         // each a ColdHashSet + its KeysView facet (one tag). erased per-key in
         // wipeSubtree / eradicate. Keyed by packStatementKey / mintTemplateKey,
@@ -1069,10 +1219,6 @@ namespace gl {
             visit(ContainerTag::PendingWipeScopes, pendingWipeScopesKeys);
             visit(ContainerTag::OrDisjunctCountKeys, orDisjunctCountKeys);
             visit(ContainerTag::OrDisjunctCountValues, orDisjunctCountValues);
-            visit(ContainerTag::IntegrationStartIntMapKeys,
-                  integrationStartIntMapKeys);
-            visit(ContainerTag::IntegrationStartIntMapValues,
-                  integrationStartIntMapValues);
             visit(ContainerTag::IntLocalEncodedStatementsSet,
                   intLocalEncodedStatementsSetKeys);
             visit(ContainerTag::IntWeakVariables, intWeakVariablesKeys);
@@ -1206,6 +1352,9 @@ namespace gl {
             visit(ContainerTag::HypothesisOrCohorts, hypothesisOrCohortsKeys);
             visit(ContainerTag::GoalDemandInstalls, goalDemandInstallsKeys);
             visit(ContainerTag::GoalShots, goalShotsKeys);
+            visit(ContainerTag::GoalNearMisses, goalNearMissesKeys);
+            visit(ContainerTag::CaseGoalIntegrations, caseGoalIntegrationsKeys);
+            visit(ContainerTag::LemmaCounterexampleWitnesses, lemmaCounterexampleWitnessesKeys);
             visit(ContainerTag::CatchGateKeysKeys, catchGateKeysKeys);
             visit(ContainerTag::CatchGateKeysRunStarts, catchGateKeysRunStarts);
             visit(ContainerTag::CatchGateKeysValues, catchGateKeysValues);
@@ -1228,6 +1377,7 @@ namespace gl {
             visit(ContainerTag::BracketWitnesses, bracketWitnessesKeys);
             visit(ContainerTag::BracketForcedHeads, bracketForcedHeadsKeys);
             visit(ContainerTag::BracketsOpened, bracketsOpenedKeys);
+            visit(ContainerTag::NamedValueIds, namedValueIdsKeys);
             visit(ContainerTag::IntegrationRuleGoalsKeys, integrationRuleGoalsKeys);
             visit(ContainerTag::IntegrationRuleGoalsValues, integrationRuleGoalsValues);
             visit(ContainerTag::JoinRules, joinRules.rules);
@@ -1250,6 +1400,12 @@ namespace gl {
                   localDeltaPremisePatternsBlobStarts);
             visit(ContainerTag::LocalDeltaPremisePatternsBlobPool,
                   localDeltaPremisePatternsBlobPool);
+            visit(ContainerTag::GoalBacktrackWantedKeys, goalBacktrackWantedKeys);
+            visit(ContainerTag::GoalBacktrackWantedValues, goalBacktrackWantedValues);
+            visit(ContainerTag::GoalBacktrackCatchersKeys, goalBacktrackCatchersKeys);
+            visit(ContainerTag::GoalBacktrackCatchersValues, goalBacktrackCatchersValues);
+            visit(ContainerTag::GoalBacktrackWaitingKeys, goalBacktrackWaitingKeys);
+            visit(ContainerTag::GoalBacktrackWaitingValues, goalBacktrackWaitingValues);
         }
 
         // Current signed premise eligibility (the multiplication criterion)
@@ -1258,10 +1414,143 @@ namespace gl {
         ColdHashSet<PodKeyStore<int64_t>>::KeysView usedAsPremiseCorePairsKeys{ &usedAsPremiseCorePairs };
         ColdHashSet<PodKeyStore<int64_t>> appliedPremiseCorePairs{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int64_t>>::KeysView appliedPremiseCorePairsKeys{ &appliedPremiseCorePairs };
+        uint64_t usedAsPremiseRefreshEpoch = 1;
+        uint64_t appliedPremiseSyncEpoch = 0;
+        uint32_t appliedPremiseInsertEpoch = 0;
+        // Transient dirty/clean epochs for the !joinOnly stamp cache in appliedPremiseCorePairs.
+        bool appliedPatternStampsClean = false;
+        uint64_t appliedPatternOverallEpoch = 0;
+        uint64_t appliedPatternLocalEpoch = 0;
+        uint64_t appliedPatternLocalDeltaEpoch = 0;
+        uint64_t appliedPatternStoreVer = 0;
+        uint64_t appliedPatternUsedHash = 0;
+        int32_t appliedPatternUsedCount = -1;
+        int64_t appliedPatternAnchorStamp = 0;
+        uint64_t appliedPatternAppliedEpoch = 0;
 
-        // Derivation levels of current chain goals booked before a successful
-        // OR branch wipe. The key uses NameMap expression and branch-scope ids.
-        // This convergence-only state deloads normally and clears at discharge.
+        // Transient memoization for refreshUsedAsPremise (reset on canonical reload / discharge).
+        bool usedAsPremiseCacheValid = false;
+        uint64_t usedAsPremiseJoinRuleVer = 0;
+        const void* usedAsPremiseStorePtr = nullptr;
+        const void* usedAsPremiseStoreStreamPtr = nullptr;
+        uint64_t usedAsPremiseStoreIdentity = 0;
+        int32_t usedAsPremiseStoreCoreCount = -1;
+        int32_t usedAsPremiseStoreCursor = -1;
+        int usedAsPremiseStoreMode = -1;
+        int32_t usedAsPremiseNameCount = -1;
+        uint32_t usedAsPremiseNameEpoch = 0;
+        uint64_t usedAsPremiseCoreHash = 0;
+
+        /// @brief Derived per-source epoch-cached premise-pattern stamp table backed by
+        ///        `LbMemory::manager`.
+        ///
+        /// @details
+        /// Stores the distinct signed `(core, polarity)` additive stamp sums and shared
+        /// closed-scope accumulator computed from one private `PremisePatternMap`
+        /// (`overallHashMemory.premisePatterns`, `localPremisePatterns`, or
+        /// `localDeltaPremisePatterns`). Backed by a `PagedVector<Entry>` on
+        /// `LbMemory::manager` so the never-deloaded `Memory` shell stays compact and the
+        /// distinct core count is unbounded. Survives raw-image eviction/reload through
+        /// `hasRawChanges` / `markRawClean` and is cleared on canonical reload, discharge,
+        /// `Memory::releaseStaticBlocks`, and `clearDerivedIntakeAndContraCaches`.
+        ///
+        /// @invariant `valid == false` implies `entries.size() == 0`, `epoch == 0`, and
+        ///            `shared == 0`.
+        /// @see refreshCachedPremisePatternStamps, premisePatternStampsCachedInto,
+        ///      LbMemory::clearDerivedIntakeAndContraCaches.
+        struct CachedPremisePatternMapStamps {
+            /// @brief One cached signed-core additive stamp entry.
+            struct Entry {
+                int64_t corePair = 0;
+                uint64_t sum = 0;
+            };
+            DirtyState dirty = DirtyState::Clean;
+            PagedVector<Entry> entries;
+            bool rawDirty = false;
+            bool valid = false;
+            uint64_t epoch = 0;
+            uint64_t shared = 0;
+
+            /// @brief Construct an empty premise-pattern stamp cache bound to @p arena.
+            ///
+            /// @details
+            /// Initializes the backing `PagedVector<Entry>` against the owning block's
+            /// `LbArena` and local `dirty` flag so cache mutations never escalate
+            /// `LbMemory::dirty` for canonical v3 dumps.
+            ///
+            /// @param arena Owning block's `LbArena` (`&LbMemory::manager`), non-null.
+            /// @see LbMemory::overallPatternStampCache, LbMemory::localPatternStampCache,
+            ///      LbMemory::localDeltaPatternStampCache.
+            explicit CachedPremisePatternMapStamps(LbArena* arena)
+                : entries(arena, &dirty) {}
+
+            /// @brief Discard all cached stamp entries and mark the cache invalid.
+            ///
+            /// @details
+            /// Releases the backing `PagedVector<Entry>` pages on the owning `LbArena`,
+            /// resets `valid`, `epoch`, and `shared`, and sets `rawDirty = true` whenever
+            /// non-empty or valid state was cleared so a subsequent raw dump refreshes the
+            /// image.
+            ///
+            /// @invariant On return, `valid == false`, `entries.size() == 0`, `epoch == 0`,
+            ///            and `shared == 0`.
+            /// @see LbMemory::clearDerivedIntakeAndContraCaches, Memory::releaseStaticBlocks.
+            void clear() {
+                if (entries.size() > 0 || valid) rawDirty = true;
+                entries.clear();
+                dirty = DirtyState::Clean;
+                valid = false;
+                epoch = 0;
+                shared = 0;
+            }
+
+            /// @brief Report whether this derived cache changed since the last raw dump.
+            ///
+            /// @details
+            /// Combines the explicit metadata dirty flag (`rawDirty`) with the backing
+            /// `PagedVector<Entry>` dirty state so raw eviction never skips a modified
+            /// stamp cache.
+            ///
+            /// @return True iff the cache has unsaved raw-image changes.
+            /// @see markRawClean, LbMemory::hasRawDerivedIntakeOrContraChanges.
+            bool hasRawChanges() const noexcept {
+                return rawDirty || dirty != DirtyState::Clean;
+            }
+
+            /// @brief Clear raw-image dirty tracking after a raw dump or canonical release.
+            ///
+            /// @details
+            /// Resets both `rawDirty` and `dirty` to clean once the current cache contents
+            /// match the on-disk raw image or have been released before canonical deload.
+            ///
+            /// @see hasRawChanges, LbMemory::markRawDerivedIntakeOrContraClean.
+            void markRawClean() noexcept {
+                rawDirty = false;
+                dirty = DirtyState::Clean;
+            }
+
+            /// @brief Return live arena bytes currently occupied by the cached stamp vector.
+            ///
+            /// @details
+            /// Reports the byte footprint of `entries` for `LbMemory::visitLiveBytes` and
+            /// memory accounting diagnostics.
+            ///
+            /// @return Live bytes held by `entries` (0 when empty or cleared).
+            /// @see LbMemory::visitLiveBytes.
+            int64_t liveBytes() const noexcept {
+                return static_cast<int64_t>(entries.liveBytes());
+            }
+        };
+        CachedPremisePatternMapStamps overallPatternStampCache{ &manager };
+        CachedPremisePatternMapStamps localPatternStampCache{ &manager };
+        CachedPremisePatternMapStamps localDeltaPatternStampCache{ &manager };
+
+        // Saved derivation levels for OR convergence, keyed by NameMap
+        // expression and case-scope ids: the levels of every conclusion a
+        // frozen case booked in its cohort, saved at its freeze before its
+        // wipe; the supporting levels of an equality-supported booking; and the
+        // refutation levels of a retired case. A row leaves with the wipe of
+        // its cohort's parent; the map deloads normally and clears at discharge.
         TypedColdSetMap<StatementKey, int> closedOrGoalLevels{ &manager, &dirty };
         TypedColdSetMap<StatementKey, int>::KeysView closedOrGoalLevelsKeys{ &closedOrGoalLevels.inner() };
         TypedColdSetMap<StatementKey, int>::RunStartsView closedOrGoalLevelsRunStarts{ &closedOrGoalLevels.inner() };
@@ -1370,14 +1659,48 @@ namespace gl {
         // (D-574). Dischargeable.
         ColdHashSet<PodKeyStore<int64_t>> goalDemandInstalls{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int64_t>>::KeysView goalDemandInstallsKeys{ &goalDemandInstalls };
-        // Fired goal shots: `packInt32Pair` of the shot's marked expression
-        // (`valueInterner` id) and its firing scope (NameMap id, low half).
+        // Goal shots: `packInt32Pair` of the shot's marked expression
+        // (`valueInterner` id) and its scope (NameMap id, low half). An entry
+        // is a fired shot of a goal's flat integration rule, at its firing
+        // scope (D-892), or a shot the rule read forms from a rule that
+        // concludes a goal, at the goal's scope
+        // (`AdmissionMemory::askRulesOfGoals`, D-1051).
         // `AdmissionMemory::rerunGoalShots` reruns their rule search when the
-        // block's rules or its theorem-store cursor grow; an entry leaves
-        // with its scope (D-892).
+        // block's originals, its theorem-store cursor or its goals change; an
+        // entry leaves with its scope.
         // Dischargeable.
         ColdHashSet<PodKeyStore<int64_t>> goalShots{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int64_t>>::KeysView goalShotsKeys{ &goalShots };
+        // Implication-defined ground goal near-misses: `packInt32Pair` of the
+        // ground expression (`valueInterner` id) and its firing scope (NameMap
+        // id, low half). `IntegrationProcessor::prepareGoalNearMissImplicationReductios`
+        // consumes them at Phase-3 local quiescence; an entry leaves with its scope.
+        // Dischargeable.
+        ColdHashSet<PodKeyStore<int64_t>> goalNearMisses{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView goalNearMissesKeys{ &goalNearMisses };
+        // Goal back tracking (`GoalBacktrack`): the wanted statements
+        // (`GoalBacktrackWanted`, keyed by statement text and scope), the
+        // one-shot catchers (`GoalBacktrackCatcher`, keyed by the catcher's
+        // rule owner) and the waiting premises (`GoalBacktrackWaiting`, keyed
+        // by the missing premise and its scope). Every key carries its scope
+        // in the low half; a record leaves with its scope
+        // (`Memory::wipeSubtrees`). Dischargeable.
+        TypedColdMap<int64_t, GoalBacktrackWanted> goalBacktrackWanted{ &manager, &dirty };
+        TypedColdMap<int64_t, GoalBacktrackWanted>::KeysView goalBacktrackWantedKeys{ &goalBacktrackWanted.inner() };
+        TypedColdMap<int64_t, GoalBacktrackWanted>::ValuesView goalBacktrackWantedValues{ &goalBacktrackWanted.inner() };
+        TypedColdMap<int64_t, GoalBacktrackCatcher> goalBacktrackCatchers{ &manager, &dirty };
+        TypedColdMap<int64_t, GoalBacktrackCatcher>::KeysView goalBacktrackCatchersKeys{ &goalBacktrackCatchers.inner() };
+        TypedColdMap<int64_t, GoalBacktrackCatcher>::ValuesView goalBacktrackCatchersValues{ &goalBacktrackCatchers.inner() };
+        TypedColdMap<int64_t, GoalBacktrackWaiting> goalBacktrackWaiting{ &manager, &dirty };
+        TypedColdMap<int64_t, GoalBacktrackWaiting>::KeysView goalBacktrackWaitingKeys{ &goalBacktrackWaiting.inner() };
+        TypedColdMap<int64_t, GoalBacktrackWaiting>::ValuesView goalBacktrackWaitingValues{ &goalBacktrackWaiting.inner() };
+        // Integrations a join batch prepared at an OR case for the canonical
+        // form of an ancestor goal: `packStatementKey` of the form (NameMap
+        // id) and the case scope. `WatchProcessor::serveCaseGoalInCanonicalNames`
+        // prepares each once; an entry leaves with its case scope
+        // (D-921). Dischargeable.
+        ColdHashSet<PodKeyStore<int64_t>> caseGoalIntegrations{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView caseGoalIntegrationsKeys{ &caseGoalIntegrations };
         // Catch gate rules (D-880): the rule-interner
         // id of each gate rule's identity to the template ids of the bare
         // keys of the catchers it serves, so a fired permission wakes their
@@ -1412,7 +1735,8 @@ namespace gl {
         // group being the NameMap id of the opening instruction's integration
         // goal with unlabelled markers; an entry leaves with its scope.
         // `intScopeGroups`: goal group -> the bit set of its premises' block
-        // levels, bit 63 set once the group was promoted. `intScopeFirstFinish`:
+        // levels, bit 62 (`kIntScopeGroupPromoted`) set once the group was
+        // promoted. `intScopeFirstFinish`:
         // `packInt32Pair(goal group, premise level)` -> the premise's first
         // finished scope. Both group tables outlive the wipe of the promoted
         // scopes: a group promotes once. A first finish of a group not yet
@@ -1435,6 +1759,11 @@ namespace gl {
         // Dischargeable.
         ColdHashSet<PodKeyStore<int32_t>> sizeMarkers{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int32_t>>::KeysView sizeMarkersKeys{ &sizeMarkers };
+        // Depth-0 counterexample witnesses (`valueInterner` ids) materialized in
+        // a strong step block from a negative implication whose arguments are
+        // allowed induction digits (outside `_if_` scopes). Dischargeable.
+        ColdHashSet<PodKeyStore<int32_t>> lemmaCounterexampleWitnesses{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int32_t>>::KeysView lemmaCounterexampleWitnessesKeys{ &lemmaCounterexampleWitnesses };
         // Compound-internal witnesses: the witnesses (`valueInterner` ids) a
         // route-3 commit wrote into a part of an integration instruction
         // other than the root's output, the root a compound operator with
@@ -1499,6 +1828,25 @@ namespace gl {
         // with their scope (`wipeSubtrees`). Dischargeable.
         ColdHashSet<PodKeyStore<int64_t>> bracketsOpened{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int64_t>>::KeysView bracketsOpenedKeys{ &bracketsOpened };
+        // Named values (D-1038): the
+        // NameMap ids of the witnesses that a positive statement known at
+        // `main` gives as the value of a compound operator with one uniquely
+        // definable output, every other argument of the statement no unknown,
+        // or as the value of a given function at a named index
+        // (`(in2[i,x,F])`: i no unknown; F's class representative at `main`
+        // a fixed or a forced name, no product of recursion; neither F nor
+        // that representative an argument of the anchor; F held at a
+        // single-valued slot of a row known at `main`;
+        // D-1039)
+        // (`IntegrationProcessor::recordNamedValue`). Written where a
+        // statement row becomes known (`StatementMemory::addStatement`,
+        // `WatchProcessor::commitDerivedLocalRow`), in phases 1 and 3 and at
+        // the single-threaded seams; read by the request gate in phase 2
+        // (`HashRequestGenerator::secondaryValueOf`). Only statements at
+        // `main` are recorded and `main` is never wiped, so no scope wipe
+        // touches it. Dischargeable.
+        ColdHashSet<PodKeyStore<int32_t>> namedValueIds{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int32_t>>::KeysView namedValueIdsKeys{ &namedValueIds };
         // The original integration goal each integration rule serves
         // (D-777): key the rule owner
         // (`packRuleOwner` of the rule text's ruleInterner id and the install
@@ -1521,8 +1869,9 @@ namespace gl {
         // is new to the next intake (D-869).
         PagedVector<int64_t> sharedIntakeRowKeys{ &manager, &dirty };
         // Contradiction-scope demand (D-560): every
-        // open `contradiction_` scope a negated compound's reductio pushed
-        // (`prepareNegatedCompoundContradiction`), keyed by its scope id, with
+        // open `contradiction_` scope a reductio pushed (a negated compound's,
+        // `prepareNegatedCompoundContradiction`, or a step block's head's,
+        // `prepareStepHeadContradiction`), keyed by its scope id, with
         // 0 until the demand drain has matched the facts visible there against
         // the rule heads that negate them, 1 after. Leaves with its scope
         // (`wipeSubtrees`). Dischargeable.
@@ -1534,6 +1883,212 @@ namespace gl {
         // cleared at the release seam, the canonical reload, discharge and
         // every teardown; the raw image carries it verbatim.
         ContradictionFactIndex contradictionFacts{ &manager };
+        // Derived predicate-polarity posting index over `joinRules` for
+        // `SharedFactIntake`. Same I-117 lifecycle as `contradictionFacts`.
+        OwnJoinRuleIndex ownJoinRuleIndex{ &manager };
+        // Derived O(1) lookup index over `Memory::processedOrLedger`. Same
+        // I-117 lifecycle as `ownJoinRuleIndex`.
+        ProcessedOrLookup processedOrLookup{ &manager };
+        // Derived latch + epoch/count/entries watermark indicating whether any
+        // recursion-owned or bit-2 status entry exists in `admissionMap`.
+        bool hasRecursionAdmissionStatus = false;
+        uint32_t admissionStatusCheckedEpoch = 0;
+        int32_t admissionStatusCheckedCount = -1;
+        int32_t admissionStatusCheckedEntries = -1;
+
+        // Derived epoch bumped by every production `intStatementLevelsMap`
+        // mutation so contraposition caches detect level-run updates in O(1).
+        uint64_t statementLevelsMutEpoch = 0;
+
+        // Derived dirty flag set whenever external erasers remove rows from
+        // `intLocalEncodedStatements` without touching `intLocalEncodedStatementsSet`.
+        bool localEncodedSetStale = false;
+
+        // Derived sorted canonical-rewrite snapshot for `SharedFactIntake::run`
+        // (`(uint64(uint32(member)) << 32) | uint32(representative)`).
+        DirtyState sharedIntakeRewritesDirty = DirtyState::Clean;
+        PagedVector<uint64_t> sharedIntakeRewrites{ &manager, &sharedIntakeRewritesDirty };
+        bool sharedIntakeRewritesValid = false;
+        bool sharedIntakeRewritesRawDirty = false;
+
+        // Derived block-to-shared `NameId` cache for `SharedFactIntake::run`:
+        // positive entries mirror `mailInterner()` IDs, negative entries cache
+        // `-blockNameId` misses valid until `mailInterner()` grows or resets.
+        DirtyState sharedNameCacheDirty = DirtyState::Clean;
+        PagedVector<NameId> sharedNameCache{ &manager, &sharedNameCacheDirty };
+        bool sharedNameCacheRawDirty = false;
+        int32_t sharedNameCacheInternerCount = 0;
+        uint32_t sharedNameCacheInternerEpoch = 0;
+        int32_t sharedNameCacheNameCount = 0;
+        uint32_t sharedNameCacheNameEpoch = 0;
+        /// Last observed `ruleStoreBlock->joinRules.clearEpoch` so a theorem-store
+        /// `withdraw` invalidates `Memory::sharedStoreRulesSeen`.
+        uint64_t sharedStoreRulesClearEpoch = 0;
+
+        // Derived clean-state watermarks for
+        // `EquivalenceProcessor::deriveEqualityContrapositions`.
+        bool eqContraRawDirty = false;
+        bool eqContraCleanValid = false;
+        bool eqContraHadIgnored = false;
+        int32_t eqContraStmtCount = -1;
+        int32_t eqContraKnownCount = -1;
+        int32_t eqContraLevelsCount = -1;
+        int32_t eqContraLevelsVals = -1;
+        int32_t eqContraFrozenCount = -1;
+        int32_t eqContraLastLevel = -1;
+        uint32_t eqContraKnownEpoch = 0;
+        uint32_t eqContraFrozenEpoch = 0;
+        uint64_t eqContraEraseEpoch = 0;
+        uint64_t eqContraLevelsEpoch = 0;
+
+        // Derived filtered rule cache & watermarks for
+        // `EquivalenceProcessor::deriveUnaryRuleContrapositions`.
+        DirtyState unaryContraDirty = DirtyState::Clean;
+        PagedVector<UnaryContraCachedRule> unaryContraRules{ &manager, &unaryContraDirty };
+        bool unaryContraRawDirty = false;
+        int32_t unaryContraRulesSynced = 0;
+        uint64_t unaryContraRulesEpoch = 0;
+        int32_t unaryContraCheckedRuleCount = -1;
+        uint64_t unaryContraCheckedRulesEpoch = 0;
+        bool unaryContraCleanValid = false;
+        bool unaryContraHadIgnored = false;
+        int32_t unaryContraStmtCount = -1;
+        int32_t unaryContraKnownCount = -1;
+        int32_t unaryContraLevelsCount = -1;
+        int32_t unaryContraLevelsVals = -1;
+        int32_t unaryContraFrozenCount = -1;
+        int32_t unaryContraLastLevel = -1;
+        uint32_t unaryContraKnownEpoch = 0;
+        uint32_t unaryContraFrozenEpoch = 0;
+        uint64_t unaryContraEraseEpoch = 0;
+        uint64_t unaryContraLevelsEpoch = 0;
+        PagedVector<UnaryContraKnownHead> unaryContraKnownHeads{ &manager, &unaryContraDirty };
+        ColdHashSet<PodKeyStore<NameId>> unaryContraKnownHeadOrigs{ &manager, &unaryContraDirty };
+        PagedVector<int64_t> unaryContraIndexedHeadKeys{ &manager, &unaryContraDirty };
+        int32_t unaryContraKnownHeadsSynced = 0;
+        uint64_t unaryContraKnownHeadsEraseEpoch = 0;
+        int32_t unaryContraKnownHeadsNameCount = 0;
+        bool unaryContraKnownHeadsHasUnmintedArg = false;
+        bool unaryContraKnownHeadsSorted = true;
+
+        /// @brief Release derived `SharedFactIntake` and contraposition caches
+        ///        while tracking raw-image invalidation.
+        ///
+        /// @details Clears derived intake rewrites, shared-name cache, and
+        ///          equality/unary contraposition caches and resets transient
+        ///          watermarks on reload, copy, or store reset.
+        /// @return Nothing.
+        void clearDerivedIntakeAndContraCaches() {
+            if (sharedIntakeRewrites.size() > 0 || sharedIntakeRewritesValid) {
+                sharedIntakeRewritesRawDirty = true;
+            }
+            sharedIntakeRewrites.clear();
+            sharedIntakeRewritesDirty = DirtyState::Clean;
+            sharedIntakeRewritesValid = false;
+
+            if (sharedNameCache.size() > 0 || sharedNameCacheInternerCount > 0 || sharedNameCacheNameCount > 0) {
+                sharedNameCacheRawDirty = true;
+            }
+            sharedNameCache.clear();
+            sharedNameCacheDirty = DirtyState::Clean;
+            sharedNameCacheInternerCount = 0;
+            sharedNameCacheInternerEpoch = 0;
+            sharedNameCacheNameCount = 0;
+            sharedNameCacheNameEpoch = 0;
+            sharedStoreRulesClearEpoch = 0;
+
+            if (eqContraCleanValid) {
+                eqContraRawDirty = true;
+            }
+            eqContraCleanValid = false;
+            eqContraHadIgnored = false;
+            eqContraStmtCount = -1;
+            eqContraKnownCount = -1;
+            eqContraLevelsCount = -1;
+            eqContraLevelsVals = -1;
+
+            usedAsPremiseCacheValid = false;
+            usedAsPremiseCoreHash = 0;
+            overallPatternStampCache.clear();
+            localPatternStampCache.clear();
+            localDeltaPatternStampCache.clear();
+            eqContraFrozenCount = -1;
+            eqContraLastLevel = -1;
+            eqContraKnownEpoch = 0;
+            eqContraFrozenEpoch = 0;
+            eqContraEraseEpoch = 0;
+            eqContraLevelsEpoch = 0;
+
+            if (unaryContraRules.size() > 0 || unaryContraRulesSynced > 0 || unaryContraCleanValid
+                || unaryContraKnownHeads.size() > 0 || unaryContraKnownHeadOrigs.count() > 0
+                || unaryContraIndexedHeadKeys.size() > 0 || unaryContraKnownHeadsSynced > 0) {
+                unaryContraRawDirty = true;
+            }
+            unaryContraRules.clear();
+            unaryContraKnownHeads.clear();
+            unaryContraKnownHeadOrigs.resetToFresh();
+            unaryContraIndexedHeadKeys.clear();
+            unaryContraDirty = DirtyState::Clean;
+            unaryContraRulesSynced = 0;
+            unaryContraRulesEpoch = 0;
+            unaryContraCheckedRuleCount = -1;
+            unaryContraCheckedRulesEpoch = 0;
+            unaryContraCleanValid = false;
+            unaryContraHadIgnored = false;
+            unaryContraStmtCount = -1;
+            unaryContraKnownCount = -1;
+            unaryContraLevelsCount = -1;
+            unaryContraLevelsVals = -1;
+            unaryContraFrozenCount = -1;
+            unaryContraLastLevel = -1;
+            unaryContraKnownEpoch = 0;
+            unaryContraFrozenEpoch = 0;
+            unaryContraEraseEpoch = 0;
+            unaryContraLevelsEpoch = 0;
+            unaryContraKnownHeadsSynced = 0;
+            unaryContraKnownHeadsEraseEpoch = 0;
+            unaryContraKnownHeadsNameCount = 0;
+            unaryContraKnownHeadsHasUnmintedArg = false;
+            unaryContraKnownHeadsSorted = true;
+        }
+
+        /// @brief Whether any derived Exp-5 intake or contraposition cache has
+        ///        unflushed raw-arena changes since the last raw snapshot.
+        ///
+        /// @details Checks both raw-dirty latches and underlying `DirtyState`
+        ///          flags for all derived intake/contraposition containers.
+        /// @return True when a clean raw eviction cannot skip writing.
+        bool hasRawDerivedIntakeOrContraChanges() const noexcept {
+            return sharedIntakeRewritesRawDirty
+                || sharedNameCacheRawDirty
+                || eqContraRawDirty
+                || unaryContraRawDirty
+                || sharedIntakeRewritesDirty != DirtyState::Clean
+                || sharedNameCacheDirty != DirtyState::Clean
+                || unaryContraDirty != DirtyState::Clean
+                || overallPatternStampCache.hasRawChanges()
+                || localPatternStampCache.hasRawChanges()
+                || localDeltaPatternStampCache.hasRawChanges();
+        }
+
+        /// @brief Mark derived Exp-5 intake and contraposition caches clean
+        ///        after writing a raw arena snapshot.
+        ///
+        /// @details Resets all derived intake/contraposition raw-dirty latches
+        ///          and container `DirtyState` flags once RAM matches disk.
+        /// @return Nothing.
+        void markRawDerivedIntakeOrContraClean() noexcept {
+            sharedIntakeRewritesRawDirty = false;
+            sharedNameCacheRawDirty = false;
+            eqContraRawDirty = false;
+            unaryContraRawDirty = false;
+            sharedIntakeRewritesDirty = DirtyState::Clean;
+            sharedNameCacheDirty = DirtyState::Clean;
+            unaryContraDirty = DirtyState::Clean;
+            overallPatternStampCache.markRawClean();
+            localPatternStampCache.markRawClean();
+            localDeltaPatternStampCache.markRawClean();
+        }
 
         /// @brief Enumerate the statified containers in tag order
         ///        (read-only).
@@ -1571,10 +2126,6 @@ namespace gl {
             visit(ContainerTag::PendingWipeScopes, pendingWipeScopesKeys);
             visit(ContainerTag::OrDisjunctCountKeys, orDisjunctCountKeys);
             visit(ContainerTag::OrDisjunctCountValues, orDisjunctCountValues);
-            visit(ContainerTag::IntegrationStartIntMapKeys,
-                  integrationStartIntMapKeys);
-            visit(ContainerTag::IntegrationStartIntMapValues,
-                  integrationStartIntMapValues);
             visit(ContainerTag::IntLocalEncodedStatementsSet,
                   intLocalEncodedStatementsSetKeys);
             visit(ContainerTag::IntWeakVariables, intWeakVariablesKeys);
@@ -1708,6 +2259,9 @@ namespace gl {
             visit(ContainerTag::HypothesisOrCohorts, hypothesisOrCohortsKeys);
             visit(ContainerTag::GoalDemandInstalls, goalDemandInstallsKeys);
             visit(ContainerTag::GoalShots, goalShotsKeys);
+            visit(ContainerTag::GoalNearMisses, goalNearMissesKeys);
+            visit(ContainerTag::CaseGoalIntegrations, caseGoalIntegrationsKeys);
+            visit(ContainerTag::LemmaCounterexampleWitnesses, lemmaCounterexampleWitnessesKeys);
             visit(ContainerTag::CatchGateKeysKeys, catchGateKeysKeys);
             visit(ContainerTag::CatchGateKeysRunStarts, catchGateKeysRunStarts);
             visit(ContainerTag::CatchGateKeysValues, catchGateKeysValues);
@@ -1730,6 +2284,7 @@ namespace gl {
             visit(ContainerTag::BracketWitnesses, bracketWitnessesKeys);
             visit(ContainerTag::BracketForcedHeads, bracketForcedHeadsKeys);
             visit(ContainerTag::BracketsOpened, bracketsOpenedKeys);
+            visit(ContainerTag::NamedValueIds, namedValueIdsKeys);
             visit(ContainerTag::IntegrationRuleGoalsKeys, integrationRuleGoalsKeys);
             visit(ContainerTag::IntegrationRuleGoalsValues, integrationRuleGoalsValues);
             visit(ContainerTag::JoinRules, joinRules.rules);
@@ -1752,6 +2307,12 @@ namespace gl {
                   localDeltaPremisePatternsBlobStarts);
             visit(ContainerTag::LocalDeltaPremisePatternsBlobPool,
                   localDeltaPremisePatternsBlobPool);
+            visit(ContainerTag::GoalBacktrackWantedKeys, goalBacktrackWantedKeys);
+            visit(ContainerTag::GoalBacktrackWantedValues, goalBacktrackWantedValues);
+            visit(ContainerTag::GoalBacktrackCatchersKeys, goalBacktrackCatchersKeys);
+            visit(ContainerTag::GoalBacktrackCatchersValues, goalBacktrackCatchersValues);
+            visit(ContainerTag::GoalBacktrackWaitingKeys, goalBacktrackWaitingKeys);
+            visit(ContainerTag::GoalBacktrackWaitingValues, goalBacktrackWaitingValues);
         }
 
         /// @brief Whether a tag's content survives discharge (rides the
@@ -1832,6 +2393,13 @@ namespace gl {
             existenceLookups.clear();
             canonicalUses.clear();
             contradictionFacts.clear();
+            ownJoinRuleIndex.clear();
+            processedOrLookup.clear();
+            clearDerivedIntakeAndContraCaches();
+            hasRecursionAdmissionStatus = false;
+            admissionStatusCheckedEpoch = 0;
+            admissionStatusCheckedCount = -1;
+            admissionStatusCheckedEntries = -1;
             visitContainers([](ContainerTag tag, auto& container) {
                 if (survivesDischarge(tag)) return;
                 container.clear();
@@ -1872,7 +2440,6 @@ namespace gl {
             visit("intAxedVariables", static_cast<int64_t>(peak_snapshot::measure("intAxedVariables", intAxedVariables, [&] { return intAxedVariables.liveBytes(); })));
             visit("pendingWipeScopes", static_cast<int64_t>(peak_snapshot::measure("pendingWipeScopes", pendingWipeScopes, [&] { return pendingWipeScopes.liveBytes(); })));
             visit("orDisjunctCount", static_cast<int64_t>(peak_snapshot::measure("orDisjunctCount", orDisjunctCount, [&] { return orDisjunctCount.liveBytes(); })));
-            visit("integrationStartIntMap", static_cast<int64_t>(peak_snapshot::measure("integrationStartIntMap", integrationStartIntMap, [&] { return integrationStartIntMap.liveBytes(); })));
             visit("intLocalEncodedStatementsSet", static_cast<int64_t>(peak_snapshot::measure("intLocalEncodedStatementsSet", intLocalEncodedStatementsSet, [&] { return intLocalEncodedStatementsSet.liveBytes(); })));
             visit("usedAsPremiseCorePairs", static_cast<int64_t>(peak_snapshot::measure("usedAsPremiseCorePairs", usedAsPremiseCorePairs, [&] { return usedAsPremiseCorePairs.liveBytes(); })));
             visit("appliedPremiseCorePairs", static_cast<int64_t>(peak_snapshot::measure("appliedPremiseCorePairs", appliedPremiseCorePairs, [&] { return appliedPremiseCorePairs.liveBytes(); })));
@@ -1921,6 +2488,12 @@ namespace gl {
             visit("hypothesisOrCohorts", static_cast<int64_t>(peak_snapshot::measure("hypothesisOrCohorts", hypothesisOrCohorts, [&] { return hypothesisOrCohorts.liveBytes(); })));
             visit("goalDemandInstalls", static_cast<int64_t>(peak_snapshot::measure("goalDemandInstalls", goalDemandInstalls, [&] { return goalDemandInstalls.liveBytes(); })));
             visit("goalShots", static_cast<int64_t>(peak_snapshot::measure("goalShots", goalShots, [&] { return goalShots.liveBytes(); })));
+            visit("goalNearMisses", static_cast<int64_t>(peak_snapshot::measure("goalNearMisses", goalNearMisses, [&] { return goalNearMisses.liveBytes(); })));
+            visit("goalBacktrackWanted", static_cast<int64_t>(peak_snapshot::measure("goalBacktrackWanted", goalBacktrackWanted, [&] { return goalBacktrackWanted.liveBytes(); })));
+            visit("goalBacktrackCatchers", static_cast<int64_t>(peak_snapshot::measure("goalBacktrackCatchers", goalBacktrackCatchers, [&] { return goalBacktrackCatchers.liveBytes(); })));
+            visit("goalBacktrackWaiting", static_cast<int64_t>(peak_snapshot::measure("goalBacktrackWaiting", goalBacktrackWaiting, [&] { return goalBacktrackWaiting.liveBytes(); })));
+            visit("caseGoalIntegrations", static_cast<int64_t>(peak_snapshot::measure("caseGoalIntegrations", caseGoalIntegrations, [&] { return caseGoalIntegrations.liveBytes(); })));
+            visit("lemmaCounterexampleWitnesses", static_cast<int64_t>(peak_snapshot::measure("lemmaCounterexampleWitnesses", lemmaCounterexampleWitnesses, [&] { return lemmaCounterexampleWitnesses.liveBytes(); })));
             visit("catchGateKeys", static_cast<int64_t>(peak_snapshot::measure("catchGateKeys", catchGateKeys, [&] { return catchGateKeys.liveBytes(); })));
             visit("catchPermissions", static_cast<int64_t>(peak_snapshot::measure("catchPermissions", catchPermissions, [&] { return catchPermissions.liveBytes(); })));
             visit("hypothesisShots", static_cast<int64_t>(peak_snapshot::measure("hypothesisShots", hypothesisShots, [&] { return hypothesisShots.liveBytes(); })));
@@ -1936,9 +2509,22 @@ namespace gl {
             visit("bracketWitnesses", static_cast<int64_t>(peak_snapshot::measure("bracketWitnesses", bracketWitnesses, [&] { return bracketWitnesses.liveBytes(); })));
             visit("bracketForcedHeads", static_cast<int64_t>(peak_snapshot::measure("bracketForcedHeads", bracketForcedHeads, [&] { return bracketForcedHeads.liveBytes(); })));
             visit("bracketsOpened", static_cast<int64_t>(peak_snapshot::measure("bracketsOpened", bracketsOpened, [&] { return bracketsOpened.liveBytes(); })));
+            visit("namedValueIds", static_cast<int64_t>(peak_snapshot::measure("namedValueIds", namedValueIds, [&] { return namedValueIds.liveBytes(); })));
             visit("integrationRuleGoals", static_cast<int64_t>(peak_snapshot::measure("integrationRuleGoals", integrationRuleGoals, [&] { return integrationRuleGoals.liveBytes(); })));
             visit("contradictionScopes", static_cast<int64_t>(peak_snapshot::measure("contradictionScopes", contradictionScopes, [&] { return contradictionScopes.liveBytes(); })));
             visit("contradictionFacts", static_cast<int64_t>(peak_snapshot::measure("contradictionFacts", contradictionFacts, [&] { return contradictionFacts.liveBytes(); })));
+            visit("ownJoinRuleIndex", static_cast<int64_t>(peak_snapshot::measure("ownJoinRuleIndex", ownJoinRuleIndex, [&] { return ownJoinRuleIndex.liveBytes(); })));
+            visit("processedOrLookup", static_cast<int64_t>(peak_snapshot::measure("processedOrLookup", processedOrLookup, [&] { return processedOrLookup.liveBytes(); })));
+            visit("sharedIntakeRewrites", static_cast<int64_t>(peak_snapshot::measure("sharedIntakeRewrites", sharedIntakeRewrites, [&] { return sharedIntakeRewrites.liveBytes(); })));
+            visit("sharedNameCache", static_cast<int64_t>(peak_snapshot::measure("sharedNameCache", sharedNameCache, [&] { return sharedNameCache.liveBytes(); })));
+            visit("unaryContraRules", static_cast<int64_t>(peak_snapshot::measure("unaryContraRules", unaryContraRules, [&] { return unaryContraRules.liveBytes(); })));
+            visit("unaryContraKnownHeads", static_cast<int64_t>(
+                peak_snapshot::measure("unaryContraKnownHeads", unaryContraKnownHeads, [&] { return unaryContraKnownHeads.liveBytes(); })
+                + peak_snapshot::measure("unaryContraKnownHeadOrigs", unaryContraKnownHeadOrigs, [&] { return unaryContraKnownHeadOrigs.liveBytes(); })
+                + peak_snapshot::measure("unaryContraIndexedHeadKeys", unaryContraIndexedHeadKeys, [&] { return unaryContraIndexedHeadKeys.liveBytes(); })));
+            visit("overallPatternStampCache", static_cast<int64_t>(peak_snapshot::measure("overallPatternStampCache", overallPatternStampCache.entries, [&] { return overallPatternStampCache.liveBytes(); })));
+            visit("localPatternStampCache", static_cast<int64_t>(peak_snapshot::measure("localPatternStampCache", localPatternStampCache.entries, [&] { return localPatternStampCache.liveBytes(); })));
+            visit("localDeltaPatternStampCache", static_cast<int64_t>(peak_snapshot::measure("localDeltaPatternStampCache", localDeltaPatternStampCache.entries, [&] { return localDeltaPatternStampCache.liveBytes(); })));
         }
 
         /// @brief Total live byte footprint across the named container census.
@@ -1983,6 +2569,95 @@ namespace gl {
         /// @return Number of blocks returned to the global pool.
         int64_t reshuffle(LbArena& scr) {
             return manager.compactPages(scr);
+        }
+
+        /// @brief Report the live byte footprint of rebuildable derived caches
+        ///        eligible for memory-pressure trimming without SSD I/O.
+        ///
+        /// @details Sums only derived caches that are currently safe to drop
+        /// from this block alone: `canonicalUses` (only when `canClear()`),
+        /// `orImplicationMatches` (only when `conjunctionEvaluations` is empty),
+        /// `contradictionFacts`, `existenceLookups`, `processedOrLookup`, and
+        /// the derived intake/contraposition vectors (`sharedIntakeRewrites`,
+        /// `sharedNameCache`, `unaryContraRules`). Excludes
+        /// `sharedNativeKeys`, `originalsHeadIndex`, and `ownJoinRuleIndex`.
+        /// @return Live bytes across the eligible derived caches.
+        /// @invariant Read-only; call only while the arena is resident.
+        /// @see trimDerivedCaches.
+        int64_t derivedCacheBytes() const {
+            int64_t total = 0;
+            if (canonicalUses.canClear()) total += canonicalUses.liveBytes();
+            if (orImplicationMatches.conjunctionEvaluations.empty())
+                total += orImplicationMatches.liveBytes();
+            total += contradictionFacts.liveBytes();
+            total += existenceLookups.liveBytes();
+            total += processedOrLookup.liveBytes();
+            total += sharedIntakeRewrites.liveBytes();
+            total += sharedNameCache.liveBytes();
+            total += unaryContraRules.liveBytes();
+            total += unaryContraKnownHeads.liveBytes();
+            total += unaryContraKnownHeadOrigs.liveBytes();
+            total += unaryContraIndexedHeadKeys.liveBytes();
+            return total;
+        }
+
+        /// @brief Release rebuildable derived caches and compact emptied arena
+        ///        pages back to the pool without touching SSD storage.
+        ///
+        /// @details Drops the same eligible caches measured by
+        /// `derivedCacheBytes()`, advancing `canonicalUses.version`
+        /// monotonically when `canonicalUses` is cleared so external caches
+        /// keyed on version equality invalidate cleanly. Leaves `dirty`
+        /// untouched (logical proof state is unchanged) while forcing
+        /// `canonicalUses.dirty = DirtyState::Restructured` if any cache was
+        /// cleared so a subsequent raw dump never skips writing over an older,
+        /// larger on-disk image. Then calls `reshuffle(scr)` to return emptied
+        /// blocks straight to the pool.
+        /// @param scr Scratch arena bound to a never-deloaded pool, exclusive
+        ///            to the calling thread.
+        /// @return Number of physical blocks returned to the global pool.
+        /// @invariant Caller holds exclusive access to this block and the arena
+        ///            is resident (asserted).
+        /// @see derivedCacheBytes, reshuffle.
+        int64_t trimDerivedCaches(LbArena& scr) {
+            assert(manager.resident()
+                && "LbMemory::trimDerivedCaches: arena must be resident");
+            bool clearedAny = false;
+            if (canonicalUses.canClear() && canonicalUses.liveBytes() > 0) {
+                canonicalUses.clearPreservingVersion();
+                clearedAny = true;
+            }
+            if (orImplicationMatches.conjunctionEvaluations.empty()
+                && orImplicationMatches.liveBytes() > 0) {
+                orImplicationMatches.clear();
+                clearedAny = true;
+            }
+            if (contradictionFacts.liveBytes() > 0) {
+                contradictionFacts.clear();
+                clearedAny = true;
+            }
+            if (existenceLookups.liveBytes() > 0) {
+                existenceLookups.clear();
+                clearedAny = true;
+            }
+            if (processedOrLookup.liveBytes() > 0) {
+                processedOrLookup.clear();
+                clearedAny = true;
+            }
+            if (sharedIntakeRewrites.liveBytes() > 0
+                || sharedNameCache.liveBytes() > 0
+                || unaryContraRules.liveBytes() > 0
+                || unaryContraKnownHeads.liveBytes() > 0
+                || unaryContraKnownHeadOrigs.liveBytes() > 0
+                || unaryContraIndexedHeadKeys.liveBytes() > 0) {
+                clearDerivedIntakeAndContraCaches();
+                clearedAny = true;
+            }
+            if (!clearedAny) return 0;
+            // Ensure a later raw dump cannot skip-clean and reload an older,
+            // untrimmed on-disk image after non-tracked derived caches cleared.
+            canonicalUses.dirty = DirtyState::Restructured;
+            return reshuffle(scr);
         }
     };
 

@@ -1,0 +1,6 @@
+(prime[1,4,5,6,7,9])	main	implication	(>[1,2](in2[1,2,u_10])(prime[u_1,u_4,u_5,u_6,u_7,2]))	main	(in2[force_lev_1_0,9,10])	main
+(>[1,2](in2[1,2,u_10])(prime[u_1,u_4,u_5,u_6,u_7,2]))	main	expansion	(primeseq[1,4,5,6,7,10])	main
+(primeseq[1,4,5,6,7,10])	main	task formulation
+(in2[force_lev_1_0,9,10])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(in2[force_lev_1_0,9,10]))	main
+!(>[force_lev_1_0](in[force_lev_1_0,1])!(in2[force_lev_1_0,9,10]))	main	expansion	(inSequence[1,9,10])	main
+(inSequence[1,9,10])	main	task formulation

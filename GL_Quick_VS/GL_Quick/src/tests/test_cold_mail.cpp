@@ -323,3 +323,43 @@ TEST(cold_mail, disintegration_signals_recursion_head_bit) {
     const std::pair<bool, bool> pr = cm.getDisintegrationSignal(pk(1, 16));
     ASSERT_TRUE(pr.first == false && pr.second == true);
 }
+
+// The D-771 implied-refusable origin bit (bit 61) round-trips, sticks once
+// set, leaves bit 62 (forced), integration depth and the low word intact, and
+// reads false on an unmarked key or miss.
+TEST(cold_mail, disintegration_signal_implied_refusable_bit_round_trips_and_sticks) {
+    gl::GlobalMemoryManager g;
+    g.init(kColdMailCfg);
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdMail cm(&lb, &d);
+
+    cm.setDisintegrationSignal(pk(1, 16), true, false, 4, false, false, 5, true, true);
+    bool dnd = false, aod = true, rh = true, orSource = true, forced = false, impliedRefusable = false;
+    int32_t it = -99, depth = -99;
+    cm.getDisintegrationSignal(pk(1, 16), dnd, aod, it, &rh, &orSource, &depth, &forced, &impliedRefusable);
+    ASSERT_TRUE(dnd && !aod && !rh && !orSource && forced && impliedRefusable);
+    ASSERT_EQ(it, 4);
+    ASSERT_EQ(depth, 5);
+
+    // Sticky once set: clearing on a subsequent write preserves it.
+    cm.setDisintegrationSignal(pk(1, 16), false, true, 2, false, false, -1, false, false);
+    cm.getDisintegrationSignal(pk(1, 16), dnd, aod, it, &rh, &orSource, &depth, &forced, &impliedRefusable);
+    ASSERT_TRUE(!dnd && aod && forced && impliedRefusable);
+    ASSERT_EQ(it, 2);
+    ASSERT_EQ(depth, 5);
+
+    // Unmarked key and miss read false.
+    cm.setDisintegrationSignal(pk(2, 16), false, false, -1, false, false, 3, true, false);
+    cm.getDisintegrationSignal(pk(2, 16), dnd, aod, it, &rh, &orSource, &depth, &forced, &impliedRefusable);
+    ASSERT_TRUE(forced && !impliedRefusable);
+    ASSERT_EQ(depth, 3);
+    impliedRefusable = true;
+    cm.getDisintegrationSignal(pk(99, 16), dnd, aod, it, &rh, &orSource, &depth, &forced, &impliedRefusable);
+    ASSERT_FALSE(impliedRefusable);
+
+    const int64_t packed = gl::ColdMail::packSignals(false, false, -1, false, false, 9, false, true);
+    ASSERT_TRUE(gl::ColdMail::unpackImpliedRefusable(packed));
+    ASSERT_FALSE(gl::ColdMail::unpackForced(packed));
+    ASSERT_EQ(gl::ColdMail::unpackIntegrationDepth(packed), 9);
+}

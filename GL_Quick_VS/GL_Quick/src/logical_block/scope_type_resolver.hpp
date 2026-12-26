@@ -11,6 +11,7 @@
 #include "scope_syntax.hpp"
 #include "canonicalizer.hpp"
 #include "var_type_table.hpp"
+#include "../proof/worker_context.hpp"
 namespace gl {
 namespace tests { struct ScopeTypeFixture; }
 /// @brief Infer variable definition sets and resolve typed goals in logical scopes.
@@ -46,11 +47,11 @@ public:
         /// @invariant Asserts when `=` or its slot 1 has no configured label.
         /// @see resolvedLabel, VarTypeTable.
 static StrSpan equalityStartLabel(const CompiledDefinitionRegistry& definitions) {
-            const ce::CoreExpressionConfig* cfg = definitions.coreConfig(StrSpan("=", 1));
+            const StaticCoreConfig* cfg = definitions.staticImage().coreConfig(StrSpan("=", 1));
             assert(cfg != nullptr && "equalityStartLabel: `=` has no config entry");
-            const std::pair<std::string, bool>* ds = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, 1);
+            const StaticDefSetEntry* ds = gl::StaticDefinitionImage::findDefinitionSet(cfg, 1);
             assert(ds != nullptr && "equalityStartLabel: `=` slot 1 has no definition set");
-            return StrSpan(ds->first);
+            return ds->pattern;
         }
 
 public:
@@ -125,7 +126,7 @@ public:
         ///         is marked `typedThroughElements`.
         /// @invariant Allocates nothing.
         /// @see typeLeafInto.
-static bool typesThroughElements(const ce::CoreExpressionConfig* cfg) {
+static bool typesThroughElements(const StaticCoreConfig* cfg) {
             return cfg == nullptr || cfg->definitionSets.empty() || cfg->typedThroughElements;
         }
 
@@ -168,57 +169,119 @@ public:
 static void typeLeafInto(const CompiledDefinitionRegistry& definitions, StrSpan leaf,
                                  VarTypeTable& table, int32_t depth = 0) {
             assert(depth < 16 && "typeLeafInto: compact nesting exceeds 16");
-            StrSpan body = leaf;
-            if (body.len >= 2 && body.ptr[0] == '!' && body.ptr[1] == '(')
-                body = StrSpan(body.ptr + 1, body.len - 1);
-            assert(isFlatOperatorLeaf(body) && "typeLeafInto: leaf is not a flat operator application");
+            auto applyLeaf = [&](StrSpan curLeaf, VarTypeTable& dst, const StaticLogicalEntity*& outLe,
+                                 StrSpan* outArgs, int32_t& outArgN) -> bool {
+                StrSpan body = curLeaf;
+                if (body.len >= 2 && body.ptr[0] == '!' && body.ptr[1] == '(')
+                    body = StrSpan(body.ptr + 1, body.len - 1);
+                assert(isFlatOperatorLeaf(body) && "typeLeafInto: leaf is not a flat operator application");
 
-            const StrSpan core = extractExpressionSpan(body);
-            StrSpan args[ExecutionParameters::MAX_ARITY];
-            const int32_t argN = getArgsSpans(body, args, ExecutionParameters::MAX_ARITY);
+                const StrSpan core = extractExpressionSpan(body);
+                outArgN = getArgsSpans(body, outArgs, ExecutionParameters::MAX_ARITY);
 
-            if (equalSpans(core, StrSpan("=", 1))) {
-                assert(argN == 2 && "typeLeafInto: `=` takes two arguments");
-                table.join(table.add(args[0]), table.add(args[1]));
-                return;
-            }
-
-            const ce::CoreExpressionConfig* cfg = definitions.coreConfig(core);
-            if (!typesThroughElements(cfg)) {
-                for (int32_t i = 0; i < argN; ++i) {
-                    const int32_t node = table.add(args[i]);
-                    const std::pair<std::string, bool>* ds = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, i + 1);
-                    if (ds != nullptr) table.fix(node, StrSpan(ds->first));
+                if (equalSpans(core, StrSpan("=", 1))) {
+                    assert(outArgN == 2 && "typeLeafInto: `=` takes two arguments");
+                    dst.join(dst.add(outArgs[0]), dst.add(outArgs[1]));
+                    return false;
                 }
-                return;
-            }
 
-            const LogicalEntity* le = definitions.compiledEntity(core);
-            assert(le != nullptr && "typeLeafInto: a core typed through its elements has a compiled entity");
-            VarTypeTable local;
-            for (const std::string& element : le->elements) {
-                if (element.empty()) continue;
-                typeLeafInto(definitions, StrSpan(element), local, depth + 1);
-            }
-            StrSpan formals[ExecutionParameters::MAX_ARITY];
-            const int32_t formalN = getArgsSpans(StrSpan(le->signature), formals,
-                                                 ExecutionParameters::MAX_ARITY);
-            assert(formalN == argN && "typeLeafInto: compact arity differs from its signature");
-            int32_t actualNode[ExecutionParameters::MAX_ARITY];
-            int32_t formalNode[ExecutionParameters::MAX_ARITY];
-            for (int32_t i = 0; i < argN; ++i) {
-                actualNode[i] = table.add(args[i]);
-                formalNode[i] = local.indexOf(formals[i]);
-                if (formalNode[i] < 0) continue;
-                const StrSpan label = local.labelOf(formalNode[i]);
-                if (label.len > 0) table.fix(actualNode[i], label);
-            }
-            for (int32_t i = 0; i < argN; ++i) {
-                if (formalNode[i] < 0) continue;
-                for (int32_t j = i + 1; j < argN; ++j) {
-                    if (formalNode[j] < 0) continue;
-                    if (local.root(formalNode[i]) == local.root(formalNode[j]))
-                        table.join(actualNode[i], actualNode[j]);
+                const StaticCoreConfig* cfg = definitions.staticImage().coreConfig(core);
+                if (!typesThroughElements(cfg)) {
+                    for (int32_t i = 0; i < outArgN; ++i) {
+                        const int32_t node = dst.add(outArgs[i]);
+                        const StaticDefSetEntry* ds =
+                            gl::StaticDefinitionImage::findDefinitionSet(cfg, i + 1);
+                        if (ds != nullptr) dst.fix(node, ds->pattern);
+                    }
+                    return false;
+                }
+
+                outLe = definitions.staticImage().compiledEntity(core);
+                assert(outLe != nullptr && "typeLeafInto: a core typed through its elements has a compiled entity");
+                return true;
+            };
+
+            const StaticLogicalEntity* rootLe = nullptr;
+            StrSpan rootArgs[ExecutionParameters::MAX_ARITY];
+            int32_t rootArgN = 0;
+            if (!applyLeaf(leaf, table, rootLe, rootArgs, rootArgN)) return;
+
+            struct Frame {
+                VarTypeTable local;
+                const StaticLogicalEntity* le;
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                int32_t argN;
+                int32_t elemIdx;
+            };
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchScope frameScope(arena);
+            // One frame per descent level, drawn from the arena when the level
+            // is first reached and reused, its table reset, on every later
+            // descent to it: a frame holds a typing table of
+            // MAX_TYPED_VARIABLES names (about 49 KB), and most calls reach
+            // one or two levels.
+            Frame* frames[16] = {};
+            const auto frameAt = [&](int32_t level) -> Frame& {
+                if (frames[level] == nullptr) frames[level] = allocScratchArray<Frame>(arena, 1);
+                Frame& frame = *frames[level];
+                frame.local.reset();
+                return frame;
+            };
+            int32_t sp = 0;
+            Frame& rootFrame = frameAt(0);
+            rootFrame.le = rootLe;
+            for (int32_t i = 0; i < rootArgN; ++i) rootFrame.args[i] = rootArgs[i];
+            rootFrame.argN = rootArgN;
+            rootFrame.elemIdx = 0;
+
+            while (sp >= 0) {
+                Frame& f = *frames[sp];
+                const int32_t elemN = f.le->elements.size();
+                bool descended = false;
+                while (f.elemIdx < elemN) {
+                    const StrSpan element = f.le->elements[f.elemIdx++];
+                    if (element.empty()) continue;
+                    assert(depth + sp + 1 < 16 && "typeLeafInto: compact nesting exceeds 16");
+                    const StaticLogicalEntity* childLe = nullptr;
+                    StrSpan childArgs[ExecutionParameters::MAX_ARITY];
+                    int32_t childArgN = 0;
+                    if (!applyLeaf(element, f.local, childLe, childArgs, childArgN)) continue;
+                    ++sp;
+                    Frame& nf = frameAt(sp);
+                    nf.le = childLe;
+                    for (int32_t i = 0; i < childArgN; ++i) nf.args[i] = childArgs[i];
+                    nf.argN = childArgN;
+                    nf.elemIdx = 0;
+                    descended = true;
+                    break;
+                }
+                if (!descended) {
+                    VarTypeTable& parentTable = (sp == 0) ? table : frames[sp - 1]->local;
+                    StrSpan formals[ExecutionParameters::MAX_ARITY];
+                    const int32_t formalN = getArgsSpans(f.le->signature, formals,
+                                                         ExecutionParameters::MAX_ARITY);
+                    assert(formalN == f.argN && "typeLeafInto: compact arity differs from its signature");
+                    int32_t actualNode[ExecutionParameters::MAX_ARITY];
+                    int32_t formalNode[ExecutionParameters::MAX_ARITY];
+                    for (int32_t i = 0; i < f.argN; ++i) {
+                        actualNode[i] = parentTable.add(f.args[i]);
+                        formalNode[i] = f.local.indexOf(formals[i]);
+                        if (formalNode[i] < 0) continue;
+                        const StrSpan label = f.local.labelOf(formalNode[i]);
+                        if (label.len > 0) parentTable.fix(actualNode[i], label);
+                    }
+                    for (int32_t i = 0; i < f.argN; ++i) {
+                        if (formalNode[i] < 0) continue;
+                        for (int32_t j = i + 1; j < f.argN; ++j) {
+                            if (formalNode[j] < 0) continue;
+                            if (f.local.root(formalNode[i]) == f.local.root(formalNode[j]))
+                                parentTable.join(actualNode[i], actualNode[j]);
+                        }
+                    }
+                    --sp;
                 }
             }
         }
@@ -524,6 +587,212 @@ static StrSpan chainVarLabel(const Memory& mb, StrSpan var) {
         }
 
 private:
+/// @brief Iteratively resolve a variable or element-slot label across the scope tree.
+        ///
+        /// @details
+        /// Unifies the alternating element-variable typing (`elementVarLabel`),
+        /// scope variable walk (`scopeVarLabel`), and goal-argument mapping
+        /// (`scopeGoalArgLabel`) into an explicit loop with bounded
+        /// backtracking over equivalent formal slots, eliminating mutual
+        /// recursion across the scope hierarchy.
+        ///
+        /// @param startFromElement True to begin in element-slot resolution on
+        ///                         @p startInstance; false to begin in scope
+        ///                         resolution on @p startScope.
+        /// @param varOrElementVar  Element formal variable when
+        ///                         @p startFromElement is true, else the scope
+        ///                         variable name.
+        /// @param startInstance    Element instance span when
+        ///                         @p startFromElement is true (unused otherwise).
+        /// @param mb               Owning logic block.
+        /// @param startScope       Parent scope for element start, or active
+        ///                         scope for scope start.
+        /// @return The resolved definition-set label, or empty if untyped.
+        /// @invariant Allocates nothing on the heap (uses a `ScratchScope` on
+        ///            `genScratchArenas` only when branching on multiple formal
+        ///            slots); depth bounded by `ExecutionParameters::MAX_SCOPE_DEPTH`.
+        /// @see elementVarLabel, scopeVarLabel, scopeGoalArgLabel.
+inline StrSpan resolveScopeVarLabelIterative(bool startFromElement,
+                                               StrSpan varOrElementVar,
+                                               StrSpan startInstance,
+                                               const Memory& mb,
+                                               NameId startScope) const {
+            struct BranchFrame {
+                StrSpan vars[ExecutionParameters::MAX_ARITY];
+                int32_t count;
+                int32_t nextIdx;
+                NameId scope;
+            };
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchScope branchScope(arena);
+            BranchFrame* frames = nullptr;
+            int32_t sp = -1;
+
+            bool inElement = startFromElement;
+            StrSpan curVar = varOrElementVar;
+            StrSpan curInstance = startInstance;
+            NameId curScope = startScope;
+
+            while (true) {
+                bool backtrack = false;
+                if (inElement) {
+                    const StrSpan core = extractExpressionSpan(curInstance);
+                    const StaticLogicalEntity* le = this->definitions.staticImage().compiledEntity(core);
+                    assert(le != nullptr && "elementVarLabel: a scope element is a compiled compact");
+
+                    StrSpan formals[ExecutionParameters::MAX_ARITY];
+                    const int32_t formalN = getArgsSpans(le->signature, formals,
+                                                         ExecutionParameters::MAX_ARITY);
+                    StrSpan actuals[ExecutionParameters::MAX_ARITY];
+                    const int32_t actualN = getArgsSpans(curInstance, actuals, ExecutionParameters::MAX_ARITY);
+                    assert(formalN == actualN && "elementVarLabel: instance arity differs from the element signature");
+
+                    VarTypeTable local;
+                    const StaticCoreConfig* cfg = this->definitions.staticImage().coreConfig(core);
+                    for (int32_t i = 0; i < formalN; ++i) {
+                        const int32_t node = local.add(formals[i]);
+                        if (typesThroughElements(cfg)) continue;
+                        const StaticDefSetEntry* ds =
+                            gl::StaticDefinitionImage::findDefinitionSet(cfg, i + 1);
+                        if (ds != nullptr) local.fix(node, ds->pattern);
+                    }
+                    for (const StrSpan element : le->elements) {
+                        if (element.empty()) continue;
+                        typeLeafInto(this->definitions, element, local);
+                    }
+
+                    const int32_t node = local.indexOf(curVar);
+                    assert(node >= 0 && "elementVarLabel: the variable does not occur in the element");
+                    const StrSpan fixedLabel = local.labelOf(node);
+                    if (fixedLabel.len > 0) return fixedLabel;
+
+                    StrSpan candidates[ExecutionParameters::MAX_ARITY];
+                    int32_t candN = 0;
+                    const int32_t nodeRoot = local.root(node);
+                    for (int32_t i = 0; i < formalN; ++i) {
+                        if (local.root(local.indexOf(formals[i])) != nodeRoot) continue;
+                        candidates[candN++] = actuals[i];
+                    }
+                    if (candN == 0) {
+                        const StrSpan resolved = resolvedLabel(this->definitions, local, node);
+                        if (resolved.len > 0) return resolved;
+                        backtrack = true;
+                    } else if (candN == 1) {
+                        inElement = false;
+                        curVar = candidates[0];
+                    } else {
+                        if (frames == nullptr)
+                            frames = allocScratchArray<BranchFrame>(arena, ExecutionParameters::MAX_SCOPE_DEPTH);
+                        ++sp;
+                        assert(sp < ExecutionParameters::MAX_SCOPE_DEPTH
+                            && "resolveScopeVarLabelIterative: branch depth exceeds MAX_SCOPE_DEPTH");
+                        BranchFrame& bf = frames[sp];
+                        for (int32_t c = 0; c < candN; ++c) bf.vars[c] = candidates[c];
+                        bf.count = candN;
+                        bf.nextIdx = 1;
+                        bf.scope = curScope;
+                        inElement = false;
+                        curVar = candidates[0];
+                    }
+                } else {
+                    while (true) {
+                        const StrSpan recorded = chainVarLabel(mb, curVar);
+                        if (recorded.len > 0) return recorded;
+                        if (mb.nameMap.stackEmpty(curScope)) {
+                            backtrack = true;
+                            break;
+                        }
+                        const NameId parent = mb.nameMap.parentOf(curScope);
+
+                        StrSpan instance;
+                        StrSpan orSignature;
+                        StrSpan orBody;
+                        const bool orCase = gl::ScopeSyntax::classifyOrScopeView(
+                                mb.nameMap, curScope, orSignature, orBody)
+                            == OrScopeKind::Integration;
+                        if (orCase) {
+                            instance = orSignature;
+                        } else {
+                            const StrSpan payload = gl::ScopeSyntax::stripSubproofPrefixView(
+                                mb.nameMap.decodeSubView(mb.nameMap.stackBack(curScope)));
+                            if (!isFlatOperatorLeaf(payload)) {
+                                curScope = parent;
+                                continue;
+                            }
+                            instance = payload;
+                        }
+
+                        const StaticLogicalEntity* le =
+                            this->definitions.staticImage().compiledEntity(extractExpressionSpan(instance));
+                        assert(le != nullptr && "scopeVarLabel: a scope element is a compiled compact");
+                        StrSpan formals[ExecutionParameters::MAX_ARITY];
+                        const int32_t formalN = getArgsSpans(le->signature, formals,
+                                                             ExecutionParameters::MAX_ARITY);
+                        StrSpan actuals[ExecutionParameters::MAX_ARITY];
+                        const int32_t actualN = getArgsSpans(instance, actuals, ExecutionParameters::MAX_ARITY);
+                        assert(formalN == actualN && "scopeVarLabel: instance arity differs from the element signature");
+                        bool matchedActual = false;
+                        for (int32_t i = 0; i < actualN; ++i) {
+                            if (equalSpans(actuals[i], curVar)) {
+                                inElement = true;
+                                curInstance = instance;
+                                curVar = formals[i];
+                                curScope = parent;
+                                matchedActual = true;
+                                break;
+                            }
+                        }
+                        if (matchedActual) break;
+
+                        const StrSpan goal = orCase ? StrSpan(orBody.ptr + 1, orBody.len - 2)
+                                                    : goalAtScope(mb, curScope);
+                        if (goal.len == 0) {
+                            backtrack = true;
+                            break;
+                        }
+                        StrSpan goalArgs[ExecutionParameters::MAX_ARITY];
+                        const int32_t goalN = getArgsSpans(goal, goalArgs, ExecutionParameters::MAX_ARITY);
+                        int32_t goalPos = -1;
+                        for (int32_t p = 0; p < goalN; ++p) {
+                            if (equalSpans(goalArgs[p], curVar)) {
+                                goalPos = p;
+                                break;
+                            }
+                        }
+                        if (goalPos < 0 || orCase) {
+                            backtrack = true;
+                            break;
+                        }
+                        assert(le->category == EntityCategory::Implication && !le->elements.empty()
+                            && "scopeGoalArgLabel: a Case-A scope element is a compiled implication");
+                        const StrSpan head(le->elements.back());
+                        StrSpan headArgs[ExecutionParameters::MAX_ARITY];
+                        const int32_t headN = getArgsSpans(head, headArgs, ExecutionParameters::MAX_ARITY);
+                        assert(equalSpans(extractExpressionSpan(head), extractExpressionSpan(goal))
+                            && headN == goalN
+                            && "scopeGoalArgLabel: a Case-A goal is its implication's renamed head");
+                        inElement = true;
+                        curInstance = instance;
+                        curVar = headArgs[goalPos];
+                        curScope = parent;
+                        break;
+                    }
+                }
+
+                if (backtrack) {
+                    while (sp >= 0 && frames[sp].nextIdx >= frames[sp].count) --sp;
+                    if (sp < 0) return StrSpan();
+                    inElement = false;
+                    curVar = frames[sp].vars[frames[sp].nextIdx++];
+                    curScope = frames[sp].scope;
+                }
+            }
+        }
+
+private:
 /// @brief Type a variable of a scope element's own space through the
         ///        element's interface slots.
         ///
@@ -552,48 +821,14 @@ private:
         /// @param parentScope The scope where the instance's actuals live.
         /// @return The definition set, or an empty span when the group's
         ///         formals have untyped actuals.
-        /// @invariant Allocates nothing (stack tables, spans into the registry
-        ///            and the NameMap). Asserts that the element is compiled.
-        /// @see scopeVarLabel, scopeGoalArgLabel, typeLeafInto.
+        /// @invariant Allocates nothing on the heap (stack tables, scratch branch
+        ///            frames on `genScratchArenas` via `resolveScopeVarLabelIterative`,
+        ///            spans into the registry and the NameMap). Asserts that the
+        ///            element is compiled.
+        /// @see resolveScopeVarLabelIterative, scopeVarLabel, scopeGoalArgLabel, typeLeafInto.
 inline StrSpan elementVarLabel(StrSpan instance, StrSpan elementVar,
                                        const Memory& mb, NameId parentScope) const {
-            const StrSpan core = extractExpressionSpan(instance);
-            const LogicalEntity* le = this->definitions.compiledEntity(core);
-            assert(le != nullptr && "elementVarLabel: a scope element is a compiled compact");
-
-            StrSpan formals[ExecutionParameters::MAX_ARITY];
-            const int32_t formalN = getArgsSpans(StrSpan(le->signature), formals,
-                                                 ExecutionParameters::MAX_ARITY);
-            StrSpan actuals[ExecutionParameters::MAX_ARITY];
-            const int32_t actualN = getArgsSpans(instance, actuals, ExecutionParameters::MAX_ARITY);
-            assert(formalN == actualN && "elementVarLabel: instance arity differs from the element signature");
-
-            VarTypeTable local;
-            const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
-            for (int32_t i = 0; i < formalN; ++i) {
-                const int32_t node = local.add(formals[i]);
-                if (typesThroughElements(cfg)) continue;
-                const std::pair<std::string, bool>* ds = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, i + 1);
-                if (ds != nullptr) local.fix(node, StrSpan(ds->first));
-            }
-            for (const std::string& element : le->elements) {
-                if (element.empty()) continue;
-                typeLeafInto(this->definitions, StrSpan(element), local);
-            }
-
-            const int32_t node = local.indexOf(elementVar);
-            assert(node >= 0 && "elementVarLabel: the variable does not occur in the element");
-            const StrSpan fixedLabel = local.labelOf(node);
-            if (fixedLabel.len > 0) return fixedLabel;
-            bool groupHasFormal = false;
-            for (int32_t i = 0; i < formalN; ++i) {
-                if (local.root(local.indexOf(formals[i])) != local.root(node)) continue;
-                groupHasFormal = true;
-                const StrSpan label = scopeVarLabel(actuals[i], mb, parentScope);
-                if (label.len > 0) return label;
-            }
-            if (groupHasFormal) return StrSpan();
-            return resolvedLabel(this->definitions, local, node);
+            return resolveScopeVarLabelIterative(true, elementVar, instance, mb, parentScope);
         }
 
 private:
@@ -648,46 +883,7 @@ private:
         ///            parent scope or the LB records.
         /// @see elementVarLabel, scopeGoalArgLabel, resolveEqualityGoalLabel.
 inline StrSpan scopeVarLabel(StrSpan var, const Memory& mb, NameId scope) const {
-            const StrSpan recorded = chainVarLabel(mb, var);
-            if (recorded.len > 0) return recorded;
-            if (mb.nameMap.stackEmpty(scope)) return StrSpan();
-            const NameId parent = mb.nameMap.parentOf(scope);
-
-            StrSpan instance;
-            StrSpan orSignature;
-            StrSpan orBody;
-            const bool orCase = gl::ScopeSyntax::classifyOrScopeView(mb.nameMap, scope, orSignature, orBody)
-                == OrScopeKind::Integration;
-            if (orCase) {
-                instance = orSignature;
-            } else {
-                const StrSpan payload = gl::ScopeSyntax::stripSubproofPrefixView(
-                    mb.nameMap.decodeSubView(mb.nameMap.stackBack(scope)));
-                if (!isFlatOperatorLeaf(payload)) return scopeVarLabel(var, mb, parent);
-                instance = payload;
-            }
-
-            const LogicalEntity* le = this->definitions.compiledEntity(extractExpressionSpan(instance));
-            assert(le != nullptr && "scopeVarLabel: a scope element is a compiled compact");
-            StrSpan formals[ExecutionParameters::MAX_ARITY];
-            const int32_t formalN = getArgsSpans(StrSpan(le->signature), formals,
-                                                 ExecutionParameters::MAX_ARITY);
-            StrSpan actuals[ExecutionParameters::MAX_ARITY];
-            const int32_t actualN = getArgsSpans(instance, actuals, ExecutionParameters::MAX_ARITY);
-            assert(formalN == actualN && "scopeVarLabel: instance arity differs from the element signature");
-            for (int32_t i = 0; i < actualN; ++i)
-                if (equalSpans(actuals[i], var))
-                    return elementVarLabel(instance, formals[i], mb, parent);
-
-            const StrSpan goal = orCase ? StrSpan(orBody.ptr + 1, orBody.len - 2)
-                                        : goalAtScope(mb, scope);
-            if (goal.len == 0) return StrSpan();
-            StrSpan goalArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t goalN = getArgsSpans(goal, goalArgs, ExecutionParameters::MAX_ARITY);
-            for (int32_t p = 0; p < goalN; ++p)
-                if (equalSpans(goalArgs[p], var))
-                    return scopeGoalArgLabel(goal, p, mb, scope);
-            return StrSpan();
+            return resolveScopeVarLabelIterative(false, var, StrSpan(), mb, scope);
         }
 
 private:
@@ -728,10 +924,10 @@ inline StrSpan scopeGoalArgLabel(StrSpan goal, int32_t argIndex,
             StrSpan orBody;
             if (gl::ScopeSyntax::classifyOrScopeView(mb.nameMap, scope, orSignature, orBody)
                     == OrScopeKind::Integration) {
-                const LogicalEntity* orLe = this->definitions.compiledEntity(extractExpressionSpan(orSignature));
+                const StaticLogicalEntity* orLe = this->definitions.staticImage().compiledEntity(extractExpressionSpan(orSignature));
                 assert(orLe != nullptr && "scopeGoalArgLabel: an OR scope element is a compiled compact");
                 StrSpan formals[ExecutionParameters::MAX_ARITY];
-                const int32_t formalN = getArgsSpans(StrSpan(orLe->signature), formals,
+                const int32_t formalN = getArgsSpans(orLe->signature, formals,
                                                      ExecutionParameters::MAX_ARITY);
                 StrSpan actuals[ExecutionParameters::MAX_ARITY];
                 const int32_t actualN = getArgsSpans(orSignature, actuals,
@@ -739,7 +935,7 @@ inline StrSpan scopeGoalArgLabel(StrSpan goal, int32_t argIndex,
                 assert(formalN == actualN && "scopeGoalArgLabel: OR instance arity differs from its signature");
                 for (int32_t i = 0; i < actualN; ++i)
                     if (equalSpans(actuals[i], args[argIndex]))
-                        return elementVarLabel(orSignature, formals[i], mb, parent);
+                        return resolveScopeVarLabelIterative(true, formals[i], orSignature, mb, parent);
                 return StrSpan();
             }
 
@@ -747,15 +943,15 @@ inline StrSpan scopeGoalArgLabel(StrSpan goal, int32_t argIndex,
                 mb.nameMap.decodeSubView(mb.nameMap.stackBack(scope)));
             assert(isFlatOperatorLeaf(payload)
                 && "scopeGoalArgLabel: a goal below main sits in an integration scope");
-            const LogicalEntity* le = this->definitions.compiledEntity(extractExpressionSpan(payload));
-            assert(le != nullptr && le->category == "implication" && !le->elements.empty()
+            const StaticLogicalEntity* le = this->definitions.staticImage().compiledEntity(extractExpressionSpan(payload));
+            assert(le != nullptr && le->category == EntityCategory::Implication && !le->elements.empty()
                 && "scopeGoalArgLabel: a Case-A scope element is a compiled implication");
-            const StrSpan head(le->elements.back());
+            const StrSpan head = le->elements.back();
             StrSpan headArgs[ExecutionParameters::MAX_ARITY];
             const int32_t headN = getArgsSpans(head, headArgs, ExecutionParameters::MAX_ARITY);
             assert(equalSpans(extractExpressionSpan(head), extractExpressionSpan(goal)) && headN == argN
                 && "scopeGoalArgLabel: a Case-A goal is its implication's renamed head");
-            return elementVarLabel(payload, headArgs[argIndex], mb, parent);
+            return resolveScopeVarLabelIterative(true, headArgs[argIndex], payload, mb, parent);
         }
 
 public:
@@ -847,9 +1043,10 @@ void ensureTypedEqualityEntityForTheorem(const StrSpan* leaves, int32_t n) {
 
 public:
 /// @brief Collect the "digit" (induction-variable) arguments of an
-        ///        admission theorem — its `(1)`-typed config input args that
-        ///        occupy only input slots and no anchor element — into a caller
-        ///        span buffer, sorted-unique; 0% heap.
+        ///        admission theorem — its `(1)`-typed config input and free
+        ///        numeric parameter args that occupy only input or free numeric
+        ///        parameter slots and no anchor element — into a caller span
+        ///        buffer, sorted-unique; 0% heap.
         ///
         /// @details
         /// The span twin of the former `std::set<std::string>` collector. The
@@ -866,20 +1063,19 @@ public:
         /// `std::set<std::string>` order). No arena; output spans alias
         /// @p theorem.
         ///
-        /// A candidate is an argument at a configured input slot whose
-        /// definition set is `(1)` (D-413). An input argument of `=` counts only
-        /// when the theorem types it `(1)` (`typeLeafInto` over the whole chain,
-        /// I-267): `=` may relate sets or relations, and only digits are
-        /// induction variables. A lone `=` goal types to the starting point
-        /// `(1)`, so its arguments count as before.
+        /// A candidate is:
+        /// - an argument at a configured input slot whose definition set is `(1)`
+        ///   (D-413); an input argument of `=` counts only when the theorem
+        ///   types it `(1)` (`typeLeafInto` over the whole chain, I-267);
+        /// - or an argument at a free numeric configuration parameter slot of a
+        ///   declared configured element (`isFreeNumericParamSlot`: combinable,
+        ///   typed `(1)`, neither input nor output).
         ///
-        /// A candidate is an induction variable only when it is always an input
-        /// (D-580): one occurrence at an
-        /// output slot, or at a slot its element's configuration lists as
-        /// neither input nor output, discards it, and so does any occurrence in
-        /// an anchor element. The arguments of a property (one input, no output)
-        /// outside its input slot are never candidates; D-565's property rule
-        /// is retired.
+        /// A candidate is an induction variable only when every occurrence in
+        /// a declared configured element sits at an input slot or a free numeric
+        /// parameter slot (`occursOutsideInputSlot`): any occurrence at a
+        /// configured output slot, a non-combinable `(1)` slot, a non-`(1)`
+        /// non-input slot, or an anchor element discards it.
         ///
         /// @param theorem The admission theorem (span source; must outlive the use).
         /// @param anchor  The anchor whose args are removed in step 4 (the member
@@ -890,22 +1086,23 @@ public:
         /// @return The number of distinct digit args written to @p out (0 if the
         ///         theorem is invalid).
         /// @invariant Allocates nothing on the heap; output spans alias @p theorem.
-        /// @see coreConfig, occursOutsideInputSlot, disintegrateImplicationSpans,
-        ///      extractExpressionSpan, extractExpressionUniversalSpan, compareSpans.
+        /// @see coreConfig, isFreeNumericParamSlot, occursOutsideInputSlot,
+        ///      disintegrateImplicationSpans, extractExpressionSpan,
+        ///      extractExpressionUniversalSpan, compareSpans.
 inline int32_t findDigitArgs(StrSpan theorem,
                                      const ce::AnchorInfo& anchor,
                                      StrSpan* out, int32_t cap) {
             // 1. Disintegrate the implication chain: each triple's key + the head,
             //    all zero-copy slices of `theorem`.
-            StrSpan chain[64];
+            StrSpan chain[ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS];
             int32_t chainN = 0;
             StrSpan headSpan;
             ce::disintegrateImplicationSpans(theorem, headSpan,
                 [&](StrSpan keySpan, const StrSpan*, int32_t) {
-                    assert(chainN < 64 && "findDigitArgs: implication chain exceeds 64");
+                    assert(chainN < ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS && "findDigitArgs: implication chain exceeds MAX_RULE_CHAIN_ELEMENTS");
                     chain[chainN++] = keySpan;
                 });
-            assert(chainN < 64 && "findDigitArgs: implication chain exceeds 64");
+            assert(chainN < ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS && "findDigitArgs: implication chain exceeds MAX_RULE_CHAIN_ELEMENTS");
             chain[chainN++] = headSpan;
 
             // 2. Validity/operator scan (return 0 = the former empty set on invalid).
@@ -913,7 +1110,7 @@ inline int32_t findDigitArgs(StrSpan theorem,
                 const StrSpan element = chain[e];
                 // Allow equalities (including negated) and anchor-bearing elements.
                 if (canonicalizer.isEquality(element)
-                    || containsSpan(element, StrSpan(anchorInfo.name))) continue;
+                    || containsSpan(element, anchorInfo.nameSpan())) continue;
 
                 // Strip a leading negation "!(...)" -> "(...)" (a slice; the last
                 // byte is the closing ')', so dropping the '!' is byte-identical to
@@ -926,38 +1123,38 @@ inline int32_t findDigitArgs(StrSpan theorem,
                 // Registered operator or compiled expression, else a compiled
                 // existence head, else invalid.
                 const StrSpan core = extractExpressionSpan(stripped);
-                const bool inOperators = this->definitions.operatorNames().find(
-                    std::string_view(core.ptr, static_cast<size_t>(core.len)))
-                    != this->definitions.operatorNames().end();
-                if (!inOperators && this->definitions.coreConfig(core) == nullptr) {
+                const bool inOperators = this->definitions.staticImage().isOperator(core);
+                if (!inOperators && this->definitions.staticImage().coreConfig(core) == nullptr) {
                     if (core.len >= 9 && std::memcmp(core.ptr, "existence", 9) == 0)
                         continue;  // compiled existence head
                     return 0;      // invalid
                 }
             }
 
-            // 3. Collect input args from each element's config inputIndices. An
-            //    `=` argument counts only when the theorem types it `(1)`: `=`
-            //    relates values of any definition set (I-267)
-            //    and only digits are induction variables. The inference runs
-            //    once, on the first `=` element, over the whole chain.
+            // 3. Collect `(1)`-typed input args (with `=` typed over the whole
+            //    chain via I-267) and combinable `(1)` free configuration
+            //    parameter args of declared configured elements.
             StrSpan inputBuf[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
             int32_t inputN = 0;
             VarTypeTable eqTypes;
             bool eqTyped = false;
             for (int32_t e = 0; e < chainN; ++e) {
                 const StrSpan core = extractExpressionUniversalSpan(chain[e]);
-                const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
-                if (cfg != nullptr && !cfg->inputIndices.empty()) {
-                    StrSpan args[ExecutionParameters::MAX_ARITY];
-                    const int32_t argsN = getArgsSpans(chain[e], args,
-                                                       ExecutionParameters::MAX_ARITY);
+                const StaticCoreConfig* cfg = this->definitions.staticImage().coreConfig(core);
+                if (cfg == nullptr) continue;
+                const bool isDeclared = this->definitions.staticImage().isConfigured(core);
+                if (cfg->inputIndices.empty() && !isDeclared) continue;
+
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argsN = getArgsSpans(chain[e], args,
+                                                   ExecutionParameters::MAX_ARITY);
+                if (!cfg->inputIndices.empty()) {
                     const bool isEq = equalSpans(core, StrSpan("=", 1));
                     if (isEq && !eqTyped) {
                         for (int32_t k = 0; k < chainN; ++k) typeLeafInto(this->definitions, chain[k], eqTypes);
                         eqTyped = true;
                     }
-                    for (int idx : cfg->inputIndices) {
+                    for (int32_t idx : cfg->inputIndices) {
                         if (idx >= 0 && idx < argsN) {
                             if (isEq && !equalSpans(
                                     resolvedLabel(this->definitions, eqTypes, eqTypes.indexOf(args[idx])),
@@ -969,28 +1166,25 @@ inline int32_t findDigitArgs(StrSpan theorem,
                             // an induction variable
                             // (D-413).
                             if (!isEq) {
-                                const std::pair<std::string, bool>* slotDefinition = nullptr;
-                                for (const auto& slotEntry : cfg->definitionSets) {
-                                    int slot = 0;
-                                    for (const char digit : slotEntry.first) {
-                                        assert(digit >= '0' && digit <= '9'
-                                            && "findDigitArgs: definition slot key must be decimal");
-                                        slot = slot * 10 + (digit - '0');
-                                    }
-                                    if (slot == idx + 1) {
-                                        slotDefinition = &slotEntry.second;
-                                        break;
-                                    }
-                                }
+                                const StaticDefSetEntry* slotDefinition =
+                                    gl::StaticDefinitionImage::findDefinitionSet(cfg, idx + 1);
                                 assert(slotDefinition != nullptr
                                     && "findDigitArgs: every configured input slot has a definition set");
-                                if (slotDefinition->first != "(1)")
+                                if (!equalSpans(slotDefinition->pattern, StrSpan("(1)", 3)))
                                     continue;
                             }
                             assert(inputN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
                                 && "findDigitArgs: input-arg count exceeds cap");
                             inputBuf[inputN++] = args[idx];
                         }
+                    }
+                }
+                if (isDeclared) {
+                    for (int32_t a = 0; a < argsN; ++a) {
+                        if (!isFreeNumericParamSlot(*cfg, a)) continue;
+                        assert(inputN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
+                            && "findDigitArgs: input-arg count exceeds cap");
+                        inputBuf[inputN++] = args[a];
                     }
                 }
             }
@@ -1000,7 +1194,7 @@ inline int32_t findDigitArgs(StrSpan theorem,
             StrSpan removeBuf[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
             int32_t removeN = 0;
             for (int32_t e = 0; e < chainN; ++e) {
-                if (containsSpan(chain[e], StrSpan(anchor.name))) {
+                if (containsSpan(chain[e], anchor.nameSpan())) {
                     StrSpan args[ExecutionParameters::MAX_ARITY];
                     const int32_t argsN = getArgsSpans(chain[e], args,
                                                        ExecutionParameters::MAX_ARITY);
@@ -1013,10 +1207,10 @@ inline int32_t findDigitArgs(StrSpan theorem,
             }
 
             // 5. Result = distinct(inputBuf) minus the anchor args minus every
-            //    candidate that occupies a slot other than an input slot of a
-            //    configured element anywhere in the chain (an output slot, or a
-            //    slot that is neither input nor output), compareSpans-sorted
-            //    (byte-identical to the former std::set<std::string> order).
+            //    candidate that occupies a slot other than an input slot or free
+            //    numeric parameter slot of a configured element anywhere in the
+            //    chain, compareSpans-sorted (byte-identical to the former
+            //    std::set<std::string> order).
             const auto lessSpan = [](const StrSpan& a, const StrSpan& b) {
                 return compareSpans(a, b) < 0;
             };
@@ -1034,41 +1228,97 @@ inline int32_t findDigitArgs(StrSpan theorem,
             return outN;
         }
 
-        /// @brief Whether an induction-variable candidate occupies a slot other
-        ///        than an input slot of some configured element of a theorem's
-        ///        chain.
+        /// @brief Whether slot @p zeroBasedPos of @p cfg is a combinable free
+        ///        numeric configuration parameter on a higher-order carrier
+        ///        (neither input, output, nor `no_induction`).
         ///
         /// @details
-        /// The always-input test of `findDigitArgs`: a candidate qualifies as an
+        /// Returns true iff:
+        /// 1. @p cfg configures at least one non-`(1)` input slot (a higher-order
+        ///    domain or operator carrier such as `sequence.seq` or
+        ///    `primeFactorSeq.P`),
+        /// 2. @p zeroBasedPos does not appear in `cfg.inputIndices`,
+        ///    `cfg.outputIndices`, or `cfg.noInductionIndices`, and
+        /// 3. its configured definition set entry (`zeroBasedPos + 1`) has
+        ///    type `"(1)"` and `combinable == true`.
+        ///
+        /// This preserves `D-580` for zero-input predicates (such as `interval`
+        /// or `shlEq`) and `(1)`-input predicates (such as `fullAdder` or
+        /// `shlInv`) while allowing induction on free numeric bounds like
+        /// `sequence.m` and `primeFactorSeq.k`. Non-combinable `(1)` slots,
+        /// `no_induction` slots, output slots, and non-`(1)` slots never
+        /// qualify.
+        ///
+        /// @param cfg          Configured element metadata.
+        /// @param zeroBasedPos Zero-based argument slot index within @p cfg.
+        /// @return True when @p zeroBasedPos is an induction-eligible combinable
+        ///         `(1)` parameter of a higher-order carrier.
+        /// @invariant Allocates nothing on the heap; definition-set keys are decimal.
+        /// @see occursOutsideInputSlot, findDigitArgs.
+        static bool isFreeNumericParamSlot(const StaticCoreConfig& cfg, int32_t zeroBasedPos) {
+            if (cfg.inputIndices.empty() || cfg.definitionSets.empty()) return false;
+            for (const int32_t idx : cfg.inputIndices)
+                if (idx == zeroBasedPos) return false;
+            for (const int32_t idx : cfg.outputIndices)
+                if (idx == zeroBasedPos) return false;
+            for (const int32_t idx : cfg.noInductionIndices)
+                if (idx == zeroBasedPos) return false;
+            bool hasHigherOrderInput = false;
+            for (const int32_t idx : cfg.inputIndices) {
+                const StaticDefSetEntry* inDef = gl::StaticDefinitionImage::findDefinitionSet(&cfg, idx + 1);
+                assert(inDef != nullptr
+                    && "isFreeNumericParamSlot: configured input slot missing from definitionSets");
+                if (!equalSpans(inDef->pattern, StrSpan("(1)", 3))) {
+                    hasHigherOrderInput = true;
+                    break;
+                }
+            }
+            if (!hasHigherOrderInput) return false;
+            const StaticDefSetEntry* posDef = gl::StaticDefinitionImage::findDefinitionSet(&cfg, zeroBasedPos + 1);
+            return posDef != nullptr && equalSpans(posDef->pattern, StrSpan("(1)", 3)) && posDef->mandatory;
+        }
+
+        /// @brief Whether an induction-variable candidate occupies a slot other
+        ///        than an input slot or free numeric parameter slot of some
+        ///        configured element of a theorem's chain.
+        ///
+        /// @details
+        /// The eligibility test of `findDigitArgs`: a candidate qualifies as an
         /// induction variable only when every one of its occurrences in a
-        /// configured element (one with a core configuration, `coreConfig`) is
-        /// at one of that element's configured input slots. An occurrence at a
-        /// configured output slot, or at a slot the configuration lists as
-        /// neither input nor output, disqualifies it. Elements without a core
-        /// configuration (compiled existence heads) have no input or output
-        /// slots and are not read. `=` lists both of its arguments as inputs.
+        /// declared configured element (one listed in `configuredNames()`) is
+        /// at one of that element's configured input slots or at a free
+        /// combinable `(1)` configuration parameter slot (`isFreeNumericParamSlot`).
+        /// An occurrence at a configured output slot, at a non-combinable `(1)`
+        /// slot, or at a non-`(1)` non-input slot disqualifies it. Elements
+        /// without a declared configuration — including compiled compacts (such as
+        /// earlier-batch `existence<N>` heads) extended into
+        /// `coreExpressionMap` by `StructuralCompiler::extendCoreExpressionMap`
+        /// with empty input slots — have no configured input/output slots and
+        /// are ignored, matching `AdmissionPolicy::inputSlotMask`. `=` lists
+        /// both of its arguments as inputs.
         ///
         /// @param chain     The theorem's premises and head (zero-copy spans).
         /// @param chainN    Number of elements in @p chain.
         /// @param candidate The candidate argument name.
         /// @return True when some configured element holds @p candidate at a
-        ///         slot outside its input slots.
+        ///         slot outside its input slots and free numeric parameter slots.
         /// @invariant Allocates nothing on the heap.
-        /// @see findDigitArgs, coreConfig.
+        /// @see findDigitArgs, isFreeNumericParamSlot, coreConfig, configuredNames.
         bool occursOutsideInputSlot(const StrSpan* chain, int32_t chainN, StrSpan candidate) {
             for (int32_t e = 0; e < chainN; ++e) {
                 const StrSpan core = extractExpressionUniversalSpan(chain[e]);
-                const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
-                if (cfg == nullptr) continue;
+                if (!this->definitions.staticImage().isConfigured(core)) continue;
+                const StaticCoreConfig* cfg = this->definitions.staticImage().coreConfig(core);
+                assert(cfg != nullptr && "occursOutsideInputSlot: a declared core has its configuration");
                 StrSpan args[ExecutionParameters::MAX_ARITY];
                 const int32_t argsN = getArgsSpans(chain[e], args,
                                                    ExecutionParameters::MAX_ARITY);
                 for (int32_t a = 0; a < argsN; ++a) {
                     if (!equalSpans(args[a], candidate)) continue;
                     bool inputSlot = false;
-                    for (int idx : cfg->inputIndices)
+                    for (int32_t idx : cfg->inputIndices)
                         if (idx == a) { inputSlot = true; break; }
-                    if (!inputSlot) return true;
+                    if (!inputSlot && !isFreeNumericParamSlot(*cfg, a)) return true;
                 }
             }
             return false;
@@ -1125,23 +1375,23 @@ inline int32_t findDigitArgs(const std::string& theorem,
         ///            the element's arguments (asserted).
         /// @see findDigitArgs, occursOutsideInputSlot, coreConfig.
 bool occursAtNoInductionSlot(StrSpan theorem, StrSpan candidate) const {
-            StrSpan chain[64];
+            StrSpan chain[ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS];
             int32_t chainN = 0;
             StrSpan headSpan;
             ce::disintegrateImplicationSpans(theorem, headSpan,
                 [&](StrSpan keySpan, const StrSpan*, int32_t) {
-                    assert(chainN < 64 && "occursAtNoInductionSlot: implication chain exceeds 64");
+                    assert(chainN < ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS && "occursAtNoInductionSlot: implication chain exceeds MAX_RULE_CHAIN_ELEMENTS");
                     chain[chainN++] = keySpan;
                 });
-            assert(chainN < 64 && "occursAtNoInductionSlot: implication chain exceeds 64");
+            assert(chainN < ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS && "occursAtNoInductionSlot: implication chain exceeds MAX_RULE_CHAIN_ELEMENTS");
             chain[chainN++] = headSpan;
             for (int32_t e = 0; e < chainN; ++e) {
                 const StrSpan core = extractExpressionUniversalSpan(chain[e]);
-                const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
+                const StaticCoreConfig* cfg = this->definitions.staticImage().coreConfig(core);
                 if (cfg == nullptr) continue;
                 StrSpan args[ExecutionParameters::MAX_ARITY];
                 const int32_t argsN = getArgsSpans(chain[e], args, ExecutionParameters::MAX_ARITY);
-                for (const int idx : cfg->noInductionIndices) {
+                for (const int32_t idx : cfg->noInductionIndices) {
                     assert(idx >= 0 && idx < argsN
                         && "occursAtNoInductionSlot: a marked slot lies outside the element's arguments");
                     if (equalSpans(args[idx], candidate)) return true;

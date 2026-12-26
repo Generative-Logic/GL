@@ -258,3 +258,39 @@ TEST(theorem_sink_dedup, broadcast_spelling_receives_a_publication_position) {
     ASSERT_TRUE(positions.at("(b)") == 2);
     ASSERT_TRUE(positions.size() == 3);
 }
+
+TEST(theorem_sink_dedup, theorem_publisher_non_append_epoch_tracks_upgrades_and_retractions) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const uint64_t e0 = ea.theoremPublisher.nonAppendMutationEpoch();
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(>[1](a[1])(b[1]))", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(>[1](c[1])(d[1]))", "proved not broadcast", "-1", "-1"));
+    // Plain appends do not bump the non-append mutation epoch.
+    ASSERT_EQ(ea.theoremPublisher.nonAppendMutationEpoch(), e0);
+
+    // Upgrading a proved-not-broadcast row bumps the epoch.
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(>[1](c[1])(d[1]))", "single chapter proof", "-1", "-1"));
+    const uint64_t e1 = ea.theoremPublisher.nonAppendMutationEpoch();
+    ASSERT_TRUE(e1 > e0);
+
+    // Vacuous premise-pair classification with removal bumps the epoch; preview does not.
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(>[1](a[1])!(b[1]))", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.classifyVacuousPremisePairs(false).size() == 2);
+    ASSERT_EQ(ea.theoremPublisher.nonAppendMutationEpoch(), e1);
+    ASSERT_TRUE(ea.theoremPublisher.classifyVacuousPremisePairs(true).size() == 2);
+    const uint64_t e2 = ea.theoremPublisher.nonAppendMutationEpoch();
+    ASSERT_TRUE(e2 > e1);
+
+    // Producer-flag vacuous retraction bumps the epoch.
+    gl::Memory badProducer;
+    badProducer.mainContradiction = true;
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(>[1](e[1])(f[1]))", "single chapter proof", "-1", "-1", &badProducer));
+    ea.theoremPublisher.revertVacuousGlobalTheorems();
+    const uint64_t e3 = ea.theoremPublisher.nonAppendMutationEpoch();
+    ASSERT_TRUE(e3 > e2);
+
+    // Compression filtering bumps the epoch iff rows are removed.
+    ea.theoremPublisher.retainCompressionSurvivors({ "(>[1](c[1])(d[1]))" }, {});
+    ASSERT_EQ(ea.theoremPublisher.nonAppendMutationEpoch(), e3);
+    ea.theoremPublisher.retainCompressionSurvivors({}, {});
+    ASSERT_TRUE(ea.theoremPublisher.nonAppendMutationEpoch() > e3);
+}

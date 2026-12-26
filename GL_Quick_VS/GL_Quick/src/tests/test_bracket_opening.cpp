@@ -31,6 +31,9 @@
 #include "compact_rule_processor_fixture.hpp"
 #include "demand_built_rule_registry_fixture.hpp"
 #include "../logical_block/bracket_opening_processor.hpp"
+#include "../logical_block/canonical_template_matcher.hpp"
+#include "../logical_block/disintegration_shots.hpp"
+#include "../logical_block/hypothesis_firing_gate.hpp"
 #include "../prover.hpp"
 
 #include <cstring>
@@ -59,9 +62,11 @@ std::string lemma(const std::vector<std::pair<std::string, std::string>>& layers
 /// X*'s head, compiled: the products 16..19 and the sums 20, 21 of
 /// a = 9, b = 10, c = 12, d = 13 with w = 15.
 std::string xStarHead(gl::tests::ProverFixture& ea) {
-    return ea.structuralCompiler.compileExpression(
+    const std::string out = ea.structuralCompiler.compileExpression(
         "!(>[16](in3[9,12,16,5])(>[17](in3[9,13,17,5])(>[18](in3[10,12,18,5])(>[19](in3[10,13,19,5])"
         "(>[20](in3[16,17,20,4])(>[21](in3[18,19,21,4])!(in3[15,21,20,4])))))))");
+    ea.definitions.syncStaticImage();
+    return out;
 }
 
 /// X* with its first bracket and its head replaceable.
@@ -698,4 +703,86 @@ TEST(bracket_opening, a_forced_head_is_opened_with_force_witnesses_at_the_door) 
         opened = true;
     }
     ASSERT_TRUE(opened);
+}
+
+TEST(bracket_opening, lemma_bound_index_and_registry_multi_entry_and_clear) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const gl::tests::BracketLemmaRegistryGuard guard;
+    const std::string head = xStarHead(ea);
+    const std::string ruleA = xStar(head);
+    const std::string ruleB = xStar(head, "(in3[9,10,11,5])");
+    gl::BracketLemma parsedA;
+    ASSERT_TRUE(gl::analyzeBracketLemma(gl::StrSpan(ruleA), ea.definitions, sp("AnchorFTA"), parsedA));
+    ASSERT_EQ(parsedA.boundIndex(sp("1")), 0);
+    ASSERT_EQ(parsedA.boundIndex(sp("15")), parsedA.boundCount - 1);
+    ASSERT_EQ(parsedA.boundIndex(sp("missing")), -1);
+
+    auto& registry = gl::BracketLemmaRegistry::instance();
+    ASSERT_EQ(registry.count(), 0);
+    ASSERT_TRUE(registry.add(parsedA));
+    ASSERT_FALSE(registry.add(parsedA));
+    ASSERT_EQ(registry.find(gl::StrSpan(ruleA)), 0);
+    ASSERT_EQ(registry.find(gl::StrSpan(ruleB)), -1);
+    ASSERT_EQ(registry.at(0).boundCount, parsedA.boundCount);
+
+    gl::BracketLemma parsedB;
+    ASSERT_TRUE(gl::analyzeBracketLemma(gl::StrSpan(ruleB), ea.definitions, sp("AnchorFTA"), parsedB));
+    ASSERT_TRUE(registry.add(parsedB));
+    ASSERT_EQ(registry.count(), 2);
+    ASSERT_EQ(registry.find(gl::StrSpan(ruleB)), 1);
+    gl::tests::BracketLemmaRegistryFixture::clear();
+    ASSERT_EQ(registry.count(), 0);
+    ASSERT_EQ(registry.find(gl::StrSpan(ruleA)), -1);
+}
+
+TEST(bracket_opening, exp28_wave6_tail_cleanup_contract) {
+    // 1. gl::scopeClosedOrQueued
+    gl::Memory mb;
+    const gl::NameId openId = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("open_child"));
+    const gl::NameId wipedId = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("wiped_child"));
+    const gl::NameId queuedParent = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("queued_parent"));
+    const gl::NameId queuedChild = mb.nameMap.encodePush(queuedParent, sp("nested"));
+    mb.intValidityNamesToFilter.mint(wipedId);
+    mb.pendingWipeScopes.mint(queuedParent);
+    ASSERT_FALSE(gl::scopeClosedOrQueued(mb, 0));
+    ASSERT_FALSE(gl::scopeClosedOrQueued(mb, openId));
+    ASSERT_TRUE(gl::scopeClosedOrQueued(mb, wipedId));
+    ASSERT_TRUE(gl::scopeClosedOrQueued(mb, queuedParent));
+    ASSERT_TRUE(gl::scopeClosedOrQueued(mb, queuedChild));
+
+    // 2. HypothesisFiringGate::bindFiring with firstRuleAtomOut + caughtOnPath
+    const gl::StrSpan rule = sp("(>[1,2](in3[1,2,u_n,+])!(eq[1,2]))");
+    const gl::StrSpan premises[1] = { sp("(in3[rec,1,n,+])") };
+    const gl::StrSpan head = sp("!(eq[rec,1])");
+    gl::HypothesisFiringGate::Binding b1, b2, bMiss;
+    gl::HypothesisFiringGate::Atom firstAtom, missAtom;
+    ASSERT_TRUE(gl::HypothesisFiringGate::bindFiring(rule, premises, 1, head, b1));
+    ASSERT_TRUE(gl::HypothesisFiringGate::bindFiring(rule, premises, 1, head, b2, &firstAtom));
+    ASSERT_EQ(b1.count, b2.count);
+    ASSERT_TRUE(gl::equalSpans(b1.valueOf(sp("1")), b2.valueOf(sp("1"))));
+    ASSERT_TRUE(gl::equalSpans(b1.valueOf(sp("2")), b2.valueOf(sp("2"))));
+    ASSERT_FALSE(gl::HypothesisFiringGate::bindFiring(rule, premises, 1, sp("(eq[rec,1])"), bMiss, &missAtom));
+    ASSERT_TRUE(gl::equalSpans(missAtom.predicate, sp("in3")));
+    ASSERT_FALSE(firstAtom.negated);
+    ASSERT_TRUE(gl::equalSpans(firstAtom.predicate, sp("in3")));
+    ASSERT_EQ(firstAtom.argCount, 4);
+    ASSERT_TRUE(gl::equalSpans(firstAtom.args[2], sp("u_n")));
+    ASSERT_TRUE(gl::HypothesisFiringGate::caughtOnPath(sp("main_boundary_is_c1_a_b"), sp("c1"), sp("a"), sp("b")));
+    ASSERT_TRUE(gl::HypothesisFiringGate::caughtOnPath(
+        sp("main_boundary_is_c1_a_b_boundary_sub"), sp("c1"), sp("a"), sp("b")));
+    ASSERT_FALSE(gl::HypothesisFiringGate::caughtOnPath(sp("main_boundary_is_c1_a_b2"), sp("c1"), sp("a"), sp("b")));
+
+    // 3. shotTextHasToken and isNumberedExistenceName + noteBracketWitnesses
+    ASSERT_TRUE(gl::shotTextHasToken(sp("(p[alpha,beta])"), sp("alpha")));
+    ASSERT_TRUE(gl::shotTextHasToken(sp("(p[alpha,beta])"), sp("beta")));
+    ASSERT_FALSE(gl::shotTextHasToken(sp("(p[alphabet,gamma])"), sp("alpha")));
+    ASSERT_TRUE(gl::isNumberedExistenceName(sp("existence42")));
+    ASSERT_FALSE(gl::isNumberedExistenceName(sp("existence42x")));
+
+    const gl::NameId headW = mb.nameMap.encode(sp("force_lev_0_1"));
+    const gl::NameId prodW = mb.nameMap.encode(sp("force_lev_0_2"));
+    gl::BracketOpeningProcessor::noteBracketWitnesses(
+        mb, sp("(p[force_lev_0_1,a])"), sp("(q[force_lev_0_1,force_lev_0_2,b])"));
+    ASSERT_FALSE(mb.lbMemory.bracketWitnesses.contains(headW));
+    ASSERT_TRUE(mb.lbMemory.bracketWitnesses.contains(prodW));
 }

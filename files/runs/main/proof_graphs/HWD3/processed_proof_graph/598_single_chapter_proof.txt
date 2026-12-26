@@ -1,0 +1,31 @@
+(shlCell[*,a,c,k,U,Q,P])	main	implication	(>[](implication7995[a,Q,c,P])(>[](implication7996[a,U,c,k,*])(shlCell[*,a,c,k,U,Q,P])))	main	(implication7995[a,Q,c,P])	main	(implication7996[a,U,c,k,*])	main
+(implication7995[a,Q,c,P])	main	validity name	(=[x,y])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])
+(implication7996[a,U,c,k,*])	main	validity name	(in3[b,d,e,*])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])
+(>[](implication7995[a,Q,c,P])(>[](implication7996[a,U,c,k,*])(shlCell[*,a,c,k,U,Q,P])))	main	expansion	(implication7997[a,Q,c,P,U,k,*])	main
+(implication7997[a,Q,c,P,U,k,*])	main	reformulation for integration and	(&(implication7995[a,Q,c,P])(implication7996[a,U,c,k,*]))_integration_goal	main
+(&(implication7995[a,Q,c,P])(implication7996[a,U,c,k,*]))_integration_goal	main	expansion for integration	(shlCell[*,a,c,k,U,Q,P])_integration_goal	main
+(in3[b,d,e,*])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,Ũ](pow2Seq[N,s,+,*,i0,i1,i2,ñ,Ũ])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[ỹ](in2[ã,ỹ,Ũ])(>[z̃](in2[b̃,z̃,Ũ])(>[t̃](in2[c̃,t̃,Ũ])(in3[ỹ,z̃,t̃,*])))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[k,b,U])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	(in2[a,d,U])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	(in2[c,e,U])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	(in3[k,a,c,+])	main	(pow2Seq[N,s,+,*,i0,i1,i2,m,U])	main
+(in2[k,b,U])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	premise element	(>[d](in2[a,d,U])(>[e](in2[c,e,U])(>[b](in2[k,b,U])(in3[b,d,e,*]))))_integration_goal	main
+(in2[a,d,U])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	premise element	(>[d](in2[a,d,U])(>[e](in2[c,e,U])(>[b](in2[k,b,U])(in3[b,d,e,*]))))_integration_goal	main
+(in2[c,e,U])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7996[a,U,c,k,*])	premise element	(>[d](in2[a,d,U])(>[e](in2[c,e,U])(>[b](in2[k,b,U])(in3[b,d,e,*]))))_integration_goal	main
+(>[d](in2[a,d,U])(>[e](in2[c,e,U])(>[b](in2[k,b,U])(in3[b,d,e,*]))))_integration_goal	main	expansion for integration	(implication7996[a,U,c,k,*])_integration_goal	main
+(=[x,y])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[a,x,Q])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	(in2[a,y,Q])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	(sequence[N,+,i0,n,Q])	main
+(in2[a,x,Q])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	premise element	(>[x](in2[a,x,Q])(>[y](in2[c,y,P])(=[x,y])))_integration_goal	main
+(in2[a,y,Q])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	implication	(>[c̃,ỹ](in2[c̃,ỹ,P])(>[ã](in3[ã,k,c̃,+])(in2[ã,ỹ,Q])))	main	(in2[c,y,P])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	(in3[a,k,c,+])	main
+(in2[c,y,P])	main_boundary_(shlCell[*,a,c,k,U,Q,P])_subproof_(implication7995[a,Q,c,P])	premise element	(>[x](in2[a,x,Q])(>[y](in2[c,y,P])(=[x,y])))_integration_goal	main
+(>[x](in2[a,x,Q])(>[y](in2[c,y,P])(=[x,y])))_integration_goal	main	expansion for integration	(implication7995[a,Q,c,P])_integration_goal	main
+(>[c̃,ỹ](in2[c̃,ỹ,P])(>[ã](in3[ã,k,c̃,+])(in2[ã,ỹ,Q])))	main	expansion	(implication7955[P,k,+,Q])	main
+(implication7955[P,k,+,Q])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7954[k,+,N,n,i0,Q]))(implication7955[P,k,+,Q]))	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7954[k,+,N,n,i0,Q]))(implication7955[P,k,+,Q]))	main
+(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7954[k,+,N,n,i0,Q]))(implication7955[P,k,+,Q]))	main	expansion	(shiftRight[N,+,i0,n,k,P,Q])	main
+(shiftRight[N,+,i0,n,k,P,Q])	main	disintegration	(&(shiftRight[N,+,i0,n,k,P,Q])(weights[N,s,+,*,i0,i1,i2,n,U]))	main
+(pow2Seq[N,s,+,*,i0,i1,i2,m,U])	main	disintegration	!(>[m](in2[n,m,s])!(pow2Seq[N,s,+,*,i0,i1,i2,m,U]))	main
+!(>[m](in2[n,m,s])!(pow2Seq[N,s,+,*,i0,i1,i2,m,U]))	main	expansion	(weights[N,s,+,*,i0,i1,i2,n,U])	main
+(weights[N,s,+,*,i0,i1,i2,n,U])	main	disintegration	(&(shiftRight[N,+,i0,n,k,P,Q])(weights[N,s,+,*,i0,i1,i2,n,U]))	main
+(&(shiftRight[N,+,i0,n,k,P,Q])(weights[N,s,+,*,i0,i1,i2,n,U]))	main	expansion	(shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])	main
+(in3[k,a,c,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,k,c,+])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U](pow2Seq[N,s,+,*,i0,i1,i2,n,U])(>[a,b,c](in3[a,b,c,+])(>[y](in2[a,y,U])(>[z](in2[b,z,U])(>[t](in2[c,t,U])(in3[y,z,t,*])))))))	main	theorem
+(in3[a,k,c,+])	main	task formulation
+(shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

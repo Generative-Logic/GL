@@ -16,7 +16,7 @@ namespace gl {
 /// @param definitions Definition registry supplying the private stores.
 /// @return Constructed reuse component.
 CompilationReuse::CompilationReuse(CompiledDefinitionRegistry& definitions)
-    : compiledExpressions(definitions.compiledExpressions), coreExpressionMap(definitions.coreExpressionMap) {}
+    : definitions(definitions), compiledExpressions(definitions.compiledExpressions), coreExpressionMap(definitions.coreExpressionMap) {}
 
 /// @brief Retain a public OR's argument mapping for an ordered body.
 /// @details Replaces the same body's cached mapping in its existing order.
@@ -42,21 +42,23 @@ void CompilationReuse::restoreReplacement(const std::string& name,
 }
 
 /// @brief Clear reuse indexes and replacement metadata for a fresh compiler input.
-/// @details Definition stores and the public-name phase state are unchanged.
+/// @details The record of renamed existences is cleared with them.
+/// Definition stores and the public-name phase state are unchanged.
 /// @return None.
 void CompilationReuse::clear() {
     repetitionExclusionMap.clear(); namedRepetitionExclusionMap.clear();
     compiledOrReuse.clear(); namedCompilationOrder.clear();
     namedCompilationNames.clear(); compilationReplacements.clear();
-    compilationAliases.clear();
+    compilationAliases.clear(); renamedExistences.clear();
 }
 /// @brief Replace the complete value state with a recorded one.
 ///
 /// @details
-/// Every reuse index, the replacement metadata and the public-name phase flag
-/// become copies of @p recorded; the bound definition stores are not touched.
-/// The caller installs the matching registry, so the restored indexes name the
-/// entities they were recorded with.
+/// Every reuse index, the replacement metadata, the record of renamed
+/// existences and the public-name phase flag become copies of @p recorded;
+/// the bound definition stores are not touched. The caller installs the
+/// matching registry, so the restored indexes name the entities they were
+/// recorded with.
 ///
 /// @param recorded State read through `state` from a component whose registry
 ///        equals this component's registry.
@@ -181,9 +183,12 @@ std::string CompilationReuse::excludeRepetitions(const std::vector<EncodedExpres
                     {
                         std::string preservedDS;
                         auto itPrev = compiledExpressions.find(newCoreExpressionName);
-                        if (itPrev != compiledExpressions.end())
+                        const bool isNew = (itPrev == compiledExpressions.end());
+                        if (!isNew)
                             preservedDS = itPrev->second.definedSet;
                         compiledExpressions[newCoreExpressionName] = LogicalEntity(category, splitNK, signature, numUnchArgs, preservedDS);
+                        definitions.markCompiledEntityDirty(newCoreExpressionName, category, isNew);
+                        if (category == "or") definitions.indexCompiledOr(newCoreExpressionName);
                     }
 
                     std::string args = gl::CompilationNormalizer::createArgList(pr2.second);
@@ -213,9 +218,12 @@ std::string CompilationReuse::excludeRepetitions(const std::vector<EncodedExpres
                     {
                         std::string preservedDS;
                         auto itPrev = compiledExpressions.find(coreExpressionName);
-                        if (itPrev != compiledExpressions.end())
+                        const bool isNew = (itPrev == compiledExpressions.end());
+                        if (!isNew)
                             preservedDS = itPrev->second.definedSet;
                         compiledExpressions[coreExpressionName] = LogicalEntity(category, splitNK, signature, numUnchArgs, preservedDS);
+                        definitions.markCompiledEntityDirty(coreExpressionName, category, isNew);
+                        if (category == "or") definitions.indexCompiledOr(coreExpressionName);
                     }
                     result = defaultSignature;
                 }
@@ -225,6 +233,43 @@ std::string CompilationReuse::excludeRepetitions(const std::vector<EncodedExpres
 
 			return result;
         }
+
+/// @brief Look up a structurally equivalent compiled definition without registering or mutating state.
+///
+/// @details
+/// Computes the canonical reuse key (`registryReuseKey`) for `@p encodedTail`,
+/// `@p encodedHead`, and `@p category`, and queries `repetitionExclusionMap`.
+/// When a matching compiled definition already exists, reconstructs its
+/// instantiated compact expression with `combineUnchangeablePaths` and
+/// `createArgList` without mutating any reuse map, definition table, or name
+/// counter. When `@p encodedTail` is empty or no entry matches, leaves
+/// `@p outCompact` unmodified and returns `false`.
+///
+/// @param encodedTail Ordered premise expressions.
+/// @param encodedHead Ordered head expressions.
+/// @param category Logical definition category (`"existence"`, `"and"`, etc.).
+/// @param outCompact Output compact expression `(name[args])` on hit.
+/// @return True iff an existing compiled definition matched in the registry.
+/// @invariant Pure and read-only; mutates no registry, counter, or reuse map.
+/// @see excludeRepetitions, registryReuseKey.
+bool CompilationReuse::tryLookupRepetition(
+    const std::vector<EncodedExpression>& encodedTail,
+    const std::vector<EncodedExpression>& encodedHead,
+    const std::string& category,
+    std::string& outCompact) const {
+    if (encodedTail.empty()) return false;
+    const auto canonical = registryReuseKey(encodedTail, encodedHead, category);
+    const CompilationReuseMap::const_iterator it =
+        repetitionExclusionMap.find(std::make_pair(canonical.first, category));
+    if (it == repetitionExclusionMap.end()) return false;
+    const std::map<std::string, std::string>& namePermutation = std::get<0>(it->second);
+    const std::string& coreExpression = std::get<1>(it->second);
+    const std::map<std::string, std::string> combinedMap =
+        gl::CompilationNormalizer::combineUnchangeablePaths(canonical.second, namePermutation);
+    const std::string args = gl::CompilationNormalizer::createArgList(combinedMap);
+    outCompact = "(" + coreExpression + args + ")";
+    return true;
+}
 
 /// @brief Find a compiled OR by its ordered defining elements.
 ///
@@ -700,8 +745,18 @@ void CompilationReuse::retireNumberedCompilation(const CompilationReuseValue& nu
 
 /// @brief Rewrite and retire numbered definitions before proof consumers start.
 ///
-/// @details Preserves category separation, registration order and argument mappings.
+/// @details Preserves category separation, registration order and argument
+/// mappings. Every existence entity one of whose elements the rewrite renames
+/// is added to the record of renamed existences (`renamedExistences`): the
+/// rename can give an existence over a numbered element two public elements,
+/// and with them the existence-implication list its mint did not compile
+/// (I-209). A recorded existence the replacement retires is erased from the
+/// record with its entity. The record grows over every call until
+/// `takeRenamedExistences` consumes it.
 /// @return None.
+/// @invariant Afterwards every recorded name is a registered existence entity.
+/// @see takeRenamedExistences,
+///      ExistenceRuleCompiler::compileRenamedExistenceImplications.
 void CompilationReuse::finalizeCompilationReplacements() {
     compiledOrReuse.clear();
     // Compose inherited replacement chains before erasing any intermediate
@@ -759,7 +814,13 @@ void CompilationReuse::finalizeCompilationReplacements() {
         changed = compilationReplacements.size() != previousCount;
         if (compilationReplacements.empty()) break;
         for (auto& [name, entity] : compiledExpressions) {
-            for (auto& element : entity.elements) element = rewriteCompilationReferences(element, compilationReplacements);
+            bool elementRenamed = false;
+            for (auto& element : entity.elements) {
+                std::string rewritten = rewriteCompilationReferences(element, compilationReplacements);
+                elementRenamed = elementRenamed || rewritten != element;
+                element = std::move(rewritten);
+            }
+            if (elementRenamed && entity.category == "existence") renamedExistences.insert(name);
             for (auto& implication : entity.implications) implication = rewriteCompilationReferences(implication, compilationReplacements);
             for (auto& record : entity.integrationImplications)
                 record.compact = rewriteCompilationReferences(record.compact, compilationReplacements);
@@ -790,6 +851,12 @@ void CompilationReuse::finalizeCompilationReplacements() {
             (void)replacement;
             changed = compiledExpressions.erase(name) != 0 || changed;
             coreExpressionMap.erase(name);
+            renamedExistences.erase(name);
+        }
+        if (changed || !compilationReplacements.empty()) {
+            definitions.rebuildCompiledOrIndex();
+            definitions.markCompiledExpressionsDirty();
+            definitions.markStaticImageDirty();
         }
         for (auto& [name, config] : coreExpressionMap) {
             config.signature = rewriteCompilationReferences(config.signature, compilationReplacements);
@@ -797,6 +864,7 @@ void CompilationReuse::finalizeCompilationReplacements() {
                 config.definition = rewriteCompilationReferences(std::get<std::string>(config.definition), compilationReplacements);
             }
         }
+        if (!compilationReplacements.empty()) definitions.markStaticImageDirty();
         CompilationReuseMap rewritten;
         for (const auto& [key, value] : repetitionExclusionMap) {
             if (rekeyAll || key.second == "existence") {
@@ -870,6 +938,37 @@ void CompilationReuse::finalizeCompilationReplacements() {
         for (const auto& record : entity.integrationImplications)
             assert(rewriteCompilationReferences(record.compact, compilationReplacements) == record.compact);
     }
+    for (const std::string& name : renamedExistences) {
+        const auto entity = compiledExpressions.find(name);
+        assert(entity != compiledExpressions.end() && entity->second.category == "existence"
+            && "finalizeCompilationReplacements: a renamed existence on record is a registered existence");
+    }
+}
+
+/// @brief Hand over the record of the existences the replacement renamed,
+///        and empty it.
+///
+/// @details
+/// The record holds every existence entity one of whose elements
+/// `finalizeCompilationReplacements` rewrote since the last call, over all
+/// its calls in this process: the call after a GL binary is loaded
+/// (`CompilationPersistence::loadGlBinary`) and the call after the configured
+/// definitions are compiled (`StructuralCompiler::compileCoreExpressionMap`).
+/// That compile passes it on at once to
+/// `ExistenceRuleCompiler::compileRenamedExistenceImplications`, which
+/// compiles the existence-implication lists the renames made due. A second
+/// call without a replacement in between returns an empty set.
+///
+/// @return The recorded names, in name order.
+/// @invariant Every returned name is a registered existence entity
+///            (`finalizeCompilationReplacements` erases a retired one from
+///            the record); the record is empty afterwards.
+/// @see finalizeCompilationReplacements,
+///      ExistenceRuleCompiler::compileRenamedExistenceImplications.
+std::set<std::string> CompilationReuse::takeRenamedExistences() {
+    std::set<std::string> taken;
+    taken.swap(renamedExistences);
+    return taken;
 }
 
 /// @brief Reconstruct ordered expression strings from a normalized key.

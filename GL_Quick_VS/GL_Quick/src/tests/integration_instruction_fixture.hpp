@@ -9,7 +9,6 @@
 #include <utility>
 namespace gl::tests {
 struct IntegrationInstructionFixture {
-template <typename... Args> static decltype(auto) reconstructImplicationForIntegration(IntegrationInstructionBuilder& target, Args&&... args) { return target.reconstructImplicationForIntegration(std::forward<Args>(args)...); }
 template <typename... Args> static decltype(auto) reconstructImplicationForIntegrationScratch(IntegrationInstructionBuilder& target, Args&&... args) { return target.reconstructImplicationForIntegrationScratch(std::forward<Args>(args)...); }
 };
 }

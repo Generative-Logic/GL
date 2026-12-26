@@ -27,7 +27,8 @@ from verifier import (  # noqa: E402
     check_disintegration, check_expansion, check_recursion,
     check_anchor_handling, check_compilation,
     _counterexample_children, _negated_or_children, _find_digit_args,
-    load_configured_cores, _twin_induction_partner,
+    _is_free_numeric_param_slot, _find_immutable_args, load_configured_cores,
+    load_no_induction_indices, _twin_induction_partner,
     disintegrate_implication_full,
 )
 
@@ -43,12 +44,13 @@ def test_find_digit_args_matches_the_prover_selection():
     fixed = ['P(1)', 'P(x(1)(1))', 'P(x(1)(x(1)(1)))', 'P(x(1)(x(1)(1)))',
              '(1)', '(1)', '(1)']
     input_indices = {'=': [0, 1], 'in': [0], 'in2': [0],
-                     'appendToSequence': [0], 'preorder': [2, 3],
-                     'fold': [6], 'primeFactorSeq': [7, 8],
-                     'hasPrimeFactorization': [7]}
+                     'appendToSequence': [0, 1, 2], 'preorder': [2, 3],
+                     'fold': [6], 'primeFactorSeq': [8],
+                     'sequence': [4]}
+    output_indices = {'in2': 1, 'appendToSequence': 3, 'fold': 7, 'primeFactorSeq': 9}
     configured_cores = {'AnchorFTA', '=', 'in', 'in2', 'appendToSequence',
                         'preorder', 'ordered', 'interval', 'fold',
-                        'primeFactorSeq', 'hasPrimeFactorization'}
+                        'primeFactorSeq', 'sequence'}
     resolved_defsets = {
         '=': {'1': '(1)', '2': '(1)'},
         'AnchorFTA': {'1': 'P(1)', '2': '(1)', '3': 'P(x(1)(1))',
@@ -68,45 +70,264 @@ def test_find_digit_args_matches_the_prover_selection():
                  '7': '(1)', '8': '(1)'},
         'primeFactorSeq': {**{str(i + 1): fixed[i] for i in range(7)},
                            '8': '(1)', '9': 'P(x(1)(1))', '10': '(1)'},
-        'hasPrimeFactorization': {**{str(i + 1): fixed[i] for i in range(7)},
-                                  '8': '(1)'},
+        'sequence': {'1': 'P(1)', '2': 'P(x(1)(x(1)(1)))', '3': '(1)',
+                     '4': '(1)', '5': 'P(x(1)(1))'},
     }
+    def_sets = {
+        k: {slot: [lbl, True] for slot, lbl in slots.items()}
+        for k, slots in resolved_defsets.items()
+    }
+    def_sets['interval']['3'] = ['(1)', False]  # non-combinable start n
+    def_sets['sequence']['3'] = ['(1)', False]  # non-combinable start n
     anchor = '(AnchorFTA[1,2,3,4,5,6,7,8])'
     cases = [
-        # primeFactorSeq with inputs k and P and output n: k (9) only; P and
-        # the `=` between the sequences P and Q are not numbers.
+        # 10-arg I5: primeFactorSeq has free combinable param k (9, 12), input P (10, 13), output n (11).
         ([anchor, '(primeFactorSeq[1,3,4,5,2,6,7,9,10,11])',
-          '(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])', '(=[10,12])'],
-         {'9'}),
+          '(primeFactorSeq[1,3,4,5,2,6,7,12,13,11])', '(=[10,13])'],
+         {'9', '12'}),
         # A digit equality counts its (1)-typed sides; in2's output 10 goes.
         ([anchor, '(in2[9,10,3])', '(=[9,10])'], {'9'}),
-        # interval's end points are neither input nor output; an equality
-        # of two sets has no induction variable.
+        # Row 84: interval has zero inputs; sets 10/11 are P(1), so no induction candidates (D-580).
         ([anchor, '(interval[1,4,2,9,10])', '(interval[1,4,2,9,11])',
           '(=[10,11])'], set()),
-        # I4's row 15: the numeric parameters 2, 6, 7 are anchor args.
-        ([anchor, '(preorder[1,4,7,9])',
-          '(hasPrimeFactorization[1,3,4,5,2,6,7,9])'], {'9'}),
-        # appendToSequence as ConfigVisu.json configures it (FTA's property,
-        # input n): the appended value 10 is no candidate.
+        # interval's non-combinable start n (`9`) has no induction candidates.
+        ([anchor, '(interval[1,4,9,2,10])', '(interval[1,4,9,2,11])',
+          '(=[10,11])'], set()),
+        # Flat primeFactorSeq with n=9 at its output slot excludes 9; k=10 (in[10,1],
+        # sequence.m, primeFactorSeq.k) survives as a free numeric parameter, while P=11 is P(x(1)(1)).
+        ([anchor, '(preorder[1,4,7,9])', '(in[10,1])',
+          '(sequence[1,4,2,10,11])',
+          '(primeFactorSeq[1,3,4,5,2,6,7,10,11,9])'], {'10'}),
+        # appendToSequence (`inputs n, a, f`, `output g`): both 9 and 10 qualify.
         ([anchor, '(appendToSequence[9,10,11,12])', '(ordered[1,4,12])',
-          '(ordered[1,4,11])'], {'9'}),
-        # in2's output 10 goes; the index 11 is appendToSequence's input.
+          '(ordered[1,4,11])'], {'9', '10'}),
+        # in2's output 10 goes; appendToSequence's input index 11 stays.
         ([anchor, '(in2[9,10,3])', '(appendToSequence[11,10,12,13])',
           '(ordered[1,4,13])'], {'9', '11'}),
         # fold's end point 9 is its input; its start is the anchor's zero.
         ([anchor, '(fold[1,3,4,5,10,2,9,11])'], {'9'}),
-        # interval's end point slot is neither input nor output: preorder's
-        # input 9 is discarded.
+        # interval has zero configured inputs, so slot m (`9`) is non-input and discards 9 (D-580).
         ([anchor, '(preorder[1,4,7,9])', '(interval[1,4,2,9,10])'],
+         set()),
+        ([anchor, '(preorder[1,4,7,9])', '(interval[1,4,9,2,10])'],
          set()),
         # in's element slot is its input; in2's output 10 goes.
         ([anchor, '(in[9,1])', '(in2[9,10,3])'], {'9'}),
     ]
     for exprs, expected in cases:
         got = _find_digit_args(exprs, anchor, input_indices,
-                               configured_cores, resolved_defsets)
+                               configured_cores, resolved_defsets,
+                               output_indices=output_indices,
+                               definition_sets=def_sets)
         assert got == expected, f"{exprs}: {got} != {expected}"
+
+    # Direct checks for _is_free_numeric_param_slot.
+    assert _is_free_numeric_param_slot('sequence', 3, input_indices, output_indices, def_sets)
+    assert not _is_free_numeric_param_slot('sequence', 2, input_indices, output_indices, def_sets)
+    assert not _is_free_numeric_param_slot('sequence', 4, input_indices, output_indices, def_sets)
+    assert _is_free_numeric_param_slot('primeFactorSeq', 7, input_indices, output_indices, def_sets)
+    assert not _is_free_numeric_param_slot('primeFactorSeq', 8, input_indices, output_indices, def_sets)
+    assert not _is_free_numeric_param_slot('primeFactorSeq', 9, input_indices, output_indices, def_sets)
+    # 0-input interval -> False
+    assert not _is_free_numeric_param_slot('interval', 3, input_indices, output_indices, def_sets)
+    # (1)-only-input predicate -> False
+    first_order_inputs = {**input_indices, 'sequence': [2]}
+    first_order_defs = {**def_sets, 'sequence': {**def_sets['sequence'], '3': ['(1)', True]}}
+    assert not _is_free_numeric_param_slot(
+        'sequence', 3, first_order_inputs, output_indices, first_order_defs)
+    # Explicit no_induction exclusion on higher-order carrier -> False
+    assert not _is_free_numeric_param_slot(
+        'sequence', 3, input_indices, output_indices, def_sets,
+        no_induction_indices={'sequence': {3}})
+
+    # Free numeric parameter rule with explicit non-combinable override:
+    # sequence.m=10 is allowed when combinable=True and discarded when combinable=False.
+    assert _find_digit_args(
+        [anchor, '(in[10,1])', '(sequence[1,4,2,10,11])', '(preorder[1,4,7,9])'],
+        anchor, input_indices, configured_cores, resolved_defsets,
+        output_indices=output_indices, definition_sets=def_sets,
+    ) == {'9', '10'}
+    def_sets_noncomb = {**def_sets, 'sequence': {**def_sets['sequence'], '4': ['(1)', False]}}
+    assert _find_digit_args(
+        [anchor, '(in[10,1])', '(sequence[1,4,2,10,11])', '(preorder[1,4,7,9])'],
+        anchor, input_indices, configured_cores, resolved_defsets,
+        output_indices=output_indices, definition_sets=def_sets_noncomb,
+    ) == {'9'}
+    assert _find_digit_args(
+        [anchor, '(in[10,1])', '(sequence[1,4,2,10,11])', '(preorder[1,4,7,9])'],
+        anchor, input_indices, configured_cores, resolved_defsets,
+        output_indices=output_indices, definition_sets=def_sets,
+        no_induction_indices={'sequence': {3}},
+    ) == {'9'}
+    # interval has zero configured inputs -> both m and n discard 9 (D-580).
+    assert _find_digit_args(
+        [anchor, '(preorder[1,4,7,9])', '(interval[1,4,2,9,10])'],
+        anchor, input_indices, configured_cores, resolved_defsets,
+        output_indices=output_indices, definition_sets=def_sets,
+    ) == set()
+    assert _find_digit_args(
+        [anchor, '(preorder[1,4,7,9])', '(interval[1,4,9,2,10])'],
+        anchor, input_indices, configured_cores, resolved_defsets,
+        output_indices=output_indices, definition_sets=def_sets,
+    ) == set()
+
+    # Negative guard (Rule 19): definition_sets requires output_indices.
+    try:
+        _find_digit_args(
+            [anchor, '(in[9,1])'], anchor, input_indices,
+            configured_cores, resolved_defsets,
+            output_indices=None, definition_sets=def_sets,
+        )
+        assert False, "expected AssertionError when output_indices is None"
+    except AssertionError:
+        pass
+
+
+@register
+def test_find_immutable_args_checks_free_numeric_param_slots():
+    """`_find_immutable_args` must treat combinable free `(1)` parameter slots
+    just like configured inputs when deciding output immutability."""
+    anchor = '(AnchorFTA[1,2,3,4,5,6,7,8])'
+    input_indices = {'primeFactorSeq': [8]}
+    output_indices = {'primeFactorSeq': 9}
+    def_sets = {
+        'primeFactorSeq': {
+            '1': ['P(1)', False], '2': ['P(x(1)(1))', False],
+            '3': ['P(x(1)(x(1)(1)))', False], '4': ['P(x(1)(x(1)(1)))', False],
+            '5': ['(1)', False], '6': ['(1)', False], '7': ['(1)', False],
+            '8': ['(1)', True], '9': ['P(x(1)(1))', True], '10': ['(1)', True],
+        }
+    }
+    # Case A: P (slot 8) is immutable (`10`), while free `(1)` parameter k (slot 7) is `ind_var` (`9`) -> output `11` stays mutable.
+    exprs_with_ind_k = [
+        anchor,
+        '(primeFactorSeq[1,3,4,5,2,6,7,9,10,11])',
+    ]
+    assert _find_immutable_args(
+        exprs_with_ind_k, {'9', '10'}, '9', input_indices, output_indices,
+        definition_sets=def_sets,
+    ) == {'10'}
+    # Case B: both P (`10`) and free `(1)` parameter k (`12`) are immutable -> output `11` becomes immutable.
+    exprs_with_fixed_k = [
+        anchor,
+        '(primeFactorSeq[1,3,4,5,2,6,7,12,10,11])',
+    ]
+    assert _find_immutable_args(
+        exprs_with_fixed_k, {'9', '10', '12'}, '9', input_indices, output_indices,
+        definition_sets=def_sets,
+    ) == {'10', '11', '12'}
+
+
+@register
+def test_find_immutable_args_closes_over_premises_not_head():
+    """`_find_immutable_args` Step 2 closes forward over `premise_exprs` only,
+    matching `ProofGridBuilder::findImmutableArgs` rather than propagating from
+    the unproved conclusion head (regression from Peano injective mirrors)."""
+    anchor = '(AnchorPeano[N,i0,s,+,*,i1])'
+    input_indices = {'in3': [0, 1], 'in2': [0]}
+    output_indices = {'in3': 2, 'in2': 1}
+    anchor_args = {'N', 'i0', 's', '+', '*', 'i1'}
+
+    # 1. `assoc` shape: head `in3[a,b1,d,+]` has immutable inputs a, b1,
+    # while `d` is NOT fixed by any premise -> `d` must remain mutable.
+    assoc_premises = [
+        anchor,
+        '(in3[c,b1,e,+])',
+        '(in3[a,b,c,+])',
+        '(in3[d,b,e,+])',
+    ]
+    assoc_head = '(in3[a,b1,d,+])'
+    assert _find_immutable_args(
+        assoc_premises + [assoc_head],
+        {'a', 'b1', 'b'},
+        'b',
+        input_indices,
+        output_indices,
+        premise_exprs=assoc_premises,
+        anchor_args=anchor_args,
+    ) == {'a', 'b1'}
+
+    # 2. `s_inv2` shape: head `in2[d,a,s]` has immutable input d, while `a` is
+    # NOT fixed by any premise -> `a` must remain mutable.
+    sinv2_premises = [
+        anchor,
+        '(in3[y,d,c,+])',
+        '(in3[a,b,c,+])',
+        '(in2[b,y,s])',
+    ]
+    sinv2_head = '(in2[d,a,s])'
+    assert _find_immutable_args(
+        sinv2_premises + [sinv2_head],
+        {'d', 'b'},
+        'b',
+        input_indices,
+        output_indices,
+        premise_exprs=sinv2_premises,
+        anchor_args=anchor_args,
+    ) == {'d'}
+
+    # 3. Positive control: an operator premise whose inputs are all immutable
+    # still propagates its output into `immutables`.
+    ctrl_premises = [
+        anchor,
+        '(in2[d,w,s])',
+        '(in3[w,b,e,+])',
+    ]
+    ctrl_head = '(in2[e,z,s])'
+    assert _find_immutable_args(
+        ctrl_premises + [ctrl_head],
+        {'d', 'b'},
+        'b',
+        input_indices,
+        output_indices,
+        premise_exprs=ctrl_premises,
+        anchor_args=anchor_args,
+    ) == {'d', 'w'}
+
+
+@register
+def test_load_no_induction_indices_reads_marked_slots():
+    """`load_no_induction_indices` maps `no_induction` slot names in `ConfigVisu.json`
+    to 0-based slot indices while ignoring unmarked entries, and asserts on
+    malformed signatures or unknown slot names."""
+    import json
+    import tempfile
+    config = {
+        "sequence": {
+            "short_mpl": "(sequence[N,+,n,m,seq])",
+            "no_induction": ["m"],
+        },
+        "in": {"short_mpl": "(in[1,2])"},
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        cfg_path = os.path.join(directory, "ConfigVisu.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(config, f)
+        loaded = load_no_induction_indices(directory)
+        assert loaded == {"sequence": {3}}, f"unexpected loaded map: {loaded}"
+
+        bad_sig = {"unsigned": {"no_induction": ["x"]}}
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(bad_sig, f)
+        try:
+            load_no_induction_indices(directory)
+            assert False, "expected AssertionError for missing short_mpl brackets"
+        except AssertionError:
+            pass
+
+        bad_slot = {
+            "sequence": {
+                "short_mpl": "(sequence[N,+,n,m,seq])",
+                "no_induction": ["missing_slot"],
+            },
+        }
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(bad_slot, f)
+        try:
+            load_no_induction_indices(directory)
+            assert False, "expected AssertionError for unknown no_induction slot"
+        except AssertionError:
+            pass
 
 
 @register
@@ -278,6 +499,46 @@ def test_counterexample_later_binder_negative_head_and_scope():
     bad = make_proof_line('(=[w,a])', 'main_boundary_right',
                           'disintegration', compound, source_scope)
     assert_failure(check_disintegration, bad, [expanded, bad], state)
+
+
+@register
+def test_multi_witness_counterexample_expansion_and_projection():
+    entry = {
+        'category': 'implication',
+        'signature': '(coprime[u_1,u_2,u_3,u_4,u_5,u_6])',
+        'elements': ['(in[1,u_1])', '(in3[1,2,u_5,u_4])', '(in3[1,3,u_6,u_4])', '(in2[u_2,1,u_3])'],
+    }
+    compact = '!(coprime[N,i0,s,op,a,b])'
+    compound = '!(>[d](in[d,N])(>[k1](in3[d,k1,a,op])(>[k2](in3[d,k2,b,op])(in2[i0,d,s]))))'
+    children = ['(in[d,N])', '(in3[d,k1,a,op])', '(in3[d,k2,b,op])', '!(in2[i0,d,s])']
+    assert _counterexample_children(compact, compound, entry) == children
+    state = make_state_minimal()
+    state.current_gl_binary = {'coprime': entry}
+    state.gl_binaries = {'Test': state.current_gl_binary}
+    source = make_proof_line(compact, 'main', 'premise')
+    expanded = make_proof_line(compound, 'main', 'expansion', compact, 'main')
+    projections = [make_proof_line(child, 'main', 'disintegration', compound, 'main')
+                   for child in children]
+    chapter = [source, expanded, *projections]
+    assert_pass(check_expansion, expanded, chapter, state)
+    for row in projections:
+        assert_pass(check_disintegration, row, chapter, state)
+    # Swapped binders, duplicate binders, and captured actual parameters are rejected.
+    swapped = '!(>[k1](in[k1,N])(>[d](in3[k1,d,a,op])(>[k2](in3[k1,k2,b,op])(in2[i0,k1,s]))))'
+    # Swapped binders remain valid alpha-renaming when applied consistently across all positions;
+    # inconsistent swap (only at binder positions) or duplicate/captured binders must fail:
+    bad_swap = '!(>[k1](in[d,N])(>[d](in3[d,k1,a,op])(>[k2](in3[d,k2,b,op])(in2[i0,d,s]))))'
+    dup = '!(>[d](in[d,N])(>[d](in3[d,d,a,op])(>[k2](in3[d,k2,b,op])(in2[i0,d,s]))))'
+    captured = '!(>[a](in[a,N])(>[k1](in3[a,k1,a,op])(>[k2](in3[a,k2,b,op])(in2[i0,a,s]))))'
+    for bad in [bad_swap, dup, captured]:
+        assert _counterexample_children(compact, bad, entry) is None
+        row = make_proof_line(bad, 'main', 'expansion', compact, 'main')
+        assert_failure(check_expansion, row, [source, row], state)
+    assert _counterexample_children(compact, swapped, entry) is not None
+    # Head-only unbound local is rejected.
+    head_only = {'category': 'implication', 'signature': '(implication98[u_1])',
+                 'elements': ['(in[1,u_1])', '(=[1,2])']}
+    assert _counterexample_children('!(implication98[N])', '!(>[d](in[d,N])(=[d,k]))', head_only) is None
 
 
 @register
@@ -1215,6 +1476,43 @@ def test_recursion_strong_catcher_rejects_swapped_factors():
         "strong induction",
         "(>[w1,w2](in3[w1,w2,v1,*])(>[]!(=[w2,v1])(>[w3](in[w3,N])"
         "(>[](in[w2,N])(>[](coprime[N,i0,s,*,w3,w2])(bez1[N,+,*,i1,w3,w2]))))))")
+
+
+@register
+def test_recursion_weak_rejects_unfixed_name_left_free():
+    """A weak hypothesis that leaves a name free which the prover does not fix
+    (the sequence v2, held by one premise alone) is not the prover's
+    hypothesis: every such name is bound at its first premise."""
+    theorem = ("(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+               "(>[v1,v2](sequence[N,+,i0,v1,v2])(>[v3](in2[v1,v3,s])(preorder[N,+,v1,v3]))))")
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(theorem, "induction", "v1"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v1,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[](sequence[N,+,i0,rec,v2])(>[w3](in2[rec,w3,s])(preorder[N,+,rec,w3])))",
+        "main", "recursion")
+    assert_failure(check_recursion, line, [seed, line], state)
+
+
+@register
+def test_recursion_weak_rejects_fixed_anchor_conflict_input():
+    """C7 shape: e + 2 = g with g varying and i2 an anchor constant is a
+    conflict (D-1145), so keeping e (v5) fixed
+    in the weak hypothesis fails."""
+    theorem = (
+        "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+        "(>[v1,v2](strictOrder[N,+,v1,v2])(>[v3](in3[v1,v1,v3,*])"
+        "(>[v4](in3[v2,v2,v4,*])(>[v5](in3[v5,i2,v4,+])(preorder[N,*,v3,v5]))))))")
+    state = make_state_with_binaries(("FTA",))
+    set_chapter_context(state, thm=(theorem, "induction", "v2"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v2,s])", "main", "recursion")
+    line = make_proof_line(
+        "(>[](strictOrder[N,+,v1,rec])(>[](in3[v1,v1,v3,*])"
+        "(>[w1](in3[rec,rec,w1,*])(>[](in3[v5,i2,w1,+])(preorder[N,*,v3,v5])))))",
+        "main", "recursion")
+    assert_failure(check_recursion, line, [seed, line], state)
 
 
 @register

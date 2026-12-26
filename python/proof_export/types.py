@@ -8,11 +8,11 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .mpl import Expression, iter_atoms, parse_mpl
+from .graph import load_json_cached
+from .mpl import Atom, Conjunction, Expression, Implication, Negation, iter_atoms, parse_mpl
 
 
 ELEMENT = "element"
@@ -177,12 +177,14 @@ def _argument_node(definition: str, argument: str) -> tuple[object, ...]:
 def _binary_closure(
     binary_entries: dict[str, dict[str, object]],
     root: str,
+    element_atoms: dict[str, tuple[Atom, ...]] | None = None,
 ) -> tuple[str, ...]:
     """
     @brief Compute the transitive compiled-definition closure of one root.
     @details Atomic entries terminate traversal and all returned names are sorted.
     @param binary_entries Parsed GL binary definition table.
     @param root Required compiled root name.
+    @param element_atoms Optional cache of parsed atoms per MPL element string.
     @return Sorted closure names including the root.
     """
 
@@ -197,15 +199,22 @@ def _binary_closure(
         entry = binary_entries[name]
         elements = entry.get("elements")
         assert isinstance(elements, list), f"GL binary entry {name!r} has no elements list"
-        referenced = {
-            atom.head
-            for element in elements
-            for atom in iter_atoms(parse_mpl(str(element)))
-            if (
-                atom.head in binary_entries
-                and binary_entries[atom.head].get("category") != "atomic"
-            )
-        }
+        referenced = set()
+        for element in elements:
+            text = str(element)
+            if element_atoms is not None:
+                atoms = element_atoms.get(text)
+                if atoms is None:
+                    atoms = tuple(iter_atoms(parse_mpl(text)))
+                    element_atoms[text] = atoms
+            else:
+                atoms = tuple(iter_atoms(parse_mpl(text)))
+            for atom in atoms:
+                if (
+                    atom.head in binary_entries
+                    and binary_entries[atom.head].get("category") != "atomic"
+                ):
+                    referenced.add(atom.head)
         pending.extend(sorted(referenced, reverse=True))
     return tuple(sorted(visited))
 
@@ -217,6 +226,9 @@ def load_type_environment(
     extra_roots: tuple[str, ...] = (),
     compiled_overrides: dict[str, dict[str, object]] | None = None,
     extra_signature_names: tuple[str, ...] = (),
+    *,
+    config_data: dict[str, object] | None = None,
+    binary_data: dict[str, dict[str, object]] | None = None,
 ) -> TypeEnvironment:
     """
     @brief Infer finite port types for the selected compiled closure.
@@ -232,17 +244,21 @@ def load_type_environment(
     @param extra_roots Additional compiled roots required by selected rows.
     @param compiled_overrides Certificate-derived replacement definitions.
     @param extra_signature_names Referenced atomic signatures outside the closure.
+    @param config_data Optional preloaded configuration dictionary.
+    @param binary_data Optional preloaded binary definition dictionary (shallow-copied).
     @return Fully resolved type environment and selected binary closure.
     """
 
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    binary_entries = json.loads(binary_path.read_text(encoding="utf-8"))
-    assert isinstance(config, dict) and isinstance(binary_entries, dict)
+    config = config_data if config_data is not None else load_json_cached(config_path)
+    raw_binary = binary_data if binary_data is not None else load_json_cached(binary_path)
+    assert isinstance(config, dict) and isinstance(raw_binary, dict)
+    binary_entries = dict(raw_binary)
     for name, entry in sorted((compiled_overrides or {}).items()):
         binary_entries[name] = entry
+    element_atoms: dict[str, tuple[Atom, ...]] = {}
     closure_names: set[str] = set()
     for closure_root in (root, *extra_roots):
-        closure_names.update(_binary_closure(binary_entries, closure_root))
+        closure_names.update(_binary_closure(binary_entries, closure_root, element_atoms))
     closure = tuple(sorted(closure_names))
     union = _TypeUnion()
     arities: dict[str, int] = {}
@@ -267,7 +283,12 @@ def load_type_environment(
         arity = int(entry["arity"])
         arities[name] = arity
         for element_text in entry["elements"]:
-            for atom in iter_atoms(parse_mpl(str(element_text))):
+            text = str(element_text)
+            atoms = element_atoms.get(text)
+            if atoms is None:
+                atoms = tuple(iter_atoms(parse_mpl(text)))
+                element_atoms[text] = atoms
+            for atom in atoms:
                 if atom.head == EQUALITY:
                     # `=` is typed per occurrence: it joins its two arguments.
                     assert len(atom.arguments) == 2, f"`=` takes two arguments in {name!r}"
@@ -298,7 +319,12 @@ def load_type_environment(
     needed_names = set(closure) | set(extra_signature_names)
     for name in closure:
         for element_text in binary_entries[name]["elements"]:
-            needed_names.update(atom.head for atom in iter_atoms(parse_mpl(str(element_text))))
+            text = str(element_text)
+            atoms = element_atoms.get(text)
+            if atoms is None:
+                atoms = tuple(iter_atoms(parse_mpl(text)))
+                element_atoms[text] = atoms
+            needed_names.update(atom.head for atom in atoms)
     signatures: dict[str, tuple[str, ...]] = {}
     for name in sorted(needed_names):
         assert name in arities, f"missing arity for {name!r}"
@@ -331,29 +357,94 @@ def infer_expression_variables(
     @return Sorted token-to-type mapping.
     """
 
-    union = _TypeUnion()
-    tokens: set[str] = set()
-    equality_nodes: list[tuple[object, ...]] = []
-    for expression in expressions:
-        for atom in iter_atoms(expression):
-            if atom.head == EQUALITY:
-                assert len(atom.arguments) == 2, "`=` takes two arguments"
-                left, right = (("token", argument) for argument in atom.arguments)
-                union.unite(left, right)
-                equality_nodes.extend((left, right))
-                tokens.update(atom.arguments)
+    resolved: dict[str, str] = {}
+    eq_pairs: list[tuple[str, str]] = []
+    stack: list[Expression] = list(reversed(expressions))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Atom):
+            head = node.head
+            if head == EQUALITY:
+                args = node.arguments
+                assert len(args) == 2, "`=` takes two arguments"
+                eq_pairs.append((args[0], args[1]))
                 continue
-            assert atom.head in signatures, f"unknown typed MPL head {atom.head!r}"
-            signature = signatures[atom.head]
-            assert len(atom.arguments) == len(signature), (
-                f"arity mismatch for {atom.head!r}: {len(atom.arguments)} != {len(signature)}"
+            signature = signatures.get(head)
+            assert signature is not None, f"unknown typed MPL head {head!r}"
+            args = node.arguments
+            assert len(args) == len(signature), (
+                f"arity mismatch for {head!r}: {len(args)} != {len(signature)}"
             )
-            for argument, kind in zip(atom.arguments, signature, strict=True):
-                union.constrain(("token", argument), kind)
-                tokens.add(argument)
-    for token, kind in sorted((fixed or {}).items()):
-        if token in tokens:
-            union.constrain(("token", token), kind)
-    for node in equality_nodes:
-        union.default(node, ELEMENT)
-    return {token: union.resolved(("token", token)) for token in sorted(tokens)}
+            for argument, kind in zip(args, signature):
+                existing = resolved.get(argument)
+                if existing is None:
+                    resolved[argument] = kind
+                else:
+                    assert existing == kind, (
+                        f"GL type conflict: {existing!r} versus {kind!r}"
+                    )
+        elif isinstance(node, Conjunction):
+            stack.extend(reversed(node.parts))
+        elif isinstance(node, Implication):
+            stack.append(node.conclusion)
+            stack.append(node.premise)
+        else:
+            assert isinstance(node, Negation)
+            stack.append(node.inner)
+
+    if not eq_pairs:
+        if fixed:
+            for token, kind in sorted(fixed.items()):
+                existing = resolved.get(token)
+                if existing is not None:
+                    assert existing == kind, (
+                        f"GL type conflict: {existing!r} versus {kind!r}"
+                    )
+        return {token: resolved[token] for token in sorted(resolved)}
+
+    parent: dict[str, str] = {}
+    values: dict[str, str] = {}
+
+    def find_root(token: str) -> str:
+        root = parent.get(token)
+        if root is None:
+            parent[token] = token
+            return token
+        while parent[root] != root:
+            root = parent[root]
+        cursor = token
+        while parent[cursor] != root:
+            nxt = parent[cursor]
+            parent[cursor] = root
+            cursor = nxt
+        return root
+
+    for token, kind in resolved.items():
+        parent[token] = token
+        values[token] = kind
+    for left, right in eq_pairs:
+        left_root = find_root(left)
+        right_root = find_root(right)
+        if left_root != right_root:
+            left_value = values.get(left_root)
+            right_value = values.get(right_root)
+            assert left_value is None or right_value is None or left_value == right_value, (
+                f"GL type conflict: {left_value!r} versus {right_value!r}"
+            )
+            parent[right_root] = left_root
+            if left_value is None and right_value is not None:
+                values[left_root] = right_value
+            values.pop(right_root, None)
+    if fixed:
+        for token, kind in sorted(fixed.items()):
+            if token in parent:
+                root = find_root(token)
+                existing = values.get(root)
+                assert existing is None or existing == kind, (
+                    f"GL type conflict: {existing!r} versus {kind!r}"
+                )
+                values[root] = kind
+    return {
+        token: values.get(find_root(token), ELEMENT)
+        for token in sorted(parent)
+    }

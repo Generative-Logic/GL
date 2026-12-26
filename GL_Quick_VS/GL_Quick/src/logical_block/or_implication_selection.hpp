@@ -30,6 +30,10 @@ namespace tests { struct RuntimeSupportFixture; }
             int32_t refuted;
             int32_t survivors;
             int32_t headLeaf;
+            // The OR source is one of the block's own statements (or its
+            // canonical form is local at the lookup scope).
+            bool localRule;
+            // A used refuting fact is one of the block's own statements.
             bool localPremise;
         };
 }

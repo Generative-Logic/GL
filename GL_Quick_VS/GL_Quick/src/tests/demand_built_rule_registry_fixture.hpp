@@ -15,11 +15,16 @@ struct DemandBuiltRuleRegistryFixture {
 static void clear() {
     DemandBuiltRuleRegistry& registry = DemandBuiltRuleRegistry::instance();
     std::lock_guard<std::mutex> lock(registry.mutex_);
-    registry.count_.store(0, std::memory_order_release);
+    registry.rules_.reset();
+    registry.witnessRuleIndices_.reset();
+    registry.orHeadRuleIndices_.reset();
+    registry.equalityIntroRuleIndices_.reset();
     registry.anyOr_.store(false, std::memory_order_release);
     registry.anyIntroduction_.store(false, std::memory_order_release);
+    registry.anyNegatedContrapositive_.store(false, std::memory_order_release);
     registry.anyWitness_.store(false, std::memory_order_release);
-    registry.copyCount_.store(0, std::memory_order_release);
+    registry.nonEqualityHeadBloom_.store(0, std::memory_order_release);
+    registry.copies_.reset();
 }
 };
 
@@ -31,8 +36,8 @@ struct GatedOrCopyRegistryFixture {
 static void clear() {
     GatedOrCopyRegistry& registry = GatedOrCopyRegistry::instance();
     std::lock_guard<std::mutex> lock(registry.mutex_);
-    registry.count_.store(0, std::memory_order_release);
-    registry.ruleCount_.store(0, std::memory_order_release);
+    registry.entries_.reset();
+    registry.rules_.reset();
 }
 };
 }

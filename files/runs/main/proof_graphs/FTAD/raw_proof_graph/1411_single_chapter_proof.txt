@@ -1,0 +1,10 @@
+(preorder[1,5,10,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[](=[9,11])(preorder[1,5,11,10]))))	main	(=[11,10])	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[11,9,10,4])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[](=[9,11])(preorder[1,5,11,10]))))	main	theorem
+(=[11,10])	main	symmetry of equality	(=[10,11])	main
+(=[10,11])	main	task formulation
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[11,9,10,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,11,10,4])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in3[9,11,10,4])	main	equality1	(in3[9,10,10,4])	main	(=[10,11])	main
+(in3[9,10,10,4])	main	equality1	(in3[9,10,11,4])	main	(=[11,10])	main
+(in3[9,10,11,4])	main	task formulation

@@ -1,0 +1,229 @@
+(preorder[1,4,6,10])	main	contradiction	(preorder[1,4,6,2])	main_boundary_contradiction_(preorder[1,4,6,10])_boundary_if_(factorial[1,2,3,4,5,6,rec,10])_shot_(preorder[1,4,6,10])	!(preorder[1,4,6,2])	main_boundary_contradiction_(preorder[1,4,6,10])
+(preorder[1,4,6,2])	main_boundary_contradiction_(preorder[1,4,6,10])_boundary_if_(factorial[1,2,3,4,5,6,rec,10])_shot_(preorder[1,4,6,10])	equality1	(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])	(=[10,2])	main_boundary_contradiction_(preorder[1,4,6,10])
+(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])	induction scope	(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])_boundary_if_(factorial[1,2,3,4,5,6,rec,10])_shot_(preorder[1,4,6,10])
+(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])_boundary_if_(factorial[1,2,3,4,5,6,rec,10])_shot_(preorder[1,4,6,10])	implication	(>[10](factorial[u_1,u_2,u_3,u_4,u_5,u_6,u_rec,10])(preorder[u_1,u_4,u_6,10]))	main	(factorial[1,2,3,4,5,6,rec,10])	main_boundary_contradiction_(preorder[1,4,6,10])
+(>[10](factorial[u_1,u_2,u_3,u_4,u_5,u_6,u_rec,10])(preorder[u_1,u_4,u_6,10]))	main	recursion
+(factorial[1,2,3,4,5,6,rec,10])	main_boundary_contradiction_(preorder[1,4,6,10])	implication	(>[pi_lev_2_11](factSeq[u_1,u_3,u_4,u_2,u_6,u_rec,pi_lev_2_11])(>[pi_lev_2_12](interval[u_1,u_4,u_2,u_rec,pi_lev_2_12])(>[pi_lev_2_13](fXY[pi_lev_2_13,pi_lev_2_12,u_1])(>[](implication58[u_2,pi_lev_2_11,pi_lev_2_13])(>[](in2[u_rec,u_10,pi_lev_2_13])(>[](implication59[pi_lev_2_12,u_3,pi_lev_2_13,pi_lev_2_11,u_5])(factorial[u_1,u_2,u_3,u_4,u_5,u_6,u_rec,u_10])))))))	main	(fXY[int_0_lev_2_11,int_0_lev_2_10,1])	main	(factSeq[1,3,4,2,6,rec,int_0_lev_2_7])	main	(implication58[2,int_0_lev_2_7,int_0_lev_2_11])	main	(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	main	(in2[rec,10,int_0_lev_2_11])	main_boundary_contradiction_(preorder[1,4,6,10])	(interval[1,4,2,rec,int_0_lev_2_10])	main
+(>[pi_lev_2_11](factSeq[u_1,u_3,u_4,u_2,u_6,u_rec,pi_lev_2_11])(>[pi_lev_2_12](interval[u_1,u_4,u_2,u_rec,pi_lev_2_12])(>[pi_lev_2_13](fXY[pi_lev_2_13,pi_lev_2_12,u_1])(>[](implication58[u_2,pi_lev_2_11,pi_lev_2_13])(>[](in2[u_rec,u_10,pi_lev_2_13])(>[](implication59[pi_lev_2_12,u_3,pi_lev_2_13,pi_lev_2_11,u_5])(factorial[u_1,u_2,u_3,u_4,u_5,u_6,u_rec,u_10])))))))	main	expansion	(implication7246[1,3,4,2,6,rec,10,5])	main
+(implication7246[1,3,4,2,6,rec,10,5])	main	reformulation for integration flattened	(factorial[1,2,3,4,5,6,rec,10])_integration_goal	main
+(fXY[int_0_lev_2_11,int_0_lev_2_10,1])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](sequence[1,4,2,9,11])(fXY[11,10,1]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,rec,int_0_lev_2_10])	main	(sequence[1,4,2,rec,int_0_lev_2_11])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorGauss[1,2,3,4,5,6,7,8]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(interval[1,4,2,rec,int_0_lev_2_10])	main	disintegration	!(>[int_0_lev_2_10](interval[1,4,2,rec,int_0_lev_2_10])!(fXY[int_0_lev_2_9,int_0_lev_2_10,1]))	main
+!(>[int_0_lev_2_10](interval[1,4,2,rec,int_0_lev_2_10])!(fXY[int_0_lev_2_9,int_0_lev_2_10,1]))	main	expansion	(sequence[1,4,2,rec,int_0_lev_2_9])	main
+(sequence[1,4,2,rec,int_0_lev_2_9])	main	disintegration	!(>[int_0_lev_2_9](limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_9])!(sequence[1,4,2,rec,int_0_lev_2_9]))	main
+!(>[int_0_lev_2_9](limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_9])!(sequence[1,4,2,rec,int_0_lev_2_9]))	main	expansion	(existence11[1,4,rec,force_lev_1_0,2])	main
+(existence11[1,4,rec,force_lev_1_0,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(existence11[1,4,9,11,2]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(in2[rec,9,3])	main	(sequence[1,4,2,9,force_lev_1_0])	main
+(in2[rec,9,3])	main	recursion
+(sequence[1,4,2,9,force_lev_1_0])	main	disintegration	(&(&(sequence[1,4,2,9,force_lev_1_0])(in2[2,6,force_lev_1_0]))(implication7237[force_lev_1_0,1,3]))	main
+(&(&(sequence[1,4,2,9,force_lev_1_0])(in2[2,6,force_lev_1_0]))(implication7237[force_lev_1_0,1,3]))	main	expansion	(factSeq[1,3,4,2,6,9,force_lev_1_0])	main
+(factSeq[1,3,4,2,6,9,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](factSeq[1,3,4,2,6,9,force_lev_1_0])!(fold[1,3,4,5,force_lev_1_0,2,9,10]))	main
+!(>[force_lev_1_0](factSeq[1,3,4,2,6,9,force_lev_1_0])!(fold[1,3,4,5,force_lev_1_0,2,9,10]))	main	expansion	(factorial[1,2,3,4,5,6,9,10])	main
+(factorial[1,2,3,4,5,6,9,10])	main	task formulation
+(sequence[1,4,2,rec,int_0_lev_2_11])	main	disintegration	!(>[int_0_lev_2_11](limitSequence[1,4,rec,force_lev_1_3,int_0_lev_2_11])!(sequence[1,4,2,rec,int_0_lev_2_11]))	main
+!(>[int_0_lev_2_11](limitSequence[1,4,rec,force_lev_1_3,int_0_lev_2_11])!(sequence[1,4,2,rec,int_0_lev_2_11]))	main	expansion	(existence11[1,4,rec,force_lev_1_3,2])	main
+(existence11[1,4,rec,force_lev_1_3,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(existence11[1,4,9,11,2]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(in2[rec,9,3])	main	(sequence[1,4,2,9,force_lev_1_3])	main
+(sequence[1,4,2,9,force_lev_1_3])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](fXY[9,10,1])(>[11](interval[1,4,2,11,10])(sequence[1,4,2,11,9]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(fXY[force_lev_1_3,force_lev_1_1,1])	main	(interval[1,4,2,9,force_lev_1_1])	main
+(fXY[force_lev_1_3,force_lev_1_1,1])	main	equality1	(fXY[force_lev_1_3,force_lev_1_2,1])	main	(=[force_lev_1_2,force_lev_1_1])	main
+(fXY[force_lev_1_3,force_lev_1_2,1])	main	disintegration	!(>[force_lev_1_3](fXY[force_lev_1_3,force_lev_1_2,1])!(and0[2,force_lev_1_0,force_lev_1_3,9,10,force_lev_1_2,3,5]))	main
+!(>[force_lev_1_3](fXY[force_lev_1_3,force_lev_1_2,1])!(and0[2,force_lev_1_0,force_lev_1_3,9,10,force_lev_1_2,3,5]))	main	expansion	(existence2[force_lev_1_2,1,2,force_lev_1_0,9,10,3,5])	main
+(existence2[force_lev_1_2,1,2,force_lev_1_0,9,10,3,5])	main	disintegration	!(>[force_lev_1_2](interval[1,4,2,9,force_lev_1_2])!(existence2[force_lev_1_2,1,2,force_lev_1_0,9,10,3,5]))	main
+!(>[force_lev_1_2](interval[1,4,2,9,force_lev_1_2])!(existence2[force_lev_1_2,1,2,force_lev_1_0,9,10,3,5]))	main	expansion	(fold[1,3,4,5,force_lev_1_0,2,9,10])	main
+(fold[1,3,4,5,force_lev_1_0,2,9,10])	main	disintegration	!(>[force_lev_1_0](factSeq[1,3,4,2,6,9,force_lev_1_0])!(fold[1,3,4,5,force_lev_1_0,2,9,10]))	main
+(=[force_lev_1_2,force_lev_1_1])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,9,11])(=[10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,9,force_lev_1_1])	main	(interval[1,4,2,9,force_lev_1_2])	main
+(interval[1,4,2,9,force_lev_1_1])	main	disintegration	!(>[force_lev_1_1](interval[1,4,2,9,force_lev_1_1])!(fXY[force_lev_1_0,force_lev_1_1,1]))	main
+!(>[force_lev_1_1](interval[1,4,2,9,force_lev_1_1])!(fXY[force_lev_1_0,force_lev_1_1,1]))	main	expansion	(sequence[1,4,2,9,force_lev_1_0])	main
+(interval[1,4,2,9,force_lev_1_2])	main	disintegration	!(>[force_lev_1_2](interval[1,4,2,9,force_lev_1_2])!(existence2[force_lev_1_2,1,2,force_lev_1_0,9,10,3,5]))	main
+(factSeq[1,3,4,2,6,rec,int_0_lev_2_7])	main	disintegration	!(>[int_0_lev_2_7](limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_7])!(factSeq[1,3,4,2,6,rec,int_0_lev_2_7]))	main
+!(>[int_0_lev_2_7](limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_7])!(factSeq[1,3,4,2,6,rec,int_0_lev_2_7]))	main	expansion	(existence59[1,4,rec,force_lev_1_0,3,2,6])	main
+(existence59[1,4,rec,force_lev_1_0,3,2,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](factSeq[1,3,4,2,6,9,10])(>[11](in2[11,9,3])(existence59[1,4,11,10,3,2,6]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(factSeq[1,3,4,2,6,int_0_lev_2_0,force_lev_1_0])	main	(in2[rec,int_0_lev_2_0,3])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](factSeq[1,3,4,2,6,9,10])(>[11](in2[11,9,3])(existence59[1,4,11,10,3,2,6]))))	main	theorem
+(factSeq[1,3,4,2,6,int_0_lev_2_0,force_lev_1_0])	main	equality1	(factSeq[1,3,4,2,6,9,force_lev_1_0])	main	(=[9,int_0_lev_2_0])	main
+(=[9,int_0_lev_2_0])	main	symmetry of equality	(=[int_0_lev_2_0,9])	main
+(=[int_0_lev_2_0,9])	main	implication	(>[1,2](in2[1,2,u_force_lev_1_0])(>[](inSequence[u_1,1,u_3])(=[2,1])))	main	(in2[9,int_0_lev_2_0,force_lev_1_0])	main	(inSequence[1,9,3])	main
+(>[1,2](in2[1,2,u_force_lev_1_0])(>[](inSequence[u_1,1,u_3])(=[2,1])))	main	expansion	(implication7237[force_lev_1_0,1,3])	main
+(implication7237[force_lev_1_0,1,3])	main	disintegration	(&(&(sequence[1,4,2,9,force_lev_1_0])(in2[2,6,force_lev_1_0]))(implication7237[force_lev_1_0,1,3]))	main
+(in2[9,int_0_lev_2_0,force_lev_1_0])	main	disintegration	!(>[int_0_lev_2_0](in[int_0_lev_2_0,1])!(in2[9,int_0_lev_2_0,force_lev_1_0]))	main
+!(>[int_0_lev_2_0](in[int_0_lev_2_0,1])!(in2[9,int_0_lev_2_0,force_lev_1_0]))	main	expansion	(existence0[1,9,force_lev_1_0])	main
+(existence0[1,9,force_lev_1_0])	main	implication	(>[1](in[1,u_force_lev_1_1])(existence0[u_1,1,u_force_lev_1_0]))	main	(in[9,force_lev_1_1])	main
+(>[1](in[1,u_force_lev_1_1])(existence0[u_1,1,u_force_lev_1_0]))	main	expansion	(implication6[force_lev_1_1,1,force_lev_1_0])	main
+(implication6[force_lev_1_1,1,force_lev_1_0])	main	disintegration	(&(&(&(implication0[force_lev_1_0,force_lev_1_1])(implication1[force_lev_1_0,1]))(implication6[force_lev_1_1,1,force_lev_1_0]))(implication7[force_lev_1_1,force_lev_1_0]))	main
+(&(&(&(implication0[force_lev_1_0,force_lev_1_1])(implication1[force_lev_1_0,1]))(implication6[force_lev_1_1,1,force_lev_1_0]))(implication7[force_lev_1_1,force_lev_1_0]))	main	expansion	(fXY[force_lev_1_0,force_lev_1_1,1])	main
+(fXY[force_lev_1_0,force_lev_1_1,1])	main	disintegration	!(>[force_lev_1_1](interval[1,4,2,9,force_lev_1_1])!(fXY[force_lev_1_0,force_lev_1_1,1]))	main
+(in[9,force_lev_1_1])	main	equality1	(in[9,force_lev_1_2])	main	(=[force_lev_1_2,force_lev_1_1])	main
+(in[9,force_lev_1_2])	main	implication	(>[1,2](in2[1,2,u_force_lev_1_3])(in[1,u_force_lev_1_2]))	main	(in2[9,10,force_lev_1_3])	main
+(>[1,2](in2[1,2,u_force_lev_1_3])(in[1,u_force_lev_1_2]))	main	expansion	(implication0[force_lev_1_3,force_lev_1_2])	main
+(implication0[force_lev_1_3,force_lev_1_2])	main	disintegration	(&(&(&(implication0[force_lev_1_3,force_lev_1_2])(implication1[force_lev_1_3,1]))(implication6[force_lev_1_2,1,force_lev_1_3]))(implication7[force_lev_1_2,force_lev_1_3]))	main
+(&(&(&(implication0[force_lev_1_3,force_lev_1_2])(implication1[force_lev_1_3,1]))(implication6[force_lev_1_2,1,force_lev_1_3]))(implication7[force_lev_1_2,force_lev_1_3]))	main	expansion	(fXY[force_lev_1_3,force_lev_1_2,1])	main
+(in2[9,10,force_lev_1_3])	main	disintegration	(&(&(implication58[2,force_lev_1_0,force_lev_1_3])(in2[9,10,force_lev_1_3]))(implication59[force_lev_1_2,3,force_lev_1_3,force_lev_1_0,5]))	main
+(&(&(implication58[2,force_lev_1_0,force_lev_1_3])(in2[9,10,force_lev_1_3]))(implication59[force_lev_1_2,3,force_lev_1_3,force_lev_1_0,5]))	main	expansion	(and0[2,force_lev_1_0,force_lev_1_3,9,10,force_lev_1_2,3,5])	main
+(and0[2,force_lev_1_0,force_lev_1_3,9,10,force_lev_1_2,3,5])	main	disintegration	!(>[force_lev_1_3](fXY[force_lev_1_3,force_lev_1_2,1])!(and0[2,force_lev_1_0,force_lev_1_3,9,10,force_lev_1_2,3,5]))	main
+(inSequence[1,9,3])	main	implication	(>[]!(=[u_2,u_9])(inSequence[u_1,u_9,u_3]))	main	!(=[2,9])	main
+(>[]!(=[u_2,u_9])(inSequence[u_1,u_9,u_3]))	main	expansion	(implication5154[2,9,1,3])	main
+(implication5154[2,9,1,3])	main	disintegration	!(&!(inSequence[1,9,3])!(=[2,9]))	main
+!(&!(inSequence[1,9,3])!(=[2,9]))	main	expansion	(or0[1,9,3,2])	main
+(or0[1,9,3,2])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(or0[1,7,3,2])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in[9,1])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in[9,1])	main	disintegration	(&(&(&(&(implication41[force_lev_1_1,1,4,2])(implication42[force_lev_1_1,1,4,9]))(implication43[1,4,2,9,force_lev_1_1]))(in[2,1]))(in[9,1]))	main
+(&(&(&(&(implication41[force_lev_1_1,1,4,2])(implication42[force_lev_1_1,1,4,9]))(implication43[1,4,2,9,force_lev_1_1]))(in[2,1]))(in[9,1]))	main	expansion	(interval[1,4,2,9,force_lev_1_1])	main
+!(=[2,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](strictOrder[1,4,10,11])!(=[9,11]))))	main	(AnchorFTA[1,x2,3,4,5,x6,7,8])	main	(preorder[1,4,2,rec])	main	(strictOrder[1,4,rec,9])	main
+(AnchorFTA[1,x2,3,4,5,x6,7,8])	main	anchor handling	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,2,rec])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[1,4,2,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in[rec,1])	main
+(in[rec,1])	main	implication	(>[1,2](in2[1,2,u_3])(in[1,u_1]))	main	(in2[rec,9,3])	main
+(>[1,2](in2[1,2,u_3])(in[1,u_1]))	main	expansion	(implication0[3,1])	main
+(implication0[3,1])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main	expansion	(fXY[3,1,1])	main
+(fXY[3,1,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main	expansion	(NaturalNumbers[1,2,3,4,5])	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(strictOrder[1,4,rec,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[rec,9,3])	main
+(in2[rec,int_0_lev_2_0,3])	main	equality1	(in2[rec,9,3])	main	(=[9,int_0_lev_2_0])	main
+(implication58[2,int_0_lev_2_7,int_0_lev_2_11])	main	validity name	(in2[2,repl_lev_2_0,int_0_lev_2_11])	main_boundary_(implication58[2,int_0_lev_2_7,int_0_lev_2_11])
+(in2[2,repl_lev_2_0,int_0_lev_2_11])	main_boundary_(implication58[2,int_0_lev_2_7,int_0_lev_2_11])	equality1	(in2[2,6,int_0_lev_2_11])	main	(=[6,repl_lev_2_0])	main_boundary_(implication58[2,int_0_lev_2_7,int_0_lev_2_11])
+(in2[2,6,int_0_lev_2_11])	main	implication	(>[1](preorder[u_1,u_4,1,u_rec])(>[2](in2[1,2,u_force_lev_1_3])(in2[1,2,u_int_0_lev_2_11])))	main	(in2[2,6,force_lev_1_3])	main	(preorder[1,4,2,rec])	main
+(>[1](preorder[u_1,u_4,1,u_rec])(>[2](in2[1,2,u_force_lev_1_3])(in2[1,2,u_int_0_lev_2_11])))	main	expansion	(implication76[1,4,rec,force_lev_1_3,int_0_lev_2_11])	main
+(implication76[1,4,rec,force_lev_1_3,int_0_lev_2_11])	main	disintegration	(&(&(implication74[int_0_lev_2_11,1,4,rec])(implication75[int_0_lev_2_11,force_lev_1_3]))(implication76[1,4,rec,force_lev_1_3,int_0_lev_2_11]))	main
+(&(&(implication74[int_0_lev_2_11,1,4,rec])(implication75[int_0_lev_2_11,force_lev_1_3]))(implication76[1,4,rec,force_lev_1_3,int_0_lev_2_11]))	main	expansion	(limitSequence[1,4,rec,force_lev_1_3,int_0_lev_2_11])	main
+(limitSequence[1,4,rec,force_lev_1_3,int_0_lev_2_11])	main	disintegration	!(>[int_0_lev_2_11](limitSequence[1,4,rec,force_lev_1_3,int_0_lev_2_11])!(sequence[1,4,2,rec,int_0_lev_2_11]))	main
+(in2[2,6,force_lev_1_3])	main	implication	(>[1](in2[u_2,1,u_force_lev_1_0])(in2[u_2,1,u_force_lev_1_3]))	main	(in2[2,6,force_lev_1_0])	main
+(>[1](in2[u_2,1,u_force_lev_1_0])(in2[u_2,1,u_force_lev_1_3]))	main	expansion	(implication58[2,force_lev_1_0,force_lev_1_3])	main
+(implication58[2,force_lev_1_0,force_lev_1_3])	main	disintegration	(&(&(implication58[2,force_lev_1_0,force_lev_1_3])(in2[9,10,force_lev_1_3]))(implication59[force_lev_1_2,3,force_lev_1_3,force_lev_1_0,5]))	main
+(in2[2,6,force_lev_1_0])	main	disintegration	(&(&(sequence[1,4,2,9,force_lev_1_0])(in2[2,6,force_lev_1_0]))(implication7237[force_lev_1_0,1,3]))	main
+(=[6,repl_lev_2_0])	main_boundary_(implication58[2,int_0_lev_2_7,int_0_lev_2_11])	implication	(>[1](in[1,u_int_0_lev_2_10])(>[2](in2[1,2,u_int_0_lev_2_7])(>[3](in2[1,3,u_int_0_lev_2_7])(=[2,3]))))	main	(in2[2,6,int_0_lev_2_7])	main	(in2[2,repl_lev_2_0,int_0_lev_2_7])	main_boundary_(implication58[2,int_0_lev_2_7,int_0_lev_2_11])	(in[2,int_0_lev_2_10])	main
+(>[1](in[1,u_int_0_lev_2_10])(>[2](in2[1,2,u_int_0_lev_2_7])(>[3](in2[1,3,u_int_0_lev_2_7])(=[2,3]))))	main	expansion	(implication7[int_0_lev_2_10,int_0_lev_2_7])	main
+(implication7[int_0_lev_2_10,int_0_lev_2_7])	main	disintegration	(&(&(&(implication0[int_0_lev_2_7,int_0_lev_2_10])(implication1[int_0_lev_2_7,1]))(implication6[int_0_lev_2_10,1,int_0_lev_2_7]))(implication7[int_0_lev_2_10,int_0_lev_2_7]))	main
+(&(&(&(implication0[int_0_lev_2_7,int_0_lev_2_10])(implication1[int_0_lev_2_7,1]))(implication6[int_0_lev_2_10,1,int_0_lev_2_7]))(implication7[int_0_lev_2_10,int_0_lev_2_7]))	main	expansion	(fXY[int_0_lev_2_7,int_0_lev_2_10,1])	main
+(fXY[int_0_lev_2_7,int_0_lev_2_10,1])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](sequence[1,4,2,9,11])(fXY[11,10,1]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,rec,int_0_lev_2_10])	main	(sequence[1,4,2,rec,int_0_lev_2_7])	main
+(sequence[1,4,2,rec,int_0_lev_2_7])	main	disintegration	(&(&(sequence[1,4,2,rec,int_0_lev_2_7])(in2[2,6,int_0_lev_2_7]))(implication7237[int_0_lev_2_7,1,3]))	main
+(&(&(sequence[1,4,2,rec,int_0_lev_2_7])(in2[2,6,int_0_lev_2_7]))(implication7237[int_0_lev_2_7,1,3]))	main	expansion	(factSeq[1,3,4,2,6,rec,int_0_lev_2_7])	main
+(in2[2,6,int_0_lev_2_7])	main	disintegration	(&(&(sequence[1,4,2,rec,int_0_lev_2_7])(in2[2,6,int_0_lev_2_7]))(implication7237[int_0_lev_2_7,1,3]))	main
+(in2[2,repl_lev_2_0,int_0_lev_2_7])	main_boundary_(implication58[2,int_0_lev_2_7,int_0_lev_2_11])	premise element	(>[repl_lev_2_0](in2[2,repl_lev_2_0,int_0_lev_2_7])(in2[2,repl_lev_2_0,int_0_lev_2_11]))_integration_goal	main
+(>[repl_lev_2_0](in2[2,repl_lev_2_0,int_0_lev_2_7])(in2[2,repl_lev_2_0,int_0_lev_2_11]))_integration_goal	main	expansion for integration	(implication58[2,int_0_lev_2_7,int_0_lev_2_11])_integration_goal	main
+(in[2,int_0_lev_2_10])	main	disintegration	(&(in[2,int_0_lev_2_10])(in[6,1]))	main
+(&(in[2,int_0_lev_2_10])(in[6,1]))	main	expansion	(and20[2,int_0_lev_2_10,6,1])	main
+(and20[2,int_0_lev_2_10,6,1])	main	equality1	(and20[2,int_0_lev_2_8,6,1])	main	(=[int_0_lev_2_8,int_0_lev_2_10])	main
+(and20[2,int_0_lev_2_8,6,1])	main	implication	(>[1,2](in2[1,2,u_int_0_lev_2_7])(and20[1,u_int_0_lev_2_8,2,u_1]))	main	(in2[2,6,int_0_lev_2_7])	main
+(>[1,2](in2[1,2,u_int_0_lev_2_7])(and20[1,u_int_0_lev_2_8,2,u_1]))	main	implication grouping	(>[1,2](in2[1,2,u_int_0_lev_2_7])(in[1,u_int_0_lev_2_8]))	main	(>[1,2](in2[1,2,u_int_0_lev_2_7])(in[2,u_1]))	main
+(>[1,2](in2[1,2,u_int_0_lev_2_7])(in[1,u_int_0_lev_2_8]))	main	expansion	(implication0[int_0_lev_2_7,int_0_lev_2_8])	main
+(implication0[int_0_lev_2_7,int_0_lev_2_8])	main	disintegration	(&(&(&(implication0[int_0_lev_2_7,int_0_lev_2_8])(implication1[int_0_lev_2_7,1]))(implication6[int_0_lev_2_8,1,int_0_lev_2_7]))(implication7[int_0_lev_2_8,int_0_lev_2_7]))	main
+(&(&(&(implication0[int_0_lev_2_7,int_0_lev_2_8])(implication1[int_0_lev_2_7,1]))(implication6[int_0_lev_2_8,1,int_0_lev_2_7]))(implication7[int_0_lev_2_8,int_0_lev_2_7]))	main	expansion	(fXY[int_0_lev_2_7,int_0_lev_2_8,1])	main
+(fXY[int_0_lev_2_7,int_0_lev_2_8,1])	main	disintegration	!(>[int_0_lev_2_8](interval[1,4,2,rec,int_0_lev_2_8])!(fXY[int_0_lev_2_7,int_0_lev_2_8,1]))	main
+!(>[int_0_lev_2_8](interval[1,4,2,rec,int_0_lev_2_8])!(fXY[int_0_lev_2_7,int_0_lev_2_8,1]))	main	expansion	(sequence[1,4,2,rec,int_0_lev_2_7])	main
+(>[1,2](in2[1,2,u_int_0_lev_2_7])(in[2,u_1]))	main	expansion	(implication1[int_0_lev_2_7,1])	main
+(implication1[int_0_lev_2_7,1])	main	disintegration	(&(&(&(implication0[int_0_lev_2_7,int_0_lev_2_8])(implication1[int_0_lev_2_7,1]))(implication6[int_0_lev_2_8,1,int_0_lev_2_7]))(implication7[int_0_lev_2_8,int_0_lev_2_7]))	main
+(=[int_0_lev_2_8,int_0_lev_2_10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,9,11])(=[10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,rec,int_0_lev_2_10])	main	(interval[1,4,2,rec,int_0_lev_2_8])	main
+(interval[1,4,2,rec,int_0_lev_2_8])	main	disintegration	!(>[int_0_lev_2_8](interval[1,4,2,rec,int_0_lev_2_8])!(fXY[int_0_lev_2_7,int_0_lev_2_8,1]))	main
+(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	main	validity name	(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1](preorder[u_1,u_4,1,u_rec])(>[2](in2[1,2,u_force_lev_1_3])(in2[1,2,u_int_0_lev_2_11])))	main	(in2[repl_lev_2_2,repl_lev_2_5,force_lev_1_3])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	(preorder[1,4,repl_lev_2_2,rec])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(in2[repl_lev_2_2,repl_lev_2_5,force_lev_1_3])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1](in[1,u_force_lev_1_1])(>[2](in2[1,2,u_3])(>[](in[2,u_force_lev_1_1])(>[3](in2[1,3,u_force_lev_1_3])(>[4](in2[2,4,u_force_lev_1_0])(>[5](in3[3,4,5,u_5])(in2[2,5,u_force_lev_1_3])))))))	main	(in2[repl_lev_2_1,repl_lev_2_2,3])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	(in2[repl_lev_2_1,repl_lev_2_3,force_lev_1_3])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	(in2[repl_lev_2_2,repl_lev_2_4,force_lev_1_0])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	(in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	(in[repl_lev_2_1,force_lev_1_1])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	(in[repl_lev_2_2,force_lev_1_1])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(>[1](in[1,u_force_lev_1_1])(>[2](in2[1,2,u_3])(>[](in[2,u_force_lev_1_1])(>[3](in2[1,3,u_force_lev_1_3])(>[4](in2[2,4,u_force_lev_1_0])(>[5](in3[3,4,5,u_5])(in2[2,5,u_force_lev_1_3])))))))	main	expansion	(implication59[force_lev_1_1,3,force_lev_1_3,force_lev_1_0,5])	main
+(implication59[force_lev_1_1,3,force_lev_1_3,force_lev_1_0,5])	main	equality1	(implication59[force_lev_1_2,3,force_lev_1_3,force_lev_1_0,5])	main	(=[force_lev_1_2,force_lev_1_1])	main
+(implication59[force_lev_1_2,3,force_lev_1_3,force_lev_1_0,5])	main	disintegration	(&(&(implication58[2,force_lev_1_0,force_lev_1_3])(in2[9,10,force_lev_1_3]))(implication59[force_lev_1_2,3,force_lev_1_3,force_lev_1_0,5]))	main
+(in2[repl_lev_2_1,repl_lev_2_2,3])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	premise element	(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main
+(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main	expansion for integration	(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])_integration_goal	main
+(in2[repl_lev_2_1,repl_lev_2_3,force_lev_1_3])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1,2](in2[1,2,u_int_0_lev_2_11])(in2[1,2,u_force_lev_1_3]))	main	(in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(>[1,2](in2[1,2,u_int_0_lev_2_11])(in2[1,2,u_force_lev_1_3]))	main	expansion	(implication75[int_0_lev_2_11,force_lev_1_3])	main
+(implication75[int_0_lev_2_11,force_lev_1_3])	main	disintegration	(&(&(implication74[int_0_lev_2_11,1,4,rec])(implication75[int_0_lev_2_11,force_lev_1_3]))(implication76[1,4,rec,force_lev_1_3,int_0_lev_2_11]))	main
+(in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	premise element	(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main
+(in2[repl_lev_2_2,repl_lev_2_4,force_lev_1_0])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1,2](in2[1,2,u_int_0_lev_2_7])(in2[1,2,u_force_lev_1_0]))	main	(in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(>[1,2](in2[1,2,u_int_0_lev_2_7])(in2[1,2,u_force_lev_1_0]))	main	expansion	(implication75[int_0_lev_2_7,force_lev_1_0])	main
+(implication75[int_0_lev_2_7,force_lev_1_0])	main	disintegration	(&(&(implication74[int_0_lev_2_7,1,4,rec])(implication75[int_0_lev_2_7,force_lev_1_0]))(implication76[1,4,rec,force_lev_1_0,int_0_lev_2_7]))	main
+(&(&(implication74[int_0_lev_2_7,1,4,rec])(implication75[int_0_lev_2_7,force_lev_1_0]))(implication76[1,4,rec,force_lev_1_0,int_0_lev_2_7]))	main	expansion	(limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_7])	main
+(limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_7])	main	disintegration	!(>[int_0_lev_2_7](limitSequence[1,4,rec,force_lev_1_0,int_0_lev_2_7])!(factSeq[1,3,4,2,6,rec,int_0_lev_2_7]))	main
+(in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	premise element	(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main
+(in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	premise element	(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main
+(in[repl_lev_2_1,force_lev_1_1])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	disintegration	(&(in[repl_lev_2_1,force_lev_1_1])(preorder[1,4,repl_lev_2_1,rec]))	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(&(in[repl_lev_2_1,force_lev_1_1])(preorder[1,4,repl_lev_2_1,rec]))	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	expansion	(and22[repl_lev_2_1,force_lev_1_1,1,4,rec])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(and22[repl_lev_2_1,force_lev_1_1,1,4,rec])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1](in[1,u_int_0_lev_2_10])(and22[1,u_force_lev_1_1,u_1,u_4,u_rec]))	main	(in[repl_lev_2_1,int_0_lev_2_10])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(>[1](in[1,u_int_0_lev_2_10])(and22[1,u_force_lev_1_1,u_1,u_4,u_rec]))	main	expansion	(implication198[int_0_lev_2_10,force_lev_1_1,1,4,rec])	main
+(implication198[int_0_lev_2_10,force_lev_1_1,1,4,rec])	main	equality1	(implication198[int_0_lev_2_13,force_lev_1_1,1,4,rec])	main	(=[int_0_lev_2_13,int_0_lev_2_10])	main
+(implication198[int_0_lev_2_13,force_lev_1_1,1,4,rec])	main	compilation	(>[1](in[1,u_int_0_lev_2_13])(and22[1,u_force_lev_1_1,u_1,u_4,u_rec]))	main
+(>[1](in[1,u_int_0_lev_2_13])(and22[1,u_force_lev_1_1,u_1,u_4,u_rec]))	main	implication grouping	(>[1](in[1,u_int_0_lev_2_13])(in[1,u_force_lev_1_1]))	main	(>[1](in[1,u_int_0_lev_2_13])(preorder[u_1,u_4,1,u_rec]))	main
+(>[1](in[1,u_int_0_lev_2_13])(in[1,u_force_lev_1_1]))	main	expansion	(subset[int_0_lev_2_13,force_lev_1_1])	main
+(subset[int_0_lev_2_13,force_lev_1_1])	main	disintegration	(&(&(subset[int_0_lev_2_13,force_lev_1_1])(implication42[int_0_lev_2_13,1,4,rec]))(implication79[force_lev_1_1,1,4,rec,int_0_lev_2_13]))	main
+(&(&(subset[int_0_lev_2_13,force_lev_1_1])(implication42[int_0_lev_2_13,1,4,rec]))(implication79[force_lev_1_1,1,4,rec,int_0_lev_2_13]))	main	expansion	(limitSet[1,4,force_lev_1_1,rec,int_0_lev_2_13])	main
+(limitSet[1,4,force_lev_1_1,rec,int_0_lev_2_13])	main	disintegration	!(>[int_0_lev_2_13](limitSet[1,4,force_lev_1_1,rec,int_0_lev_2_13])!(interval[1,4,2,rec,int_0_lev_2_13]))	main
+!(>[int_0_lev_2_13](limitSet[1,4,force_lev_1_1,rec,int_0_lev_2_13])!(interval[1,4,2,rec,int_0_lev_2_13]))	main	expansion	(existence7[1,4,force_lev_1_1,rec,2])	main
+(existence7[1,4,force_lev_1_1,rec,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](interval[1,4,2,10,11])(existence7[1,4,11,9,2]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(in2[rec,9,3])	main	(interval[1,4,2,9,force_lev_1_1])	main
+(>[1](in[1,u_int_0_lev_2_13])(preorder[u_1,u_4,1,u_rec]))	main	expansion	(implication42[int_0_lev_2_13,1,4,rec])	main
+(implication42[int_0_lev_2_13,1,4,rec])	main	disintegration	(&(&(subset[int_0_lev_2_13,force_lev_1_1])(implication42[int_0_lev_2_13,1,4,rec]))(implication79[force_lev_1_1,1,4,rec,int_0_lev_2_13]))	main
+(=[int_0_lev_2_13,int_0_lev_2_10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,9,11])(=[10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,rec,int_0_lev_2_10])	main	(interval[1,4,2,rec,int_0_lev_2_13])	main
+(interval[1,4,2,rec,int_0_lev_2_13])	main	disintegration	!(>[int_0_lev_2_13](limitSet[1,4,force_lev_1_1,rec,int_0_lev_2_13])!(interval[1,4,2,rec,int_0_lev_2_13]))	main
+(in[repl_lev_2_1,int_0_lev_2_10])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	premise element	(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main
+(in[repl_lev_2_2,force_lev_1_1])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	disintegration	(&(in[repl_lev_2_2,force_lev_1_1])(preorder[1,4,repl_lev_2_2,rec]))	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(&(in[repl_lev_2_2,force_lev_1_1])(preorder[1,4,repl_lev_2_2,rec]))	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	expansion	(and22[repl_lev_2_2,force_lev_1_1,1,4,rec])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(and22[repl_lev_2_2,force_lev_1_1,1,4,rec])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1](in[1,u_int_0_lev_2_10])(and22[1,u_force_lev_1_1,u_1,u_4,u_rec]))	main	(in[repl_lev_2_2,int_0_lev_2_10])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(in[repl_lev_2_2,int_0_lev_2_10])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	premise element	(>[repl_lev_2_1](in[repl_lev_2_1,int_0_lev_2_10])(>[repl_lev_2_2](in2[repl_lev_2_1,repl_lev_2_2,3])(>[](in[repl_lev_2_2,int_0_lev_2_10])(>[repl_lev_2_3](in2[repl_lev_2_1,repl_lev_2_3,int_0_lev_2_11])(>[repl_lev_2_4](in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])(>[repl_lev_2_5](in3[repl_lev_2_3,repl_lev_2_4,repl_lev_2_5,5])(in2[repl_lev_2_2,repl_lev_2_5,int_0_lev_2_11])))))))_integration_goal	main
+(preorder[1,4,repl_lev_2_2,rec])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])	implication	(>[1,2](in2[1,2,u_int_0_lev_2_7])(preorder[u_1,u_4,1,u_rec]))	main	(in2[repl_lev_2_2,repl_lev_2_4,int_0_lev_2_7])	main_boundary_(implication59[int_0_lev_2_10,3,int_0_lev_2_11,int_0_lev_2_7,5])
+(>[1,2](in2[1,2,u_int_0_lev_2_7])(preorder[u_1,u_4,1,u_rec]))	main	expansion	(implication74[int_0_lev_2_7,1,4,rec])	main
+(implication74[int_0_lev_2_7,1,4,rec])	main	disintegration	(&(&(implication74[int_0_lev_2_7,1,4,rec])(implication75[int_0_lev_2_7,force_lev_1_0]))(implication76[1,4,rec,force_lev_1_0,int_0_lev_2_7]))	main
+(in2[rec,10,int_0_lev_2_11])	main_boundary_contradiction_(preorder[1,4,6,10])	equality1	(in2[rec,int_1_lev_2_14,int_0_lev_2_11])	main	(=[int_1_lev_2_14,10])	main_boundary_contradiction_(preorder[1,4,6,10])
+(in2[rec,int_1_lev_2_14,int_0_lev_2_11])	main	disintegration	!(>[int_1_lev_2_14](in[int_1_lev_2_14,1])!(in2[rec,int_1_lev_2_14,int_0_lev_2_11]))	main
+!(>[int_1_lev_2_14](in[int_1_lev_2_14,1])!(in2[rec,int_1_lev_2_14,int_0_lev_2_11]))	main	expansion	(existence0[1,rec,int_0_lev_2_11])	main
+(existence0[1,rec,int_0_lev_2_11])	main	implication	(>[1](in[1,u_int_0_lev_2_10])(existence0[u_1,1,u_int_0_lev_2_11]))	main	(in[rec,int_0_lev_2_10])	main
+(>[1](in[1,u_int_0_lev_2_10])(existence0[u_1,1,u_int_0_lev_2_11]))	main	expansion	(implication6[int_0_lev_2_10,1,int_0_lev_2_11])	main
+(implication6[int_0_lev_2_10,1,int_0_lev_2_11])	main	disintegration	(&(&(&(implication0[int_0_lev_2_11,int_0_lev_2_10])(implication1[int_0_lev_2_11,1]))(implication6[int_0_lev_2_10,1,int_0_lev_2_11]))(implication7[int_0_lev_2_10,int_0_lev_2_11]))	main
+(&(&(&(implication0[int_0_lev_2_11,int_0_lev_2_10])(implication1[int_0_lev_2_11,1]))(implication6[int_0_lev_2_10,1,int_0_lev_2_11]))(implication7[int_0_lev_2_10,int_0_lev_2_11]))	main	expansion	(fXY[int_0_lev_2_11,int_0_lev_2_10,1])	main
+(in[rec,int_0_lev_2_10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(in[9,10])))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,rec,int_0_lev_2_10])	main
+(=[int_1_lev_2_14,10])	main_boundary_contradiction_(preorder[1,4,6,10])	equality2	(=[int_1_lev_2_14,2])	main_boundary_contradiction_(preorder[1,4,6,10])	(=[2,10])	main_boundary_contradiction_(preorder[1,4,6,10])
+(=[int_1_lev_2_14,2])	main_boundary_contradiction_(preorder[1,4,6,10])	implication	(>[]!(preorder[u_1,u_4,u_9,u_2])(=[u_int_1_lev_2_14,u_2]))	main_boundary_contradiction_(preorder[1,4,6,10])	!(preorder[1,4,9,2])	main
+(>[]!(preorder[u_1,u_4,u_9,u_2])(=[u_int_1_lev_2_14,u_2]))	main_boundary_contradiction_(preorder[1,4,6,10])	expansion	(implication5451[1,4,9,2,int_1_lev_2_14])	main_boundary_contradiction_(preorder[1,4,6,10])
+(implication5451[1,4,9,2,int_1_lev_2_14])	main_boundary_contradiction_(preorder[1,4,6,10])	disintegration	!(&!(=[int_1_lev_2_14,2])!(preorder[1,4,9,2]))	main_boundary_contradiction_(preorder[1,4,6,10])
+!(&!(=[int_1_lev_2_14,2])!(preorder[1,4,9,2]))	main_boundary_contradiction_(preorder[1,4,6,10])	expansion	(or7[int_1_lev_2_14,2,1,4,9])	main_boundary_contradiction_(preorder[1,4,6,10])
+(or7[int_1_lev_2_14,2,1,4,9])	main_boundary_contradiction_(preorder[1,4,6,10])	equality1	(or7[int_1_lev_2_14,10,1,4,9])	main	(=[10,2])	main_boundary_contradiction_(preorder[1,4,6,10])
+(or7[int_1_lev_2_14,10,1,4,9])	main	equality1	(or7[int_1_lev_2_14,it_0_lev_2_20,1,4,9])	main	(=[it_0_lev_2_20,10])	main
+(or7[int_1_lev_2_14,it_0_lev_2_20,1,4,9])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(or7[8,9,1,4,7])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,int_1_lev_2_14,it_0_lev_2_20,5])	main
+(in3[9,int_1_lev_2_14,it_0_lev_2_20,5])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(in3[8,7,9,5])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[int_1_lev_2_14,9,it_0_lev_2_20,5])	main
+(in3[int_1_lev_2_14,9,it_0_lev_2_20,5])	main	disintegration	!(>[it_0_lev_2_20](in[it_0_lev_2_20,1])!(in3[int_1_lev_2_14,9,it_0_lev_2_20,5]))	main
+!(>[it_0_lev_2_20](in[it_0_lev_2_20,1])!(in3[int_1_lev_2_14,9,it_0_lev_2_20,5]))	main	expansion	(existence1[1,int_1_lev_2_14,9,5])	main
+(existence1[1,int_1_lev_2_14,9,5])	main	implication	(>[1](in[1,u_1])(>[2](in[2,u_1])(existence1[u_1,1,2,u_5])))	main	(in[9,1])	main	(in[int_1_lev_2_14,1])	main
+(>[1](in[1,u_1])(>[2](in[2,u_1])(existence1[u_1,1,2,u_5])))	main	expansion	(implication18[1,1,1,5])	main
+(implication18[1,1,1,5])	main	disintegration	(&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main
+(&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main	expansion	(fXYZ[5,1,1,1])	main
+(fXYZ[5,1,1,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(in[int_1_lev_2_14,1])	main	disintegration	!(>[int_1_lev_2_14](in[int_1_lev_2_14,1])!(in2[rec,int_1_lev_2_14,int_0_lev_2_11]))	main
+(=[it_0_lev_2_20,10])	main	implication	(>[1](in[1,u_force_lev_1_1])(>[2](in2[1,2,u_force_lev_1_3])(>[3](in2[1,3,u_force_lev_1_3])(=[2,3]))))	main	(in2[9,10,force_lev_1_3])	main	(in2[9,it_0_lev_2_20,force_lev_1_3])	main	(in[9,force_lev_1_1])	main
+(>[1](in[1,u_force_lev_1_1])(>[2](in2[1,2,u_force_lev_1_3])(>[3](in2[1,3,u_force_lev_1_3])(=[2,3]))))	main	expansion	(implication7[force_lev_1_1,force_lev_1_3])	main
+(implication7[force_lev_1_1,force_lev_1_3])	main	equality1	(implication7[force_lev_1_2,force_lev_1_3])	main	(=[force_lev_1_2,force_lev_1_1])	main
+(implication7[force_lev_1_2,force_lev_1_3])	main	disintegration	(&(&(&(implication0[force_lev_1_3,force_lev_1_2])(implication1[force_lev_1_3,1]))(implication6[force_lev_1_2,1,force_lev_1_3]))(implication7[force_lev_1_2,force_lev_1_3]))	main
+(in2[9,it_0_lev_2_20,force_lev_1_3])	main	implication	(>[1](in[1,u_force_lev_1_1])(>[2](in2[1,2,u_3])(>[](in[2,u_force_lev_1_1])(>[3](in2[1,3,u_force_lev_1_3])(>[4](in2[2,4,u_force_lev_1_0])(>[5](in3[3,4,5,u_5])(in2[2,5,u_force_lev_1_3])))))))	main	(in2[9,int_0_lev_2_0,force_lev_1_0])	main	(in2[rec,9,3])	main	(in2[rec,int_1_lev_2_14,force_lev_1_3])	main	(in3[int_1_lev_2_14,int_0_lev_2_0,it_0_lev_2_20,5])	main	(in[9,force_lev_1_1])	main	(in[rec,force_lev_1_1])	main
+(in2[rec,int_1_lev_2_14,force_lev_1_3])	main	implication	(>[1,2](in2[1,2,u_int_0_lev_2_11])(in2[1,2,u_force_lev_1_3]))	main	(in2[rec,int_1_lev_2_14,int_0_lev_2_11])	main
+(in3[int_1_lev_2_14,int_0_lev_2_0,it_0_lev_2_20,5])	main	equality1	(in3[int_1_lev_2_14,9,it_0_lev_2_20,5])	main	(=[9,int_0_lev_2_0])	main
+(in[rec,force_lev_1_1])	main	implication	(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_9])(in[1,u_force_lev_1_1])))	main	(preorder[1,4,2,rec])	main	(preorder[1,4,rec,9])	main
+(>[1](preorder[u_1,u_4,u_2,1])(>[](preorder[u_1,u_4,1,u_9])(in[1,u_force_lev_1_1])))	main	expansion	(implication43[1,4,2,9,force_lev_1_1])	main
+(implication43[1,4,2,9,force_lev_1_1])	main	disintegration	(&(&(&(&(implication41[force_lev_1_1,1,4,2])(implication42[force_lev_1_1,1,4,9]))(implication43[1,4,2,9,force_lev_1_1]))(in[2,1]))(in[9,1]))	main
+(preorder[1,4,rec,9])	main	disintegration	(&(preorder[1,4,rec,9])!(=[rec,9]))	main
+(&(preorder[1,4,rec,9])!(=[rec,9]))	main	expansion	(strictOrder[1,4,rec,9])	main
+(=[10,2])	main_boundary_contradiction_(preorder[1,4,6,10])	symmetry of equality	(=[2,10])	main_boundary_contradiction_(preorder[1,4,6,10])
+(=[2,10])	main_boundary_contradiction_(preorder[1,4,6,10])	implication	(>[]!(preorder[u_1,u_4,u_6,u_10])(=[u_2,u_10]))	main	!(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])
+(>[]!(preorder[u_1,u_4,u_6,u_10])(=[u_2,u_10]))	main	expansion	(implication5451[1,4,6,10,2])	main
+(implication5451[1,4,6,10,2])	main	disintegration	!(&!(=[2,10])!(preorder[1,4,6,10]))	main
+!(&!(=[2,10])!(preorder[1,4,6,10]))	main	expansion	(or7[2,10,1,4,6])	main
+(or7[2,10,1,4,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(or7[2,9,1,4,6])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in[10,1])	main
+(in[10,1])	main	implication	(>[1,2](in2[1,2,u_force_lev_1_3])(in[2,u_1]))	main	(in2[9,10,force_lev_1_3])	main
+(>[1,2](in2[1,2,u_force_lev_1_3])(in[2,u_1]))	main	expansion	(implication1[force_lev_1_3,1])	main
+(implication1[force_lev_1_3,1])	main	disintegration	(&(&(&(implication0[force_lev_1_3,force_lev_1_2])(implication1[force_lev_1_3,1]))(implication6[force_lev_1_2,1,force_lev_1_3]))(implication7[force_lev_1_2,force_lev_1_3]))	main
+!(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])	task formulation
+!(preorder[1,4,9,2])	main	implication	(>[]!(=[u_9,u_2])!(preorder[u_1,u_4,u_9,u_2]))	main	!(=[9,2])	main
+(>[]!(=[u_9,u_2])!(preorder[u_1,u_4,u_9,u_2]))	main	disintegration	!(&(preorder[1,4,9,2])!(=[9,2]))	main
+!(&(preorder[1,4,9,2])!(=[9,2]))	main	expansion	!(strictOrder[1,4,9,2])	main
+!(strictOrder[1,4,9,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](strictOrder[1,4,9,10])!(strictOrder[1,4,10,9])))	main	(AnchorFTA[1,x2,3,4,5,x6,7,8])	main	(strictOrder[1,4,2,9])	main
+(strictOrder[1,4,2,9])	main	implication	(>[]!(=[u_2,u_9])(strictOrder[u_1,u_4,u_2,u_9]))	main	!(=[2,9])	main
+(>[]!(=[u_2,u_9])(strictOrder[u_1,u_4,u_2,u_9]))	main	expansion	(implication6811[2,9,1,4])	main
+(implication6811[2,9,1,4])	main	disintegration	!(&!(=[2,9])!(strictOrder[1,4,2,9]))	main
+!(&!(=[2,9])!(strictOrder[1,4,2,9]))	main	expansion	(or15[2,9,1,4])	main
+(or15[2,9,1,4])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or15[9,10,1,4])))	main	(AnchorFTA[1,x2,3,4,5,x6,7,8])	main	(preorder[1,4,2,9])	main
+(preorder[1,4,2,9])	main	disintegration	(&(preorder[1,4,2,2])(preorder[1,4,2,9]))	main
+(&(preorder[1,4,2,2])(preorder[1,4,2,9]))	main	expansion	(and12[1,4,2,2,9])	main
+(and12[1,4,2,2,9])	main	implication	(>[1](in[1,u_force_lev_1_1])(and12[u_1,u_4,u_2,1,u_9]))	main	(in[2,force_lev_1_1])	main
+(>[1](in[1,u_force_lev_1_1])(and12[u_1,u_4,u_2,1,u_9]))	main	implication grouping	(>[1](in[1,u_force_lev_1_1])(preorder[u_1,u_4,u_2,1]))	main	(>[1](in[1,u_force_lev_1_1])(preorder[u_1,u_4,1,u_9]))	main
+(>[1](in[1,u_force_lev_1_1])(preorder[u_1,u_4,u_2,1]))	main	expansion	(implication41[force_lev_1_1,1,4,2])	main
+(implication41[force_lev_1_1,1,4,2])	main	disintegration	(&(&(&(&(implication41[force_lev_1_1,1,4,2])(implication42[force_lev_1_1,1,4,9]))(implication43[1,4,2,9,force_lev_1_1]))(in[2,1]))(in[9,1]))	main
+(>[1](in[1,u_force_lev_1_1])(preorder[u_1,u_4,1,u_9]))	main	expansion	(implication42[force_lev_1_1,1,4,9])	main
+(implication42[force_lev_1_1,1,4,9])	main	disintegration	(&(&(&(&(implication41[force_lev_1_1,1,4,2])(implication42[force_lev_1_1,1,4,9]))(implication43[1,4,2,9,force_lev_1_1]))(in[2,1]))(in[9,1]))	main
+(in[2,force_lev_1_1])	main	implication	(>[1,2](in2[1,2,u_force_lev_1_0])(in[1,u_force_lev_1_1]))	main	(in2[2,6,force_lev_1_0])	main
+(>[1,2](in2[1,2,u_force_lev_1_0])(in[1,u_force_lev_1_1]))	main	expansion	(implication0[force_lev_1_0,force_lev_1_1])	main
+(implication0[force_lev_1_0,force_lev_1_1])	main	disintegration	(&(&(&(implication0[force_lev_1_0,force_lev_1_1])(implication1[force_lev_1_0,1]))(implication6[force_lev_1_1,1,force_lev_1_0]))(implication7[force_lev_1_1,force_lev_1_0]))	main
+!(=[9,2])	main	symmetry of inequality	!(=[2,9])	main
+!(preorder[1,4,6,2])	main_boundary_contradiction_(preorder[1,4,6,10])	equality1	!(preorder[1,4,6,10])	main_boundary_contradiction_(preorder[1,4,6,10])	(=[10,2])	main_boundary_contradiction_(preorder[1,4,6,10])

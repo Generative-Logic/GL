@@ -417,14 +417,17 @@ suite count or runtime is not a current performance guarantee.
 ## Proof-HTML browser tests
 
 `.scripts/html_browser_tests.py --book files/runs/main` (a run's folder) tests the generated proof books in headless
-Chrome without any agent; AGENTS.md (*Proof HTML browser tests*) makes it mandatory after
-every proof-HTML change, run through the shared queue as a test step.
+Chrome without any agent; AGENTS.md (*Proof HTML browser tests*, Rule 47) runs it in every release
+preparation, through the shared queue as a test step, and never at a landing.
 
 - **Driver.** `.scripts/html_browser_cdp.py` starts Chrome with its own profile under the
  run directory, reads the DevTools port from `DevToolsActivePort`, acts only through
  real input events (`Input.dispatchMouseEvent` / `dispatchKeyEvent`, history, tabs,
  viewport and zoom emulation) and hit-tests every click. JavaScript only observes.
  Chrome is closed through `Browser.close`, so its helper processes exit in order.
+ Before every start the driver stores in the profile that the Windows account has a password
+ (`save_password_check`). Chrome started without that answer tries to sign in to Windows with
+ an empty password, and ten failed sign-ins within ten minutes lock the user's account.
 - **Examples.** Chosen from the book itself: the longest and shortest proofs by
  `data-proof-steps`, blocks by `data-block-kind`, citations by their targets; never
  fixed chapter numbers.
@@ -528,7 +531,11 @@ The export fixture also writes through `projectRoot`, which is derived from
 the executable location. It therefore runs one selected test in a copied native
 executable/configuration tree. `GL_UNIT_TEST_ONLY` selects that child test;
 `GL_ISOLATED_EXPORT_ROOT` identifies its private deployment. The child inherits
-the parent's selected test backend and not its worker slot. Ordinary unit-test
+the parent's selected test backend and not its worker slot; on Windows,
+`runInIsolatedProject` launches the child with `CreateProcessW` and a Unicode
+environment block (mirroring `test_harness.cpp` and avoiding the C runtime
+`_spawnve` access violation when the inherited environment has no `=X:` drive
+entries). Ordinary unit-test
 entry points still select the full suite, and production path resolution and
 writers remain unchanged. The worker trees of the gate give every worker the
 same isolation from the live tree and from the other workers.

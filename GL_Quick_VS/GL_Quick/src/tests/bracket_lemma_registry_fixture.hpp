@@ -16,7 +16,7 @@ struct BracketLemmaRegistryFixture {
 static void clear() {
     BracketLemmaRegistry& registry = BracketLemmaRegistry::instance();
     std::lock_guard<std::mutex> lock(registry.mutex_);
-    registry.count_.store(0, std::memory_order_release);
+    registry.lemmas_.reset();
 }
 };
 

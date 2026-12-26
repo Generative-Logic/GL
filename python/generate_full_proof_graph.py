@@ -16,7 +16,6 @@ Generates a set of HTML proof pages:
 Each theorem tuple is now (theorem_name:str, method:str, var_name:str).
 Default output directory: full_proof_graph
 """
-import copy
 import json
 import os
 import html
@@ -252,6 +251,11 @@ TAG_DESCRIPTIONS = {
         "From !(=[a,b]), the symmetric inequality !(=[b,a]) is derived. "
         "The mirror of <i>symmetry of equality</i> for negated equality: "
         "equality is symmetric, and so is its negation."
+    ),
+    "equality contraposition": (
+        "Equality contraposition",
+        "From (P[...,a,...]) and !(P[...,b,...]) differing at one slot, "
+        "the negated equality !(=[a,b]) is derived."
     ),
     "recursion": (
         "Induction-hypothesis seeding",
@@ -582,12 +586,34 @@ def _strip_i_prefix(expr: str) -> str:
 
 # Extract top-level constituent expression names for GL binary display
 _EXPR_NAME_RE = re.compile(r'\(([A-Za-z_][A-Za-z0-9_]*)\[')
+_BRACKET_RE = re.compile(r'\[([^\]]*)\]')
 
+
+@lru_cache(maxsize=16384)
 def _extract_expr_parts(expr: str) -> str:
     """Extract unique expression names (e.g. 'in2', 'in3', 'AnchorPeano') from an expression.
     Returns comma-separated string of names that exist in the GL binary map."""
     names = list(dict.fromkeys(_EXPR_NAME_RE.findall(expr)))  # unique, order-preserving
     return ','.join(names) if names else ''
+
+
+@lru_cache(maxsize=16384)
+def _mpl_clickable_html(expression: str) -> str:
+    """
+    @brief Render and cache an interactive MPL span without witness emphasis.
+    @details Escapes the canonical expression, attaches comma-joined constituent
+    names from `_extract_expr_parts`, and strips `i`-prefixes from anchor
+    numerals in the displayed text while preserving raw formal `data-text`.
+    @param expression Exact formal expression.
+    @return Escaped interactive MPL span.
+    """
+    escaped = html.escape(expression, quote=True)
+    parts = html.escape(_extract_expr_parts(expression), quote=True)
+    shown = html.escape(_strip_i_prefix(expression))
+    return (
+        f'<span class="clickable" data-text="{escaped}" data-parts="{parts}">'
+        f'{shown}</span>'
+    )
 
 
 def _space_commas(s: str) -> str:
@@ -800,29 +826,30 @@ def _subproof_title_reading(info: dict) -> str:
     return ""
 
 
-def _format_validity_tag(validity: str, namespace_anchor_map: dict | None = None) -> str:
-    if not validity:
-        return ""
+@lru_cache(maxsize=4096)
+def _format_validity_tag_cached(validity: str) -> str:
+    """
+    @brief Render and cache an unclickable `<span class="validity-tag">...</span>` label.
+    @details Strips anchor `i`-prefixes, escapes HTML, inserts `<wbr>` before
+    each `_boundary_` segment so long nested scopes wrap cleanly, and retains
+    single enclosing parentheses.
+    @param validity Non-empty scope string.
+    @return Formatted validity-tag HTML fragment.
+    """
     raw = validity.strip()
-    # Strip the `i`-prefix from anchor element names for display
-    # consistency with how regular expressions are rendered (e.g.
-    # `i0`/`i1` -> `0`/`1`). Pre-fix the namespace strings showed
-    # raw `i0`, `i1`, ... while the regular expressions rendered as
-    # `0`, `1`, .... Same `_strip_i_prefix` regex used for both.
     display = _strip_i_prefix(raw)
-    # A nested scope name is one long token; it may break before each scope
-    # segment (never inside one), so deep cards scroll no row sideways.
     esc = html.escape(display).replace("_boundary_", "<wbr>_boundary_")
     if display.startswith("(") and display.endswith(")"):
         body = f'<span class="validity-tag">{esc}</span>'
     else:
         body = f'<span class="validity-tag">({esc})</span>'
-    # Every namespace renders unclickable, matching `(main)`. The
-    # `namespace_anchor_map` parameter is accepted for callsite
-    # compatibility but intentionally ignored — the prior subproof-
-    # cross-link path turned non-main namespaces into `<a ns-jump>`
-    # links, which the user wants gone.
     return f' {body}'
+
+
+def _format_validity_tag(validity: str, namespace_anchor_map: dict | None = None) -> str:
+    if not validity:
+        return ""
+    return _format_validity_tag_cached(validity)
 
 
 def format_stack_entries(stack, prefix='', cursor_index=None, reverse_entries=True, external_anchor_map=None, goal_key_norm=None, global_counter=None, global_total=None, namespace_anchor_map=None, chapter_ns_map=None, entry_indices=None, highlight_position=None, local_anchor_map=None):
@@ -1783,7 +1810,7 @@ def _partition_stack_subproofs(stack: list[list[str]],
             continue
         primary_ns = row[1] or ""
         if _norm_expr(primary_ns) == scope_norm:
-            own_rows.append(copy.deepcopy(row))
+            own_rows.append(list(row))
             continue
         if not primary_ns.startswith(parent_prefix):
             # Row is in an unrelated scope \u2014 happens when called on a
@@ -1797,7 +1824,7 @@ def _partition_stack_subproofs(stack: list[list[str]],
         if child_ns not in child_groups:
             child_groups[child_ns] = []
             child_order.append(child_ns)
-        child_groups[child_ns].append(copy.deepcopy(row))
+        child_groups[child_ns].append(list(row))
 
     # Recurse into each child scope.
     subproofs: list[dict] = []
@@ -2749,10 +2776,12 @@ def _gl_split_elements(elements_raw):
 def _gl_get_bracket_tokens(expr):
     """Get all tokens from bracket args in order of first appearance."""
     tokens = []
-    for m in re.finditer(r'\[([^\]]*)\]', expr):
+    seen = set()
+    for m in _BRACKET_RE.finditer(expr):
         for tok in m.group(1).split(','):
             tok = tok.strip()
-            if tok and tok not in tokens:
+            if tok and tok not in seen:
+                seen.add(tok)
                 tokens.append(tok)
     return tokens
 
@@ -2760,9 +2789,8 @@ def _gl_get_bracket_tokens(expr):
 def _gl_rename_vars(expr, var_map):
     """Replace variable tokens inside brackets using var_map."""
     def _repl(m):
-        args = m.group(1).split(',')
-        return '[' + ','.join(var_map.get(a.strip(), a.strip()) for a in args) + ']'
-    return re.sub(r'\[([^\]]*)\]', _repl, expr)
+        return '[' + ','.join(var_map.get(a.strip(), a.strip()) for a in m.group(1).split(',')) + ']'
+    return _BRACKET_RE.sub(_repl, expr)
 
 
 def _gl_make_conjunction(elements):
@@ -2776,7 +2804,7 @@ def _gl_make_conjunction(elements):
     return '(&' + elements[0] + _gl_make_conjunction(elements[1:]) + ')'
 
 
-def or_entity_names(gl_binaries_dir):
+def or_entity_names(gl_binaries_dir, registry=None):
     """
     @brief Name the compiled entities of category `or` of a run's graph.
 
@@ -2790,14 +2818,17 @@ def or_entity_names(gl_binaries_dir):
     of the name.
 
     @param gl_binaries_dir Directory holding the GL binary JSON files.
+    @param registry Optional preloaded shared definition registry.
     @return Immutable set of the names whose registry entry has category `or`.
     @see _scope_title_info
     """
-    return frozenset(name for name, entry in visu_helpers.read_shared_definition_registry(gl_binaries_dir).items()
+    if registry is None:
+        registry = visu_helpers.read_shared_definition_registry(gl_binaries_dir)
+    return frozenset(name for name, entry in registry.items()
                      if entry.get("category") == "or")
 
 
-def build_gl_binary_map(gl_binaries_dir):
+def build_gl_binary_map(gl_binaries_dir, registry=None):
     """
     @brief Build the right-click popup's definition map from the shared registry.
 
@@ -2808,11 +2839,14 @@ def build_gl_binary_map(gl_binaries_dir):
     expansion and are left out.
 
     @param gl_binaries_dir Directory holding the GL binary JSON files.
+    @param registry Optional preloaded shared definition registry.
     @return Mapping from compiled name to its `signature` and `mpl` strings.
     @see embed_page_definitions
     """
+    if registry is None:
+        registry = visu_helpers.read_shared_definition_registry(gl_binaries_dir)
     gl_binary_map = {}
-    for core, entry in visu_helpers.read_shared_definition_registry(gl_binaries_dir).items():
+    for core, entry in registry.items():
         category = entry.get('category', '')
         signature = entry.get('signature', '')
         elements_list = entry.get('elements', [])
@@ -2822,7 +2856,7 @@ def build_gl_binary_map(gl_binaries_dir):
 
         # Parse signature args -> u_ to x mapping
         sig_args = []
-        m = re.search(r'\[([^\]]*)\]', signature)
+        m = _BRACKET_RE.search(signature)
         if m:
             sig_args = [a.strip() for a in m.group(1).split(',')]
         u_to_x = {}
@@ -3285,7 +3319,8 @@ def _generate_proof_graph_pages(config: configuration_reader,
     if not gl_binaries_dir.exists():
         assert part is None, f"the book part's registries are missing: {gl_binaries_dir}"
         gl_binaries_dir = output_folder("GL_binaries")
-    gl_binary_map = build_gl_binary_map(gl_binaries_dir)
+    shared_registry = visu_helpers.read_shared_definition_registry(gl_binaries_dir)
+    gl_binary_map = build_gl_binary_map(gl_binaries_dir, registry=shared_registry)
     global _known_theorems_for_reader
     _known_theorems_for_reader = tuple(rename_theorem(t[0]) for t in theorem_list)
     external_path = proc_dir / "external_theorems.txt"
@@ -3295,7 +3330,7 @@ def _generate_proof_graph_pages(config: configuration_reader,
     _known_theorem_keys_for_reader = theorem_alpha_keys(_known_theorems_for_reader)
     global _readable_form_for_render
     _readable_form_for_render = visu_helpers.ReadableForm(
-        visu_helpers.load_compiled_definitions(gl_binaries_dir), _anchor_signatures(), _notations(),
+        visu_helpers.load_compiled_definitions(gl_binaries_dir, registry=shared_registry), _anchor_signatures(), _notations(),
         structured_implications=any(is_reader_theorem(t[0]) for t in theorem_list),
         slot_letters=_slot_letters())
     _readable_form_for_render = _readable_form_for_render.presentation(annotate_compacts=True, collapse_copies=True)
@@ -3305,7 +3340,7 @@ def _generate_proof_graph_pages(config: configuration_reader,
     _gl_binary_map_for_render = gl_binary_map
     # OR-case scopes are recognized by the category of the OR they name.
     global _or_entities_for_render
-    _or_entities_for_render = or_entity_names(gl_binaries_dir)
+    _or_entities_for_render = or_entity_names(gl_binaries_dir, registry=shared_registry)
 
     # JavaScript for left-click/right-click expansion; popup named "Expression" with deep-navy styling
     popup_script = """
@@ -3997,16 +4032,20 @@ def _generate_proof_graph_pages(config: configuration_reader,
         lean_export_view = None if part.lean_folder is None else lean_pages.load_lean_export(
             Path(out_dir), Path(proc_dir), lean_kernel_check_running, folder=part.lean_folder)
     lean_summary_html = lean_pages.render_index_summary(lean_export_view, None if part is None else part.branch)
-    # A tree book's index opens with the run's tree; it names every branch's Lean export.
+    # A tree book's index opens with sibling-book navigation, the run's tree, and its Lean export summary.
+    book_title = part.index.get("title") if part is not None and part.index is not None else None
+    siblings_html = part.index.get("siblings", "") if part is not None and part.index is not None else ""
+    page_title = f"{html.escape(book_title)} — Proof Graph" if book_title else "Proof Graph – Index"
+    heading_title = html.escape(book_title) if book_title else "Proof Graph"
     index_preamble = lean_summary_html if part is None or part.index is None else (
-        part.index["figure"] + "".join(part.index["lean"]) + lean_summary_html)
+        siblings_html + part.index["figure"] + "".join(part.index["lean"]) + lean_summary_html)
     index_head = f"""<!DOCTYPE html>
 {LICENSE_SOURCE_COMMENT}
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Proof Graph – Index</title>
+  <title>{page_title}</title>
   <link rel="icon" type="image/png" href="favicon.png">
 {LICENSE_HEAD_META}
   <style>
@@ -4031,7 +4070,7 @@ def _generate_proof_graph_pages(config: configuration_reader,
 <body>
   {'<header class="reader-toolbar">' if any(is_reader_theorem(t[0]) for t in theorem_list) else ''}
   <nav><a href="tags.html">Reasoning rules</a></nav>
-  <h1>Proof Graph</h1>
+  <h1>{heading_title}</h1>
   {notation_toggle_html(any(is_reader_theorem(t[0]) for t in theorem_list))}
   {'</header>' if any(is_reader_theorem(t[0]) for t in theorem_list) else ''}
 {index_preamble}
@@ -4187,6 +4226,8 @@ def _generate_proof_graph_pages(config: configuration_reader,
     common_style += '<style>' + proof_theme.THEME_SKIN_CSS + '</style>'
 
     # --- Chapter pages ---
+    chapter_book_title = (
+        f" <span class='book-breadcrumb'>· {html.escape(book_title)}</span>" if book_title else "")
     chapter_theorem_list = [(name, method, var) for name, method, var in theorem_list]
     for i, (name, method, var) in enumerate(chapter_theorem_list):
         if part is not None and i not in part.rows:
@@ -4222,7 +4263,7 @@ def _generate_proof_graph_pages(config: configuration_reader,
   {'<header class="reader-toolbar">' if is_reader_theorem(name) else ''}
   <div style="display:flex; justify-content:space-between; align-items:center;">
     <nav>
-      <a href="index.html">Index</a> <a href="tags.html">Reasoning rules</a> {nav_links}
+      <a href="index.html">Index</a>{chapter_book_title} <a href="tags.html">Reasoning rules</a> {nav_links}
     </nav>
     <div class="proof-legend" style="display:grid; grid-template-columns:repeat(3, auto); column-gap:1.2em; row-gap:0.35em; justify-items:end; align-items:center;">
       <span style="color:var(--gl-goal); font-weight:bold;">Goal of the proof</span>

@@ -1,0 +1,15 @@
+(strictOrder[1,4,9,11])	main	implication	(>[](preorder[u_1,u_4,u_9,u_11])(>[]!(=[u_9,u_11])(strictOrder[u_1,u_4,u_9,u_11])))	main	!(=[9,11])	main	(preorder[1,4,9,11])	main
+(>[](preorder[u_1,u_4,u_9,u_11])(>[]!(=[u_9,u_11])(strictOrder[u_1,u_4,u_9,u_11])))	main	expansion	(implication6552[1,4,9,11])	main
+(implication6552[1,4,9,11])	main	reformulation for integration and	(&(preorder[1,4,9,11])!(=[9,11]))_integration_goal	main
+(&(preorder[1,4,9,11])!(=[9,11]))_integration_goal	main	expansion for integration	(strictOrder[1,4,9,11])_integration_goal	main
+!(=[9,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](strictOrder[1,4,10,11])!(=[9,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,9,10])	main	(strictOrder[1,4,10,11])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](strictOrder[1,4,10,11])!(=[9,11]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(preorder[1,4,9,10])	main	disintegration	(&(preorder[1,4,9,10])!(=[9,10]))	main
+(&(preorder[1,4,9,10])!(=[9,10]))	main	expansion	(strictOrder[1,4,9,10])	main
+(strictOrder[1,4,9,10])	main	task formulation
+(strictOrder[1,4,10,11])	main	task formulation
+(preorder[1,4,9,11])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[9](preorder[1,4,8,9])(preorder[1,4,7,9]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(preorder[1,4,10,11])	main	(preorder[1,4,9,10])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,10,11])	main	disintegration	(&(preorder[1,4,10,11])!(=[10,11]))	main
+(&(preorder[1,4,10,11])!(=[10,11]))	main	expansion	(strictOrder[1,4,10,11])	main

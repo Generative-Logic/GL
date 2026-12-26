@@ -303,6 +303,8 @@ table.grid th.num, table.grid td.num { text-align: right; font-variant-numeric: 
 .node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; }
 .node-actions button.icon { padding: 0 0.35rem; font-size: 0.8rem; }
 .node-actions button.small { padding: 0.05rem 0.45rem; font-size: 0.7rem; text-transform: none; letter-spacing: 0; }
+.node-book-title { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.1rem; font-size: 0.74rem; color: var(--gl-text-soft); }
+.book-title-input { flex: 1 1 auto; min-width: 0; width: 0; font-size: 0.74rem; padding: 0.1rem 0.35rem; }
 .tree-node label.check { font-size: 0.74rem; gap: 0.2rem; color: var(--gl-text-soft); }
 .tree-node label.check input { accent-color: var(--gl-link); }
 .tree-port { position: absolute; left: 50%; bottom: -8px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;

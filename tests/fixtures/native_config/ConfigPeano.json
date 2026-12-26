@@ -407,7 +407,6 @@
     "minNumOperatorsKey": 2,
     "mirror_refutation": true,
     "sizeAllBinariesAna": 10,
-    "sizeAllPermutationsAna": 7,
     "standardMaxSecondaryNumber": 1,
     "trackHistory": true
   }

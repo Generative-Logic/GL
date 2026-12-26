@@ -673,7 +673,7 @@ class HelperTests(unittest.TestCase):
     def test_notations(self):
         readable = renderer()
         for head in ("=", "in", "in2", "in3", "fold", "interval", "prime", "NaturalNumbers", "AnchorFTA",
-                     "EnumerationSet3", "EnumerationRelationSet1", "residual", "hasPrimeFactorization"):
+                     "EnumerationSet3", "EnumerationRelationSet1", "residual", "primeFactorSeq"):
             self.assertIn(head, readable.notations, head)
         for head in ("or1", "implication33", "existence3", "and27"):
             self.assertNotIn(head, readable.notations, head)
@@ -821,8 +821,8 @@ class GeneratorCaptionTests(unittest.TestCase):
 # Numbered definitions that name a named definition inside: their unfolding
 # must stop at the name.
 NAMED_INSIDE = {
-    "existence40": {"category": "existence", "signature": "(existence40[u_1])",
-                    "elements": ["(in[1,u_1])", "(hasPrimeFactorization[u_1,s,+,*,i0,i1,i2,1])"]},
+    "existence40": {"category": "existence", "signature": "(existence40[u_1,u_2,u_3])",
+                    "elements": ["(in[1,u_1])", "(primeFactorSeq[u_1,s,+,*,i0,i1,i2,u_2,u_3,1])"]},
     "and41": {"category": "and", "signature": "(and41[u_1,u_2,u_3])",
               "elements": ["(ordered[u_1,+,u_2])", "(inSequence[u_1,u_3,u_2])"]},
     "myNamed": {"category": "and", "signature": "(myNamed[u_1,u_2])",
@@ -874,10 +874,6 @@ class NamedTemplateTests(unittest.TestCase):
                 "v₂ = ∏(i=0..v₁) V₁(i) with primes V₁(0) ≥ V₁(1) ≥ … ≥ V₁(v₁)",
             "!(primeFactorSeq[N,s,+,*,i0,i1,i2,v1,V1,v2])":
                 "¬(v₂ = ∏(i=0..v₁) V₁(i) with primes V₁(0) ≥ V₁(1) ≥ … ≥ V₁(v₁))",
-            "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,v1])":
-                "∃ primes p₀ ≥ p₁ ≥ … ≥ pₖ: v₁ = ∏(i=0..k) pᵢ",
-            "!(hasPrimeFactorization[N,s,+,*,i0,i1,i2,v1])":
-                "∄ primes p₀ ≥ p₁ ≥ … ≥ pₖ: v₁ = ∏(i=0..k) pᵢ",
         }
         for expression, expected in cases.items():
             with self.subTest(expression=expression):
@@ -901,8 +897,8 @@ class NamedTemplateTests(unittest.TestCase):
                          "∃ m, n ∈ ℕ: (v₁ + v₂) · m = v₁ · n ± 1")
 
     def test_numbered_unfolding_stops_at_named_definitions(self):
-        self.assertEqual(self.read("(existence40[N])"),
-                         "∃ n̂ ∈ ℕ: (∃ primes p₀ ≥ p₁ ≥ … ≥ pₖ: n̂ = ∏(i=0..k) pᵢ)")
+        self.assertEqual(self.read("(existence40[N,v1,V1])"),
+                         "∃ n̂ ∈ ℕ: n̂ = ∏(i=0..v₁) V₁(i) with primes V₁(0) ≥ V₁(1) ≥ … ≥ V₁(v₁)")
         self.assertEqual(self.read("(and41[N,V1,v1])"), "V₁ is non-increasing ∧ v₁ is a value of V₁")
 
     def test_named_definition_without_template_asserts(self):
@@ -918,13 +914,6 @@ class NamedTemplateTests(unittest.TestCase):
         self.assertIn('<span class="rf-unit">{d ∈ <span class="bb-N">ℕ</span> :</span> '
                       '<span class="rf-unit">2 ≤ d ≤ v<sub>1</sub>,</span> '
                       '<span class="rf-unit">d ∣ v<sub>1</sub>}</span>', html)
-        factorization = self.read("(hasPrimeFactorization[N,s,+,*,i0,i1,i2,v1])", as_html=True)
-        self.assertIn("p<sub>0</sub>", factorization)
-        self.assertIn("p<sub>k</sub>", factorization)
-        self.assertIn('<span class="rf-big"><span class="rf-big-hi">k</span>'
-                      '<span class="rf-big-sym">∏</span><span class="rf-big-lo">i = 0</span></span> '
-                      'p<sub>i</sub>', factorization)
-        self.assertEqual(factorization.count('<span class="rf-nb">'), 2)
         self.assertIn('<span class="rf-unit">non-increasing</span>', self.read("(ordered[N,+,V1])", as_html=True))
         product = self.read("(primeFactorSeq[N,s,+,*,i0,i1,i2,v1,V1,v2])", as_html=True)
         self.assertEqual(product.count('<span class="rf-nb">'), 2)
@@ -946,7 +935,6 @@ class NamedTemplateTests(unittest.TestCase):
             "minimum": "(minimum[N,+,V1,v1])", "hasMinimum": "(hasMinimum[N,+,V1])",
             "divisorSet": "(divisorSet[N,+,*,i2,v1,V1])",
             "primeFactorSeq": "(primeFactorSeq[N,s,+,*,i0,i1,i2,v1,V1,v2])",
-            "hasPrimeFactorization": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,v1])",
             "limitSet": "(limitSet[N,+,V1,v2,V2])",
         }
         page_name = re.compile(r"[vwyVWY][₀₁₂₃₄₅₆₇₈₉]+")
@@ -1232,6 +1220,166 @@ class MarkSpellingTests(unittest.TestCase):
         self.assertEqual(letters, SLOT_LETTERS)
         self.assertEqual(letters["fXY"], (("f", "g", "h"), ("X", "Y", "Z"), ("Y", "Z", "X")))
         self.assertEqual(letters["in3"][3], ())
+
+
+class HtmlGenCacheAndFastPathTests(unittest.TestCase):
+    """Tests covering Experiment 3 memoization, presentation cache isolation, and compiled pieces."""
+
+    def test_html_marks_fast_path_and_escape(self):
+        self.assertEqual(vh._html_marks("plain text 123"), "plain text 123")
+        self.assertEqual(vh._HTML.text("plain"), "plain")
+        self.assertEqual(vh._HTML.text("a < b & c"), "a &lt; b &amp; c")
+        self.assertEqual(vh._html_marks("xᶜᶜ"), 'x<sup class="rf-copy">cc</sup>')
+        self.assertEqual(vh._HTML.text("x_1ᶜ".replace("_1", "")), 'x<sup class="rf-copy">c</sup>')
+
+    def test_display_token_cache_and_repeated_invalid_copy_assertion(self):
+        self.assertEqual(vh.display_token("v1", vh._HTML), "v<sub>1</sub>")
+        self.assertEqual(vh.display_token("v1", vh._HTML), "v<sub>1</sub>")
+        self.assertEqual(vh.display_token("i2", vh._TEXT), "2")
+        for _ in range(2):
+            with self.assertRaisesRegex(AssertionError, "bound variable cannot be copied"):
+                vh.display_token("w1_copy", vh._HTML)
+
+    def test_presentation_cache_isolation_and_identical_reuse(self):
+        base = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, structured_implications=True, slot_letters=SLOT_LETTERS)
+        aliases = {"v2": "v1"}
+        p1 = base.presentation(copy_aliases=aliases, collapse_copies=True)
+        aliases["v3"] = "v1"  # Post-call mutation must not affect p1's key or stored aliases.
+        p2 = base.presentation(copy_aliases={"v2": "v1"}, collapse_copies=True)
+        p_other = base.presentation(copy_aliases={"v3": "v1"}, collapse_copies=True)
+        p_compact = base.presentation(annotate_compacts=True)
+        p_emph = base.presentation(emphasized_tokens={"v1"})
+
+        self.assertIs(p1.cache, p2.cache)
+        self.assertIsNot(p1.cache, p_other.cache)
+        self.assertIsNot(p1.cache, p_compact.cache)
+        self.assertIsNot(p1.cache, p_emph.cache)
+
+        expr = "(=[v1,v2])"
+        out_p1 = p1.formula(expr)
+        out_p_other = p_other.formula(expr)
+        self.assertIn("copy-mixed", out_p1)
+        self.assertNotIn("copy-mixed", out_p_other)
+        out_compact = p_compact.formula("(residual[v3,v2,v1,+])")
+        self.assertIn("data-common-definition=", out_compact)
+        # Repeat call hits pure popup key while preserving the exact same span and common_popups entry.
+        self.assertEqual(p_compact.formula("(residual[v3,v2,v1,+])"), out_compact)
+        self.assertNotIn("data-common-definition=", base.formula("(residual[v3,v2,v1,+])"))
+
+    def test_compiled_piece_covers_big_restriction_slotscript_and_slot_operator(self):
+        notations = vh.reading_notations([
+            ("oprel", ("a", "b", "op", "c"), {"reads": r"{a} {op} {b} = {c}"}),
+            ("powrel", ("a", "n", "c"), {"reads": r"{a}^{{n}} = {c}"}),
+            ("restrel", ("f", "x", "n"), {"reads": r"{f}|_{≤ {n}}({x})"}),
+            ("bigrel", ("f", "a", "b", "r"), {"reads": r"{r} = \prod_{i={a}}^{{b}} {f}(i)"}),
+        ])
+        for as_html in (True, False):
+            form = vh.ReadableForm({}, {}, notations, structured_implications=True)
+            self.assertEqual(
+                form.atom_reading("oprel", ["v1", "v2", "+", "v3"], as_html=as_html),
+                form.atom_reading("oprel", ["v1", "v2", "+", "v3"], as_html=as_html),
+            )
+            self.assertIn("+", form.atom_reading("oprel", ["v1", "v2", "+", "v3"], as_html=False))
+            self.assertEqual(
+                form.atom_reading("oprel", ["v1", "v2", "g", "v3"], as_html=False),
+                "g(v₁, v₂) = v₃",
+            )
+            self.assertEqual(form.atom_reading("powrel", ["v1", "i2", "v2"], as_html=False), "v₁² = v₂")
+            self.assertIn("<sub>", form.atom_reading("restrel", ["F", "v1", "n"], as_html=True))
+            self.assertIn("∏(i=0..n) f(i)", form.atom_reading("bigrel", ["f", "i0", "n", "r"], as_html=False))
+
+    def test_rule_application_template_cache_and_complete_caption_implication(self):
+        from proof_reader_html import complete_caption
+        # Without compact popups or template letters, rule templates key solely on (rule, as_html).
+        plain_form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, structured_implications=True, slot_letters=SLOT_LETTERS).presentation(
+            annotate_compacts=False, collapse_copies=True
+        )
+        plain_rule = "(>[w1,w2,w3](in[w1,N])(>[](in3[w1,w2,w3,+])(in3[w2,w1,w3,+])))"
+        plain_r1 = plain_form.rule_application(
+            "(in3[v2,v1,v3,+])", plain_rule, ["(in[v1,N])", "(in3[v1,w2_tmp,v3,+])".replace("w2_tmp", "v2")], include_result=True,
+        )
+        plain_r2 = plain_form.rule_application(
+            "(in3[v5,v4,v6,+])", plain_rule, ["(in[v4,N])", "(in3[v4,v5,v6,+])"], include_result=True,
+        )
+        self.assertIn(("rule_tpl", plain_rule, True), plain_form.cache)
+        self.assertIn("v<sub>1</sub>", plain_r1)
+        self.assertIn("v<sub>4</sub>", plain_r2)
+
+        # With annotate_compacts=True on a compact head, popup capture uses rule_tpl_taken instead of rule_tpl.
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, structured_implications=True, slot_letters=SLOT_LETTERS).presentation(
+            annotate_compacts=True, collapse_copies=True
+        )
+        rule = "(>[w1,w2,w3](in[w1,N])(>[](in3[w3,w2,w1,+])(residual[w1,w2,w3,+])))"
+        r1 = form.rule_application(
+            "(residual[v1,v2,v3,+])", rule, ["(in[v1,N])", "(in3[v3,v2,v1,+])"], include_result=True,
+        )
+        r2 = form.rule_application(
+            "(residual[v4,v5,v6,+])", rule, ["(in[v4,N])", "(in3[v6,v5,v4,+])"], include_result=True,
+        )
+        self.assertNotIn(("rule_tpl", rule, True), form.cache)
+        self.assertTrue(any(isinstance(k, tuple) and k[0] == "rule_tpl_taken" for k in form.cache))
+        self.assertIn("v<sub>1</sub>", r1)
+        self.assertIn("v<sub>4</sub>", r2)
+        cap = complete_caption(
+            ["(residual[v1,v2,v3,+])", "main", "implication", rule, "main", "(in[v1,N])", "main", "(in3[v3,v2,v1,+])", "main"],
+            form,
+        )
+        self.assertIn("RULE:", cap)
+        self.assertIn("data-common-definition=", cap)
+
+        # Even with annotate_compacts=False, a template introducing letters (e.g. gcd's m,n / bez1) routes to rule_tpl_taken.
+        bez_notations = vh.reading_notations([
+            ("bezrel", ("a", "b"), {"reads": r"\exists m, n \in \mathbb{N}: {a} \cdot m = {b} \cdot n"}),
+        ])
+        bez_form = vh.ReadableForm({}, {}, bez_notations, structured_implications=True)
+        bez_rule = "(>[w1,w2](in[w1,N])(bezrel[w1,w2]))"
+        bez_out = bez_form.rule_application("(bezrel[m,n])", bez_rule, ["(in[m,N])"])
+        self.assertNotIn(("rule_tpl", bez_rule, True), bez_form.cache)
+        self.assertIn("m<sub>1</sub>", bez_out)
+
+    def test_direct_unit_coverage_of_cached_html_and_template_helpers(self):
+        import generate_full_proof_graph as gen
+        span = gen._mpl_clickable_html("(in3[i0,v1,v2,+])")
+        self.assertIn('data-text="(in3[i0,v1,v2,+])"', span)
+        self.assertIn('data-parts="in3"', span)
+        self.assertIn("(in3[0,v1,v2,+])", span)
+
+        self.assertEqual(gen._format_validity_tag(""), "")
+        self.assertEqual(gen._format_validity_tag_cached("main_boundary_(i0)"), ' <span class="validity-tag">(main<wbr>_boundary_(0))</span>')
+        self.assertEqual(gen._format_validity_tag_cached("(main)"), ' <span class="validity-tag">(main)</span>')
+
+        self.assertEqual(vh._names_in_one(parse_mpl("(>[x](in[x,N])!(in2[x,y,s]))")), frozenset({"x", "N", "y", "s"}))
+        with self.assertRaisesRegex(AssertionError, "unknown MPL node"):
+            vh._names_in_one("not-an-ast")
+
+        sig_ok, sig_args, elems, digits, bad_u, ahead, alen, adigits = vh._parsed_compiled_entry(
+            "implication", "(implication2525[])", tuple(DEFINITIONS["implication2525"]["elements"])
+        )
+        self.assertTrue(sig_ok)
+        self.assertEqual(sig_args, ())
+        self.assertEqual(bad_u, ())
+        self.assertEqual((ahead, alen), ("AnchorFTA", 8))
+        self.assertEqual(len(elems), 4)
+        self.assertIn("9", digits)
+        self.assertEqual(len(adigits), 8)
+
+        self.assertEqual(
+            dict(vh._rule_binding_cached("(>[w1](in[w1,N])(=[w1,w1]))", ("(in[v3,N])",), "(=[v3,v3])")),
+            {"w1": "v3"},
+        )
+        self.assertIsNone(vh._rule_binding_cached("(>[w1](in[w1,N])(=[w1,w1]))", ("(in[v3,N])",), "(=[v3,v4])"))
+
+        nodes, problems = notation_template.parse(r"\forall x \in \mathbb{N}: {a} \text{ has } {b}|_{x}", ("a", "b"))
+        self.assertEqual(problems, [])
+        compiled = vh._compile_piece(nodes)
+        self.assertEqual(compiled, vh._compile_piece(nodes))
+        self.assertGreater(len(compiled), 2)
+        analyzed = vh._analyze_template(nodes)
+        self.assertEqual(len(analyzed), 1)
+        self.assertIsNotNone(analyzed[0][0])
+        self.assertFalse(analyzed[0][2])
+        with self.assertRaisesRegex(AssertionError, "restriction follows the term"):
+            vh.ReadableForm({}, {}, {})._eval_compiled_piece(((vh._OP_RESTRICTION, ()),), {}, {}, vh._Caption({}, vh._TEXT))
 
 
 if __name__ == "__main__":

@@ -34,7 +34,6 @@ namespace gl {
             fillMailOut,
             changedClassesClear,
             routingMailCleanup,
-            reactToHypothesis,
             sanitizeToBeProved,
             drainDisprovedGoals,
             drainDeadOrBranches,

@@ -15,10 +15,12 @@
 
 #include "../memory.hpp"
 #include <cstddef>
+#include <fstream>
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "compiled_definition_fixture.hpp"
+#include "logic_block_operations_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -497,6 +499,407 @@ TEST(fixed_constant_copy, further_occurrence_names_go_to_the_step_blocks) {
     ASSERT_TRUE(knownAtMain(*stepLB, "(=[2_copy,2_copy_copy])"));
 }
 
+// `fixedConstantCopyVariablesBySource` partitions D-776 copy names into
+// premise-triggered and head-only disjoint vectors, preserving order and
+// `_copy` per-occurrence suffixes (D-1204).
+TEST(fixed_constant_copy, by_source_separates_premise_and_head_only_copies) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const ce::CoreExpressionMap& coreMap = gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions);
+
+    // Premise-only: prime holds 2 = 7 at fixed and element slots.
+    {
+        const std::vector<std::string> chain = {
+            "(AnchorFTA[1,2,3,4,5,6,7,8])",
+            "(prime[1,4,5,6,7,7])",
+        };
+        const auto bySource = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+            chain, "(in[7,1])", coreMap);
+        ASSERT_TRUE(bySource.premise == std::vector<std::string>({ "7" }));
+        ASSERT_TRUE(bySource.headOnly.empty());
+    }
+
+    // Head-only multi-occurrence (E6 shape: 0^n = 0 holds 0 = 2 twice in head).
+    {
+        const std::vector<std::string> chain = {
+            "(AnchorFTA[1,2,3,4,5,6,7,8])",
+            "(preorder[1,4,6,9])",
+        };
+        const auto bySource = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+            chain, "(fold[1,3,4,5,10,2,2,2])", coreMap);
+        ASSERT_TRUE(bySource.premise.empty());
+        ASSERT_TRUE(bySource.headOnly == std::vector<std::string>({ "2", "2_copy" }));
+    }
+
+    // Overlap: premise triggers "2", head triggers "2" and "2_copy"; only
+    // "2_copy" is head-only.
+    {
+        const std::vector<std::string> chain = {
+            "(AnchorFTA[1,2,3,4,5,6,7,8])",
+            "(fold[1,3,4,5,10,2,2,9])",
+        };
+        const auto bySource = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+            chain, "(fold[1,3,4,5,10,2,2,2])", coreMap);
+        ASSERT_TRUE(bySource.premise == std::vector<std::string>({ "2" }));
+        ASSERT_TRUE(bySource.headOnly == std::vector<std::string>({ "2_copy" }));
+        const auto combined = gl::VariableCopyDetector::fixedConstantCopyVariables(
+            chain, "(fold[1,3,4,5,10,2,2,2])", coreMap);
+        ASSERT_TRUE(combined == std::vector<std::string>({ "2", "2_copy" }));
+    }
+
+    // Negative: no trigger anywhere.
+    {
+        const std::vector<std::string> chain = {
+            "(AnchorFTA[1,2,3,4,5,6,7,8])",
+            "(in[9,1])",
+        };
+        const auto bySource = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+            chain, "(preorder[1,4,6,9])", coreMap);
+        ASSERT_TRUE(bySource.premise.empty());
+        ASSERT_TRUE(bySource.headOnly.empty());
+    }
+}
+
+// Passing `compiled` lets `fixedConstantCopyVariablesBySource` and
+// `fixedConstantCopyVariables` iteratively unfold positive flat `and`
+// definitions (including nested conjunctions) to detect D-776 anchor constants
+// hidden inside conjuncts, while ignoring negated conjunctions, non-`and`
+// definitions, and conjunctions without collisions
+// (D-1226).
+TEST(fixed_constant_copy, conjunction_unfolding_detects_nested_fixed_constant_copy) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const ce::CoreExpressionMap& coreMap = gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions);
+    gl::CompiledExpressionMap compiled;
+
+    // Inner `and` wraps `prime[u_1,u_4,u_5,u_6,u_7,u_7]` (fixed-slot `u_7` collides
+    // with element-slot `u_7` when instantiated with anchor constant `7`).
+    gl::LogicalEntity inner;
+    inner.category = "and";
+    inner.signature = "(innerConj[u_1,u_2,u_3,u_4,u_5])";
+    inner.elements = { "(prime[u_1,u_2,u_3,u_4,u_5,u_5])", "(in[u_5,u_1])" };
+    compiled["innerConj"] = inner;
+
+    gl::LogicalEntity outer;
+    outer.category = "and";
+    outer.signature = "(outerConj[u_1,u_2,u_3,u_4,u_5])";
+    outer.elements = { "(innerConj[u_1,u_2,u_3,u_4,u_5])", "(in[u_4,u_1])" };
+    compiled["outerConj"] = outer;
+
+    gl::LogicalEntity nonAnd;
+    nonAnd.category = "existence";
+    nonAnd.signature = "(existsWrap[u_1,u_2,u_3,u_4,u_5])";
+    nonAnd.elements = { "(prime[u_1,u_2,u_3,u_4,u_5,u_5])" };
+    compiled["existsWrap"] = nonAnd;
+
+    gl::LogicalEntity cleanConj;
+    cleanConj.category = "and";
+    cleanConj.signature = "(cleanConj[u_1,u_2])";
+    cleanConj.elements = { "(in[u_2,u_1])" };
+    compiled["cleanConj"] = cleanConj;
+
+    // 1. Without `compiled`, surface conjunction premise yields nothing.
+    const std::vector<std::string> premChain = {
+        "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(outerConj[1,4,5,6,7])",
+    };
+    const auto surfaceOnly = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+        premChain, "(in[7,1])", coreMap);
+    ASSERT_TRUE(surfaceOnly.premise.empty());
+    ASSERT_TRUE(surfaceOnly.headOnly.empty());
+
+    // 2. With `&compiled`, 2-level nested conjunction premise detects `7` in `premise`.
+    const auto unfoldedPrem = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+        premChain, "(in[7,1])", coreMap, &compiled);
+    ASSERT_TRUE(unfoldedPrem.premise == std::vector<std::string>({ "7" }));
+    ASSERT_TRUE(unfoldedPrem.headOnly.empty());
+    ASSERT_TRUE(gl::VariableCopyDetector::fixedConstantCopyVariables(
+        premChain, "(in[7,1])", coreMap, &compiled) == std::vector<std::string>({ "7" }));
+
+    // 3. Head conjunction detects `2` and `2_copy` via nested fold in `headOnly`.
+    gl::LogicalEntity headConj;
+    headConj.category = "and";
+    headConj.signature = "(headFoldConj[u_1,u_2,u_3,u_4,u_5,u_6])";
+    headConj.elements = { "(fold[u_1,u_2,u_3,u_4,u_5,u_6,u_6,u_6])" };
+    compiled["headFoldConj"] = headConj;
+    const std::vector<std::string> headChain = {
+        "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(in[9,1])",
+    };
+    const auto unfoldedHead = gl::VariableCopyDetector::fixedConstantCopyVariablesBySource(
+        headChain, "(headFoldConj[1,3,4,5,10,2])", coreMap, &compiled);
+    ASSERT_TRUE(unfoldedHead.premise.empty());
+    ASSERT_TRUE(unfoldedHead.headOnly == std::vector<std::string>({ "2", "2_copy" }));
+
+    // 4. Negated conjunction premise, non-`and` entity, and clean conjunction return empty.
+    const std::vector<std::string> negChain = {
+        "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "!(outerConj[1,4,5,6,7])",
+    };
+    ASSERT_TRUE(gl::VariableCopyDetector::fixedConstantCopyVariables(
+        negChain, "(in[7,1])", coreMap, &compiled).empty());
+    const std::vector<std::string> existsChain = {
+        "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(existsWrap[1,4,5,6,7])",
+    };
+    ASSERT_TRUE(gl::VariableCopyDetector::fixedConstantCopyVariables(
+        existsChain, "(in[7,1])", coreMap, &compiled).empty());
+    const std::vector<std::string> cleanChain = {
+        "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(cleanConj[1,7])",
+    };
+    ASSERT_TRUE(gl::VariableCopyDetector::fixedConstantCopyVariables(
+        cleanChain, "(in[7,1])", coreMap, &compiled).empty());
+}
+
+// A leaf premise block keeps its head-only first names locally; its private
+// children inherit them through mail rather than receiving duplicate local
+// seeds (D-1204).
+TEST(fixed_constant_copy, head_only_copy_stays_on_leaf_premise_lb) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.weak_induction = true;
+    ea.parameters.strong_induction = false;
+    ea.parameters.try_contradiction_negated_head = true;
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])"
+        "(fold[1,3,4,5,10,2,2,2])))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* seqLB = ea.simpleMapStore.findChild(anchorLB, "(sequence[1,4,2,9,10])");
+    ASSERT_TRUE(seqLB != nullptr);
+    gl::Memory* stepLB = ea.simpleMapStore.findChild(seqLB, "(in2[rec0,9,3])");
+    gl::Memory* zeroLB = ea.simpleMapStore.findChild(seqLB, "(=[s(rec0),2])");
+    gl::Memory* contraLB = ea.simpleMapStore.findChild(seqLB, "__contradiction__!(fold[1,3,4,5,10,2,2,2])");
+    ASSERT_TRUE(stepLB != nullptr && zeroLB != nullptr && contraLB != nullptr);
+
+    const auto knownAtMain = [](gl::Memory& block, const char* text) {
+        const gl::NameId id = block.nameMap.lookup(text);
+        return id != 0 && block.intKnownStatements.find(gl::StatementKey{ id, gl::NameMap::MAIN_ID }) != nullptr;
+    };
+    ASSERT_FALSE(ea.proofGridBuilder.premiseBlockIsShared(seqLB));
+    ASSERT_FALSE(seqLB->sharedPremiseBlock);
+    ASSERT_TRUE(knownAtMain(*seqLB, "(=[2,2_copy])"));
+    ASSERT_FALSE(knownAtMain(*seqLB, "(=[2_copy,2_copy_copy])"));
+    // `stepLB` and `zeroLB` are private children whose own status-2 goal seeding
+    // does not suppress anchor-constant copies (suppression applies only
+    // on `sharedPremiseBlock` at `main`).
+    ASSERT_TRUE(knownAtMain(*stepLB, "(=[2_copy,2_copy_copy])"));
+    ASSERT_FALSE(knownAtMain(*contraLB, "(=[2,2_copy])"));
+}
+
+// Head-only first names stay off shared premise blocks (those with at least one
+// directProofBlock child) and are seeded into the conjecture's own step, zero,
+// and negated-head contradiction blocks instead; join batches deposit nothing
+// (D-863, D-1204).
+TEST(fixed_constant_copy, head_only_copy_scoped_off_shared_premise_lb) {
+    const auto knownAtMain = [](gl::Memory& block, const char* text) {
+        const gl::NameId id = block.nameMap.lookup(text);
+        return id != 0 && block.intKnownStatements.find(gl::StatementKey{ id, gl::NameMap::MAIN_ID }) != nullptr;
+    };
+    const std::string multiShape =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])"
+        "(fold[1,3,4,5,10,2,2,2])))";
+    const std::string multiDesc =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])"
+        "(>[11](in[11,1])(preorder[1,4,2,11]))))";
+    const std::string singleShape =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])"
+        "(prime[1,4,5,6,7,7])))";
+    const std::string singleDesc =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])"
+        "(>[10](in[10,1])(preorder[1,4,2,10]))))";
+
+    // Hash mode: head-only copies stay off shared premise blocks and live in
+    // each conjecture's own private child blocks.
+    {
+        gl::tests::ProverFixture ea(std::string("FTA"));
+        ea.parameters.weak_induction = true;
+        ea.parameters.strong_induction = false;
+        ea.parameters.try_contradiction_negated_head = true;
+        ea.proofGridBuilder.addTheoremsToMemory(
+            { multiShape, multiDesc, singleShape, singleDesc }, ea.body, 0, ea.globalDependencies);
+
+        gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+        ASSERT_TRUE(anchorLB != nullptr);
+
+        // Multi-occurrence head-only copy at shared premise block (sequence[1,4,2,9,10]).
+        gl::Memory* seqLB = ea.simpleMapStore.findChild(anchorLB, "(sequence[1,4,2,9,10])");
+        ASSERT_TRUE(seqLB != nullptr);
+        gl::Memory* seqDescLB = ea.simpleMapStore.findChild(seqLB, "(in[11,1])");
+        ASSERT_TRUE(seqDescLB != nullptr);
+        gl::Memory* mStepLB = ea.simpleMapStore.findChild(seqLB, "(in2[rec0,9,3])");
+        gl::Memory* mZeroLB = ea.simpleMapStore.findChild(seqLB, "(=[s(rec0),2])");
+        gl::Memory* mContraLB =
+            ea.simpleMapStore.findChild(seqLB, "__contradiction__!(fold[1,3,4,5,10,2,2,2])");
+        ASSERT_TRUE(mStepLB != nullptr && mZeroLB != nullptr && mContraLB != nullptr);
+
+        ASSERT_TRUE(ea.proofGridBuilder.premiseBlockIsShared(seqLB));
+        ASSERT_FALSE(ea.proofGridBuilder.premiseBlockIsShared(seqDescLB));
+        ASSERT_TRUE(seqLB->sharedPremiseBlock);
+        ASSERT_FALSE(seqDescLB->sharedPremiseBlock);
+        ASSERT_FALSE(knownAtMain(*seqLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*seqLB, "(=[2_copy,2_copy_copy])"));
+        ASSERT_FALSE(knownAtMain(*seqDescLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*seqDescLB, "(=[2_copy,2_copy_copy])"));
+        ASSERT_TRUE(knownAtMain(*mStepLB, "(=[2,2_copy])"));
+        ASSERT_TRUE(knownAtMain(*mStepLB, "(=[2_copy,2_copy_copy])"));
+        ASSERT_TRUE(knownAtMain(*mZeroLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*mZeroLB, "(=[2_copy,2_copy_copy])"));
+        ASSERT_TRUE(knownAtMain(*mContraLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*mContraLB, "(=[2_copy,2_copy_copy])"));
+
+        // Single-occurrence head-only copy at shared premise block (preorder[1,4,6,9]).
+        gl::Memory* preorderLB = ea.simpleMapStore.findChild(anchorLB, "(preorder[1,4,6,9])");
+        ASSERT_TRUE(preorderLB != nullptr);
+        gl::Memory* preorderDescLB = ea.simpleMapStore.findChild(preorderLB, "(in[10,1])");
+        ASSERT_TRUE(preorderDescLB != nullptr);
+        gl::Memory* sStepLB = ea.simpleMapStore.findChild(preorderLB, "(in2[rec0,9,3])");
+        gl::Memory* sZeroLB = ea.simpleMapStore.findChild(preorderLB, "(=[s(rec0),2])");
+        gl::Memory* sContraLB =
+            ea.simpleMapStore.findChild(preorderLB, "__contradiction__!(prime[1,4,5,6,7,7])");
+        ASSERT_TRUE(sStepLB != nullptr && sZeroLB != nullptr && sContraLB != nullptr);
+
+        ASSERT_TRUE(ea.proofGridBuilder.premiseBlockIsShared(preorderLB));
+        ASSERT_FALSE(ea.proofGridBuilder.premiseBlockIsShared(preorderDescLB));
+        ASSERT_TRUE(preorderLB->sharedPremiseBlock);
+        ASSERT_FALSE(preorderDescLB->sharedPremiseBlock);
+        ASSERT_FALSE(knownAtMain(*preorderLB, "(=[7,7_copy])"));
+        ASSERT_FALSE(knownAtMain(*preorderDescLB, "(=[7,7_copy])"));
+        ASSERT_TRUE(knownAtMain(*sStepLB, "(=[7,7_copy])"));
+        ASSERT_TRUE(knownAtMain(*sZeroLB, "(=[7,7_copy])"));
+        ASSERT_TRUE(knownAtMain(*sContraLB, "(=[7,7_copy])"));
+    }
+
+    // Join mode: no copy axioms deposited anywhere (D-863).
+    {
+        gl::tests::ProverFixture ea(std::string("FTA"));
+        ea.parameters.inference_engine = gl::InferenceEngine::join;
+        ea.parameters.weak_induction = true;
+        ea.parameters.strong_induction = false;
+        ea.parameters.try_contradiction_negated_head = true;
+        ea.proofGridBuilder.addTheoremsToMemory({ multiShape, multiDesc }, ea.body, 0, ea.globalDependencies);
+
+        gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+        gl::Memory* seqLB = ea.simpleMapStore.findChild(anchorLB, "(sequence[1,4,2,9,10])");
+        gl::Memory* mStepLB = ea.simpleMapStore.findChild(seqLB, "(in2[rec0,9,3])");
+        gl::Memory* mZeroLB = ea.simpleMapStore.findChild(seqLB, "(=[s(rec0),2])");
+        gl::Memory* mContraLB =
+            ea.simpleMapStore.findChild(seqLB, "__contradiction__!(fold[1,3,4,5,10,2,2,2])");
+        ASSERT_TRUE(seqLB != nullptr && mStepLB != nullptr && mZeroLB != nullptr && mContraLB != nullptr);
+        ASSERT_FALSE(knownAtMain(*seqLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*mStepLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*mStepLB, "(=[2_copy,2_copy_copy])"));
+        ASSERT_FALSE(knownAtMain(*mZeroLB, "(=[2,2_copy])"));
+        ASSERT_FALSE(knownAtMain(*mContraLB, "(=[2,2_copy])"));
+    }
+}
+
+// A premise-triggered D-776 first name stays on a shared premise block because
+// every descendant inherits that premise (D-1204).
+TEST(fixed_constant_copy, premise_triggered_copy_stays_on_shared_premise_lb) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const std::string premConj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](prime[1,4,5,6,7,7])"
+        "(preorder[1,4,6,9])))";
+    const std::string premDesc =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](prime[1,4,5,6,7,7])"
+        "(>[10](in[10,1])(preorder[1,4,2,10]))))";
+    ea.proofGridBuilder.addTheoremsToMemory({ premConj, premDesc }, ea.body, 0, ea.globalDependencies);
+
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    gl::Memory* primeLB = ea.simpleMapStore.findChild(anchorLB, "(prime[1,4,5,6,7,7])");
+    ASSERT_TRUE(primeLB != nullptr);
+    ASSERT_TRUE(ea.proofGridBuilder.premiseBlockIsShared(primeLB));
+    const gl::NameId copyId = primeLB->nameMap.lookup("(=[7,7_copy])");
+    ASSERT_NE(copyId, 0);
+    ASSERT_TRUE(primeLB->intKnownStatements.find(
+        gl::StatementKey{ copyId, gl::NameMap::MAIN_ID }) != nullptr);
+}
+
+// `isBlockAnchorArgument` and `suppressSharedPremiseMainAnchorCopy`
+// keep anchor-constant copies off
+// `sharedPremiseBlock` at `main`, while allowing deposits at non-`main` scopes
+// and on leaf blocks (D-1204).
+TEST(fixed_constant_copy, shared_premise_anchor_copy_helpers_and_hypo_suppression) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.weak_induction = true;
+    ea.parameters.strong_induction = false;
+    ea.parameters.try_contradiction_negated_head = true;
+    const std::string multiShape =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])"
+        "(fold[1,3,4,5,10,2,2,2])))";
+    const std::string multiDesc =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])"
+        "(>[11](in[11,1])(preorder[1,4,2,11]))))";
+    ea.proofGridBuilder.addTheoremsToMemory({ multiShape, multiDesc }, ea.body, 0, ea.globalDependencies);
+
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* seqLB = ea.simpleMapStore.findChild(anchorLB, "(sequence[1,4,2,9,10])");
+    ASSERT_TRUE(seqLB != nullptr);
+    gl::Memory* seqDescLB = ea.simpleMapStore.findChild(seqLB, "(in[11,1])");
+    ASSERT_TRUE(seqDescLB != nullptr);
+    ASSERT_TRUE(seqLB->sharedPremiseBlock);
+    ASSERT_FALSE(seqDescLB->sharedPremiseBlock);
+
+    ASSERT_TRUE(gl::isBlockAnchorArgument(*anchorLB, gl::StrSpan("2", 1)));
+    ASSERT_TRUE(gl::isBlockAnchorArgument(*seqLB, gl::StrSpan("2", 1)));
+    ASSERT_TRUE(gl::isBlockAnchorArgument(*seqLB, gl::StrSpan("7", 1)));
+    ASSERT_TRUE(gl::isBlockAnchorArgument(*seqLB, gl::StrSpan("u_2", 3)));
+    ASSERT_FALSE(gl::isBlockAnchorArgument(*seqLB, gl::StrSpan("9", 1)));
+    ASSERT_FALSE(gl::isBlockAnchorArgument(ea.body, gl::StrSpan("2", 1)));
+
+    ASSERT_TRUE(gl::suppressSharedPremiseMainAnchorCopy(
+        *seqLB, gl::StrSpan("main", 4), gl::StrSpan("2", 1)));
+    ASSERT_TRUE(gl::suppressSharedPremiseMainAnchorCopy(
+        *seqLB, gl::StrSpan("main", 4), gl::StrSpan("u_2", 3)));
+    ASSERT_FALSE(gl::suppressSharedPremiseMainAnchorCopy(
+        *seqDescLB, gl::StrSpan("main", 4), gl::StrSpan("2", 1)));
+    ASSERT_FALSE(gl::suppressSharedPremiseMainAnchorCopy(
+        *seqLB, gl::StrSpan("main_boundary_case", 18), gl::StrSpan("2", 1)));
+    ASSERT_FALSE(gl::suppressSharedPremiseMainAnchorCopy(
+        *seqLB, gl::StrSpan("main", 4), gl::StrSpan("9", 1)));
+}
+
+// Reusing an existing contradiction child block across complementary
+// conjectures still records head-only first names regardless of registration
+// order (D-1204).
+TEST(fixed_constant_copy, contradiction_reuse_seeds_head_only_copy_in_either_order) {
+    const std::string negPrime =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])"
+        "!(prime[1,4,5,6,7,7])))";
+    const std::string posPrime =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])"
+        "(prime[1,4,5,6,7,7])))";
+    const std::string desc =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])"
+        "(>[10](in[10,1])(preorder[1,4,2,10]))))";
+    const auto knownAtMain = [](gl::Memory& block, const char* text) {
+        const gl::NameId id = block.nameMap.lookup(text);
+        return id != 0 && block.intKnownStatements.find(gl::StatementKey{ id, gl::NameMap::MAIN_ID }) != nullptr;
+    };
+    for (bool negFirst : { true, false }) {
+        gl::tests::ProverFixture ea(std::string("FTA"));
+        ea.parameters.try_contradiction = true;
+        ea.parameters.try_contradiction_negated_head = true;
+        const std::vector<std::string> batch = negFirst
+            ? std::vector<std::string>{ negPrime, posPrime, desc }
+            : std::vector<std::string>{ posPrime, negPrime, desc };
+        ea.proofGridBuilder.addTheoremsToMemory(batch, ea.body, 0, ea.globalDependencies);
+
+        gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+        ASSERT_TRUE(anchorLB != nullptr);
+        gl::Memory* preorderLB = ea.simpleMapStore.findChild(anchorLB, "(preorder[1,4,6,9])");
+        ASSERT_TRUE(preorderLB != nullptr);
+        ASSERT_TRUE(preorderLB->sharedPremiseBlock);
+        gl::Memory* contraLB =
+            ea.simpleMapStore.findChild(preorderLB, "__contradiction__(prime[1,4,5,6,7,7])");
+        ASSERT_TRUE(contraLB != nullptr);
+        ASSERT_FALSE(knownAtMain(*preorderLB, "(=[7,7_copy])"));
+        ASSERT_TRUE(knownAtMain(*contraLB, "(=[7,7_copy])"));
+    }
+}
+
 namespace {
     // D1: v in N and 1 <= m imply that v mod m exists; the typing premise
     // v in N sits directly below the anchor.
@@ -757,4 +1160,302 @@ TEST(base_case_copies, compiled_definitions_decide_the_trigger) {
     ASSERT_TRUE(preorder != nullptr);
     ASSERT_TRUE(gl::VariableCopyDetector::baseCaseCopyVariables("(preorder[1,4,9,10])", preorder, "10", digits)
         .empty());
+}
+
+namespace {
+    // The definitions a bound-partner detection reads: the FTA fixture's
+    // configurations and compiled definitions (in3 and preorder among them),
+    // with even, a mirrored even (the constant at the first input place), an
+    // and-form of even, an even over two bound variables, oddFree and the
+    // shapes of the single rejections added in the compiled form the compiler
+    // writes (even: "there is i with i in N and i·i2 = n").
+    // AnchorFTA[1,2,3,4,5,6,7,8] names 0 as 2, · as 5, 1 as 6 and 2 as 7.
+    struct BoundPartnerDefinitions {
+        ce::CoreExpressionMap coreMap;
+        gl::CompiledExpressionMap compiled;
+    };
+
+    // The configuration of even as the run configurator compiles it
+    // (`(even[N,*,i2,n])`: N a set of numbers, * an operation, i2 a fixed
+    // number, n a number and the input), with the body of even.mpl as its
+    // definition.
+    ce::CoreExpressionConfig evenConfiguration(const std::string& name) {
+        ce::CoreExpressionConfig cfg(4, std::string("!(>[i](in[i,N])!(in3[i,i2,n,*]))"),
+                                     "(" + name + "[N,*,i2,n])");
+        cfg.definitionSets = { { "1", { "P(1)", false } }, { "2", { "P(x(1)(x(1)(1)))", false } },
+                               { "3", { "(1)", false } }, { "4", { "(1)", true } } };
+        cfg.inputArgs = { "n" };
+        cfg.inputIndices = { 3 };
+        cfg.fixedElementIndices = { 2 };
+        return cfg;
+    }
+
+    // The compiled entity of even as the definition compiler writes it.
+    gl::LogicalEntity evenEntity() {
+        return gl::LogicalEntity("existence", { "(in[1,u_1])", "(in3[1,u_3,u_4,u_2])" },
+                                 "(even[u_1,u_2,u_3,u_4])", 4);
+    }
+
+    // Register even in a prover's registry the way a batch that configures
+    // it does: its configuration, then the definition compiled by the
+    // structural compiler and its supporting families (the disintegration
+    // package among them, I-333).
+    void registerEven(gl::tests::ProverFixture& ea) {
+        gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions)["even"] = evenConfiguration("even");
+        gl::CompiledDefinitionFixture::expressionsFromConfig(ea.definitions).insert("even");
+        ea.structuralCompiler.compileExpression("(even[N,*,i2,n])");
+        ea.structuralCompiler.compileSupportingFamilies();
+    }
+
+    BoundPartnerDefinitions boundPartnerDefinitions(gl::tests::ProverFixture& ea) {
+        BoundPartnerDefinitions d{ gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions),
+                                   ea.definitions.entries() };
+        for (const char* name : { "even", "evenMirrored", "evenAnd", "evenTwo", "oddFree", "evenBothInputs",
+                                  "evenOperatorBound", "evenOutputBound" })
+            d.coreMap[name] = evenConfiguration(name);
+        // A partner slot typed as a set of numbers, not as a number.
+        ce::CoreExpressionConfig setTyped = evenConfiguration("evenSetPartner");
+        setTyped.definitionSets["3"] = { "P(1)", false };
+        d.coreMap["evenSetPartner"] = setTyped;
+        const auto addEntity = [&d](const std::string& name, const std::string& category,
+                                    const std::vector<std::string>& elements) {
+            d.compiled[name] = gl::LogicalEntity(category, elements, "(" + name + "[u_1,u_2,u_3,u_4])", 4);
+        };
+        d.compiled["even"] = evenEntity();
+        addEntity("evenMirrored", "existence", { "(in[1,u_1])", "(in3[u_3,1,u_4,u_2])" });
+        addEntity("evenSetPartner", "existence", { "(in[1,u_1])", "(in3[1,u_3,u_4,u_2])" });
+        addEntity("evenAnd", "and", { "(in[1,u_1])", "(in3[1,u_3,u_4,u_2])" });
+        addEntity("evenTwo", "existence",
+                  { "(in[1,u_1])", "(in[2,u_1])", "(in3[1,u_3,u_4,u_2])", "(in3[2,u_3,u_4,u_2])" });
+        addEntity("evenBothInputs", "existence", { "(in[1,u_1])", "(in3[1,1,u_4,u_2])" });
+        addEntity("evenOperatorBound", "existence", { "(in[1,u_1])", "(in3[1,u_3,u_4,1])" });
+        addEntity("evenOutputBound", "existence", { "(in[1,u_1])", "(in3[1,u_3,1,u_2])" });
+        addEntity("oddFree", "implication",
+                  { "(in3[1,2,u_4,u_2])", "(in3[3,u_3,4,u_2])", "(in2[4,2,u_1])", "(=[1,u_4])" });
+        return d;
+    }
+
+    std::vector<std::string> boundPartners(const BoundPartnerDefinitions& d,
+                                           const std::vector<std::string>& premises) {
+        std::vector<std::string> chain = { "(AnchorFTA[1,2,3,4,5,6,7,8])" };
+        chain.insert(chain.end(), premises.begin(), premises.end());
+        return gl::VariableCopyDetector::boundPartnerCopyVariables(chain, "9", "5", "2", "6",
+                                                                   d.coreMap, d.compiled);
+    }
+
+    // Whether a block knows a statement at main.
+    bool knownAtMain(gl::Memory& block, const char* text) {
+        const gl::NameId id = block.nameMap.lookup(text);
+        return id != 0 && block.intKnownStatements.find(gl::StatementKey{ id, gl::NameMap::MAIN_ID }) != nullptr;
+    }
+
+    // Whether the run diagnostics log holds a partner-copy line naming a
+    // conjecture (the line is flushed when it is written).
+    bool partnerCopyLineFor(const std::string& conjecture, const std::string& constant) {
+        std::ifstream in(".debug/run_diagnostics.log");
+        std::string line;
+        while (std::getline(in, line))
+            if (line.rfind("[STEP-PARTNER-COPY] ", 0) == 0
+                && line.find(" constant=" + constant + " ") != std::string::npos
+                && line.size() >= conjecture.size()
+                && line.compare(line.size() - conjecture.size(), conjecture.size(), conjecture) == 0)
+                return true;
+        return false;
+    }
+}
+
+// O3's even variant: 1 <= m, oddFree m, m even. even[1,5,7,9] states i·2 = m
+// (the catcher's bound with the partner 2 = 7); preorder[1,4,6,9] states
+// 1 + p = m, the sum bound, which stays closed; oddFree is no existence.
+// Each constant once, in chain order (D-1017).
+TEST(bound_partner_copy, o3_even_chain_copies_the_catcher_partner_only) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const BoundPartnerDefinitions d = boundPartnerDefinitions(ea);
+    const std::vector<std::string> o3 = boundPartners(d,
+        { "(preorder[1,4,6,9])", "(oddFree[3,5,7,9])", "(even[1,5,7,9])", "(even[1,5,7,9])" });
+    ASSERT_EQ(o3.size(), std::size_t{1});
+    ASSERT_EQ(o3[0], std::string("7"));
+}
+
+// The multiplication form at either input place: even (the constant at the
+// second input), its mirror (the first input) and preorder over the
+// multiplication, "2 divides m" (some p with 2·p = m, the first input); the
+// same constant from two premises is returned once.
+TEST(bound_partner_copy, either_input_place_of_the_multiplication_form) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const BoundPartnerDefinitions d = boundPartnerDefinitions(ea);
+    const std::vector<std::string> mirrored = boundPartners(d, { "(evenMirrored[1,5,7,9])" });
+    ASSERT_EQ(mirrored.size(), std::size_t{1});
+    ASSERT_EQ(mirrored[0], std::string("7"));
+    const std::vector<std::string> divides = boundPartners(d, { "(preorder[1,5,7,9])" });
+    ASSERT_EQ(divides.size(), std::size_t{1});
+    ASSERT_EQ(divides[0], std::string("7"));
+    const std::vector<std::string> both = boundPartners(d, { "(preorder[1,5,7,9])", "(even[1,5,7,9])" });
+    ASSERT_EQ(both.size(), std::size_t{1});
+    ASSERT_EQ(both[0], std::string("7"));
+}
+
+// The anchor's zero and one are never the catcher's partner: the bound has
+// m ≠ n and n is a successor, so x = 1 and x = 0 cannot occur
+// (D-1017).
+TEST(bound_partner_copy, zero_and_one_are_never_partners) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const BoundPartnerDefinitions d = boundPartnerDefinitions(ea);
+    ASSERT_TRUE(boundPartners(d, { "(preorder[1,5,2,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(preorder[1,5,6,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(even[1,5,6,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenMirrored[1,5,2,9])" }).empty());
+}
+
+// No copy: the addition form (an order premise c <= m); an even over the
+// addition; the output is not the induction variable; the partner is a lemma
+// variable; the operator is not the multiplication; the premise is negated;
+// the definition is an and or an implication, no existence; the partner slot
+// is typed as a set, not as a number; the bound variable stands at both
+// inputs; the operator or the output is the bound variable, no parameter.
+// evenTwo has two bound variables, a shape the definition compiler does not
+// write for these definitions: it tests the one-bound-variable condition.
+TEST(bound_partner_copy, negatives) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const BoundPartnerDefinitions d = boundPartnerDefinitions(ea);
+    ASSERT_TRUE(boundPartners(d, { "(preorder[1,4,6,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(preorder[1,4,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(even[1,4,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(even[1,5,7,10])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(even[1,5,11,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(even[1,3,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "!(even[1,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenAnd[1,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(oddFree[3,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenSetPartner[1,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenBothInputs[1,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenOperatorBound[1,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenOutputBound[1,5,7,9])" }).empty());
+    ASSERT_TRUE(boundPartners(d, { "(evenTwo[1,5,7,9])" }).empty());
+}
+
+// The deposit: the strong step block of a lemma whose premise states 2·p = n
+// ("2 divides n") holds (=[7,7_copy]); the weak step block and the premise
+// blocks do not (D-1017).
+TEST(bound_partner_copy, deposit_in_the_strong_step_block_only) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.weak_induction = true;
+    ea.parameters.strong_induction = true;
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,5,7,9])(preorder[1,4,2,9])))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* premiseLB = ea.simpleMapStore.findChild(anchorLB, "(preorder[1,5,7,9])");
+    ASSERT_TRUE(premiseLB != nullptr);
+    gl::Memory* weakLB = ea.simpleMapStore.findChild(premiseLB, "(in2[rec0,9,3])");
+    ASSERT_TRUE(weakLB != nullptr);
+    gl::Memory* strongLB = ea.simpleMapStore.findChild(premiseLB, "(in2[rec1,9,3])");
+    ASSERT_TRUE(strongLB != nullptr);
+    ASSERT_TRUE(knownAtMain(*strongLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(knownAtMain(*weakLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(knownAtMain(*premiseLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(knownAtMain(*anchorLB, "(=[7,7_copy])"));
+    ASSERT_TRUE(partnerCopyLineFor(conj, "7"));
+}
+
+// The strong step block's complement contradiction block receives the copy
+// as well (the head hasMinimum is an existence whose body decomposes when
+// negated).
+TEST(bound_partner_copy, the_complement_contradiction_block_receives_the_copy) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.weak_induction = false;
+    ea.parameters.strong_induction = true;
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](subset[9,1])(>[10](in[10,9])"
+        "(>[](preorder[1,5,7,10])(hasMinimum[1,4,9])))))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+
+    gl::Memory* block = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    block = ea.simpleMapStore.findChild(block, "(subset[9,1])");
+    block = ea.simpleMapStore.findChild(block, "(in[10,9])");
+    gl::Memory* premiseLB = ea.simpleMapStore.findChild(block, "(preorder[1,5,7,10])");
+    ASSERT_TRUE(premiseLB != nullptr);
+    gl::Memory* stepLB = ea.simpleMapStore.findChild(premiseLB, "(in2[rec0,10,3])");
+    ASSERT_TRUE(stepLB != nullptr);
+    gl::Memory* contraLB = ea.simpleMapStore.findChild(stepLB, "__contradiction__!(hasMinimum[1,4,9])");
+    ASSERT_TRUE(contraLB != nullptr);
+    ASSERT_TRUE(knownAtMain(*stepLB, "(=[7,7_copy])"));
+    ASSERT_TRUE(knownAtMain(*contraLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(knownAtMain(*premiseLB, "(=[7,7_copy])"));
+}
+
+// A join batch writes no copy axiom (D-863): no partner copy and no
+// [STEP-PARTNER-COPY] line.
+TEST(bound_partner_copy, no_copy_in_a_join_batch) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    ea.parameters.weak_induction = true;
+    ea.parameters.strong_induction = true;
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,5,7,9])(preorder[1,4,6,9])))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* premiseLB = ea.simpleMapStore.findChild(anchorLB, "(preorder[1,5,7,9])");
+    ASSERT_TRUE(premiseLB != nullptr);
+    gl::Memory* strongLB = ea.simpleMapStore.findChild(premiseLB, "(in2[rec1,9,3])");
+    ASSERT_TRUE(strongLB != nullptr);
+    ASSERT_FALSE(knownAtMain(*strongLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(partnerCopyLineFor(conj, "7"));
+}
+
+// O3's even chain through the production path: even configured and compiled
+// by the structural compiler, the multiplication, zero and one read from the
+// anchor by the grid builder. The strong step block holds the copy
+// of 2 (7) and none of 1 (6); the weak step block holds none; the
+// diagnostics line names the conjecture.
+TEST(bound_partner_copy, o3_even_chain_through_the_grid_builder) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    registerEven(ea);
+    const gl::LogicalEntity* even = ea.definitions.compiledEntity(gl::StrSpan("even", 4));
+    ASSERT_TRUE(even != nullptr);
+    ASSERT_TRUE(even->category == "existence");
+    ASSERT_TRUE(even->shotsPrepared);
+    ea.parameters.weak_induction = true;
+    ea.parameters.strong_induction = true;
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])(>[](even[1,5,7,9])"
+        "(preorder[1,5,7,9]))))";
+    // Keep both steps in the fixture. The even transfer is an open
+    // conjecture. Its presence reserves the weak step without waking it.
+    const std::string checker =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[](even[1,5,7,10])"
+        "(even[1,5,7,9]))))";
+    ea.proofGridBuilder.addTheoremsToMemory({ conj, checker }, ea.body, 0, ea.globalDependencies);
+
+    gl::Memory* block = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    block = ea.simpleMapStore.findChild(block, "(preorder[1,4,6,9])");
+    ASSERT_TRUE(block != nullptr);
+    gl::Memory* evenLB = ea.simpleMapStore.findChild(block, "(even[1,5,7,9])");
+    ASSERT_TRUE(evenLB != nullptr);
+    gl::Memory* weakLB = ea.simpleMapStore.findChild(evenLB, "(in2[rec0,9,3])");
+    ASSERT_TRUE(weakLB != nullptr);
+    gl::Memory* strongLB = ea.simpleMapStore.findChild(evenLB, "(in2[rec1,9,3])");
+    ASSERT_TRUE(strongLB != nullptr);
+    ASSERT_TRUE(strongLB->strongStepBlock && strongLB->isActive);
+    ASSERT_TRUE(weakLB->weakStepBlock && !weakLB->isActive && weakLB->weakTransferAdmissions);
+    ASSERT_TRUE(knownAtMain(*strongLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(knownAtMain(*strongLB, "(=[6,6_copy])"));
+    ASSERT_FALSE(knownAtMain(*weakLB, "(=[7,7_copy])"));
+    ASSERT_FALSE(knownAtMain(*evenLB, "(=[7,7_copy])"));
+    ASSERT_TRUE(partnerCopyLineFor(conj, "7"));
+    ASSERT_FALSE(partnerCopyLineFor(conj, "6"));
+}
+
+// The anchor's one is the successor of its zero, read from the expanded
+// anchor beside the zero, successor and multiplication readers.
+TEST(bound_partner_copy, find_one_arg_name_from_anchor) {
+    gl::tests::ProverFixture fta(std::string("FTA"));
+    ASSERT_EQ(fta.anchorScopeQueries.findOneArgNameFromAnchor("(AnchorFTA[1,2,3,4,5,6,7,8])"), "6");
+    gl::tests::ProverFixture peano(std::string("Peano"));
+    ASSERT_EQ(peano.anchorScopeQueries.findOneArgNameFromAnchor("(AnchorPeano[N,zero,succ,plus,times,one])"),
+              "one");
 }

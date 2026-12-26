@@ -1,0 +1,16 @@
+(andOut[1,2,6,9,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,6])(>[10](or4[10,2,6])(andOut[1,2,6,9,10]))))	main	(=[9,6])	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(or4[10,2,6])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,6])(>[10](or4[10,2,6])(andOut[1,2,6,9,10]))))	main	theorem
+(=[9,6])	main	implication	(>[]!(=[u_9,u_2])(=[u_9,u_6]))	main	!(=[9,2])	main
+(>[]!(=[u_9,u_2])(=[u_9,u_6]))	main	expansion	(implication5188[9,2,6])	main
+(implication5188[9,2,6])	main	disintegration	!(&!(=[9,2])!(=[9,6]))	main
+!(&!(=[9,2])!(=[9,6]))	main	expansion	(or4[9,2,6])	main
+(or4[9,2,6])	main	task formulation
+!(=[9,2])	main	contradiction	!(andOut[1,2,6,2,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(andOut[1,2,6,2,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))
+!(andOut[1,2,6,2,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	equality1	!(andOut[1,2,6,9,10])	main	(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))
+!(andOut[1,2,6,9,10])	main	task formulation
+(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	or disintegration	(or4[9,2,6])	main
+(andOut[1,2,6,2,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	equality1	(andOut[1,2,6,9,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))
+(andOut[1,2,6,9,10])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(>[10](or4[10,2,6])(andOut[1,2,6,9,10]))))	main	(=[9,2])	main_boundary_ordis_(or4[9,2,6])_((=[9,2]))	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(or4[10,2,6])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](=[9,2])(>[10](or4[10,2,6])(andOut[1,2,6,9,10]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(or4[10,2,6])	main	task formulation

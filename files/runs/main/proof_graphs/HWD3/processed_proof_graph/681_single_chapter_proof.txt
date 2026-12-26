@@ -1,0 +1,29 @@
+(sumRun[N,+,i0,i1,y,P,Q,R,g])	main	implication	(>[](sequence[N,+,i0,y,g])(>[](implication20205[g,i0,i1,P,Q,R])(sumRun[N,+,i0,i1,y,P,Q,R,g])))	main	(implication20205[g,i0,i1,P,Q,R])	main	(sequence[N,+,i0,y,g])	main
+(implication20205[g,i0,i1,P,Q,R])	main	validity name	(sumAt[i0,i1,m,P,Q,R,x₁])	main_boundary_(implication20205[g,i0,i1,P,Q,R])
+(>[](sequence[N,+,i0,y,g])(>[](implication20205[g,i0,i1,P,Q,R])(sumRun[N,+,i0,i1,y,P,Q,R,g])))	main	expansion	(implication20206[N,+,i0,y,g,i1,P,Q,R])	main
+(implication20206[N,+,i0,y,g,i1,P,Q,R])	main	reformulation for integration and	(&(sequence[N,+,i0,y,g])(implication20205[g,i0,i1,P,Q,R]))_integration_goal	main
+(&(sequence[N,+,i0,y,g])(implication20205[g,i0,i1,P,Q,R]))_integration_goal	main	expansion for integration	(sumRun[N,+,i0,i1,y,P,Q,R,g])_integration_goal	main
+(sumAt[i0,i1,m,P,Q,R,x₁])	main_boundary_(implication20205[g,i0,i1,P,Q,R])	or convergence	(or13[m,x₁,S,y,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])	(sumAt[i0,i1,y,P,Q,R,x])	main	(=[m,y])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))	(=[x₁,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))	(sumAt[i0,i1,m,P,Q,R,x₁])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((in2[m,x₁,S]))
+(=[m,y])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))	disintegration	(&(=[m,y])(=[x₁,x]))	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))
+(=[x₁,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))	disintegration	(&(=[m,y])(=[x₁,x]))	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))
+(&(=[m,y])(=[x₁,x]))	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))	expansion	(and23[m,y,x₁,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))
+(and23[m,y,x₁,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((and23[m,y,x₁,x]))	or disintegration	(or13[m,x₁,S,y,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])
+(sumAt[i0,i1,m,P,Q,R,x₁])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((in2[m,x₁,S]))	implication	(>[x̃,ỹ](in2[x̃,ỹ,S])(sumAt[i0,i1,x̃,P,Q,R,ỹ]))	main	(in2[m,x₁,S])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((in2[m,x₁,S]))
+(in2[m,x₁,S])	main_boundary_(implication20205[g,i0,i1,P,Q,R])_boundary_ordis_(or13[m,x₁,S,y,x])_((in2[m,x₁,S]))	or disintegration	(or13[m,x₁,S,y,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])
+(or13[m,x₁,S,y,x])	main_boundary_(implication20205[g,i0,i1,P,Q,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(or13[x̃,ỹ,S,y,x]))	main	(in2[m,x₁,g])	main_boundary_(implication20205[g,i0,i1,P,Q,R])
+(in2[m,x₁,g])	main_boundary_(implication20205[g,i0,i1,P,Q,R])	premise element	(>[m,x₁](in2[m,x₁,g])(sumAt[i0,i1,m,P,Q,R,x₁]))_integration_goal	main
+(>[m,x₁](in2[m,x₁,g])(sumAt[i0,i1,m,P,Q,R,x₁]))_integration_goal	main	expansion for integration	(implication20205[g,i0,i1,P,Q,R])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(or13[x̃,ỹ,S,y,x]))	main	expansion	(implication6546[g,S,y,x])	main
+(implication6546[g,S,y,x])	main	disintegration	(&(implication6546[g,S,y,x])(implication6547[S,y,x,g]))	main
+(&(implication6546[g,S,y,x])(implication6547[S,y,x,g]))	main	expansion	(appendToSequence[y,x,S,g])	main
+(sequence[N,+,i0,y,g])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ỹ,ã,f̃,g̃](appendToSequence[ỹ,ã,f̃,g̃])(>[x̃](in2[x̃,ỹ,s])(>[](in[ã,N])(>[](sequence[N,+,i0,x̃,f̃])(sequence[N,+,i0,ỹ,g̃]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(appendToSequence[y,x,S,g])	main	(in2[n,y,s])	main	(in[x,N])	main	(sequence[N,+,i0,n,S])	main
+(sequence[N,+,i0,n,S])	main	disintegration	(&(sequence[N,+,i0,n,S])(implication20205[S,i0,i1,P,Q,R]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,S])(sumAt[i0,i1,x̃,P,Q,R,ỹ]))	main	expansion	(implication20205[S,i0,i1,P,Q,R])	main
+(implication20205[S,i0,i1,P,Q,R])	main	disintegration	(&(sequence[N,+,i0,n,S])(implication20205[S,i0,i1,P,Q,R]))	main
+(&(sequence[N,+,i0,n,S])(implication20205[S,i0,i1,P,Q,R]))	main	expansion	(sumRun[N,+,i0,i1,n,P,Q,R,S])	main
+(in[x,N])	main	task formulation
+(appendToSequence[y,x,S,g])	main	task formulation
+(sumAt[i0,i1,y,P,Q,R,x])	main	task formulation
+(in2[n,y,s])	main	task formulation
+(sumRun[N,+,i0,i1,n,P,Q,R,S])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

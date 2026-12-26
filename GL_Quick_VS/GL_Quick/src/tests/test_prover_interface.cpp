@@ -6,10 +6,15 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include <climits>
 #include "../infra/history_mode.hpp"
+#include "../memory_infra/lb_deload.hpp"
+#include "../memory_infra/ram_budget.hpp"
+#include "../memory_infra/rule_index_staging.hpp"
+#include "../memory_infra/steward.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -231,4 +236,307 @@ TEST(prover_interface, compression_yield_resumes_exact_remaining_iterations) {
     ASSERT_EQ(status.threshold, size_t(0));
     ASSERT_EQ(status.count, 0u);
     ASSERT_EQ(status.seconds, 0.0);
+}
+
+TEST(prover_interface, compression_mode_parked_grid_pressure_valve_lifecycle) {
+    const std::filesystem::path dir =
+        std::filesystem::path(".debug") / "test_prover_parked_valve";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    ASSERT_FALSE(gl::staticMemory().useExtent());
+    gl::staticMemory().openExtentFile(dir / "extent.bin", 0);
+    ASSERT_TRUE(gl::staticMemory().useExtent());
+
+    struct ExtentCleanup {
+        std::filesystem::path dir;
+        ~ExtentCleanup() {
+            gl::ramBudget().setPressureValve(nullptr, 0);
+            gl::staticMemory().closeExtentFile();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } extentCleanup{ dir };
+
+    gl::tests::ProverFixture prover("Peano");
+    const std::vector<gl::Memory*> originalPermanent = prover.permanentBodies;
+    const bool originalAllowSsd = prover.parameters.allow_ssd_deload;
+    prover.parameters.allow_ssd_deload = true;
+
+    const auto fillParked = [](gl::Memory& m, const char* key, int count) {
+        m.setExprKey(key);
+        m.nameMap.encode("main");
+        for (int i = 0; i < count; ++i) {
+            gl::IntEncodedExpr e{};
+            e.nameId = static_cast<int16_t>(i);
+            e.originalId = static_cast<int16_t>(i + 1);
+            e.validityId = 1;
+            e.arity = 1;
+            e.maxIteration = -1;
+            m.intEncodedStatements.push_back(e);
+        }
+    };
+
+    // Intern all keys and populate all blocks before tightening gl::ramBudget().
+    gl::Memory parkedBefore;
+    fillParked(parkedBefore, "(valve_parked_before)", 5000);
+    gl::Memory parkedDuring;
+    fillParked(parkedDuring, "(valve_parked_during)", 5000);
+    gl::Memory parkedAfter;
+    fillParked(parkedAfter, "(valve_parked_after)", 5000);
+    gl::Memory parkedReinstall;
+    fillParked(parkedReinstall, "(valve_parked_reinstall)", 5000);
+    gl::Memory parkedDirect;
+    fillParked(parkedDirect, "(valve_parked_direct)", 5000);
+    gl::Memory parkedLeave;
+    fillParked(parkedLeave, "(valve_parked_leave)", 5000);
+    gl::Memory parkedNoSsd;
+    fillParked(parkedNoSsd, "(valve_parked_no_ssd)", 5000);
+    gl::Memory parkedDischarged;
+    fillParked(parkedDischarged, "(valve_parked_discharged)", 5000);
+    parkedDischarged.dischargedForever = true;
+    gl::Memory parkedSplit;
+    fillParked(parkedSplit, "(valve_parked_split)", 5000);
+    parkedSplit.numberOfParts = 2;
+
+    gl::Memory* compNode = prover.createCompressionBlock();
+    compNode->level = 0;
+    compNode->isActive = true;
+    compNode->hasWork = true;
+    compNode->primedForContradiction = true;
+    compNode->setExprKey("ValveTestCompNode");
+    compNode->nameMap.encode("main");
+    for (int i = 0; i < 6000; ++i) {
+        compNode->nameMap.encode("(valve_comp_sym_" + std::to_string(i) + ")");
+    }
+    ASSERT_GE(compNode->lbMemory.manager.blocksHeld(), 2);
+
+    ASSERT_GE(parkedBefore.lbMemory.manager.blocksHeld(),
+        gl::steward::kMinEvictBlocks);
+    ASSERT_GE(parkedDuring.lbMemory.manager.blocksHeld(),
+        gl::steward::kMinEvictBlocks);
+    ASSERT_GE(parkedAfter.lbMemory.manager.blocksHeld(),
+        gl::steward::kMinEvictBlocks);
+
+    struct BudgetReservationGuard {
+        gl::RamBudget& budget;
+        int64_t bytes = 0;
+        void reserve(int64_t n) {
+            ASSERT_EQ(bytes, static_cast<int64_t>(0));
+            if (n > 0) {
+                ASSERT_TRUE(budget.tryReserve(n, gl::RamBudgetPool::Main));
+                bytes = n;
+            }
+        }
+        void releaseAll() {
+            if (bytes > 0) {
+                budget.release(bytes, gl::RamBudgetPool::Main);
+                bytes = 0;
+            }
+        }
+        ~BudgetReservationGuard() { releaseAll(); }
+    } guard{ gl::ramBudget() };
+
+    struct ProverRestore {
+        gl::tests::ProverFixture& prover;
+        const std::vector<gl::Memory*>& originalPermanent;
+        bool originalAllowSsd;
+        gl::Memory* compNode;
+        ~ProverRestore() {
+            if (prover.configuration().compressor_mode)
+                prover.setCompressionMode(false);
+            prover.permanentBodies = originalPermanent;
+            prover.parameters.allow_ssd_deload = originalAllowSsd;
+            if (compNode != nullptr) {
+                prover.destroyCompressionBlock(compNode);
+            }
+        }
+    } restore{ prover, originalPermanent, originalAllowSsd, compNode };
+
+    const int64_t blockBytes =
+        static_cast<int64_t>(gl::staticMemory().blockBytes());
+    const auto trimAllIdle = [] {
+        if (gl::staticMemory().initialized()) gl::staticMemory().trimIdleBlocks();
+        if (gl::persistentMemory().initialized()) gl::persistentMemory().trimIdleBlocks();
+        if (gl::mailMemory().initialized()) gl::mailMemory().trimIdleBlocks();
+        if (gl::lbMemory().initialized()) gl::lbMemory().trimIdleBlocks();
+        if (gl::runMemory().initialized()) gl::runMemory().trimIdleBlocks();
+    };
+    prover.permanentBodies.push_back(&parkedBefore);
+    prover.permanentBodies.push_back(&parkedDuring);
+    prover.permanentBodies.push_back(&parkedDischarged);
+    prover.permanentBodies.push_back(&parkedSplit);
+
+    // 1. Before setCompressionMode(true), no valve is installed.
+    trimAllIdle();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_FALSE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_TRUE(parkedDuring.lbMemory.manager.resident());
+    ASSERT_TRUE(parkedBefore.lbMemory.manager.resident());
+    guard.releaseAll();
+
+    // 2. Entering compression mode installs the parked-grid valve and evicts
+    //    parkedSplit (last eligible block, including numberOfParts > 1) while
+    //    skipping discharged.
+    prover.setCompressionMode(true);
+    ASSERT_TRUE(prover.steward == nullptr);
+    trimAllIdle();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_TRUE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_FALSE(parkedSplit.lbMemory.manager.resident());
+    ASSERT_EQ(parkedSplit.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(parkedDuring.lbMemory.manager.resident());
+    ASSERT_TRUE(parkedBefore.lbMemory.manager.resident());
+    ASSERT_TRUE(parkedDischarged.lbMemory.manager.resident());
+    guard.releaseAll();
+
+    // 3. Inside prover.prove() in compressor_mode, reloading a dumped compNode
+    //    forces a synchronous staticMemory() block grant below floorBytes.
+    //    Flushing all scratch slots prevents proveKernel from recycling leaked
+    //    blocks from earlier shard tests into staticMemory(), and setting
+    //    parkedDuring.numberOfParts = 2 with permanentBodies containing only
+    //    { parkedDischarged, parkedDuring } keeps skippedBlocks empty so only
+    //    Prover::prove's chained relieveParkedGridPressure valve can evict
+    //    parkedDuring, and ~StewardScope restores the steward-free valve.
+    compNode->deloadStaticContainersRaw(gl::lbdeload::kDeloadDirectory);
+    compNode->stewardClaim.store(
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped),
+        std::memory_order_release);
+    ASSERT_FALSE(compNode->lbMemory.manager.resident());
+    const int64_t floorBytes =
+        gl::steward::kEmergencyFloorBlocks * blockBytes;
+    const std::vector<gl::Memory*> savedPermanent = prover.permanentBodies;
+    parkedDuring.numberOfParts = 2;
+    prover.permanentBodies = { &parkedDischarged, &parkedDuring };
+    for (unsigned slot = 0; slot < gl::genScratchArenas().slotCount(); ++slot) {
+        gl::releaseSlotScratch(
+            gl::scratchArenas(), gl::genScratchArenas(), gl::ruleStagings(), slot);
+    }
+    trimAllIdle();
+    const int64_t leaveFree = floorBytes - blockBytes;
+    ASSERT_TRUE(gl::ramBudget().freeBytes() > leaveFree);
+    guard.reserve(gl::ramBudget().freeBytes() - leaveFree);
+    prover.prove(1, { compNode });
+    ASSERT_TRUE(prover.steward == nullptr);
+    ASSERT_TRUE(compNode->lbMemory.manager.resident());
+    ASSERT_FALSE(parkedDuring.lbMemory.manager.resident());
+    ASSERT_EQ(parkedDuring.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    guard.releaseAll();
+    prover.permanentBodies = savedPermanent;
+
+    // Confirm the parked-grid valve was reinstalled after prove() returned.
+    prover.permanentBodies.push_back(&parkedAfter);
+    trimAllIdle();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_TRUE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_FALSE(parkedAfter.lbMemory.manager.resident());
+    ASSERT_EQ(parkedAfter.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    guard.releaseAll();
+
+    // 3b. Direct installParkedGridPressureValve() installs the steward-free
+    //     valve after clearing it in compression mode.
+    prover.permanentBodies.push_back(&parkedReinstall);
+    gl::ramBudget().setPressureValve(nullptr, 0);
+    trimAllIdle();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_FALSE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_TRUE(parkedReinstall.lbMemory.manager.resident());
+    prover.installParkedGridPressureValve();
+    ASSERT_TRUE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_FALSE(parkedReinstall.lbMemory.manager.resident());
+    ASSERT_EQ(parkedReinstall.stewardClaim.load(std::memory_order_acquire),
+        static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    guard.releaseAll();
+
+    // 4. Direct relieveParkedGridPressure returns true while eligible blocks
+    //    exist and false once none remain.
+    prover.permanentBodies.clear();
+    prover.permanentBodies.push_back(&parkedDischarged);
+    prover.permanentBodies.push_back(&parkedDirect);
+    ASSERT_TRUE(prover.relieveParkedGridPressure(gl::lbdeload::kDeloadDirectory));
+    ASSERT_FALSE(parkedDirect.lbMemory.manager.resident());
+    ASSERT_FALSE(prover.relieveParkedGridPressure(gl::lbdeload::kDeloadDirectory));
+    prover.permanentBodies = originalPermanent;
+
+    // 5. Leaving compression mode clears the valve.
+    prover.setCompressionMode(false);
+    prover.permanentBodies.push_back(&parkedLeave);
+    trimAllIdle();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_FALSE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_TRUE(parkedLeave.lbMemory.manager.resident());
+    guard.releaseAll();
+
+    // 6. With allow_ssd_deload == false, entering compression mode installs no
+    //    valve and never evicts parked blocks.
+    prover.parameters.allow_ssd_deload = false;
+    prover.permanentBodies.push_back(&parkedNoSsd);
+    prover.setCompressionMode(true);
+    trimAllIdle();
+    guard.reserve(gl::ramBudget().freeBytes());
+    ASSERT_FALSE(gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr));
+    ASSERT_TRUE(parkedNoSsd.lbMemory.manager.resident());
+    guard.releaseAll();
+    prover.setCompressionMode(false);
+    prover.permanentBodies = originalPermanent;
+    prover.parameters.allow_ssd_deload = originalAllowSsd;
+    prover.destroyCompressionBlock(compNode);
+    restore.compNode = nullptr;
+
+    // Release extent slabs owned by stack-local test blocks before closing the
+    // private extent file.
+    if (!parkedBefore.lbMemory.manager.resident()) parkedBefore.releaseExtentSlab();
+    parkedSplit.releaseExtentSlab();
+    parkedDuring.releaseExtentSlab();
+    parkedAfter.releaseExtentSlab();
+    parkedReinstall.releaseExtentSlab();
+    parkedDirect.releaseExtentSlab();
+}
+
+TEST(prover_interface, prover_destructor_clears_parked_grid_valve_on_unwind) {
+    const std::filesystem::path dir =
+        std::filesystem::path(".debug") / "test_prover_dtor_valve";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    ASSERT_FALSE(gl::staticMemory().useExtent());
+    gl::staticMemory().openExtentFile(dir / "extent.bin", 0);
+    ASSERT_TRUE(gl::staticMemory().useExtent());
+
+    struct ExtentCleanup {
+        std::filesystem::path dir;
+        ~ExtentCleanup() {
+            gl::ramBudget().setPressureValve(nullptr, 0);
+            gl::staticMemory().closeExtentFile();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } extentCleanup{ dir };
+
+    bool caught = false;
+    try {
+        gl::tests::ProverFixture tmp("Peano");
+        tmp.parameters.allow_ssd_deload = true;
+        tmp.setCompressionMode(true);
+        throw std::runtime_error("unwind");
+    } catch (const std::runtime_error&) {
+        caught = true;
+    }
+    ASSERT_TRUE(caught);
+
+    if (gl::staticMemory().initialized()) gl::staticMemory().trimIdleBlocks();
+    if (gl::persistentMemory().initialized()) gl::persistentMemory().trimIdleBlocks();
+    if (gl::mailMemory().initialized()) gl::mailMemory().trimIdleBlocks();
+    if (gl::lbMemory().initialized()) gl::lbMemory().trimIdleBlocks();
+    if (gl::runMemory().initialized()) gl::runMemory().trimIdleBlocks();
+    const int64_t freeBefore = gl::ramBudget().freeBytes();
+    ASSERT_TRUE(gl::ramBudget().tryReserve(freeBefore, gl::RamBudgetPool::Main));
+    const int64_t blockBytes =
+        static_cast<int64_t>(gl::staticMemory().blockBytes());
+    const bool relieved = gl::ramBudget().relieveBeforeReserve(blockBytes, nullptr);
+    gl::ramBudget().release(freeBefore, gl::RamBudgetPool::Main);
+    ASSERT_FALSE(relieved);
 }

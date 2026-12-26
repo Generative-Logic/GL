@@ -1,0 +1,16 @@
+(=[c,i1])	main	contradiction	!(=[c,i0])	main	(=[c,i0])	main	!(=[c,i1])	main
+(=[c,i0])	main	disintegration	(&(&(=[a,i0])(=[b,i0]))(=[c,i0]))	main
+(&(&(=[a,i0])(=[b,i0]))(=[c,i0]))	main	expansion	(and30[a,i0,b,c])	main
+(and30[a,i0,b,c])	main	implication	(>[]!(and30[a,i1,b,c])(>[]!(and31[a,i1,b,i0,c])(>[]!(and31[b,i1,a,i0,c])(and30[a,i0,b,c]))))	main	!(and30[a,i1,b,c])	main	!(and31[b,i1,a,i0,c])	main	!(and31[a,i1,b,i0,c])	main
+!(and30[a,i1,b,c])	main	implication	(>[]!(=[c,i1])!(and30[a,i1,b,c]))	main	!(=[c,i1])	main
+!(and31[b,i1,a,i0,c])	main	implication	(>[]!(=[c,i1])!(and31[b,i1,a,i0,c]))	main	!(=[c,i1])	main
+!(and31[a,i1,b,i0,c])	main	implication	(>[]!(=[c,i1])!(and31[a,i1,b,i0,c]))	main	!(=[c,i1])	main
+(>[]!(and30[a,i1,b,c])(>[]!(and31[a,i1,b,i0,c])(>[]!(and31[b,i1,a,i0,c])(and30[a,i0,b,c]))))	main	expansion	(implication7137[a,i1,b,c,i0])	main
+(implication7137[a,i1,b,c,i0])	main	disintegration	!(&(&(&!(and30[a,i0,b,c])!(and31[b,i1,a,i0,c]))!(and31[a,i1,b,i0,c]))!(and30[a,i1,b,c]))	main
+!(&(&(&!(and30[a,i0,b,c])!(and31[b,i1,a,i0,c]))!(and31[a,i1,b,i0,c]))!(and30[a,i1,b,c]))	main	expansion	(orGate[i0,i1,a,b,c])	main
+(>[]!(=[c,i1])!(and30[a,i1,b,c]))	main	expansion	(orGate[i0,i1,a,b,c])	main
+(>[]!(=[c,i1])!(and31[b,i1,a,i0,c]))	main	expansion	(orGate[i0,i1,a,b,c])	main
+(>[]!(=[c,i1])!(and31[a,i1,b,i0,c]))	main	expansion	(orGate[i0,i1,a,b,c])	main
+!(=[c,i1])	main	task formulation
+!(=[c,i0])	main	task formulation
+(orGate[i0,i1,a,b,c])	main	task formulation

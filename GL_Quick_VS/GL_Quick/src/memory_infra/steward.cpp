@@ -10,12 +10,14 @@
 #include "../memory.hpp"
 #include "deload_stats.hpp"
 #include "deload_disk_budget.hpp"
+#include "ram_budget.hpp"
 #include "scratch_arena.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <mutex>
 
 namespace gl {
 
@@ -49,6 +51,210 @@ namespace gl {
         std::chrono::steady_clock::time_point start) {
         return std::chrono::steady_clock::now() - start
                >= std::chrono::seconds(steward::kStuckSeconds);
+    }
+
+    /// @brief Upper-bound the `lbMemory()` blocks required by
+    ///        `Memory::trimDerivedCaches` (`LbArena::compactPages`) on
+    ///        `victim` (see the header).
+    ///
+    /// @details
+    /// Accounts for the exact page-tier arrays live simultaneously during
+    /// `LbArena::compactPages` (`liveVids`, `rankOfVid`, `vidAtSlot`, `rotVid`,
+    /// and `path` / `cyc`, plus the earlier `freeSlots` pass), multi-level
+    /// `PagedVector` / `PagedHashIndex` directory pages, and `PtrDirectory`
+    /// spill blocks on the scratch arena. Returns `0` when `victim` holds no
+    /// blocks.
+    ///
+    /// @param victim Resident logic block being considered for derived-cache
+    ///               trimming (residency asserted).
+    /// @return Whole `lbMemory()` blocks upper-bounding scratch demand.
+    /// @invariant Read-only; never acquires `steward::mutex_` or allocates.
+    /// @see hasDerivedCacheTrimHeadroom, LbArena::compactPages.
+    int64_t steward::derivedCacheTrimScratchBlocks(const Memory& victim) {
+        assert(victim.lbMemory.manager.resident()
+            && "derivedCacheTrimScratchBlocks: victim must be resident");
+        const int64_t mainBlockBytes =
+            static_cast<int64_t>(staticMemory().blockBytes());
+        const int64_t pageBytes =
+            static_cast<int64_t>(victim.lbMemory.manager.pageBytes());
+        const GlobalMemoryManager& scratchPool = lbMemory();
+        const int64_t lbBlockBytes =
+            static_cast<int64_t>(scratchPool.blockBytes());
+        const int64_t held = victim.lbMemory.manager.blocksHeld();
+        const int64_t hw =
+            static_cast<int64_t>(victim.lbMemory.manager.pageHighWater());
+        const int64_t live =
+            static_cast<int64_t>(victim.lbMemory.manager.livePages());
+        assert(mainBlockBytes > 0 && pageBytes > 0 && lbBlockBytes > 0
+            && pageBytes == static_cast<int64_t>(scratchPool.pageBytes())
+            && mainBlockBytes % pageBytes == 0
+            && lbBlockBytes % pageBytes == 0
+            && pageBytes % static_cast<int64_t>(sizeof(int32_t)) == 0
+            && held >= 0 && hw >= 0 && live >= 0
+            && "derivedCacheTrimScratchBlocks: invalid arena geometry");
+        if (held == 0) return 0;
+
+        const int64_t slotsPerPage =
+            pageBytes / static_cast<int64_t>(sizeof(int32_t));
+        const auto pagesForInt32Array = [slotsPerPage](int64_t n) -> int64_t {
+            if (n <= 0) return 0;
+            const int64_t dataPages = (n + slotsPerPage - 1) / slotsPerPage;
+            int64_t dirPages = 0;
+            if (dataPages == 1) {
+                dirPages = 0;
+            } else if (dataPages <= slotsPerPage) {
+                dirPages = 1;
+            } else if (dataPages <= slotsPerPage * slotsPerPage) {
+                dirPages = 1 + (dataPages + slotsPerPage - 1) / slotsPerPage;
+            } else {
+                const int64_t l1 = (dataPages + slotsPerPage - 1) / slotsPerPage;
+                const int64_t l2 = (l1 + slotsPerPage - 1) / slotsPerPage;
+                dirPages = 1 + l2 + l1;
+            }
+            return dataPages + dirPages;
+        };
+
+        const int64_t mainPpb = mainBlockBytes / pageBytes;
+        const int64_t lbPpb = lbBlockBytes / pageBytes;
+        const int64_t totalSlots = held * mainPpb;
+        const int64_t peakPages =
+            pagesForInt32Array(live)
+            + pagesForInt32Array(hw)
+            + pagesForInt32Array(totalSlots)
+            + 1
+            + pagesForInt32Array(live + 1);
+        const int64_t dataBlocks = (peakPages + lbPpb - 1) / lbPpb;
+        const int64_t entriesPerPtrBlock =
+            lbBlockBytes / static_cast<int64_t>(sizeof(char*));
+        assert(entriesPerPtrBlock > 0);
+        const int64_t pageTableSpill = (peakPages > kArenaPageTableInline)
+            ? ((peakPages - kArenaPageTableInline) + entriesPerPtrBlock - 1)
+                  / entriesPerPtrBlock
+            : 0;
+        const int64_t pageBlocksSpill = (dataBlocks > kArenaBlockTableInline)
+            ? ((dataBlocks - kArenaBlockTableInline) + entriesPerPtrBlock - 1)
+                  / entriesPerPtrBlock
+            : 0;
+        return dataBlocks + pageTableSpill + pageBlocksSpill;
+    }
+
+    /// @brief Check whether `lbMemory()` has enough headroom to run
+    ///        `Memory::trimDerivedCaches` on `victim` without re-entering
+    ///        budget relief (see the header).
+    ///
+    /// @details
+    /// Enforces victim residency via `derivedCacheTrimScratchBlocks`, rejects
+    /// immediately while `RamBudget::inRelief()` is active on this thread, and
+    /// compares required whole `lbMemory()` blocks strictly against whole
+    /// `lbMemory()` blocks available in `budget->freeBytes()` and
+    /// `budget->idleBytesOf(&lbMemory())` (or `lbMemory().freeBlocks()` when
+    /// unbudgeted). Sub-block remainders and other pools' idle committed bytes
+    /// are excluded.
+    ///
+    /// @param victim Resident logic block being considered for derived-cache
+    ///               trimming before raw SSD eviction (residency asserted).
+    /// @return `true` when `lbMemory()` has sufficient whole-block headroom
+    ///         outside relief to attempt `trimDerivedCaches`; `false` to dump
+    ///         raw directly.
+    /// @invariant Read-only; never acquires `steward::mutex_` or allocates.
+    /// @see derivedCacheTrimScratchBlocks, RamBudget::inRelief,
+    ///      RamBudget::idleBytesOf.
+    bool steward::hasDerivedCacheTrimHeadroom(const Memory& victim) {
+        const int64_t needBlocks = derivedCacheTrimScratchBlocks(victim);
+        if (RamBudget::inRelief()) return false;
+        const GlobalMemoryManager& scratchPool = lbMemory();
+        const int64_t lbBlockBytes =
+            static_cast<int64_t>(scratchPool.blockBytes());
+        RamBudget* const budget = scratchPool.budget();
+        const int64_t availBlocks = (budget != nullptr)
+            ? (budget->freeBytes() / lbBlockBytes)
+                  + (budget->idleBytesOf(&scratchPool) / lbBlockBytes)
+            : scratchPool.freeBlocks();
+        return availBlocks >= needBlocks;
+    }
+
+    /// @brief Evict one eligible resident `Idle` block from a parked grid in
+    ///        reverse order using two-tier size-floor selection (see the
+    ///        header).
+    ///
+    /// @details
+    /// Scans `parked` from back to front preferring blocks holding at least
+    /// `minEvictBlocks` and falling back to a floorless scan (`1`) when no
+    /// block meets the floor. Skips `dischargedForever` and non-`Idle`
+    /// (`Dumped` / `Busy` / `WorkerOwned`) blocks; split parked blocks
+    /// (`numberOfParts > 1`) remain eligible because the parked grid is frozen
+    /// across compression and `claimAndLoadForWork` reloads them before helper
+    /// parts open. Serializes only victim selection with a leaf `pickMutex`
+    /// (released before disk I/O), atomically claims `Idle -> Busy` before
+    /// reading `resident()` or `blocksHeld()` (eliminating races with
+    /// concurrent relief callers), raw-evicts directly without derived-cache
+    /// trimming (zero `lbMemory()` scratch inside
+    /// `RamBudget::relieveBeforeReserve`), notes pressure deload accounting, and
+    /// publishes `StewardClaim::Dumped`.
+    ///
+    /// @param parked         Frozen view of parked grid blocks (validity and
+    ///                       non-null entries asserted).
+    /// @param directory      Deload directory for the raw eviction dump
+    ///                       (non-empty, asserted).
+    /// @param minEvictBlocks Preferred minimum `blocksHeld()` for tier 1
+    ///                       (positive, asserted).
+    /// @return `true` if a parked block was evicted, `false` if `parked` is
+    ///         empty or no eligible victim remained.
+    /// @invariant Never acquires `steward::mutex_` or allocates from
+    ///            `lbMemory()`.
+    /// @see Memory::deloadStaticContainersRaw,
+    ///      DeloadDiskBudget::notePressureDeload.
+    bool steward::evictOneParkedBlock(MemoryOrderView parked,
+                                      const std::string& directory,
+                                      int64_t minEvictBlocks) {
+        assert(parked.valid() && "evictOneParkedBlock: parked view must be valid");
+        assert(minEvictBlocks >= 1
+            && "evictOneParkedBlock: minEvictBlocks must be positive");
+        assert(!directory.empty()
+            && "evictOneParkedBlock: directory must not be empty");
+        const std::size_t n = parked.size();
+        if (n == 0) return false;
+
+        static std::mutex pickMutex;
+        const auto pickAndClaim = [&parked, n](int64_t floorBlocks) -> Memory* {
+            for (std::size_t i = n; i > 0; --i) {
+                Memory* lb = parked[i - 1];
+                assert(lb != nullptr
+                    && "evictOneParkedBlock: null block in parked view");
+                if (lb->dischargedForever) continue;
+                uint8_t expected = static_cast<uint8_t>(Memory::StewardClaim::Idle);
+                if (!lb->stewardClaim.compare_exchange_strong(
+                        expected,
+                        static_cast<uint8_t>(Memory::StewardClaim::Busy),
+                        std::memory_order_acq_rel))
+                    continue;
+                assert(lb->lbMemory.manager.resident()
+                    && "evictOneParkedBlock: Idle block must be resident");
+                if (lb->lbMemory.manager.blocksHeld() < floorBlocks) {
+                    lb->stewardClaim.store(
+                        static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                        std::memory_order_release);
+                    continue;
+                }
+                return lb;
+            }
+            return nullptr;
+        };
+
+        Memory* victim = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(pickMutex);
+            victim = pickAndClaim(minEvictBlocks);
+            if (victim == nullptr && minEvictBlocks > 1)
+                victim = pickAndClaim(1);
+        }
+        if (victim == nullptr) return false;
+        victim->deloadStaticContainersRaw(directory);
+        deloadDiskBudget().notePressureDeload();
+        victim->stewardClaim.store(
+            static_cast<uint8_t>(Memory::StewardClaim::Dumped),
+            std::memory_order_release);
+        return true;
     }
 
     /// @brief Stops the thread if still running (defined teardown path
@@ -195,15 +401,22 @@ namespace gl {
     /// @brief Open the working-set window for a phase sweep (kernel,
     ///        single-threaded, before the phase's pool spawns).
     ///
+    /// @details
+    /// Registers the active sweep cursor, dispatch order, optional quiescent-
+    /// skipped blocks (evictable during the window, never prefetched), worker
+    /// count, and deload directory, advancing `windowGeneration_`.
+    ///
     /// @param phase     The phase id, 1..4 (the telemetry bucket; 4 = barrier seam).
     /// @param cursor    The phase's dispatch cursor.
     /// @param order     The kernel's active vector.
     /// @param workers   The in-flight margin.
     /// @param directory The deload directory for reloads / deloads.
+    /// @param skipped   Optional view of quiescent-skipped active logic blocks.
     void MemorySteward::beginPhaseWindow(
         int phase, const std::atomic<std::size_t>* cursor,
         MemoryOrderView order, unsigned workers,
-        const std::string& directory) {
+        const std::string& directory,
+        MemoryOrderView skipped) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             assert(windowCursor_ == nullptr
@@ -211,6 +424,7 @@ namespace gl {
             assert(cursor != nullptr && order.valid());
             windowCursor_ = cursor;
             windowOrder_ = order;
+            windowSkipped_ = skipped;
             windowWorkers_ = workers;
             directory_ = directory;
             // New window identity: tasks planned under an older generation
@@ -225,17 +439,24 @@ namespace gl {
         cv_.notify_all();
     }
 
-    /// @brief Close the working-set window (after a phase join).
+    /// @brief Close the working-set window (after a phase join) and wait for
+    ///        any in-flight planner pass so caller-owned spans stay valid until
+    ///        this returns.
     void MemorySteward::endPhaseWindow() {
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             windowCursor_ = nullptr;
             windowOrder_ = MemoryOrderView{};
+            windowSkipped_ = MemoryOrderView{};
             windowWorkers_ = 0;
             // Invalidate the closed window's queued tasks: they drop on the
             // generation check at execution (loads bound to the window
             // included; the head-prefetch sentinel opts out).
             ++windowGeneration_;
+            // Wait for any planner pass that already snapshotted raw pointers
+            // to the window's dispatch/skipped vectors before leaving so the
+            // caller may destroy or rebuild those vectors safely.
+            cv_.wait(lock, [this] { return !busy_; });
         }
         // Close the deload-telemetry window: prints the phase's [DELOAD]
         // line when it moved traffic (the return value is telemetry only).
@@ -307,28 +528,37 @@ namespace gl {
     }
 
     /// @brief Worker-side eviction: free room by deloading the farthest-
-    ///        next-use LB behind the open window's cursor (two-tier Belady).
+    ///        next-use LB behind the open window's cursor (two-tier Belady,
+    ///        plus optional OOM-only Tier-3 in-window fallback).
     ///
     /// @details
     /// See the header. Snapshots the open window under the mutex, computes
-    /// the kept range from the CURRENT cursor, picks the victim via the
-    /// two-tier Belady selector (`pickVictimTwoTier`), and CAS-deloads it
-    /// (`Idle → Busy → Dumped`). When another thread claims the picked victim
-    /// first, the pick is repeated: the
-    /// answer is `false` only when no candidate is left. A `false` return
-    /// means nothing qualified — the caller reloads anyway, so a genuine
-    /// shortfall surfaces as the "RAM exhausted" assert, never a silent wait.
-    /// The chosen LB and the timing are unobservable (deload is
-    /// content-invisible).
-    bool MemorySteward::evictOneForReload(const std::string& directory) {
+    /// the kept range from the CURRENT cursor, picks the victim from skipped
+    /// blocks, the two-tier Belady selector (`pickVictimTwoTier`), or — only
+    /// when `allowInWindow` is `true` — `pickVictimInsideWindow`, and
+    /// CAS-deloads it (`Idle → Busy → Dumped`). When another thread claims the
+    /// picked victim first, the pick is repeated: the answer is `false` only
+    /// when no candidate is left. A `false` return means nothing qualified —
+    /// the caller reloads anyway, so a genuine shortfall surfaces as the
+    /// "RAM exhausted" assert, never a silent wait. The chosen LB and the
+    /// timing are unobservable (deload is content-invisible).
+    ///
+    /// @param directory     The deload directory for the eviction dump.
+    /// @param allowInWindow Whether to fall back to `pickVictimInsideWindow`
+    ///                      when no skipped or out-of-window victim exists.
+    /// @return `true` if a victim was deloaded, `false` if none qualified.
+    bool MemorySteward::evictOneForReload(const std::string& directory,
+                                          bool allowInWindow) {
         if (!allowSsdDeload_) return false;
         const std::atomic<std::size_t>* cursor;
         MemoryOrderView order;
+        MemoryOrderView skipped;
         unsigned workers;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             cursor = windowCursor_;
             order = windowOrder_;
+            skipped = windowSkipped_;
             workers = windowWorkers_;
         }
         if (cursor == nullptr || !order.valid()) return false;
@@ -341,13 +571,21 @@ namespace gl {
         const std::size_t keepLo = (cur > margin) ? cur - margin : 0;
         const std::size_t keepHi =
             cur + margin + steward::kLookaheadWorkerMultiple * margin;
-        // Every worker under pressure picks the same farthest victim, so all
-        // but one lose its claim. A lost claim is not "nothing to evict": the
-        // victim is no longer idle, the next pick skips
-        // it, and the loop ends only when no candidate is left. Each further
-        // round follows a state change another thread made, so it ends.
+        // Prefer quiescent-skipped resident LBs first (never needed in this
+        // burst), then fall back to farthest-behind active LBs. Every worker
+        // under pressure picks the same victim, so all but one lose its claim;
+        // the loser retries until no candidate remains.
         for (;;) {
-            Memory* victim = pickVictimTwoTier(order, cur, keepLo, keepHi);
+            Memory* victim = pickVictimFromSkipped(skipped, minEvictBlocks_);
+            if (victim == nullptr)
+                victim = pickVictimFromSkipped(skipped, 1);
+            if (victim == nullptr)
+                victim = pickVictimTwoTier(order, cur, keepLo, keepHi);
+            if (allowInWindow && victim == nullptr)
+                victim = pickVictimInsideWindow(order, cur, keepLo, keepHi,
+                                                minEvictBlocks_);
+            if (allowInWindow && victim == nullptr)
+                victim = pickVictimInsideWindow(order, cur, keepLo, keepHi, 1);
             if (victim == nullptr) return false;
             if (afterVictimPickForTest_) afterVictimPickForTest_(victim);
             uint8_t expected = static_cast<uint8_t>(Memory::StewardClaim::Idle);
@@ -355,6 +593,21 @@ namespace gl {
                     expected,
                     static_cast<uint8_t>(Memory::StewardClaim::Busy),
                     std::memory_order_acq_rel)) continue;
+            // Reclaim rebuildable derived caches first (zero SSD I/O); only
+            // raw-dump the block if it is already trimmed or trimming freed no
+            // pool blocks.
+            const int64_t minTrimBytes =
+                2 * static_cast<int64_t>(staticMemory().blockBytes());
+            if (victim->lbMemory.derivedCacheBytes() >= minTrimBytes
+                && steward::hasDerivedCacheTrimHeadroom(*victim)) {
+                LbArena trimScratch(&lbMemory());
+                if (victim->trimDerivedCaches(trimScratch) > 0) {
+                    victim->stewardClaim.store(
+                        static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                        std::memory_order_release);
+                    return true;
+                }
+            }
             // Active-LB eviction uses the near-memcpy v4 RAW image
             // (D-195); the worker's ensureLoaded
             // reload dispatches back to raw automatically. Discharge stays
@@ -371,12 +624,15 @@ namespace gl {
     /// @brief The grant-time pressure valve: evict one idle logic block
     ///        behind the open window's cursor (see the header).
     ///
-    /// @param directory The deload directory the eviction writes to.
+    /// @param directory     The deload directory the eviction writes to.
+    /// @param allowInWindow If `true`, permits Tier-3 `pickVictimInsideWindow`
+    ///                      fallback when no out-of-window victim exists.
     /// @return `true` when a logic block was evicted, `false` when no victim
     ///         qualified (a defined end of relief).
-    bool MemorySteward::relieveGrantPressure(const std::string& directory) {
+    bool MemorySteward::relieveGrantPressure(const std::string& directory,
+                                             bool allowInWindow) {
         const auto evStart = std::chrono::steady_clock::now();
-        if (!evictOneForReload(directory)) return false;
+        if (!evictOneForReload(directory, allowInWindow)) return false;
         deloadStats().recordWorkerInlineEvict(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - evStart).count());
@@ -570,9 +826,9 @@ namespace gl {
     /// wraparound; the cyclic next-use distance `d(i) = (i - cur) mod n`
     /// strictly decreases along this walk, so the first eligible LB is the
     /// Belady victim. Stops on re-entering `[keepLo, keepHi)` (the whole
-    /// out-of-window region covered) or after a full lap. Eligible = active,
-    /// unsplit, resident, claim `Idle`, plus the `blocksHeld() >= minBlocks`
-    /// size floor.
+    /// out-of-window region covered) or after a full lap. Eligible =
+    /// undischarged (`!dischargedForever`), unsplit, resident, claim `Idle`,
+    /// plus the `blocksHeld() >= minBlocks` size floor.
     ///
     /// @param order     The kernel's active vector.
     /// @param cur       The dispatch cursor (the next-use origin; the window
@@ -600,7 +856,7 @@ namespace gl {
              ++scanned, i = (i == 0 ? n - 1 : i - 1)) {
             if (i >= keepLo && i < keepHi) break;   // re-entered the window
             Memory* lb = order[i];
-            if (!lb->isActive || lb->numberOfParts > 1) continue;
+            if (lb->dischargedForever || lb->numberOfParts > 1) continue;
             if (!lb->lbMemory.manager.resident()) continue;
             if (lb->stewardClaim.load(std::memory_order_acquire)
                     != static_cast<uint8_t>(Memory::StewardClaim::Idle))
@@ -640,6 +896,77 @@ namespace gl {
         return victim;
     }
 
+    /// @brief Select the first eligible resident `Idle` logic block from
+    ///        the burst's quiescent-skipped set (see the header).
+    ///
+    /// @details
+    /// Skipped blocks remain idle for the whole burst and are never prefetched,
+    /// so any undischarged, unsplit, resident, `Idle` block in `skipped` holding
+    /// at least `minBlocks` blocks is eligible for immediate eviction ahead of
+    /// active behind-cursor blocks.
+    ///
+    /// @param skipped   Frozen view of quiescent-skipped logic blocks.
+    /// @param minBlocks Minimum `blocksHeld()` required to qualify.
+    /// @return First qualifying skipped logic block, or `nullptr`.
+    Memory* MemorySteward::pickVictimFromSkipped(
+        MemoryOrderView skipped, int64_t minBlocks) const {
+        if (!skipped.valid()) return nullptr;
+        const std::size_t count = skipped.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            Memory* lb = skipped[i];
+            if (lb->dischargedForever || lb->numberOfParts > 1) continue;
+            if (!lb->lbMemory.manager.resident()) continue;
+            if (lb->stewardClaim.load(std::memory_order_acquire)
+                    != static_cast<uint8_t>(Memory::StewardClaim::Idle))
+                continue;
+            if (lb->lbMemory.manager.blocksHeld() < minBlocks) continue;
+            return lb;
+        }
+        return nullptr;
+    }
+
+    /// @brief Select an emergency eviction victim from inside the kept working
+    ///        set `[keepLo, keepHi)` (see the header).
+    ///
+    /// @details
+    /// Scans `[keepLo, cur)` ascending first (finished logic blocks still in
+    /// the behind-cursor worker margin), then `[cur, keepHi)` descending
+    /// (farthest-ahead prefetched logic blocks), filtering for undischarged,
+    /// unsplit, resident `Idle` blocks holding at least `minBlocks`.
+    ///
+    /// @param order     The kernel's active vector.
+    /// @param cur       The dispatch cursor.
+    /// @param keepLo    Inclusive lower bound of the kept working set.
+    /// @param keepHi    Exclusive upper bound of the kept working set.
+    /// @param minBlocks Minimum `blocksHeld()` required to qualify.
+    /// @return First qualifying in-window victim, or `nullptr`.
+    Memory* MemorySteward::pickVictimInsideWindow(
+        MemoryOrderView order, std::size_t cur,
+        std::size_t keepLo, std::size_t keepHi, int64_t minBlocks) const {
+        if (!order.valid() || order.size() == 0) return nullptr;
+        const std::size_t n = order.size();
+        const std::size_t lo = std::min(keepLo, n);
+        const std::size_t mid = std::min(cur, n);
+        const std::size_t hi = std::min(keepHi, n);
+        const auto eligible = [minBlocks](const Memory* lb) -> bool {
+            if (lb->dischargedForever || lb->numberOfParts > 1) return false;
+            if (!lb->lbMemory.manager.resident()) return false;
+            if (lb->stewardClaim.load(std::memory_order_acquire)
+                    != static_cast<uint8_t>(Memory::StewardClaim::Idle))
+                return false;
+            return lb->lbMemory.manager.blocksHeld() >= minBlocks;
+        };
+        for (std::size_t i = lo; i < mid; ++i) {
+            Memory* lb = order[i];
+            if (eligible(lb)) return lb;
+        }
+        for (std::size_t i = hi; i > mid; --i) {
+            Memory* lb = order[i - 1];
+            if (eligible(lb)) return lb;
+        }
+        return nullptr;
+    }
+
     /// @brief One PLANNER pass over an open phase window: enqueue prefetch
     ///        loads, reshuffles, and reserve-shortfall evictions onto the
     ///        I/O rings — the executors do the I/O.
@@ -651,20 +978,64 @@ namespace gl {
     /// free blocks, in-flight dump blocks (freed-but-unavailable), and the
     /// blocks of eviction tasks already queued, so one shortfall is covered
     /// exactly once across passes.
+    /// @brief Test-compatible single-thread wrapper for `maintainWorkingSet`
+    ///        reading the active window's `windowSkipped_` and
+    ///        `windowGeneration_` under `mutex_` (see the header).
+    ///
+    /// @details Captures the open window's `windowSkipped_` and
+    ///          `windowGeneration_` under lock and forwards to the atomic-
+    ///          snapshot 5-argument `maintainWorkingSet`.
+    ///
+    /// @param cursor  The current phase's dispatch cursor.
+    /// @param order   The kernel's active vector.
+    /// @param workers The in-flight margin (worker count).
     void MemorySteward::maintainWorkingSet(
         const std::atomic<std::size_t>* cursor,
         MemoryOrderView order, unsigned workers) {
+        if (!allowSsdDeload_) return;
+        uint64_t gen = 0;
+        MemoryOrderView skipped{};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            assert(windowCursor_ != nullptr
+                && "maintainWorkingSet wrapper requires an open window");
+            gen = windowGeneration_;
+            skipped = windowSkipped_;
+        }
+        maintainWorkingSet(cursor, order, skipped, workers, gen);
+    }
+
+    /// @brief Plan one working-set step from an atomic window snapshot (see
+    ///        the header).
+    ///
+    /// @details
+    /// Uses the passed @p skipped and @p gen captured atomically with @p cursor,
+    /// @p order, and @p workers; re-validates `windowCursor_ == cursor` and
+    /// `windowGeneration_ == gen` while scanning the I/O rings so a concurrent
+    /// `endPhaseWindow` aborts the pass cleanly before enqueueing stale work.
+    /// Measures reload headroom above the emergency floor before enqueueing HIGH
+    /// prefetch loads so prefetch never thrashes against in-window emergency
+    /// eviction.
+    ///
+    /// @param cursor  The current phase's dispatch cursor.
+    /// @param order   The kernel's active vector.
+    /// @param skipped Quiescent-skipped LBs tracked for priority eviction.
+    /// @param workers The in-flight margin (worker count).
+    /// @param gen     Window generation matching the snapshot.
+    void MemorySteward::maintainWorkingSet(
+        const std::atomic<std::size_t>* cursor,
+        MemoryOrderView order, MemoryOrderView skipped,
+        unsigned workers, uint64_t gen) {
         if (!allowSsdDeload_) return;
         const std::size_t cur = cursor->load(std::memory_order_relaxed);
         const std::size_t n = order.size();
         const int64_t blockBytes =
             static_cast<int64_t>(staticMemory().blockBytes());
-        uint64_t gen;
         int64_t pendingEvictBlocks = 0;
         int64_t plannedLoadBlocks = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            gen = windowGeneration_;
+            if (windowCursor_ != cursor || windowGeneration_ != gen) return;
             // Blocks of eviction tasks already queued: still resident, still
             // Idle, but about to free — count them so the projection does not
             // enqueue a second wave for the same shortfall.
@@ -688,6 +1059,13 @@ namespace gl {
             }
         }
 
+        const GlobalMemoryManager& pool = pressurePool();
+        const int64_t floorBlocks =
+            reserveBlocks_ / steward::kEmergencyFloorDivisor;
+        const int64_t loadFreeBlocks = staticMemory().freeBlocks();
+        const int64_t availPrefetchBlocks =
+            (loadFreeBlocks > floorBlocks) ? (loadFreeBlocks - floorBlocks) : 0;
+
         // The unified working set is never planned for eviction: the
         // in-flight margin behind the cursor plus the prefetch span ahead.
         // The prefetch region STARTS AT the cursor and ends where the keep
@@ -702,14 +1080,19 @@ namespace gl {
         // prefetch region `[cursor, keepHi)`; a LOW-lane reshuffle task per
         // fragmented Idle one. Inactive entries are skipped (the same
         // contract prefetchHead has): an inactive LB never runs again, so
-        // prefetching it is always wrong — and the barrier seam window runs
-        // over `bodies`, which contains long-discharged LBs whose stale
-        // `Dumped` claims a load task would otherwise chase into
-        // ensureLoaded's discharged-assert. Phase windows never see inactive
-        // entries (their orders are pre-filtered active), so this changes
-        // nothing there.
-        const int64_t loadBudget =
+        // prefetching it is always wrong — whether it became inactive
+        // mid-burst (such as a closing contradiction block), during the
+        // barrier's post-quiesce sweep, or was already `dischargedForever` in
+        // a full-order seam window. Meanwhile drain planning below still
+        // evicts any `!dischargedForever` resident victim behind `keepLo`, so
+        // mid-burst or swept inactive blocks release RAM without ever being
+        // prefetched back.
+        const int64_t reserveLoadBudget =
             reserveBlocks_ / steward::kPrefetchBudgetDivisor;
+        const int64_t loadBudget =
+            reserveLoadBudget < availPrefetchBlocks
+                ? reserveLoadBudget
+                : availPrefetchBlocks;
         for (std::size_t i = cur; i < keepHi && i < n; ++i) {
             Memory* lb = order[i];
             if (!lb->isActive) continue;
@@ -717,10 +1100,9 @@ namespace gl {
                 lb->stewardClaim.load(std::memory_order_acquire);
             if (c == static_cast<uint8_t>(Memory::StewardClaim::Dumped)) {
                 // PREFETCH BUDGET: pending + this pass's loads never exceed
-                // the budget, so the executor loads always fit inside the
-                // reserve's free blocks (a load task has no valve). A
-                // budget-stopped load is a DEFINED result — re-planned next
-                // pass, or the worker self-loads through the handshake.
+                // either the reserve-quarter budget or current headroom above
+                // the emergency floor, so prefetch never thrashes against
+                // in-window emergency eviction.
                 const int64_t est =
                     (lb->lastRawImageBytes() + blockBytes - 1) / blockBytes;
                 if (plannedLoadBlocks + est <= loadBudget
@@ -749,19 +1131,40 @@ namespace gl {
         // laps (no victim — the DEFINED working-set-fits pause; genuine
         // exhaustion still asserts at acquireBlock, Rule 19), or the ring
         // fills (designed load-shedding: counted, re-planned next pass).
-        const GlobalMemoryManager& pool = pressurePool();
         int64_t projected = pool.freeBlocks()
                             + inFlightBlocks() + pendingEvictBlocks;
-        if (projected >= reserveBlocks_ || n == 0) return;
+        const bool hasSkipped = skipped.valid() && skipped.size() > 0;
+        if (projected >= reserveBlocks_ || (n == 0 && !hasSkipped)) return;
         const int64_t floors[2] = { minEvictBlocks_, 1 };
         for (int lap = 0; lap < 2 && projected < reserveBlocks_; ++lap) {
+            if (hasSkipped) {
+                const std::size_t skippedCount = skipped.size();
+                for (std::size_t si = 0;
+                     si < skippedCount && projected < reserveBlocks_; ++si) {
+                    Memory* lb = skipped[si];
+                    if (lb->dischargedForever || lb->numberOfParts > 1) continue;
+                    if (!lb->lbMemory.manager.resident()) continue;
+                    if (lb->stewardClaim.load(std::memory_order_acquire)
+                            != static_cast<uint8_t>(Memory::StewardClaim::Idle))
+                        continue;
+                    const int64_t held = lb->lbMemory.manager.blocksHeld();
+                    if (held < floors[lap]) continue;
+                    const IoEnqueue r = enqueueIoTask(
+                        IoTask{ IoTask::Kind::Evict, lb,
+                                steward::kSkippedVictimIndex, gen },
+                        /*high=*/false);
+                    if (r == IoEnqueue::Queued) projected += held;
+                    else if (r == IoEnqueue::Dropped) return;
+                }
+            }
+            if (n == 0 || projected >= reserveBlocks_) continue;
             std::size_t i = (keepLo == 0) ? (n - 1) : (keepLo - 1);
             for (std::size_t scanned = 0;
                  scanned < n && projected < reserveBlocks_;
                  ++scanned, i = (i == 0 ? n - 1 : i - 1)) {
                 if (i >= keepLo && i < keepHi) break;   // re-entered the window
                 Memory* lb = order[i];
-                if (!lb->isActive || lb->numberOfParts > 1) continue;
+                if (lb->dischargedForever || lb->numberOfParts > 1) continue;
                 if (!lb->lbMemory.manager.resident()) continue;
                 if (lb->stewardClaim.load(std::memory_order_acquire)
                         != static_cast<uint8_t>(Memory::StewardClaim::Idle))
@@ -828,12 +1231,14 @@ namespace gl {
                     const std::atomic<std::size_t>* cursor =
                         windowCursor_;
                     MemoryOrderView order = windowOrder_;
+                    MemoryOrderView skipped = windowSkipped_;
                     const unsigned workers = windowWorkers_;
+                    const uint64_t gen = windowGeneration_;
                     busy_ = true;
                     lock.unlock();
                     // Planning only — the executors do the I/O; the tasks
                     // read the window's registered directory at execution.
-                    maintainWorkingSet(cursor, order, workers);
+                    maintainWorkingSet(cursor, order, skipped, workers, gen);
                     lock.lock();
                     busy_ = false;
                     lock.unlock();
@@ -997,6 +1402,17 @@ namespace gl {
                     return;
                 directory = directory_;
             }
+            // Drop speculative background prefetch whenever staticMemory() lacks
+            // headroom above the emergency floor; workers self-load on demand,
+            // and suppressing emergency fallback guarantees prefetch never evicts
+            // an in-window block to reload another in-window block.
+            const int64_t blockBytes =
+                static_cast<int64_t>(staticMemory().blockBytes());
+            const int64_t est =
+                (lb->lastRawImageBytes() + blockBytes - 1) / blockBytes;
+            const int64_t floorBlocks =
+                reserveBlocks_ / steward::kEmergencyFloorDivisor;
+            if (staticMemory().freeBlocks() < floorBlocks + est) return;
             uint8_t expected =
                 static_cast<uint8_t>(Memory::StewardClaim::Dumped);
             if (!lb->stewardClaim.compare_exchange_strong(
@@ -1009,7 +1425,10 @@ namespace gl {
             assert(!lb->lbMemory.manager.resident()
                 && "claim was Dumped but the arena is resident — a reload "
                    "bypassed the claim word");
-            lb->ensureLoaded(directory);
+            {
+                RamBudget::SuppressEmergencyFallbackScope suppressEmergency;
+                lb->ensureLoaded(directory);
+            }
             lb->stewardClaim.store(
                 static_cast<uint8_t>(Memory::StewardClaim::Idle),
                 std::memory_order_release);
@@ -1038,8 +1457,12 @@ namespace gl {
                 cur + margin + steward::kLookaheadWorkerMultiple * margin;
             // The cursor advanced since planning and the victim's slot slid
             // into the kept working set: drop (it is about to be needed).
-            if (task.idx >= keepLo && task.idx < keepHi) return;
-            if (!lb->isActive || lb->numberOfParts > 1) return;
+            // Quiescent-skipped victims carry `kSkippedVictimIndex` and stay
+            // outside the sweep for the whole burst.
+            if (task.idx != steward::kSkippedVictimIndex
+                && task.idx >= keepLo && task.idx < keepHi)
+                return;
+            if (lb->dischargedForever || lb->numberOfParts > 1) return;
             if (!lb->lbMemory.manager.resident()) return;
             uint8_t expected =
                 static_cast<uint8_t>(Memory::StewardClaim::Idle);
@@ -1048,6 +1471,21 @@ namespace gl {
                     static_cast<uint8_t>(Memory::StewardClaim::Busy),
                     std::memory_order_acq_rel))
                 return;
+            // Reclaim rebuildable derived caches before paying SSD dump/load
+            // cost: if trimming returns blocks to the pool, keep the LB
+            // resident and Idle. A subsequent pass on the already-trimmed LB
+            // falls straight through and dumps the smaller arena image.
+            const int64_t minTrimBytes =
+                2 * static_cast<int64_t>(staticMemory().blockBytes());
+            if (lb->lbMemory.derivedCacheBytes() >= minTrimBytes
+                && steward::hasDerivedCacheTrimHeadroom(*lb)) {
+                if (lb->trimDerivedCaches(scratch) > 0) {
+                    lb->stewardClaim.store(
+                        static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                        std::memory_order_release);
+                    return;
+                }
+            }
             // ASYNC DUMP CONTRACT: the LB stays Busy and its blocks stay
             // held until the raw image is complete on disk; the release
             // happens inside deloadStaticContainersRaw (dump, then release),
@@ -1200,12 +1638,12 @@ namespace gl {
     /// @details
     /// Buckets the grid by raw claim-word value (the enum is sparse: Idle 0,
     /// Planned 1, Busy 3, Dumped 4, WorkerOwned 5), sums `blocksHeld` per
-    /// bucket, extracts the eligible-victim bucket from the Idle+resident
-    /// population, sums the two scratch registries slot by slot, and closes
-    /// with the `UNATTRIBUTED` residue. No manager call anywhere in this
-    /// function — audited: claim loads (atomic), `resident()` /
-    /// `blocksHeld()` (plain arena bookkeeping, `PtrDirectory::blocksHeld`
-    /// included), `isActive` / `numberOfParts` (plain members),
+    /// bucket, extracts the eligible-victim (`Idle+resident+!dischargedForever+
+    /// unsplit, >=1 block`) bucket, sums the two scratch registries slot by
+    /// slot, and closes with the `UNATTRIBUTED` residue. No manager call
+    /// anywhere in this function — audited: claim loads (atomic), `resident()`
+    /// / `blocksHeld()` (plain arena bookkeeping, `PtrDirectory::blocksHeld`
+    /// included), `dischargedForever` / `numberOfParts` (plain members),
     /// `inFlightBlocks()` / `inFlightBytes()` (relaxed atomics),
     /// `deloadStats()` (relaxed atomics), `ScratchArenaRegistry::slotCount()`
     /// / `forSlot()` (deque reads).
@@ -1232,7 +1670,7 @@ namespace gl {
             int64_t blocks = 0;
         };
         Bucket byClaim[6];
-        Bucket eligible;   // Idle + resident + active + unsplit + >=1 block
+        Bucket eligible;   // Idle + resident + undischarged + unsplit + >=1 block
         int64_t gridBlocks = 0;
         for (const Memory* lb : grid) {
             if (lb == nullptr) continue;
@@ -1249,7 +1687,8 @@ namespace gl {
             }
             if (c == static_cast<uint8_t>(Memory::StewardClaim::Idle)
                 && lb->lbMemory.manager.resident()
-                && lb->isActive && lb->numberOfParts == 1 && held >= 1) {
+                && !lb->dischargedForever && lb->numberOfParts == 1
+                && held >= 1) {
                 ++eligible.lbs;
                 eligible.blocks += held;
             }
@@ -1262,7 +1701,7 @@ namespace gl {
                       << ": LBs=" << byClaim[v].lbs
                       << " blocks=" << byClaim[v].blocks << std::endl;
         }
-        std::cerr << "[EXHAUSTION] eligible victims (Idle+resident+active+"
+        std::cerr << "[EXHAUSTION] eligible victims (Idle+resident+undischarged+"
                      "unsplit, >=1 block): LBs=" << eligible.lbs
                   << " blocks=" << eligible.blocks
                   << "  <- policy-failure signal if large" << std::endl;

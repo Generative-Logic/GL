@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,+])(or4[i1,b,a])))	main	or theorem	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃](in3[ã,b̃,i1,+])(>[]!(=[i1,b̃])(=[i1,ã]))))	main	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃](in3[ã,b̃,i1,+])(>[]!(=[i1,ã])(=[i1,b̃]))))	main

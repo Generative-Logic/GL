@@ -1,0 +1,10 @@
+(carryAtOut[N,i0,i1,x,f,g,h])	main	implication	(>[y₂](in[y₂,N])(>[u](in2[x,u,f])(>[y₁](in2[x,y₁,g])(>[z₁](in2[x,z₁,h])(>[](faC[N,i0,i1,u,y₁,z₁,y₂])(carryAtOut[N,i0,i1,x,f,g,h]))))))	main	(faC[N,i0,i1,y,z,t,y₃])	main	(in2[x,y,f])	main	(in2[x,z,g])	main	(in2[x,t,h])	main	(in[y₃,N])	main
+(>[y₂](in[y₂,N])(>[u](in2[x,u,f])(>[y₁](in2[x,y₁,g])(>[z₁](in2[x,z₁,h])(>[](faC[N,i0,i1,u,y₁,z₁,y₂])(carryAtOut[N,i0,i1,x,f,g,h]))))))	main	expansion	(implication19913[N,x,f,g,h,i0,i1])	main
+(implication19913[N,x,f,g,h,i0,i1])	main	reformulation for integration flattened	(carryAtOut[N,i0,i1,x,f,g,h])_integration_goal	main
+(faC[N,i0,i1,y,z,t,y₃])	main	disintegration	!(>[y₃](in[y₃,N])!(faC[N,i0,i1,y,z,t,y₃]))	main
+(in[y₃,N])	main	disintegration	!(>[y₃](in[y₃,N])!(faC[N,i0,i1,y,z,t,y₃]))	main
+!(>[y₃](in[y₃,N])!(faC[N,i0,i1,y,z,t,y₃]))	main	expansion	(faCOut[N,i0,i1,y,z,t])	main
+(faCOut[N,i0,i1,y,z,t])	main	task formulation
+(in2[x,t,h])	main	task formulation
+(in2[x,z,g])	main	task formulation
+(in2[x,y,f])	main	task formulation

@@ -1,0 +1,39 @@
+(carryCol[N,i0,i1,m,P,Q,R,y])	main	validity name	(faC[N,i0,i1,a,b,c₁,y])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])
+(faC[N,i0,i1,a,b,c₁,y])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	equality1	(faC[N,i0,i1,a₁,b₁,c₂,y])	main	(=[a₁,a])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	(=[b₁,b])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	(=[c₂,c₁])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])
+(=[a₁,a])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[m,a₁,P])	main	(in2[m,a,P])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	(sequence[N,+,i0,n,P])	main
+(in2[m,a,P])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	premise element	(>[a](in2[m,a,P])(>[b](in2[m,b,Q])(>[c₁](in2[m,c₁,R])(faC[N,i0,i1,a,b,c₁,y]))))_integration_goal	main
+(=[b₁,b])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[m,b₁,Q])	main	(in2[m,b,Q])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	(sequence[N,+,i0,n,Q])	main
+(in2[m,b,Q])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	premise element	(>[a](in2[m,a,P])(>[b](in2[m,b,Q])(>[c₁](in2[m,c₁,R])(faC[N,i0,i1,a,b,c₁,y]))))_integration_goal	main
+(=[c₂,c₁])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	implication	(>[x̃](in[x̃,X])(>[ỹ](in2[x̃,ỹ,R])(>[z̃](in2[x̃,z̃,R])(=[ỹ,z̃]))))	main	(in2[m,c₂,R])	main	(in2[m,c₁,R])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	(in[m,X])	main
+(in2[m,c₁,R])	main_boundary_(carryCol[N,i0,i1,m,P,Q,R,y])_subproof_(carryCol[N,i0,i1,m,P,Q,R,y])	premise element	(>[a](in2[m,a,P])(>[b](in2[m,b,Q])(>[c₁](in2[m,c₁,R])(faC[N,i0,i1,a,b,c₁,y]))))_integration_goal	main
+(>[a](in2[m,a,P])(>[b](in2[m,b,Q])(>[c₁](in2[m,c₁,R])(faC[N,i0,i1,a,b,c₁,y]))))_integration_goal	main	expansion for integration	(carryCol[N,i0,i1,m,P,Q,R,y])_integration_goal	main
+(sequence[N,+,i0,n,P])	main	disintegration	(&(sequence[N,+,i0,n,P])(bitSeq[N,+,i2,P]))	main
+(&(sequence[N,+,i0,n,P])(bitSeq[N,+,i2,P]))	main	expansion	(bitWord[N,+,i0,i2,n,P])	main
+(bitWord[N,+,i0,i2,n,P])	main	disintegration	(&(bitWord[N,+,i0,i2,n,P])(bitWord[N,+,i0,i2,n,Q]))	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(sequence[N,+,i0,n,Q])(bitSeq[N,+,i2,Q]))	main
+(&(sequence[N,+,i0,n,Q])(bitSeq[N,+,i2,Q]))	main	expansion	(bitWord[N,+,i0,i2,n,Q])	main
+(bitWord[N,+,i0,i2,n,Q])	main	disintegration	(&(bitWord[N,+,i0,i2,n,P])(bitWord[N,+,i0,i2,n,Q]))	main
+(&(bitWord[N,+,i0,i2,n,P])(bitWord[N,+,i0,i2,n,Q]))	main	expansion	(bitWords[N,+,i0,i2,n,P,Q])	main
+(in[m,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,R])(in[x̃,X]))	main	(in2[m,c₂,R])	main
+(in2[m,c₂,R])	main	disintegration	!(>[c₂](in2[m,c₂,R])!(faC[N,i0,i1,a₁,b₁,c₂,y]))	main
+(faC[N,i0,i1,a₁,b₁,c₂,y])	main	disintegration	!(>[c₂](in2[m,c₂,R])!(faC[N,i0,i1,a₁,b₁,c₂,y]))	main
+!(>[c₂](in2[m,c₂,R])!(faC[N,i0,i1,a₁,b₁,c₂,y]))	main	expansion	(existence112[m,R,N,i0,i1,a₁,b₁,y])	main
+(existence112[m,R,N,i0,i1,a₁,b₁,y])	main	disintegration	!(>[b₁](in2[m,b₁,Q])!(existence112[m,R,N,i0,i1,a₁,b₁,y]))	main
+(in2[m,b₁,Q])	main	disintegration	!(>[b₁](in2[m,b₁,Q])!(existence112[m,R,N,i0,i1,a₁,b₁,y]))	main
+!(>[b₁](in2[m,b₁,Q])!(existence112[m,R,N,i0,i1,a₁,b₁,y]))	main	expansion	(existence113[m,Q,R,N,i0,i1,a₁,y])	main
+(existence113[m,Q,R,N,i0,i1,a₁,y])	main	disintegration	!(>[a₁](in2[m,a₁,P])!(existence113[m,Q,R,N,i0,i1,a₁,y]))	main
+(in2[m,a₁,P])	main	disintegration	!(>[a₁](in2[m,a₁,P])!(existence113[m,Q,R,N,i0,i1,a₁,y]))	main
+!(>[a₁](in2[m,a₁,P])!(existence113[m,Q,R,N,i0,i1,a₁,y]))	main	expansion	(carryAt[N,i0,i1,m,P,Q,R,y])	main
+(>[x̃](in[x̃,X])(>[ỹ](in2[x̃,ỹ,R])(>[z̃](in2[x̃,z̃,R])(=[ỹ,z̃]))))	main	expansion	(implication7[X,R])	main
+(implication7[X,R])	main	disintegration	(&(&(&(implication0[R,X])(implication1[R,N]))(implication6[X,N,R]))(implication7[X,R]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,R])(in[x̃,X]))	main	expansion	(implication0[R,X])	main
+(implication0[R,X])	main	disintegration	(&(&(&(implication0[R,X])(implication1[R,N]))(implication6[X,N,R]))(implication7[X,R]))	main
+(&(&(&(implication0[R,X])(implication1[R,N]))(implication6[X,N,R]))(implication7[X,R]))	main	expansion	(fXY[R,X,N])	main
+(fXY[R,X,N])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[R,X,N]))	main
+!(>[X](interval[N,+,i0,m,X])!(fXY[R,X,N]))	main	expansion	(sequence[N,+,i0,m,R])	main
+(sequence[N,+,i0,m,R])	main	disintegration	(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main
+(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main	expansion	(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main
+(carryAt[N,i0,i1,m,P,Q,R,y])	main	task formulation
+(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main	task formulation
+(bitWords[N,+,i0,i2,n,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

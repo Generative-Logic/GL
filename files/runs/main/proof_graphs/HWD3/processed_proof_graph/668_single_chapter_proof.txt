@@ -1,0 +1,22 @@
+(=[y,i0])	main	disintegration	(&(&(=[z,i0])(=[t,i0]))(=[y,i0]))	main
+(&(&(=[z,i0])(=[t,i0]))(=[y,i0]))	main	expansion	(and30[z,i0,t,y])	main
+(and30[z,i0,t,y])	main	implication	(>[]!(and30[z,i1,t,y])(>[]!(and31[z,i1,t,i0,y])(>[]!(and31[t,i1,z,i0,y])(and30[z,i0,t,y]))))	main	!(and30[z,i1,t,y])	main	!(and31[z,i1,t,i0,y])	main	!(and31[t,i1,z,i0,y])	main
+!(and30[z,i1,t,y])	main	implication	(>[]!(=[y,i1])!(and30[z,i1,t,y]))	main	!(=[y,i1])	main
+!(and31[z,i1,t,i0,y])	main	implication	(>[]!(=[y,i1])!(and31[z,i1,t,i0,y]))	main	!(=[y,i1])	main
+!(and31[t,i1,z,i0,y])	main	implication	(>[]!(=[y,i1])!(and31[t,i1,z,i0,y]))	main	!(=[y,i1])	main
+(>[]!(and30[z,i1,t,y])(>[]!(and31[z,i1,t,i0,y])(>[]!(and31[t,i1,z,i0,y])(and30[z,i0,t,y]))))	main	expansion	(implication7137[z,i1,t,y,i0])	main
+(implication7137[z,i1,t,y,i0])	main	disintegration	!(&(&(&!(and30[z,i0,t,y])!(and31[t,i1,z,i0,y]))!(and31[z,i1,t,i0,y]))!(and30[z,i1,t,y]))	main
+!(&(&(&!(and30[z,i0,t,y])!(and31[t,i1,z,i0,y]))!(and31[z,i1,t,i0,y]))!(and30[z,i1,t,y]))	main	expansion	(orGate[i0,i1,z,t,y])	main
+(>[]!(=[y,i1])!(and30[z,i1,t,y]))	main	expansion	(orGate[i0,i1,z,t,y])	main
+(>[]!(=[y,i1])!(and31[z,i1,t,i0,y]))	main	expansion	(orGate[i0,i1,z,t,y])	main
+(>[]!(=[y,i1])!(and31[t,i1,z,i0,y]))	main	expansion	(orGate[i0,i1,z,t,y])	main
+(orGate[i0,i1,z,t,y])	main	disintegration	(&(xorGate[i0,i1,a₁,c,x])(orGate[i0,i1,z,t,y]))	main
+(&(xorGate[i0,i1,a₁,c,x])(orGate[i0,i1,z,t,y]))	main	expansion	(and32[i0,i1,a₁,c,x,z,t,y])	main
+(and32[i0,i1,a₁,c,x,z,t,y])	main	disintegration	!(>[t](andGate[i0,i1,a₁,c,t])!(and32[i0,i1,a₁,c,x,z,t,y]))	main
+!(>[t](andGate[i0,i1,a₁,c,t])!(and32[i0,i1,a₁,c,x,z,t,y]))	main	expansion	(existence37[i0,i1,a₁,c,x,z,y])	main
+(existence37[i0,i1,a₁,c,x,z,y])	main	disintegration	!(>[z](andGate[i0,i1,a,b,z])!(existence37[i0,i1,a₁,c,x,z,y]))	main
+!(>[z](andGate[i0,i1,a,b,z])!(existence37[i0,i1,a₁,c,x,z,y]))	main	expansion	(existence38[i0,i1,a,b,a₁,c,x,y])	main
+(existence38[i0,i1,a,b,a₁,c,x,y])	main	disintegration	!(>[a₁](xorGate[i0,i1,a,b,a₁])!(existence38[i0,i1,a,b,a₁,c,x,y]))	main
+!(>[a₁](xorGate[i0,i1,a,b,a₁])!(existence38[i0,i1,a,b,a₁,c,x,y]))	main	expansion	(fullAdder[i0,i1,a,b,c,x,y])	main
+!(=[y,i1])	main	task formulation
+(fullAdder[i0,i1,a,b,c,x,y])	main	task formulation

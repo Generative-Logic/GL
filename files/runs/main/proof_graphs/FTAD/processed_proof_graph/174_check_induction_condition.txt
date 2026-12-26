@@ -1,0 +1,5 @@
+(=[i0,b])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ỹ,b̃](in3[ỹ,b̃,i0,*])(>[x̃](in2[x̃,ỹ,s])(=[i0,b̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in2[rec,a,s])	main	(in3[a,b,i0,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,b](in3[y,b,i0,*])(>[x](in2[x,y,s])(=[i0,b]))))	main	theorem
+(in2[rec,a,s])	main	recursion
+(in3[a,b,i0,*])	main	task formulation
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

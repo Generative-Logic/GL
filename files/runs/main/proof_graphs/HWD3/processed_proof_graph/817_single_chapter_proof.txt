@@ -1,0 +1,18 @@
+(rcOut[N,s,+,i0,i1,n,P,Q,c])	main	implication	(>[y](in[y,N])(>[f](in2[i0,c,f])(>[S](rippleCarry[N,s,+,i0,i1,n,P,Q,f,S])(>[](in2[n,y,S])(rcOut[N,s,+,i0,i1,n,P,Q,c])))))	main	(in2[i0,c,R])	main	(in2[n,z,g])	main	(in[z,N])	main	(rippleCarry[N,s,+,i0,i1,n,P,Q,R,g])	main
+(>[y](in[y,N])(>[f](in2[i0,c,f])(>[S](rippleCarry[N,s,+,i0,i1,n,P,Q,f,S])(>[](in2[n,y,S])(rcOut[N,s,+,i0,i1,n,P,Q,c])))))	main	expansion	(implication20179[N,i0,c,s,+,i1,n,P,Q])	main
+(implication20179[N,i0,c,s,+,i1,n,P,Q])	main	reformulation for integration flattened	(rcOut[N,s,+,i0,i1,n,P,Q,c])_integration_goal	main
+(in2[i0,c,R])	main	disintegration	(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main
+(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main	expansion	(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main
+(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main	disintegration	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main
+(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main	expansion	(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main
+(rippleCarry[N,s,+,i0,i1,n,P,Q,R,g])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃,P̃,Q̃,c̃,R̃](adderFrame[N,s,+,i0,i1,i2,ñ,m̃,P̃,Q̃,c̃,R̃])(>[S̃](sumRun[N,+,i0,i1,ñ,P̃,Q̃,R̃,S̃])(rippleCarry[N,s,+,i0,i1,ñ,P̃,Q̃,R̃,S̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main	(sumRun[N,+,i0,i1,n,P,Q,R,g])	main
+(in[z,N])	main	disintegration	!(>[z](in[z,N])!(sumTop[N,+,i0,i1,n,P,Q,R,z]))	main
+(in2[n,z,g])	main	disintegration	!(>[g](sumRun[N,+,i0,i1,n,P,Q,R,g])!(in2[n,z,g]))	main
+(sumRun[N,+,i0,i1,n,P,Q,R,g])	main	disintegration	!(>[g](sumRun[N,+,i0,i1,n,P,Q,R,g])!(in2[n,z,g]))	main
+!(>[g](sumRun[N,+,i0,i1,n,P,Q,R,g])!(in2[n,z,g]))	main	expansion	(sumTop[N,+,i0,i1,n,P,Q,R,z])	main
+(sumTop[N,+,i0,i1,n,P,Q,R,z])	main	disintegration	!(>[z](in[z,N])!(sumTop[N,+,i0,i1,n,P,Q,R,z]))	main
+!(>[z](in[z,N])!(sumTop[N,+,i0,i1,n,P,Q,R,z]))	main	expansion	(sumOut[N,+,i0,i1,n,P,Q,R])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m,P,Q,c,R](adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])(>[S](sumRun[N,+,i0,i1,n,P,Q,R,S])(rippleCarry[N,s,+,i0,i1,n,P,Q,R,S]))))	main	theorem
+(sumOut[N,+,i0,i1,n,P,Q,R])	main	task formulation
+(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

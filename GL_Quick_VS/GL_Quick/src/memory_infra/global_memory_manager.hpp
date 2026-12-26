@@ -773,12 +773,11 @@ namespace gl {
         /// EPOCH so any LB carrying a slab from a purged prior batch is treated
         /// as slab-less (its stale `rawExtentOffset_` is ignored — offsets
         /// recycled from 0 at reset). Sets `useExtent()` true. Called at batch
-        /// start (after `purgeDeloadDirectory` deletes the old file). Only when
-        /// `parameters.enable_extent_deload`; otherwise the named-file raw path
-        /// stays active.
+        /// start (after `purgeDeloadDirectory` deletes the old file) to activate
+        /// extent-backed deload storage.
         ///
         /// @param path         The extent file path (under the deload dir).
-        /// @param initialBytes Preallocated size (default 1.5x the pool).
+        /// @param initialBytes Initial preallocated bytes (0 grows lazily on first slab allocation).
         void openExtentFile(const std::filesystem::path& path,
                             int64_t initialBytes);
 
@@ -828,14 +827,30 @@ namespace gl {
         /// @return The slab offset and its class capacity.
         SlabAllocation allocateExtentSlab(int64_t ordinal, int64_t need);
 
-        /// @brief Return an extent slab to its class free-list and drop its
-        ///        slab-registry row (class promotion / LB discharge).
+        /// @brief Return an extent slab, coalescing adjacent free spans and
+        ///        retracting high-water, and drop its slab-registry row (class
+        ///        promotion / LB discharge).
         ///
         /// @param ordinal    The owning LB's deload ordinal (registry key).
         /// @param offset     The slab offset from `allocateExtentSlab`.
         /// @param classBytes The slab's class capacity.
         void freeExtentSlab(int64_t ordinal, int64_t offset,
                             int64_t classBytes);
+
+        /// @brief Shrink the open extent file to the chunk-rounded allocator
+        ///        high-water after trailing slabs are freed.
+        ///
+        /// @details
+        /// Takes `extentMutex_` and computes the target file size rounded up from
+        /// `extentAllocator_.highWaterBytes()` to a multiple of
+        /// `kExtentGrowChunkBytes` (0 when `highWaterBytes() == 0`). If the
+        /// target is smaller than `extentFile_.fileSize()`, calls
+        /// `PositionedFile::shrink` to reclaim disk space and credit
+        /// `DeloadDiskBudget`. Safe no-op when the extent path is disabled or
+        /// the file is closed.
+        ///
+        /// @return Nothing.
+        void trimExtentFile();
 
         /// @brief The per-ordinal slab placements — the extent audit columns of
         ///        `lbdeload::rewriteRegistry`.
@@ -968,41 +983,33 @@ namespace gl {
         /// @return The granted block.
         char* grantLocked(PoolPurpose purpose);
 
-        /// @brief Charge `count` blocks a grant is about to commit to the RAM
-        ///        budget, making room first.
+        /// @brief Result of attempting to reserve commit headroom from `RamBudget`.
         ///
         /// @details
-        /// Runs outside the pool mutex: the budget's relief
-        /// (`RamBudget::relieveBeforeReserve`) may trim other pools and evict
-        /// idle logic blocks; then the blocks are charged. A charge that still
-        /// finds no room is genuine RAM exhaustion: one `[RAM-EXHAUSTED]` line
-        /// with the budget's per-pool split, the installed exhaustion reporter,
-        /// then the assert naming the run setting (Rule 19).
-        ///
-        /// @param count     Blocks about to be committed; >= 1. The pool has a
-        ///                  budget.
-        /// @param requester The pool whose own trimmer the relief skips, or
-        ///                  null to trim every pool.
-        /// @return Nothing.
-        void chargeCommits(int64_t count, const void* requester);
+        /// Distinguishes a completed charge, a failed charge whose relief made
+        /// progress (allowing a caller that raced concurrent threads for the
+        /// freed blocks or recycled main-pool blocks to retry), and a failed
+        /// charge with no relief progress left (genuine RAM exhaustion).
+        enum class ChargeOutcome : uint8_t { Charged, Relieved, Exhausted };
 
         /// @brief Charge `count` blocks after the budget's relief, reporting
-        ///        whether they fit.
+        ///        whether they fit or whether relief freed memory.
         ///
         /// @details
-        /// `chargeCommits` without the exhaustion report: the relief
-        /// (`RamBudget::relieveBeforeReserve`) runs, then the charge. A charge
-        /// that still finds no room returns `false`, a defined answer: the
-        /// relief may have evicted logic blocks into this very pool, so
-        /// `acquireBlocks` measures the grant again before it reports RAM
-        /// exhaustion.
+        /// The relief (`RamBudget::relieveBeforeReserve`) runs, then the charge. A
+        /// charge that fails returns `ChargeOutcome::Relieved` when relief skipped
+        /// on existing headroom or freed memory (so `acquireBlocks` and `acquireRun`
+        /// can retry after concurrent block stealing), or
+        /// `ChargeOutcome::Exhausted` when no relief progress could be made.
         ///
         /// @param count     Blocks about to be committed; >= 1. The pool has a
         ///                  budget.
         /// @param requester The pool whose own trimmer the relief skips, or
         ///                  null.
-        /// @return `true` when charged, `false` when the limit leaves no room.
-        bool tryChargeCommits(int64_t count, const void* requester);
+        /// @return `Charged` on reservation success, `Relieved` when relief made
+        ///         progress (or headroom existed before contention), `Exhausted`
+        ///         when neither trimming nor eviction made room.
+        ChargeOutcome tryChargeCommits(int64_t count, const void* requester);
 
         /// @brief Report RAM exhaustion and stop: one `[RAM-EXHAUSTED]` line with
         ///        the budget's per-pool split, the installed exhaustion

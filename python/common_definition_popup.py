@@ -9,6 +9,9 @@ import json
 import re
 
 
+_COMMON_DEF_PATTERN = re.compile(r'data-common-definition="([0-9a-f]+)"')
+
+
 def embed_common_definitions(page, definitions):
     """
     @brief Embed only the common-definition popup payloads used by one page.
@@ -22,8 +25,7 @@ def embed_common_definitions(page, definitions):
     @return Page with one local JSON payload before its closing body tag.
     @invariant Every annotated compact has its own available definition.
     """
-    pattern = r'data-common-definition="([0-9a-f]+)"'
-    pending = list(dict.fromkeys(re.findall(pattern, page)))
+    pending = list(dict.fromkeys(_COMMON_DEF_PATTERN.findall(page)))
     if not pending:
         return page
     selected = {}
@@ -33,7 +35,7 @@ def embed_common_definitions(page, definitions):
             continue
         assert key in definitions, f'Common definition payload missing: {key}'
         selected[key] = definitions[key]
-        pending.extend(re.findall(pattern, definitions[key]['title'] + definitions[key]['body']))
+        pending.extend(_COMMON_DEF_PATTERN.findall(definitions[key]['title'] + definitions[key]['body']))
     assert page.count('</body>') == 1
     payload = json.dumps(selected, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
     return page.replace('</body>', f'<script>window.GL_COMMON_DEFINITIONS = {payload};</script></body>')

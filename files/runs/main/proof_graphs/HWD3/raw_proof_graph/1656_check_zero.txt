@@ -1,0 +1,18 @@
+(sumOut[1,4,2,6,15,11,12,14])	main	equality1	(sumOut[1,4,2,6,2,11,12,14])	main	(=[2,15])	main
+(sumOut[1,4,2,6,2,11,12,14])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](sumAtOut[1,2,6,2,9,10,11])(sumOut[1,4,2,6,2,9,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sumAtOut[1,2,6,2,11,12,14])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](sumAtOut[1,2,6,2,9,10,11])(sumOut[1,4,2,6,2,9,10,11])))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(sumAtOut[1,2,6,2,11,12,14])	main	equality1	(sumAtOut[1,2,6,15,11,12,14])	main	(=[15,2])	main
+(sumAtOut[1,2,6,15,11,12,14])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](bitWords[1,4,2,7,9,10,11])(>[12](in2[9,12,3])(>[13](sequence[1,4,2,12,13])(>[](bitSeq[1,4,7,13])(>[14](preorder[1,4,14,9])(sumAtOut[1,2,6,14,10,11,13])))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(bitSeq[1,4,7,14])	main	(bitWords[1,4,2,7,9,11,12])	main	(in2[9,10,3])	main	(preorder[1,4,15,9])	main	(sequence[1,4,2,10,14])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](bitWords[1,4,2,7,9,10,11])(>[12](in2[9,12,3])(>[13](sequence[1,4,2,12,13])(>[](bitSeq[1,4,7,13])(>[14](preorder[1,4,14,9])(sumAtOut[1,2,6,14,10,11,13])))))))	main	theorem
+(bitSeq[1,4,7,14])	main	disintegration	(&(&(&(sequence[1,4,2,10,14])(in2[2,13,14]))(bitSeq[1,4,7,14]))(carryLaw[1,3,2,6,11,12,14]))	main
+(&(&(&(sequence[1,4,2,10,14])(in2[2,13,14]))(bitSeq[1,4,7,14]))(carryLaw[1,3,2,6,11,12,14]))	main	expansion	(carryRun[1,3,4,2,6,7,10,11,12,13,14])	main
+(carryRun[1,3,4,2,6,7,10,11,12,13,14])	main	disintegration	(&(&(bitWords[1,4,2,7,9,11,12])(in2[9,10,3]))(carryRun[1,3,4,2,6,7,10,11,12,13,14]))	main
+(&(&(bitWords[1,4,2,7,9,11,12])(in2[9,10,3]))(carryRun[1,3,4,2,6,7,10,11,12,13,14]))	main	expansion	(adderFrame[1,3,4,2,6,7,9,10,11,12,13,14])	main
+(adderFrame[1,3,4,2,6,7,9,10,11,12,13,14])	main	task formulation
+(bitWords[1,4,2,7,9,11,12])	main	disintegration	(&(&(bitWords[1,4,2,7,9,11,12])(in2[9,10,3]))(carryRun[1,3,4,2,6,7,10,11,12,13,14]))	main
+(in2[9,10,3])	main	disintegration	(&(&(bitWords[1,4,2,7,9,11,12])(in2[9,10,3]))(carryRun[1,3,4,2,6,7,10,11,12,13,14]))	main
+(preorder[1,4,15,9])	main	task formulation
+(sequence[1,4,2,10,14])	main	disintegration	(&(&(&(sequence[1,4,2,10,14])(in2[2,13,14]))(bitSeq[1,4,7,14]))(carryLaw[1,3,2,6,11,12,14]))	main
+(=[15,2])	main	recursion
+(=[2,15])	main	symmetry of equality	(=[15,2])	main

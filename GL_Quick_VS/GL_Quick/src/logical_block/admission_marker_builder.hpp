@@ -51,9 +51,7 @@ AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const Admi
         /// the literal `marker`), then the sorted-ordering main variants —
         /// the normalized key buffer with its reverse map, the reverse-map
         /// decimal rename and, in the first ordering, the marker join record
-        /// via `appendJoinRule` (carrying @p ordisOnly). The regular and OR
-        /// routes share key construction; the OR route marks its records with
-        /// the corresponding rule tag.
+        /// via `appendJoinRule`.
         ///
         /// @param key           The full key element run.
         /// @param n             The key element count.
@@ -72,8 +70,6 @@ AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const Admi
         /// @param ruleInterner  Rule-registry value interner.
         /// @param originalImpl  The admitting implication span (D-72 owner).
         /// @param ownerVid      The owner scope's NameMap id.
-        /// @param ordisOnly     The LMV tag: true only for ordis-route
-        ///                      installs.
         /// @param ordis2Demand  The LMV tag: true only for the qualifying-slot
         ///                      demand-variant install
         ///                      (D-267). The value
@@ -130,7 +126,6 @@ void installAdmissionMarkerVariants(
             NameId ownerVid,
             RuleOwner owner,
             RuleOwner ruleOwner,
-            bool ordisOnly,
             bool ordis2Demand,
             const RuleIndexOp& op,
             KeyEncodeMemo& memo,
@@ -138,79 +133,15 @@ void installAdmissionMarkerVariants(
 
 public:
 /// @brief Span-run overload of @ref makeNormalizedKeysForAdmission — the
-///        span-native body; the `const std::vector<std::string>&` form
-///        forwards.
-///
-/// @details
-/// Equivalent to the vector form: both retain an anchor premise in every
-/// derivative key while leaving the regular, ordis-only, and ordis2-demand
-/// non-anchor qualification gates unchanged. Both use the same
-/// normalization / owner-map / marker LMV machinery on the same bytes and
-/// the same interner-touch sequence. This overload reads the key as a
-/// caller-owned `StrSpan` run and takes value /
-/// originalImpl / validity as spans, so a span-native caller
-/// (`addToHashMemory`) reaches it 0% heap. The vector form builds a stack
-/// `StrSpan` run and delegates here.
-///
-/// @param key                The key elements as a `StrSpan` run; cap
-///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
-/// @param keyN               The element count.
-/// @param joinRules          The block's join rule store.
-/// @param pool               The pool the variants' join records enter (one
-///                           `JoinRuleStore` pool bit).
-/// @param nameMap            `NameMap` for int16 encoding.
-/// @param ruleInterner       Rule-registry value interner.
-/// @param value              Head expression span.
-/// @param minNumOperatorsKey Threshold for `implicationIsQualified`.
-/// @param originalImpl       The admitting implication span (D-72 owner).
-/// @param validityName       Owner scope span.
-/// @param mbTrap             Reserved (debug instrumentation hook).
-/// @param op                 Install (default) or the removal policy.
-/// @param memo               The caller's per-copy premise encode memo
-///                           bound to exactly @p key / @p keyN
-///                           (`addToHashMemory` shares its copy's
-///                           memo); `nullptr` = a standalone call that
-///                           owns a local memo. Either way every
-///                           derivative key reads its premises through
-///                           the memo, never re-encoding a text.
-/// @param integrationJustified Whether the installing rule carries the
-///                           `"integration"` justification — selects the
-///                           integration floor in the ordis2 demand
-///                           pass's minimum-premise gate; refuses the
-///                           theorem-relation pass.
-/// @return (void)
-/// @see makeNormalizedKeysForAdmission(const std::vector<std::string>&, …)
-///      — the twin oracle.
-void makeNormalizedKeysForAdmission(
-            const std::vector<std::string>& key,
-            JoinRuleStore& joinRules,
-            int32_t pool,
-            NameMap& nameMap,
-            ValueInterner& ruleInterner,
-            const std::string& value,
-            int minNumOperatorsKey,
-            // D-72: owner provenance for the marker join records. Caller passes
-            // the implication being admitted and its scope.
-            const std::string& originalImpl,
-            const std::string& validityName,
-            const Memory* mbTrap = nullptr,
-            bool integrationJustified = false);
-
-public:
-/// @brief Span-run overload of @ref makeNormalizedKeysForAdmission — the
-        ///        span-native body; the `const std::vector<std::string>&` form
-        ///        forwards.
+        ///        span-native body.
         ///
         /// @details
-        /// Equivalent to the vector form: both retain an anchor premise in every
-        /// derivative key while leaving the regular, ordis-only, and ordis2-demand
-        /// non-anchor qualification gates unchanged. Both use the same
-        /// normalization / owner-map / marker LMV machinery on the same bytes and
-        /// the same interner-touch sequence. This overload reads the key as a
+        /// Retains an anchor premise in every derivative key while keeping the
+        /// regular, input-slot, theorem-relation, and ordis2-demand
+        /// non-anchor qualification gates unchanged. Reads the key as a
         /// caller-owned `StrSpan` run and takes value /
-        /// originalImpl / validity as spans, so a span-native caller
-        /// (`addToHashMemory`) reaches it 0% heap. The vector form builds a stack
-        /// `StrSpan` run and delegates here.
+        /// originalImpl / validity as spans so callers
+        /// (`addToHashMemory`) reach it with 0% heap.
         ///
         /// @param key                The key elements as a `StrSpan` run; cap
         ///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
@@ -229,7 +160,6 @@ public:
         ///                           on every variant's join records
         ///                           (`JoinRuleRecord::ruleOwner`); 0 when the
         ///                           install lists no rule on the copy.
-        /// @param mbTrap             Reserved (debug instrumentation hook).
         /// @param op                 Install (default) or the removal policy.
         /// @param memo               The caller's per-copy premise encode memo
         ///                           bound to exactly @p key / @p keyN
@@ -247,13 +177,18 @@ public:
         ///                           goal's flat integration rule — runs the
         ///                           near-miss pass, which installs a
         ///                           `goalDemand` demand variant for each
-        ///                           qualifying premise slot
-        ///                           (`goalNearMissSlotQualifies`;
-        ///                           D-574).
+        ///                           qualifying single omitted premise slot
+        ///                           (`goalNearMissSlotQualifies`; D-574) and,
+        ///                           when two or more named positive implication
+        ///                           premises hold alongside a grounded
+        ///                           constructive core, one simultaneous
+        ///                           multi-implication variant per omitted named
+        ///                           implication (`isNamedPositiveImplicationCore`,
+        ///                           `goalMultiImplicationNearMissSlotQualifies`;
+        ///                           D-1008).
         ///                           A removal replays it with the same value.
         /// @return (void)
-        /// @see makeNormalizedKeysForAdmission(const std::vector<std::string>&, …)
-        ///      — the twin oracle.
+        /// @see installAdmissionMarkerVariants.
 void makeNormalizedKeysForAdmission(
             const StrSpan* key, int32_t keyN,
             JoinRuleStore& joinRules,
@@ -265,7 +200,6 @@ void makeNormalizedKeysForAdmission(
             StrSpan originalImpl,
             StrSpan validityName,
             RuleOwner ruleOwner,
-            const Memory* mbTrap = nullptr,
             const RuleIndexOp& op = RuleIndexOp{},
             KeyEncodeMemo* memo = nullptr,
             bool integrationJustified = false,

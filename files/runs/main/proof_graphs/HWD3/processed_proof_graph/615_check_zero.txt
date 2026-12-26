@@ -1,0 +1,4 @@
+(shlInv[N,s,+,*,i0,n,m,k,U,P,Q])	main	equality1	(shlInv[N,s,+,*,i0,n,i0,k,U,P,Q])	main	(=[i0,m])	main
+(=[i0,m])	main	symmetry of equality	(=[m,i0])	main
+(=[m,i0])	main	recursion
+(shlInv[N,s,+,*,i0,n,i0,k,U,P,Q])	main	task formulation

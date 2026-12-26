@@ -2,9 +2,9 @@
 (AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
 (AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
 (preorder[1,4,11,12])	main	implication	(>[1](in[1,u_1])(>[](preorder[u_1,u_5,1,u_9])(>[](preorder[u_1,u_5,1,u_10])(preorder[u_1,u_4,1,u_12]))))	main	(in[11,1])	main	(preorder[1,5,11,10])	main	(preorder[1,5,11,9])	main
-(>[1](in[1,u_1])(>[](preorder[u_1,u_5,1,u_9])(>[](preorder[u_1,u_5,1,u_10])(preorder[u_1,u_4,1,u_12]))))	main	expansion	(implication8013[1,5,9,10,4,12])	main
-(implication8013[1,5,9,10,4,12])	main	disintegration	(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication8013[1,5,9,10,4,12]))	main
-(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication8013[1,5,9,10,4,12]))	main	expansion	(gcd[1,4,5,9,10,12])	main
+(>[1](in[1,u_1])(>[](preorder[u_1,u_5,1,u_9])(>[](preorder[u_1,u_5,1,u_10])(preorder[u_1,u_4,1,u_12]))))	main	expansion	(implication7113[1,5,9,10,4,12])	main
+(implication7113[1,5,9,10,4,12])	main	disintegration	(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication7113[1,5,9,10,4,12]))	main
+(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication7113[1,5,9,10,4,12]))	main	expansion	(gcd[1,4,5,9,10,12])	main
 (gcd[1,4,5,9,10,12])	main	task formulation
 (in[11,1])	main	disintegration	(&(&(in[11,1])(in[force_lev_1_0,1]))(in[9,1]))	main
 (&(&(in[11,1])(in[force_lev_1_0,1]))(in[9,1]))	main	expansion	(and21[11,1,force_lev_1_0,1,9,1])	main
@@ -23,15 +23,15 @@
 (implication13[5,1])	main	disintegration	(&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main
 (in3[11,force_lev_1_0,9,5])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(in3[11,force_lev_1_0,9,5]))	main
 !(>[force_lev_1_0](in[force_lev_1_0,1])!(in3[11,force_lev_1_0,9,5]))	main	expansion	(preorder[1,5,11,9])	main
-(preorder[1,5,11,9])	main	disintegration	(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication8013[1,5,9,10,4,11]))	main
-(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication8013[1,5,9,10,4,11]))	main	expansion	(gcd[1,4,5,9,10,11])	main
+(preorder[1,5,11,9])	main	disintegration	(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication7113[1,5,9,10,4,11]))	main
+(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication7113[1,5,9,10,4,11]))	main	expansion	(gcd[1,4,5,9,10,11])	main
 (gcd[1,4,5,9,10,11])	main	task formulation
-(preorder[1,5,11,10])	main	disintegration	(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication8013[1,5,9,10,4,11]))	main
+(preorder[1,5,11,10])	main	disintegration	(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication7113[1,5,9,10,4,11]))	main
 (preorder[1,4,12,11])	main	implication	(>[1](in[1,u_1])(>[](preorder[u_1,u_5,1,u_9])(>[](preorder[u_1,u_5,1,u_10])(preorder[u_1,u_4,1,u_11]))))	main	(in[12,1])	main	(preorder[1,5,12,10])	main	(preorder[1,5,12,9])	main
-(>[1](in[1,u_1])(>[](preorder[u_1,u_5,1,u_9])(>[](preorder[u_1,u_5,1,u_10])(preorder[u_1,u_4,1,u_11]))))	main	expansion	(implication8013[1,5,9,10,4,11])	main
-(implication8013[1,5,9,10,4,11])	main	disintegration	(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication8013[1,5,9,10,4,11]))	main
+(>[1](in[1,u_1])(>[](preorder[u_1,u_5,1,u_9])(>[](preorder[u_1,u_5,1,u_10])(preorder[u_1,u_4,1,u_11]))))	main	expansion	(implication7113[1,5,9,10,4,11])	main
+(implication7113[1,5,9,10,4,11])	main	disintegration	(&(&(preorder[1,5,11,9])(preorder[1,5,11,10]))(implication7113[1,5,9,10,4,11]))	main
 (in[12,1])	main	implication	(>[1,2,3](in3[1,2,3,u_5])(in[1,u_1]))	main	(in3[12,force_lev_2_0,9,5])	main
 (in3[12,force_lev_2_0,9,5])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[12,force_lev_2_0,9,5]))	main
 !(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[12,force_lev_2_0,9,5]))	main	expansion	(preorder[1,5,12,9])	main
-(preorder[1,5,12,9])	main	disintegration	(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication8013[1,5,9,10,4,12]))	main
-(preorder[1,5,12,10])	main	disintegration	(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication8013[1,5,9,10,4,12]))	main
+(preorder[1,5,12,9])	main	disintegration	(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication7113[1,5,9,10,4,12]))	main
+(preorder[1,5,12,10])	main	disintegration	(&(&(preorder[1,5,12,9])(preorder[1,5,12,10]))(implication7113[1,5,9,10,4,12]))	main

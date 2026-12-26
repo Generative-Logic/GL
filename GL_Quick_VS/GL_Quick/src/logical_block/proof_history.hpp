@@ -15,8 +15,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +30,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +38,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -210,6 +205,34 @@ public:
         ///      the case-reuse twin.
 inline void writeEqualityBridge(Memory& mb, StrSpan result, NameId resultScopeId,
                                         StrSpan source, StrSpan sourceScope);
+
+        /// @brief Write an `equality1` history line from collected
+        ///        canonicalization equalities `CanonicalForm::eqJust`, handling
+        ///        both flat atoms and compound expressions (implications,
+        ///        conjunctions, negations).
+        ///
+        /// @details
+        /// Mirrors `writeEqualityBridge` for callers that already ran
+        /// `canonicalFormAtScope(..., collectEvidence=true)` on @p result to
+        /// obtain @p source: each `(=[a,b])` entry in `eqJust[0..eqN)` rewrites
+        /// @p result toward @p source, so its mirror `(=[b,a])` is cited at
+        /// `findEqualityCiteScope` at @p resultScopeId to derive @p result from
+        /// @p source (documented into both `exprOriginMap` and `mailOut`).
+        ///
+        /// @param mb            Owning LB (`NameMap`, origin map, mail out).
+        /// @param result        Non-canonical statement derived at @p resultScopeId.
+        /// @param resultScopeId Scope `NameId` of @p result (asserted interned).
+        /// @param source        Canonical source statement in `intKnownStatements`.
+        /// @param sourceScope   Scope of @p source (`resultScopeId` or ancestor).
+        /// @param eqJust        Non-empty array of `(=[a,b])` justifier spans.
+        /// @param eqN           Number of entries in @p eqJust (asserted >= 1).
+        /// @return Nothing.
+        /// @invariant Asserts well-formed `(=[a,b])` spans and valid cite
+        ///            scopes via `findEqualityCiteScope`.
+        /// @see writeEqualityBridge, CaseProcessor::drainDeadOrBranches.
+        inline void writeCanonicalEqualityBridge(Memory& mb, StrSpan result, NameId resultScopeId,
+                                                 StrSpan source, StrSpan sourceScope,
+                                                 const StrSpan* eqJust, int32_t eqN);
 
 public:
 /// @brief Discharge any `toBeProved` goal matched by a freshly-
@@ -581,6 +604,92 @@ inline void ProofHistory::writeEqualityBridge(Memory& mb, StrSpan result, NameId
                 ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
             addOriginEncoded(mb.exprOriginMap, mb.originInterner, result, scope,
                 OriginTag::equality1, dependencies, dependencyCount, cap);
+            // Doc-only respelled-goal bridge never enters the statement delta
+            // `fillMailOut` walks, while `bareSig`'s `validityName` row rides it to
+            // descendants (I-64 exception 7, D-557).
+            mb.addMailOutOrigin(result, scope,
+                OriginTag::equality1, dependencies, dependencyCount, cap);
+        }
+
+        /// @brief Write an `equality1` history line from collected
+        ///        canonicalization equalities `CanonicalForm::eqJust` (see the
+        ///        header).
+        ///
+        /// @details
+        /// Supports compound statements as well as flat atoms by reversing each
+        /// `(=[a,b])` justifier in @p eqJust to `(=[b,a])` (deduplicated) and
+        /// resolving its cite scope via `findEqualityCiteScope` at
+        /// @p resultScopeId, writing the bridge into both `exprOriginMap` and
+        /// `mailOut` (`I-64` exception 7).
+        ///
+        /// @param mb            Owning LB (`NameMap`, origin map, mail out).
+        /// @param result        Non-canonical statement derived at @p resultScopeId.
+        /// @param resultScopeId Scope `NameId` of @p result.
+        /// @param source        Canonical source statement.
+        /// @param sourceScope   Scope of @p source (`resultScopeId` or ancestor).
+        /// @param eqJust        Array of `(=[a,b])` canonicalization equalities.
+        /// @param eqN           Length of @p eqJust (asserted >= 1).
+        /// @return Nothing.
+        inline void ProofHistory::writeCanonicalEqualityBridge(
+            Memory& mb, StrSpan result, NameId resultScopeId,
+            StrSpan source, StrSpan sourceScope,
+            const StrSpan* eqJust, int32_t eqN) {
+            assert(resultScopeId != 0
+                && "writeCanonicalEqualityBridge: result scope must be interned");
+            assert(eqN > 0 && eqJust != nullptr
+                && "writeCanonicalEqualityBridge: requires >= 1 canonicalization equality");
+
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+            ScratchArena& arena = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena);
+
+            const StrSpan scopeView = mb.nameMap.decodeView(resultScopeId);
+            const StrSpan scope(ScratchString::copyFrom(arena, scopeView.ptr, scopeView.len));
+
+            OriginDep dependencies[ExecutionParameters::kMaxOriginDeps];
+            dependencies[0] = { source, sourceScope };
+            int32_t dependencyCount = 1;
+            for (int32_t j = 0; j < eqN; ++j) {
+                const StrSpan e = eqJust[j];
+                assert(e.len > 5 && e.ptr[0] == '(' && e.ptr[1] == '=' && e.ptr[2] == '['
+                    && e.ptr[e.len - 2] == ']' && e.ptr[e.len - 1] == ')'
+                    && "writeCanonicalEqualityBridge: justifier is not an equality text");
+                int32_t comma = -1;
+                for (int32_t i = 3; i < e.len - 2; ++i) {
+                    if (e.ptr[i] == ',') { comma = i; break; }
+                }
+                assert(comma > 3 && "writeCanonicalEqualityBridge: equality without two arguments");
+                const StrSpan a(e.ptr + 3, comma - 3);
+                const StrSpan b(e.ptr + comma + 1, e.len - 2 - (comma + 1));
+                char* buf = arena.allocBytes(e.len);
+                int32_t at = 0;
+                buf[at++] = '('; buf[at++] = '='; buf[at++] = '[';
+                std::memcpy(buf + at, b.ptr, static_cast<std::size_t>(b.len)); at += b.len;
+                buf[at++] = ',';
+                std::memcpy(buf + at, a.ptr, static_cast<std::size_t>(a.len)); at += a.len;
+                buf[at++] = ']'; buf[at++] = ')';
+                assert(at == e.len);
+                const StrSpan mirror(buf, e.len);
+                bool seen = false;
+                for (int32_t k = 1; k < dependencyCount && !seen; ++k) {
+                    seen = equalSpans(dependencies[k].original, mirror);
+                }
+                if (seen) continue;
+                assert(dependencyCount < ExecutionParameters::kMaxOriginDeps
+                    && "writeCanonicalEqualityBridge: more justifiers than an origin row holds");
+                const StrSpan cite = findEqualityCiteScope(mb, mirror, scope);
+                dependencies[dependencyCount++] =
+                    { mirror, StrSpan(ScratchString::copyFrom(arena, cite.ptr, cite.len)) };
+            }
+            assert(dependencyCount > 1
+                && "writeCanonicalEqualityBridge: requires at least one reversed equality");
+            const int cap = parameters.compressor_mode
+                ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
+            addOriginEncoded(mb.exprOriginMap, mb.originInterner, result, scope,
+                OriginTag::equality1, dependencies, dependencyCount, cap);
+            mb.addMailOutOrigin(result, scope,
+                OriginTag::equality1, dependencies, dependencyCount, cap);
         }
 
 /// @brief Discharge any `toBeProved` goal matched by a freshly-
@@ -789,6 +898,11 @@ inline void ProofHistory::shipExprHistoryTransitively(Memory& memoryBlock,
         inline void ProofHistory::copyOriginRowsToMailOut(Memory& memoryBlock,
             StrSpan origView, StrSpan valView, int maxOrigins) {
             if (!parameters.trackHistory) return;
+            int64_t moKey = 0;
+            if (lookupOriginKey(memoryBlock.mailOutInterner, origView, valView, moKey)) {
+                const int32_t moId = memoryBlock.mailOut.origins_.lookup(moKey);
+                if (moId != 0 && memoryBlock.mailOut.origins_.runLen(moId) >= maxOrigins) return;
+            }
             int64_t pkEv = 0;
             if (!lookupOriginKey(memoryBlock.originInterner,
                     origView, valView, pkEv)) {
@@ -799,22 +913,23 @@ inline void ProofHistory::shipExprHistoryTransitively(Memory& memoryBlock,
             // Translate each source-origin record into mailOut's
             // private interner. The source and destination id
             // spaces are deliberately independent.
-            // Zero-copy blob peek in place of the owned
-            // std::vector<IdOrigin> decode (recordAt returns a heap
-            // std::vector<int64_t>): Codec<IdOrigin> and the
-            // mail-origin blob share the uint8 tag / int32 depN /
-            // depN x int64 layout, so a peeked exprOriginMap record
-            // IS a byte-valid mail-origin blob. Records in [0,n)
-            // order == recordsAt order, same key/tag/deps, so the
-            // mailOut copies are byte-identical (I-138). Deps are
-            // unaligned in the blob -> read via mailOriginDepAt
-            // (memcpy), never a raw int64_t* cast.
+            // Zero-copy blob peek + decodeOriginKeyView over originInterner when flat,
+            // falling back to decodeOriginKeyCopy into scratch when originInterner is
+            // prefix-packed (I-3 safe: addMailOutOrigin only mutates mailOutInterner,
+            // never memoryBlock.originInterner).
             const int32_t n = memoryBlock.exprOriginMap.runLen(oid);
+            const bool originPrefixPacked = memoryBlock.originInterner.prefixPacked();
+            ScratchArena* decodeArena = nullptr;
+            if (originPrefixPacked) {
+                const unsigned decodeSlot = gl::WorkerContext::coreId() >= 0
+                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                    : scratchArenas().slotCount() - 1;
+                decodeArena = &scratchArenas().forSlot(decodeSlot);
+            }
             char blobBuf[ExecutionParameters::kMaxOriginBlobBytes];
-            const unsigned decodeSlot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-            ScratchArena& decodeArena = scratchArenas().forSlot(decodeSlot);
             for (int32_t k = 0; k < n; ++k) {
-                ScratchScope decodeScope(decodeArena);
+                std::optional<ScratchScope> decodeScope;
+                if (originPrefixPacked) decodeScope.emplace(*decodeArena);
                 int32_t bl = 0;
                 const char* bp =
                     memoryBlock.exprOriginMap.peekRecordBytes(
@@ -825,8 +940,13 @@ inline void ProofHistory::shipExprHistoryTransitively(Memory& memoryBlock,
                 OriginDep deps[ExecutionParameters::kMaxOriginDeps];
                 for (int32_t d = 0; d < v.depN; ++d) {
                     StrSpan depExpr, depValidity;
-                    decodeOriginKeyCopy(mailOriginDepAt(v, d),
-                        memoryBlock.originInterner, depExpr, depValidity, decodeArena);
+                    if (originPrefixPacked) {
+                        decodeOriginKeyCopy(mailOriginDepAt(v, d),
+                            memoryBlock.originInterner, depExpr, depValidity, *decodeArena);
+                    } else {
+                        decodeOriginKeyView(mailOriginDepAt(v, d),
+                            memoryBlock.originInterner, depExpr, depValidity);
+                    }
                     deps[d] = { depExpr, depValidity };
                 }
                 memoryBlock.addMailOutOrigin(origView, valView,

@@ -1,0 +1,29 @@
+(halfAdderChain[N,s,+,i0,i1,n,A,C,S]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,S])
+		(&
+			(>[m]
+				(in2[n,m,s])
+				(sequence[N,+,i0,m,C])
+			)
+			(>[i,a]
+				(in2[i,a,A])
+				(>[c]
+					(in2[i,c,C])
+					(>[x]
+						(in2[i,x,S])
+						(>[j]
+							(in2[i,j,s])
+							(>[y]
+								(in2[j,y,C])
+								(halfAdder[i0,i1,a,c,x,y])
+							)
+						)
+					)
+				)
+			)
+		)
+	)
+)

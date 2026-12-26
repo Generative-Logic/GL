@@ -96,6 +96,47 @@ TEST(typed_equality, var_type_table_fix_join_and_labels) {
     ASSERT_EQ(t.labelOf(a).toStdString(), std::string("P(1)"));
 }
 
+// The table holds every name a rule of the storage cap's premise count and
+// its head can spell, (MAX_ADMISSION_KEY_ELEMENTS + 1) * MAX_ARITY names
+// (D-1107): all of them are registered, distinct
+// and joinable.
+TEST(typed_equality, var_type_table_holds_the_names_of_a_rule_at_the_storage_cap) {
+    constexpr int32_t kNames = (gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1)
+        * gl::ExecutionParameters::MAX_ARITY;
+    ASSERT_EQ(gl::ExecutionParameters::MAX_TYPED_VARIABLES, kNames);
+    std::vector<std::string> names;
+    for (int32_t i = 0; i < kNames; ++i) names.push_back("v" + std::to_string(i));
+    gl::VarTypeTable t;
+    for (int32_t i = 0; i < kNames; ++i) ASSERT_EQ(t.add(gl::StrSpan(names[static_cast<std::size_t>(i)])), i);
+    ASSERT_EQ(t.size(), kNames);
+    t.fix(kNames - 1, gl::StrSpan("P(1)", 4));
+    t.join(0, kNames - 1);
+    ASSERT_EQ(t.labelOf(0).toStdString(), std::string("P(1)"));
+    ASSERT_EQ(t.root(kNames - 1), 0);
+}
+
+// A reset table forgets every name, its groups and labels with it: a name
+// added again is a fresh unfixed group of its own, numbered from 0.
+TEST(typed_equality, var_type_table_reset_forgets_every_name) {
+    gl::VarTypeTable t;
+    const int32_t a = t.add(gl::StrSpan("a", 1));
+    const int32_t b = t.add(gl::StrSpan("b", 1));
+    t.fix(a, gl::StrSpan("P(1)", 4));
+    t.join(a, b);
+    ASSERT_EQ(t.size(), 2);
+    ASSERT_EQ(t.labelOf(b).toStdString(), std::string("P(1)"));
+    t.reset();
+    ASSERT_EQ(t.size(), 0);
+    ASSERT_EQ(t.indexOf(gl::StrSpan("a", 1)), -1);
+    ASSERT_EQ(t.indexOf(gl::StrSpan("b", 1)), -1);
+    ASSERT_EQ(t.add(gl::StrSpan("b", 1)), 0);
+    ASSERT_EQ(t.root(0), 0);
+    ASSERT_EQ(t.labelOf(0).len, 0);
+    ASSERT_EQ(t.add(gl::StrSpan("a", 1)), 1);
+    ASSERT_EQ(t.root(1), 1);
+    ASSERT_EQ(t.labelOf(1).len, 0);
+}
+
 TEST(typed_equality, flat_operator_leaf_shapes) {
     using EA = gl::tests::ProverFixture;
     ASSERT_TRUE(gl::tests::ScopeTypeFixture::isFlatOperatorLeaf(gl::StrSpan(std::string("(in[1,2])"))));
@@ -153,6 +194,7 @@ TEST(typed_equality, compact_without_config_types_through_its_elements) {
     // A compact whose formals are only joined by an equality.
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestJoin", gl::LogicalEntity(
         "and", { "(=[u_1,u_2])" }, "(typedEqTestJoin[u_1,u_2])", 2));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     ASSERT_TRUE(ea.definitions.coreConfig(gl::StrSpan(std::string("typedEqTestSubset"))) == nullptr);
 
     const std::vector<std::string> subset = { "(typedEqTestSubset[A,B])" };
@@ -242,13 +284,26 @@ TEST(typed_equality, registration_records_chain_and_contradiction_lbs) {
 
 TEST(typed_equality, registration_records_recursion_lbs_and_shared_prefix) {
     gl::tests::ProverFixture ea(std::string("FTA"));
+    // Non-combinable `interval.n` (`9` in slot 3): shared prefix re-checks the
+    // variable definition-set record without spawning recursion blocks.
+    const std::string nonComb1 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,9,2,10])"
+        "(>[11](interval[1,4,9,2,11])(=[10,11]))))";
+    const std::string nonComb2 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,9,2,10])"
+        "(in[9,1])))";
+    ea.proofGridBuilder.addTheoremToMemory(nonComb1, ea.body, 0, false, ea.globalDependencies);
+    ea.proofGridBuilder.addTheoremToMemory(nonComb2, ea.body, 0, false, ea.globalDependencies);
+
+    gl::Memory* nonCombLB = childAt(ea, { "(AnchorFTA[1,2,3,4,5,6,7,8])",
+                                          "(interval[1,4,9,2,10])" });
+    ASSERT_TRUE(nonCombLB != nullptr);
+    ASSERT_TRUE(ea.scopeTypes.lbVarDefinitionSetsMatch(*nonCombLB));
+    ASSERT_TRUE(ea.simpleMapStore.findChild(nonCombLB, "(in2[rec0,9,3])") == nullptr);
+
+    // Row 84 (`interval`): `interval` has zero configured inputs, so sharing
+    // `(interval[1,4,2,9,10])` spawns no induction recursion block on `9` (`D-580`).
     ea.proofGridBuilder.addTheoremToMemory(std::string(kRow84), ea.body, 0, false, ea.globalDependencies);
-    // A second theorem sharing the prefix up to (interval[1,4,2,9,10]).
-    // Reaching the shared LB re-checks its record (asserted inside the
-    // registration). Its 9 is interval's end point, a slot that is neither
-    // input nor output, so it is no induction variable
-    // (D-580) and no recursion block
-    // hangs under the shared LB.
     const std::string shared =
         "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])"
         "(in[9,1])))";
@@ -302,10 +357,15 @@ TEST(typed_equality, find_digit_args_counts_only_digit_equality_arguments) {
     gl::ScopeTypeResolver types(ea.definitions, ea.structuralCompiler, ea.canonicalizer, ea.anchorInfo);
     gl::StrSpan out[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
 
-    // Row 84: interval has no input slots and `=` relates two sets, so the
-    // theorem has no induction variable at all.
+    // Row 84: `interval` has zero configured inputs and `=` relates two sets
+    // (`10`, `11`), so `findDigitArgs` yields no induction candidate (`D-580`).
     const std::string row84(kRow84);
     ASSERT_EQ(types.findDigitArgs(row84, ea.anchorInfo, out,
+        gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS), 0);
+    const std::string nonCombInterval =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,9,2,10])"
+        "(>[11](interval[1,4,9,2,11])(=[10,11]))))";
+    ASSERT_EQ(types.findDigitArgs(nonCombInterval, ea.anchorInfo, out,
         gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS), 0);
 
     // A digit equality: in2's input 9 plus `=`'s inputs 9 and 10 (typed (1)),
@@ -487,6 +547,7 @@ TEST(typed_equality, theorem_registration_compiles_only_what_its_head_needs) {
     for (int i = 0; i < 3; ++i) spans[i] = gl::StrSpan(digit[i]);
     ea.scopeTypes.ensureTypedEqualityEntityForTheorem(spans, 3);
     ASSERT_TRUE(gl::CompiledDefinitionFixture::typedEqualityEntities(ea.definitions).empty());        // a digit head needs nothing
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
 
     const std::vector<std::string> sets = {
         "(AnchorFTA[1,2,3,4,5,6,7,8])", "(interval[1,4,2,9,10])",
@@ -532,6 +593,7 @@ TEST(typed_equality, goal_label_from_the_subproof_element) {
     // formal's actual argument in the LB records.
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestFormal", gl::LogicalEntity(
         "implication", { "(in[5,u_2])", "(=[1,u_1])" }, "(typedEqTestFormal[u_1,u_2])", 2));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
 
     const auto scopeFor = [&](const std::string& payload) {
         const gl::NameId mainId = ((*(lb)).nameMap).encode(std::string("main"));
@@ -550,6 +612,7 @@ TEST(typed_equality, goal_label_from_the_subproof_element) {
     // `=`'s starting point.
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestBound", gl::LogicalEntity(
         "implication", { "(in[5,u_1])", "(=[6,7])" }, "(typedEqTestBound[u_1])", 1));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const std::string boundScope = scopeFor("(typedEqTestBound[10])");
     ASSERT_EQ(ea.scopeTypes.resolveEqualityGoalLabel(gl::StrSpan(std::string("(=[repl_lev_3_4,repl_lev_3_5])")),
                                           *lb, gl::StrSpan(boundScope)).toStdString(),
@@ -582,6 +645,7 @@ TEST(typed_equality, goal_label_from_the_or_element_and_parent_scopes) {
         "or", { "(=[u_1,u_2])", "(in[u_3,u_1])" }, "(typedEqTestOrSlot[u_1,u_2,u_3])", 3));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestOrFree", gl::LogicalEntity(
         "or", { "(=[u_1,u_2])", "(=[u_2,u_3])" }, "(typedEqTestOrFree[u_1,u_2,u_3])", 3));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const gl::NameId slotScope = push(mainId, "orint_(typedEqTestOrSlot[aa,bb,cc])_((=[aa,bb]))");
     ASSERT_EQ(goalLabel("(=[aa,bb])", slotScope), std::string("P(1)"));
     const gl::NameId freeScope = push(mainId, "orint_(typedEqTestOrFree[10,dd,ee])_((=[dd,ee]))");
@@ -598,6 +662,7 @@ TEST(typed_equality, goal_label_from_the_or_element_and_parent_scopes) {
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestOuter", gl::LogicalEntity(
         "implication", { "(interval[u_1,u_2,u_3,u_4,1])", "(typedEqTestInner[1])" },
         "(typedEqTestOuter[u_1,u_2,u_3,u_4])", 4));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const gl::NameId outer = push(mainId, "(=[10,11])_subproof_(typedEqTestOuter[1,4,2,9])");
     ASSERT_TRUE(gl::tests::ScopeTypeFixture::goalAtScope(*lb, outer).empty());
     const std::string outerGoal = "(typedEqTestInner[repl_lev_3_5])";
@@ -617,6 +682,14 @@ TEST(typed_equality, goal_label_from_the_or_element_and_parent_scopes) {
     // An actual nothing types leaves the group untyped.
     ASSERT_TRUE(gl::tests::ScopeTypeFixture::elementVarLabel(ea.scopeTypes, gl::StrSpan(std::string("(typedEqTestInner[zz])")),
                                    gl::StrSpan("4", 1), *lb, mainId).empty());
+    // Multiple equivalent formals backtrack from an untyped actual to a typed twin.
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestMulti", gl::LogicalEntity(
+        "implication", { "(=[u_1,u_2])", "(=[3,4])" }, "(typedEqTestMulti[u_1,u_2])", 2));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    ASSERT_EQ(gl::tests::ScopeTypeFixture::elementVarLabel(ea.scopeTypes, gl::StrSpan(std::string("(typedEqTestMulti[zz,10])")),
+        gl::StrSpan("u_1", 3), *lb, mainId).toStdString(), std::string("P(1)"));
+    ASSERT_TRUE(gl::tests::ScopeTypeFixture::elementVarLabel(ea.scopeTypes, gl::StrSpan(std::string("(typedEqTestMulti[zz,yy])")),
+        gl::StrSpan("u_1", 3), *lb, mainId).empty());
 }
 
 TEST(typed_equality, set_goal_opens_two_subset_subproofs_digit_goal_stays_atomic) {
@@ -747,8 +820,11 @@ TEST(typed_equality, configured_equality_only_or_types_its_branch_goal_through_t
     const gl::NameId mainId = ((*(lb)).nameMap).encode(std::string("main"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestOrFree", gl::LogicalEntity(
         "or", { "(=[u_1,u_2])", "(=[u_2,u_3])" }, "(typedEqTestOrFree[u_1,u_2,u_3])", 3));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    ea.definitions.markStaticImageDirty();
     gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(ea.structuralCompiler);
-    const ce::CoreExpressionConfig* orConfig = ea.definitions.coreConfig(gl::StrSpan("typedEqTestOrFree"));
+    ea.definitions.syncStaticImage();
+    const gl::StaticCoreConfig* orConfig = ea.definitions.staticImage().coreConfig(gl::StrSpan("typedEqTestOrFree"));
     ASSERT_TRUE(orConfig != nullptr);
     const gl::NameId freeScope = ((*(lb)).nameMap).encodePush(mainId,
         gl::StrSpan(std::string("orint_(typedEqTestOrFree[10,dd,ee])_((=[dd,ee]))")));

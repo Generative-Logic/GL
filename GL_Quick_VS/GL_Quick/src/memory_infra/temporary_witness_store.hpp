@@ -12,7 +12,7 @@
 #include "str_ops.hpp"
 #include <cassert>
 #include <climits>
-#include <cstdio>
+#include <cstring>
 
 namespace gl {
 
@@ -58,9 +58,49 @@ struct TemporaryWitnessSlot {
 class TemporaryWitnessStore {
     DirtyState dirty_ = DirtyState::Clean;
     ColdHashSet<BytesKeyStore> strings_;
-    ColdHashMap<PodKeyStore<int32_t>, int32_t> tokenSlots_;
     PagedVector<TemporaryWitnessSlot> slots_;
     int32_t context_;
+
+    /// @brief Append the canonical unsigned decimal digits of a nonnegative int32 to @p out.
+    /// @details Writes digits most-significant first without a trailing NUL byte.
+    /// @param value Nonnegative 32-bit integer value (asserted).
+    /// @param out   Caller buffer with room for at least 10 bytes.
+    /// @return Number of digits written.
+    /// @invariant Pure except for writing @p out; allocates nothing.
+    static int32_t writeDecimalInt32(int32_t value, char* out) {
+        assert(value >= 0 && "TemporaryWitnessStore::writeDecimalInt32: nonnegative value required");
+        char rev[12];
+        int32_t n = 0;
+        uint32_t u = static_cast<uint32_t>(value);
+        do {
+            rev[n++] = static_cast<char>('0' + (u % 10u));
+            u /= 10u;
+        } while (u > 0u);
+        for (int32_t i = 0; i < n; ++i) out[i] = rev[n - 1 - i];
+        return n;
+    }
+
+    /// @brief Parse a canonical nonnegative decimal integer from `[p, end)`.
+    /// @details Rejects empty spans, non-digit bytes, leading zeros on multi-digit
+    /// numbers, and values exceeding `INT_MAX`.
+    /// @param p   Start of digit bytes.
+    /// @param len Number of bytes to parse.
+    /// @param out Receives the parsed nonnegative integer on success.
+    /// @return True iff the bytes form a canonical nonnegative `int32_t`.
+    /// @invariant Pure read; allocates nothing.
+    static bool parseCanonicalNonNegativeInt32(const char* p, int32_t len, int32_t& out) {
+        if (len <= 0 || len > 10) return false;
+        if (len > 1 && p[0] == '0') return false;
+        uint64_t v = 0;
+        for (int32_t i = 0; i < len; ++i) {
+            const unsigned char ch = static_cast<unsigned char>(p[i]);
+            if (ch < '0' || ch > '9') return false;
+            v = v * 10u + static_cast<uint64_t>(ch - '0');
+            if (v > static_cast<uint64_t>(INT_MAX)) return false;
+        }
+        out = static_cast<int32_t>(v);
+        return true;
+    }
 
 public:
     /// @brief Bind an empty expansion to container scratch storage.
@@ -71,7 +111,7 @@ public:
     /// @param context Nonnegative live expansion identifier.
     /// @return A store with no allocated slots.
     TemporaryWitnessStore(LbArena& arena, int32_t context)
-        : strings_(&arena, &dirty_), tokenSlots_(&arena, &dirty_),
+        : strings_(&arena, &dirty_),
           slots_(&arena, &dirty_), context_(context) {
         assert(context >= 0);
     }
@@ -101,12 +141,13 @@ public:
         assert(slots_.size() < INT_MAX);
         const int32_t id = slots_.size() + 1;
         char bytes[96];
-        const int len = std::snprintf(bytes, sizeof(bytes),
-            "__gl_temporary_witness_%d_%d", context_, id);
-        assert(len > 0 && len < static_cast<int>(sizeof(bytes)));
+        std::memcpy(bytes, "__gl_temporary_witness_", 23);
+        int32_t len = 23;
+        len += writeDecimalInt32(context_, bytes + len);
+        bytes[len++] = '_';
+        len += writeDecimalInt32(id, bytes + len);
+        assert(len > 25 && len < static_cast<int32_t>(sizeof(bytes)));
         const int32_t tokenId = strings_.mint(StrSpan(bytes, len));
-        assert(tokenSlots_.lookup(tokenId) == 0);
-        tokenSlots_.insert(tokenId, id);
         slots_.push_back(TemporaryWitnessSlot{
             kind, generation, parent, structuralPosition, tokenId, 0,
             source.empty() ? 0 : strings_.mint(source), id + 1, integrationDepth, parentElement});
@@ -159,17 +200,58 @@ public:
         return slots_[id - 1];
     }
 
-    /// @brief Resolve an opaque token in this expansion without minting.
+    /// @brief Whether a slot below a slot is admitted already.
     ///
-    /// @details Tokens belonging to another live context and permanent names
-    /// are ordinary misses. Only temporary tokens appear in this index.
+    /// @details
+    /// A slot is admitted when it has a permanent name (`materialize`,
+    /// `materializeAs`). The slots below @p id are the slots of its closed
+    /// subtree other than @p id itself (`closeSubtree`): the witnesses of the
+    /// existences nested in its source. The admission of such a slot names
+    /// every enclosing slot that has no name yet, so an admitted slot below
+    /// means that the source of @p id is being unfolded in this expansion. A
+    /// refusal of @p id after that would leave an admitted slot below a
+    /// refused one (D-1042).
+    ///
+    /// @param id One-based slot whose subtree has been closed.
+    /// @return True iff some slot of the subtree of @p id other than @p id
+    ///         has a permanent name.
+    /// @invariant Pure read; allocates nothing and names nothing.
+    /// @see closeSubtree, materialize, DisintegrationProcessor::disintegrateExpr2.
+    bool admittedBelow(int32_t id) const {
+        const int32_t end = slot(id).subtreeEnd;
+        assert(end > id && end <= slots_.size() + 1 && "admittedBelow: the subtree of the slot is closed");
+        for (int32_t below = id + 1; below < end; ++below)
+            if (slots_[below - 1].permanentId != 0) return true;
+        return false;
+    }
+
+    /// @brief Resolve an opaque token in this expansion without minting or hashing.
+    ///
+    /// @details Fast-rejects any token lacking the `"__gl_temporary_witness_"`
+    /// prefix in O(1), then parses `<context>_<id>` directly and verifies both
+    /// context equality and active slot bounds `[1, count()]`.
     /// @param token Complete argument token to look up.
     /// @return Its one-based slot identifier, or zero for a nonlocal token.
+    /// @invariant Pure read; allocates nothing and performs zero hash probes.
     int32_t lookup(StrSpan token) const {
-        const int32_t tokenId = strings_.lookup(token);
-        if (tokenId == 0) return 0;
-        const int32_t entry = tokenSlots_.lookup(tokenId);
-        return entry == 0 ? 0 : tokenSlots_.valueAt(entry);
+        if (token.len <= 25 || token.ptr[0] != '_' || token.ptr[1] != '_'
+            || std::memcmp(token.ptr, "__gl_temporary_witness_", 23) != 0) {
+            return 0;
+        }
+        int32_t sep = 23;
+        while (sep < token.len && token.ptr[sep] != '_') ++sep;
+        if (sep == 23 || sep >= token.len - 1) return 0;
+        int32_t parsedCtx = -1;
+        int32_t parsedId = -1;
+        if (!parseCanonicalNonNegativeInt32(token.ptr + 23, sep - 23, parsedCtx)
+            || parsedCtx != context_) {
+            return 0;
+        }
+        if (!parseCanonicalNonNegativeInt32(token.ptr + sep + 1, token.len - sep - 1, parsedId)
+            || parsedId < 1 || parsedId > slots_.size()) {
+            return 0;
+        }
+        return parsedId;
     }
 
     /// @brief Read the temporary text used during structural expansion.
@@ -197,14 +279,33 @@ public:
         if (value.permanentId == 0) {
             assert(nextPermanent < INT_MAX);
             char bytes[96];
-            const int len = value.kind == TemporaryWitnessKind::Algebra
-                ? std::snprintf(bytes, sizeof(bytes), "it_%d_lev_%d_%d",
-                    value.generation, level, nextPermanent)
-                : value.kind == TemporaryWitnessKind::Forced
-                    ? std::snprintf(bytes, sizeof(bytes), "force_lev_%d_%d", level, nextPermanent)
-                    : std::snprintf(bytes, sizeof(bytes), "int_%d_lev_%d_%d",
-                        value.integrationDepth, level, nextPermanent);
-            assert(len > 0 && len < static_cast<int>(sizeof(bytes)));
+            int32_t len = 0;
+            if (value.kind == TemporaryWitnessKind::Algebra) {
+                std::memcpy(bytes, "it_", 3);
+                len = 3;
+                len += writeDecimalInt32(value.generation, bytes + len);
+                std::memcpy(bytes + len, "_lev_", 5);
+                len += 5;
+                len += writeDecimalInt32(level, bytes + len);
+                bytes[len++] = '_';
+                len += writeDecimalInt32(nextPermanent, bytes + len);
+            } else if (value.kind == TemporaryWitnessKind::Forced) {
+                std::memcpy(bytes, "force_lev_", 10);
+                len = 10;
+                len += writeDecimalInt32(level, bytes + len);
+                bytes[len++] = '_';
+                len += writeDecimalInt32(nextPermanent, bytes + len);
+            } else {
+                std::memcpy(bytes, "int_", 4);
+                len = 4;
+                len += writeDecimalInt32(value.integrationDepth, bytes + len);
+                std::memcpy(bytes + len, "_lev_", 5);
+                len += 5;
+                len += writeDecimalInt32(level, bytes + len);
+                bytes[len++] = '_';
+                len += writeDecimalInt32(nextPermanent, bytes + len);
+            }
+            assert(len > 0 && len < static_cast<int32_t>(sizeof(bytes)));
             value.permanentId = strings_.mint(StrSpan(bytes, len));
             slots_.setAt(id - 1, value);
             ++nextPermanent;

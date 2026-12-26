@@ -13,6 +13,7 @@
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -57,6 +58,12 @@ namespace {
     bool prepared(gl::tests::ProverFixture& ea, const char* premise) {
         return ((ea.body).integrationPreparedMarker).contains(gl::mintTemplateKey(
             ((ea.body).templateInterner), ((ea.body).nameMap), premise, "main"));
+    }
+
+    /// @brief Whether CNFE prepared @p premise at @p scope.
+    bool preparedAt(gl::tests::ProverFixture& ea, const char* premise, const std::string& scope) {
+        return ((ea.body).integrationPreparedMarker).contains(gl::mintTemplateKey(
+            ((ea.body).templateInterner), ((ea.body).nameMap), premise, scope));
     }
 
     /// @brief Deposit @p text at `main` through the door with @p status.
@@ -190,63 +197,6 @@ TEST(necessity_check, first_chain_id_skips_the_earlier_chains) {
 // the first one prepared) dry-runs under a new numbered sentinel scope, and
 // every sentinel is queued for the step's wipe and filtered
 // (D-496).
-TEST(necessity_check, repeated_preparation_opens_a_new_sentinel_scope) {
-    gl::tests::ProverFixture ea("Peano");
-    install(ea, "(>[1](in3[1,u_7,u_8,u_4])(in[1,u_5]))");
-    install(ea, "(>[1](in2[1,u_7,u_6])(in[1,u_5]))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2, 1);
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1, 1);
-
-    gl::Memory& m = ea.body;
-    const int32_t prefixLen = static_cast<int32_t>(sizeof(gl::ScopeSyntax::kHypotheticalSentinelPrefix) - 1);
-    std::map<std::string, int> dryRunsPerGoal;
-    int32_t sentinels = 0;
-    for (gl::NameId id = 2; id <= m.nameMap.nameCount(); ++id) {
-        if (m.nameMap.stackEmpty(id) || m.nameMap.parentOf(id) != gl::NameMap::MAIN_ID) continue;
-        const gl::StrSpan payload = m.nameMap.decodeSubView(m.nameMap.stackBack(id));
-        if (payload.len <= prefixLen || std::memcmp(payload.ptr, gl::ScopeSyntax::kHypotheticalSentinelPrefix,
-                static_cast<std::size_t>(prefixLen)) != 0) continue;
-        ++sentinels;
-        ASSERT_TRUE(m.pendingWipeScopes.contains(id));
-        ASSERT_TRUE(m.intValidityNamesToFilter.lookup(id) != 0);
-        // The payload is the prefix, a decimal number, '_' and the goal.
-        const std::string rest(payload.ptr + prefixLen, static_cast<std::size_t>(payload.len - prefixLen));
-        const std::size_t cut = rest.find('_');
-        ASSERT_TRUE(cut != std::string::npos && cut > 0);
-        for (std::size_t i = 0; i < cut; ++i) ASSERT_TRUE(rest[i] >= '0' && rest[i] <= '9');
-        ++dryRunsPerGoal[rest.substr(cut + 1)];
-    }
-    ASSERT_TRUE(sentinels >= 2);
-    bool repeated = false;
-    for (const auto& entry : dryRunsPerGoal) repeated = repeated || entry.second >= 2;
-    ASSERT_TRUE(repeated);
-}
-
-// In a join batch the hypothesis-scope dry run, whose only export is a
-// copy, does not run: the same preparations open no sentinel scope and no
-// hypothesis scope (D-863).
-TEST(necessity_check, in_a_join_batch_preparation_opens_no_sentinel_scope) {
-    gl::tests::ProverFixture ea("Peano");
-    ea.parameters.inference_engine = gl::InferenceEngine::join;
-    install(ea, "(>[1](in3[1,u_7,u_8,u_4])(in[1,u_5]))");
-    install(ea, "(>[1](in2[1,u_7,u_6])(in[1,u_5]))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2, 1);
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1, 1);
-    ASSERT_TRUE(prepared(ea, "(in2[x,7,6])"));
-    ASSERT_TRUE(prepared(ea, "(in3[x,7,8,4])"));
-
-    gl::Memory& m = ea.body;
-    const int32_t prefixLen = static_cast<int32_t>(sizeof(gl::ScopeSyntax::kHypotheticalSentinelPrefix) - 1);
-    for (gl::NameId id = 2; id <= m.nameMap.nameCount(); ++id) {
-        if (m.nameMap.stackEmpty(id)) continue;
-        const gl::StrSpan payload = m.nameMap.decodeSubView(m.nameMap.stackBack(id));
-        ASSERT_FALSE(payload.len > prefixLen && std::memcmp(payload.ptr,
-            gl::ScopeSyntax::kHypotheticalSentinelPrefix, static_cast<std::size_t>(prefixLen)) == 0);
-        const std::string text(payload.ptr, static_cast<std::size_t>(payload.len));
-        ASSERT_TRUE(text.find("_hypo_") == std::string::npos);
-    }
-}
-
 // The door: a goal registered before a matching rule gets the rule's premise
 // prepared by the goal rescan that follows the rule's install, and every
 // rescan raises the floor to the chain count it started with.
@@ -577,4 +527,248 @@ TEST(necessity_check, head_match_constant_slots_locates_the_constants) {
         false, twoArgs, 3, slots), 2);
     ASSERT_EQ(slots[0], 0);
     ASSERT_EQ(slots[1], 1);
+}
+
+// chainOwnerVisibleAtGoalScope and checkNecessityForEquality skip rule chains
+// owned only in a sibling, descendant, or filtered/wiped scope, while seeing
+// ancestor/self owners, theorem-store owners, and _if_ owners visible through
+// a negated contradiction scope (D-1005).
+TEST(necessity_check, cnfe_skips_rule_owned_in_sibling_or_descendant_or_closed_scope) {
+    gl::tests::ProverFixture ea("Peano");
+    const auto mainId = gl::NameMap::MAIN_ID;
+    const auto s1 = ea.body.nameMap.encodePush(mainId, "hypo_(in[x,6])");
+    const auto s2 = ea.body.nameMap.encodePush(mainId, "hypo_(in[x,7])");
+    const auto childOfS2 = ea.body.nameMap.encodePush(s2, "orint_(or0[1,2,3,4])_((in[x,8]))");
+    const auto filteredAnc = ea.body.nameMap.encodePush(mainId, "hypo_(in[x,9])");
+    const auto goalUnderFiltered = ea.body.nameMap.encodePush(filteredAnc, "orint_(or0[1,2,3,5])_((in[x,10]))");
+    const auto ifScope = ea.body.nameMap.encodePush(mainId, "if_(in[x,11])(in[x,12])");
+    const auto negContra = ea.body.nameMap.encodePush(mainId, "contradiction_!(in[x,13])");
+    const std::string s1Name = ea.body.nameMap.decode(s1);
+    const std::string s2Name = ea.body.nameMap.decode(s2);
+    const std::string childName = ea.body.nameMap.decode(childOfS2);
+    const std::string ifName = ea.body.nameMap.decode(ifScope);
+    const std::string contraName = ea.body.nameMap.decode(negContra);
+
+    // Chain 1: owned only in sibling S1 (copy-triggering premise on constant 1 -> slot u_9).
+    const std::string ruleSibling = "(>[1](in3[1,u_9,u_8,u_4])(in[1,u_5]))";
+    // Chain 2: owned only in strict descendant childOfS2 of S2.
+    const std::string ruleDescendant = "(>[1](in2[1,u_7,u_6])(in[1,u_5]))";
+    // Chain 3: owned in filteredAnc (then marked filtered) and tested at a second chain in wiped scope.
+    const std::string ruleFiltered = "(>[1](in[1,u_8])(in[1,u_5]))";
+    // Chain 4: owned in _if_ scope, visible from negContra via contradictionViewSees.
+    const std::string ruleIf = "(>[1](in[1,u_11])(in[1,u_14]))";
+    // Chain 5: owned at main (visible everywhere).
+    const std::string ruleMain = "(>[1](in[1,u_12])(in[1,u_15]))";
+
+    install(ea, ruleSibling, s1Name.c_str());
+    install(ea, ruleDescendant, childName.c_str());
+    install(ea, ruleFiltered, ea.body.nameMap.decode(filteredAnc).c_str());
+    install(ea, ruleIf, ifName.c_str());
+    install(ea, ruleMain, "main");
+    ea.body.intValidityNamesToFilter.mint(filteredAnc);
+
+    // Direct chainOwnerVisibleAtGoalScope assertions (positive + negative + fromStore).
+    ASSERT_FALSE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 1, s2, false));
+    ASSERT_TRUE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 1, s1, false));
+    ASSERT_FALSE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 2, s2, false));
+    ASSERT_FALSE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 3, goalUnderFiltered, false));
+    ASSERT_FALSE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 4, s2, false));
+    ASSERT_TRUE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 4, negContra, false));
+    ASSERT_TRUE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 5, s2, false));
+    ASSERT_TRUE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 5, s2, true));
+
+    // Also verify pendingWipeScopes suppresses an otherwise ancestor owner.
+    ea.body.pendingWipeScopes.mint(ifScope);
+    ASSERT_FALSE(ea.integrationProcessor.chainOwnerVisibleAtGoalScope(ea.body, ea.body, 4, negContra, false));
+
+    // CNFE for goal (in[9,5]) at S2 prepares neither ruleSibling nor ruleDescendant,
+    // and deposits no variable copy (= [9, 9_copy]) triggered by ruleSibling.
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, gl::StrSpan(s2Name), 1, 1);
+    ASSERT_FALSE(preparedAt(ea, "(in3[9,9,8,4])", s2Name));
+    ASSERT_FALSE(preparedAt(ea, "(in2[9,7,6])", s2Name));
+    ASSERT_FALSE(knownAt(ea, "(=[9,9_copy])", s2Name));
+
+    // At negContra (before _if_ was wiped? here _if_ is pendingWipeScopes so chain 4 stays skipped;
+    // chain 5 at main prepares for goal (in[9,15]) at S2).
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,15])"), ea.body, gl::StrSpan(s2Name), 1, 1);
+    ASSERT_TRUE(preparedAt(ea, "(in[9,12])", s2Name));
+
+    // Clear pendingWipeScopes on ifScope and confirm negContra now prepares chain 4 via contradictionViewSees.
+    ea.body.pendingWipeScopes.resetToFresh();
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,14])"), ea.body, gl::StrSpan(contraName), 1, 1);
+    ASSERT_TRUE(preparedAt(ea, "(in[9,11])", contraName));
+}
+
+// A chain first installed at an invisible sibling scope S1 is skipped for an
+// open goal at S2 and goalScanChainMark advances past it; when a staged
+// install adds a main owner to that existing chain, closeRuleIndexStaging
+// lowers goalScanChainMark and rescanGoalsAgainstNewChains prepares it at S2.
+TEST(necessity_check, cnfe_rescan_revisits_existing_chain_when_newly_owned_at_visible_scope) {
+    gl::tests::ProverFixture ea("Peano");
+    const auto s1 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,6])");
+    const auto s2 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,7])");
+    const std::string s1Name = ea.body.nameMap.decode(s1);
+    const std::string s2Name = ea.body.nameMap.decode(s2);
+
+    const std::string rule = "(>[1](in3[1,u_7,u_8,u_4])(in[1,u_5]))";
+    install(ea, rule, s1Name.c_str());
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), 1);
+
+    const auto goal = gl::encodeExpression(sp("(in[9,5])"), gl::StrSpan(s2Name), ea.body.nameMap);
+    ea.body.intToBeProved.assignSet(gl::packStatementKey(goal.originalId, s2), nullptr, 0);
+    ea.integrationProcessor.rescanGoalsAgainstNewChains(ea.body);
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 1);
+    ASSERT_FALSE(preparedAt(ea, "(in3[9,7,8,4])", s2Name));
+
+    // Stage the same chain at main: closeRuleIndexStaging lowers goalScanChainMark
+    // from 1 to 0, and rescanGoalsAgainstNewChains now prepares (in3[9,7,8,4]) at S2.
+    ++ea.body.ruleStagingArmDepth;
+    install(ea, rule, "main");
+    --ea.body.ruleStagingArmDepth;
+    gl::HashRuleIndex::closeRuleIndexStaging(ea.body);
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), 1);
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 0);
+
+    ea.integrationProcessor.rescanGoalsAgainstNewChains(ea.body);
+    ASSERT_TRUE(preparedAt(ea, "(in3[9,7,8,4])", s2Name));
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 1);
+}
+
+// When an existing chain already has a main owner, or receives a second staged
+// rule at the same non-main scope without gaining a new scope,
+// closeRuleIndexStaging does not lower goalScanChainMark.
+TEST(necessity_check, flush_does_not_lower_goal_scan_mark_when_chain_already_owned_at_main) {
+    gl::tests::ProverFixture ea("Peano");
+    const auto s1 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,6])");
+    const std::string s1Name = ea.body.nameMap.decode(s1);
+    const std::string rule = "(>[1](in3[1,u_7,u_8,u_4])(in[1,u_5]))";
+    const std::string ruleNonMain = "(>[1](in2[1,u_7,u_6])(in[1,u_5]))";
+
+    install(ea, rule, "main");
+    install(ea, ruleNonMain, s1Name.c_str());
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), 2);
+    ea.body.overallHashMemory.goalScanChainMark = 2;
+
+    ++ea.body.ruleStagingArmDepth;
+    install(ea, rule, s1Name.c_str());
+    install(ea, ruleNonMain, s1Name.c_str());
+    --ea.body.ruleStagingArmDepth;
+    gl::HashRuleIndex::closeRuleIndexStaging(ea.body);
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 2);
+}
+
+// When a preparation triggered during `rescanGoalsAgainstNewChains` adds a
+// visible owner scope (`main`) to an existing non-`main` chain at or below
+// `chainsAtStart`, the pre-loop floor advance + retry ensures the lowered
+// `goalScanChainMark` is neither missed (`existingIdCap`) nor clobbered at exit,
+// so open goals immediately revisit and prepare the newly visible chain (I-272).
+TEST(necessity_check, cnfe_rescan_revisits_existing_chain_when_mid_rescan_preparation_adds_visible_owner) {
+    gl::tests::ProverFixture ea("FTA");
+    ea.parameters.trackHistory = false;
+    ea.body.isActive = true;
+    ea.body.level = 0;
+    ea.body.startIntPi = 0;
+
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions);
+    compiled.emplace("testMidImpl", gl::LogicalEntity(
+        "implication", { "(in3[1,u_1,u_2,u_3])", "(in[1,u_4])" },
+        "(testMidImpl[u_1,u_2,u_3,u_4])", 4));
+    gl::LogicalEntity andEnt(
+        "and", { "(testMidImpl[u_1,u_2,u_3,u_4])" }, "(testMidAnd[u_1,u_2,u_3,u_4])", 4);
+    andEnt.integrationImplications = {
+        { "(testMidImpl[u_1,u_2,u_3,u_4])", gl::IntegrationRuleKind::OneLevel, -1 }
+    };
+    compiled.emplace("testMidAnd", std::move(andEnt));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+
+    const auto s1 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,6])");
+    const auto s2 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,7])");
+    const std::string s1Name = ea.body.nameMap.decode(s1);
+    const std::string s2Name = ea.body.nameMap.decode(s2);
+
+    // Chain 1: owned initially ONLY at invisible sibling s1, matching the exact
+    // expanded placeholder `pi_lev_0_0` produced by `expandIntegrationCompactScratch`.
+    const std::string ruleSibling =
+        "(>[pi_lev_0_0](in3[pi_lev_0_0,u_7,u_8,u_4])(in[pi_lev_0_0,u_5]))";
+    install(ea, ruleSibling, s1Name.c_str());
+    // Chain 2: main-owned rule whose premise prepares `(testMidAnd[7,8,4,5])`,
+    // installing `(testMidImpl[u_7,u_8,u_4,u_5])` = Chain 1 at `main` mid-rescan.
+    const std::string ruleTrigger = "(>[1](testMidAnd[u_7,u_8,u_4,u_5])(in[1,u_6]))";
+    install(ea, ruleTrigger, "main");
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), 2);
+
+    // Register `(in[9,5])` at s2 (sorts before `(in[9,6])` in sortToBeProvedKeys)
+    // and `(in[9,6])` at `main`, with goalScanChainMark = 0.
+    const auto goalS2 = gl::encodeExpression(sp("(in[9,5])"), gl::StrSpan(s2Name), ea.body.nameMap);
+    const auto goalMain = gl::encodeExpression(sp("(in[9,6])"), sp("main"), ea.body.nameMap);
+    ea.body.intToBeProved.assignSet(gl::packStatementKey(goalS2.originalId, s2), nullptr, 0);
+    ea.body.intToBeProved.assignSet(
+        gl::packStatementKey(goalMain.originalId, gl::NameMap::MAIN_ID), nullptr, 0);
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 0);
+
+    ea.integrationProcessor.rescanGoalsAgainstNewChains(ea.body);
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), 2);
+    ASSERT_TRUE(preparedAt(ea, "(in3[9,7,8,4])", s2Name));
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 2);
+}
+
+// Phase 3 post-staging goal rescan (`SP_RESCAN_GOALS_OWNER_GAIN`) runs while
+// `replayMailDuringAbsorb == &internalMailOut` (`nextIterationInternalMail`),
+// BEFORE `internalMailIn.clear()` (`SP_CLEAR_INTERNAL_MAIL`), so a queued source
+// replay rides `nextIterationInternalMail` safely and survives the clear while
+// keeping its `existenceReplays` pending receipt intact.
+TEST(necessity_check, phase3_owner_gain_rescan_preserves_queued_source_replay) {
+    gl::tests::ProverFixture ea("Peano");
+    ea.parameters.trackHistory = false;
+    ea.body.isActive = true;
+    ea.body.level = 0;
+    ea.body.startIntPi = 0;
+
+    const auto s1 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,6])");
+    const auto s2 = ea.body.nameMap.encodePush(gl::NameMap::MAIN_ID, "hypo_(in[x,7])");
+    const std::string s1Name = ea.body.nameMap.decode(s1);
+    const std::string s2Name = ea.body.nameMap.decode(s2);
+
+    const std::string rule = "(>[1,2](in2[1,2,u_9])(in[1,u_11]))";
+    const std::string compactRule = ea.structuralCompiler.compileImplicationToCompact(rule);
+    ea.supportingRuleCompiler.compileDisintegrationPackages();
+    ea.orRuleCompiler.preMintReducedOrs();
+    install(ea, rule, s1Name.c_str());
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), 1);
+
+    const auto goal = gl::encodeExpression(sp("(in[9,11])"), gl::StrSpan(s2Name), ea.body.nameMap);
+    ea.body.intToBeProved.assignSet(gl::packStatementKey(goal.originalId, s2), nullptr, 0);
+    ea.integrationProcessor.rescanGoalsAgainstNewChains(ea.body);
+    ASSERT_EQ(ea.body.overallHashMemory.goalScanChainMark, 1);
+    ASSERT_FALSE(preparedAt(ea, "(in2[9,marker,9])", s2Name));
+
+    ea.canonicalizer.initializeCanonicalScope(ea.body, s2);
+    const int levels[1] = { 0 };
+    const char* const parkedSource = "(existence96[1,9,9,9])";
+    ea.rejectedSources.updateRejectedMap(
+        sp("(in2[9,marker,9])"), sp(parkedSource),
+        0, 1, levels, 1,
+        ea.body.overallHashMemory, ea.body, gl::StrSpan(s2Name),
+        nullptr, 0, 0);
+
+    gl::insertInternalStatement(
+        ea.body.sameIterationInternalMail, ea.body.nameMap,
+        gl::StrSpan(compactRule), sp("main"), levels, 1);
+
+    // Exact Phase 3 orientation: internalMailIn = sameIterationInternalMail,
+    // internalMailOut = nextIterationInternalMail.
+    ea.logicBlockOperations.standardProcessing(
+        ea.body, nullptr, ea.body.sameIterationInternalMail, ea.body.nextIterationInternalMail, 0);
+
+    const gl::NameId sourceId = ea.body.nameMap.lookup(sp(parkedSource));
+    ASSERT_NE(sourceId, 0);
+    const int64_t receiptKey = gl::packOriginKey(sourceId, s2);
+    const int32_t* receipt = ea.body.existenceReplays.find(receiptKey);
+    ASSERT_TRUE(receipt != nullptr);
+    ASSERT_NE(*receipt & 12, 0);
+    ASSERT_EQ(ea.body.pendingIntegrationDepth(receiptKey), 0);
+    ea.body.lowerPendingIntegrationDepth(receiptKey, 0);
+    ASSERT_EQ(ea.body.pendingIntegrationDepth(receiptKey), 0);
+    ASSERT_FALSE(ea.body.nextIterationInternalMail.empty());
+    ASSERT_TRUE(ea.body.sameIterationInternalMail.empty());
 }

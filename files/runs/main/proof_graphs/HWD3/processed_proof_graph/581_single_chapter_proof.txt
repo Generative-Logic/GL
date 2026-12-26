@@ -1,0 +1,8 @@
+(in2[z,t,Q])	main	implication	(>[ñ](preorder[N,+,ñ,x])(>[ỹ](in2[ñ,ỹ,P])(in2[ñ,ỹ,Q])))	main	(in2[z,t,P])	main	(preorder[N,+,z,x])	main
+(>[ñ](preorder[N,+,ñ,x])(>[ỹ](in2[ñ,ỹ,P])(in2[ñ,ỹ,Q])))	main	expansion	(agree[N,+,x,P,Q])	main
+(preorder[N,+,z,x])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[ñ](strictOrder[N,+,ñ,ỹ])(preorder[N,+,ñ,x̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main	(strictOrder[N,+,z,y])	main
+(in2[z,t,P])	main	task formulation
+(strictOrder[N,+,z,y])	main	task formulation
+(agree[N,+,x,P,Q])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

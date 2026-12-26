@@ -1,0 +1,20 @@
+(adderLaw[N,s,+,*,i0,k,j,W,A,B,C,S]) :=
+(>[a]
+	(placeVal[N,s,+,*,i0,k,W,A,a])
+	(>[b]
+		(placeVal[N,s,+,*,i0,k,W,B,b])
+		(>[x]
+			(placeVal[N,s,+,*,i0,k,W,S,x])
+			(>[w]
+				(in2[j,w,W])
+				(>[c]
+					(in2[i0,c,C])
+					(>[y]
+						(in2[j,y,C])
+						(adderEq[+,*,a,b,c,x,y,w])
+					)
+				)
+			)
+		)
+	)
+)

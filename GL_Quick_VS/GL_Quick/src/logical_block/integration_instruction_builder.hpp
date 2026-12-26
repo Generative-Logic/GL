@@ -9,9 +9,9 @@
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../compiler/implication_builder.hpp"
-#include "../proof/worker_context.hpp"
-#include "../infra/rt_tracker.hpp"
+#include "canonical_template_matcher.hpp"
 #include <cstdio>
+#include <string_view>
 namespace gl {
 namespace tests { struct IntegrationInstructionFixture; }
 /// @brief Build integration signatures and instructions in their existing order.
@@ -23,115 +23,9 @@ public:
 /// @details Construction binds the reader only; instructions and fresh names use caller storage.
 /// @param definitions Read-only compiled definitions and configured signatures.
 /// @return Constructed integration instruction builder.
-IntegrationInstructionBuilder(const CompiledDefinitionRegistry& definitions);
-
-private:
-/// @brief Build an implication around the supplied bound variables and expression.
-/// @details Preserves binder treatment, expression spelling, output order and allocation ownership.
-/// @param key Ordered premise expressions.
-/// @param value Consequent expression.
-/// @return The constructed result in the existing representation.
-inline std::string reconstructImplicationForIntegration(const std::vector<std::string>& key,
-            const std::string& value) {
-            std::string result = gl::ImplicationBuilder::reconstructImplicationFullBind(key, value);
-
-            // Find outermost >[...] content
-            if (result.size() > 3 && result[0] == '(' && result[1] == '>' && result[2] == '[') {
-                std::size_t bracketEnd = result.find(']', 3);
-                if (bracketEnd != std::string::npos && bracketEnd > 3) {
-                    std::string bv = result.substr(3, bracketEnd - 3);
-
-                    // Check if bound var matches pi_lev_ prefix
-                    if (bv.size() >= 7 && bv[0] == 'p' && bv[1] == 'i' && bv[2] == '_'
-                        && bv[3] == 'l' && bv[4] == 'e' && bv[5] == 'v' && bv[6] == '_') {
-                        return result; // unoccupied pi_lev_ bound var — return unchanged
-                    }
-
-                    // Occupied bound var — remove from >[...] → >[]
-                    result = "(>[]" + result.substr(bracketEnd + 1);
-                }
-            }
-
-            return result;
-        }
-
-public:
-/**
-         * @brief Constructs a sorted, formatted string list of arguments from a mapping, stripping "u_" prefixes.
-         *
-         * Iterates through the provided map \p mp to find entries where the *value* indicates an "unchangeable"
-         * argument (starts with "u_" followed by an integer, e.g., "u_1"). It sorts these entries based on
-         * the integer value of the target "u_N" string.
-         *
-         * The output is a bracketed list string (e.g., "[arg1,arg2]") formed from the *keys* corresponding
-         * to these values. Before adding a key to the list, the function asserts that the key itself starts
-         * with "u_" and strips this prefix (e.g., "u_x" becomes "x").
-         *
-         * @param mp A map where values are checked for the "u_N" pattern to determine inclusion and order.
-         * @return A string representation of the list of keys (stripped of "u_") sorted by their mapped "u_N" values.
-         *
-         * @note Asserts that any value starting with "u_" is followed by a valid integer.
-         * @note Asserts that any key added to the output list starts with "u_" and contains exactly one "u_" substring.
-         */
-
-
-
-
-
-        /**
-         * @brief Creates a reverse mapping for "unchangeable" identifiers based on two association maps.
-         *
-         * Iterates through map \p b to find values conforming to the "unchangeable" pattern
-         * (starting with "u_" followed by an integer). For each such value (e.g., "u_1"),
-         * the function creates a mapping in the result where the key is "u_1" and the value
-         * is taken from map \p a using the same key found in \p b.
-         *
-         * Effectively performs: result[b[k]] = a[k]
-         *
-         * @param a Map containing the target values to be mapped to the unchangeable keys.
-         * @param b Map defining the association between original keys and "u_N" identifiers.
-         * @return A new map { "u_N" : value_from_a }.
-         *
-         * @note Asserts that any value in \p b starting with "u_" is followed by a valid integer.
-         * @note Asserts that for every key in \p b mapping to a "u_" value, a corresponding key exists in \p a.
-         */
-
-
-
-
-        /**
-         * @brief Normalizes a logical construction to avoid duplicate definitions for structurally identical expressions.
-         *
-         * Checks if the combination of \p encodedTail and \p encodedHead results in a logical structure
-         * (normalized key) that has already been defined. If an isomorphic structure exists (accounting for
-         * variable permutations), it returns a call to the existing core expression with mapped arguments.
-         * Otherwise, it registers a new logical entity.
-         *
-         * @param encodedTail The list of expressions forming the body or antecedent of the construction.
-         * @param encodedHead The list of expressions forming the head or consequent of the construction.
-         * @param newCoreExpressionName The proposed name for the new core expression if creation is necessary (e.g., "implication5").
-         * @param category The logical category of the expression (e.g., "implication", "and", "existence").
-         * @param force If \c true, bypasses the canonical lookup and forces the registration of \p defaultSignature.
-         * @param defaultSignature The explicit signature to enforce when \p force is \c true.
-         * @return A string representing the normalized expression call, typically "(CoreName[args...])".
-         */
-
-
-
-
-
-
-
-
-
-
-
-        // Turn optimizations OFF for just this section
-//#pragma optimize("", off)
-
-
+IntegrationInstructionBuilder(const CompiledDefinitionRegistry& definitions) : definitions(definitions) {}
         /// @brief Instantiate a compiled integration template into @p instruction
-        ///        — the span-native, arena-recursing integration core.
+        ///        — the span-native integration core.
         ///
         /// @details
         /// Byte-for-byte the former heap body, plus the one-entity-per-signature
@@ -158,12 +52,10 @@ public:
         /// element is
         /// rewritten via `replaceKeysScratch` (the byte-exact greedy-longest twin
         /// of `ce::replaceKeysInString`) and committed with the step-(3)
-        /// signature; the new elements are held
-        /// on the arena for (6) the `existence`/`and`/`or` recursion, which
-        /// re-enters this span body per element. All fresh bytes ride ONE
-        /// `ScratchScope` on the string-tier arena; each nested recursion opens
-        /// its own nested scope above this call's allocations, so the new-element
-        /// spans survive the whole recursion loop (byte-bump LIFO).
+        /// signature; the new elements are stored on the instruction for (6) the
+        /// `existence`/`and`/`or`/counterexample iterative DFS, which opens a fresh
+        /// string-tier `ScratchScope` per popped element. Each node reads its input
+        /// span from `instruction.elemAt` so string scratch rewinds cleanly on every step.
         ///
         /// @param expression   The integration-template expression (span over
         ///                      stable input).
@@ -176,14 +68,18 @@ public:
         ///                      local counter at compile time).
         /// @param goal         The marked goal to set on @p instruction (span
         ///                      source; read-only, must outlive the call).
-        /// @param disintegration Enable negative-OR conjunctions and one-witness
-        ///                      negative implications, never integration demand.
+        /// @param disintegration Enable negative-OR conjunctions and negative
+        ///                      implications, never integration demand.
         /// @param rootEntity   The entity to instantiate for @p expression
         ///                      instead of its registry entry, or `nullptr`.
         ///                      `prepareIntegration` passes the extensionality
         ///                      entity of a set- or relation-typed `=` goal
-        ///                      (I-267); it applies to this
-        ///                      call only, never to the recursion.
+        ///                      (I-267); it applies to the root
+        ///                      node only, never to child expansions.
+        /// @param allowMultiWitnessCounterexample Enable multi-witness negative
+        ///                      implications (forced disintegration only,
+        ///                      `D-947`)
+        ///                      when all head locals occur in premises.
         /// @return Void.
         /// @invariant Mints into no interner (pure string/arena operations);
         ///            atomic leaves preserve input polarity (I-84 mint-neutral).
@@ -197,198 +93,212 @@ void prepareIntegrationCore(StrSpan expression,
             WorkInstruction& instruction,
             int level, int& nameCounter,
             StrSpan goal, bool disintegration = false,
-            const LogicalEntity* rootEntity = nullptr) {
-            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
-                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& sArena = scratchArenas().forSlot(slot);
-            ScratchScope scope(sArena);
-
-            // 1. Extract core and find corresponding LogicalEntity (a typed `=`
-            //    goal brings its extensionality entity instead).
-            const StrSpan core = extractExpressionUniversalSpan(expression);
-            assert((rootEntity == nullptr || !disintegration)
-                && "prepareIntegrationCore: a typed root entity is integration-only");
-            const LogicalEntity* leEntry = rootEntity != nullptr ? rootEntity : this->definitions.compiledEntity(core);
+            const StaticLogicalEntity* rootEntity = nullptr,
+            bool allowMultiWitnessCounterexample = false) {
             instruction.setMarkedGoal(goal);
+            struct Frame {
+                int32_t entityIdx;
+                int32_t nextElem;
+                int32_t elemCount;
+            };
+            Frame frames[ExecutionParameters::MAX_INSTRUCTION_ENTITIES];
+            int32_t sp = -1;
+            StrSpan curExpr = expression;
+            const StaticLogicalEntity* curEntityOverride = rootEntity;
+            ScratchArena& sArena = workerStringScratch();
 
-            // Safety check: if core not found, we cannot proceed with template instantiation
-            if (leEntry == nullptr) {
-                // ">" is the universal quantifier — a structural operator, never compiled.
-                // Negated universals like !(>[...](...)(...)) reach here when OR conjectures
-                // are disintegrated. They cannot be integrated; return with empty instruction.
-                if (equalSpans(core, StrSpan(">", 1))) return;
+            while (true) {
+                {
+                    ScratchScope scope(sArena);
 
-                std::cout << "ASSERT: prepareIntegrationCore unknown core='"
-                    << std::string(core.ptr, static_cast<size_t>(core.len))
-                    << "' expression='"
-                    << std::string(expression.ptr, static_cast<size_t>(expression.len))
-                    << "'" << std::endl;
-                assert(false);
-            }
+                    // 1. Extract core and find corresponding StaticLogicalEntity (a typed `=`
+                    //    goal brings its extensionality entity instead).
+                    const StrSpan core = extractExpressionUniversalSpan(curExpr);
+                    assert((curEntityOverride == nullptr || !disintegration)
+                        && "prepareIntegrationCore: a typed root entity is integration-only");
+                    const StaticLogicalEntity* leEntry = curEntityOverride != nullptr
+                        ? curEntityOverride : this->definitions.staticImage().compiledEntity(core);
 
-            // Use const reference to ensure we do not modify the original template
-            const LogicalEntity& le = *leEntry;
-
-            const bool negative = expression.len >= 2 && expression.ptr[0] == '!'
-                && expression.ptr[1] == '(';
-            bool counterexample = false;
-            const bool negativeOr = disintegration && negative && le.category == "or";
-            if (disintegration && negative && le.category == "implication") {
-                // The construction boundary is exactly one quantified witness.
-                // Count template locals before substituting free parameters.
-                StrSpan bound;
-                int32_t boundCount = 0;
-                for (const std::string& element : le.elements) {
-                    StrSpan args[ExecutionParameters::MAX_ARITY];
-                    const int32_t n = getArgsSpans(StrSpan(element), args,
-                        ExecutionParameters::MAX_ARITY);
-                    for (int32_t a = 0; a < n; ++a) {
-                        if (!startsWithSpan(args[a], "u_", 2)) {
-                            if (boundCount == 0) { bound = args[a]; boundCount = 1; }
-                            else if (!equalSpans(bound, args[a])) boundCount = 2;
+                    bool skipNode = false;
+                    // Safety check: if core not found, we cannot proceed with template instantiation
+                    if (leEntry == nullptr) {
+                        // ">" is the universal quantifier — a structural operator, never compiled.
+                        // Negated universals like !(>[...](...)(...)) reach here when OR conjectures
+                        // are disintegrated. They cannot be integrated; return with empty instruction.
+                        if (equalSpans(core, StrSpan(">", 1))) {
+                            skipNode = true;
+                        } else {
+                            std::cout << "ASSERT: prepareIntegrationCore unknown core='"
+                                << std::string_view(core.ptr, static_cast<size_t>(core.len))
+                                << "' expression='"
+                                << std::string_view(curExpr.ptr, static_cast<size_t>(curExpr.len))
+                                << "'" << std::endl;
+                            assert(false);
                         }
                     }
-                }
-                counterexample = boundCount == 1;
-                if (counterexample) assert(le.elements.size() >= 2);
-            }
 
-            // Polarity guard: a negated COMPOUND input never instantiates the
-            // positive template — the polarity travels with the expression.
-            // Integration never unfolds a negative compound. Disintegration
-            // may request a one-witness counterexample or the conjunction of
-            // negated OR leaves. Other negative compounds keep separate doors.
-            if (expression.len >= 2 && expression.ptr[0] == '!'
-                && expression.ptr[1] == '('
-                && le.category != "atomic" && !counterexample && !negativeOr) {
-                return;
-            }
+                    if (!skipNode) {
+                        // Use const reference to ensure we do not modify the original template
+                        const StaticLogicalEntity& le = *leEntry;
 
-            // 2. Create Replacement Map (Signature -> Expression Arguments)
-            StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t sigN = getArgsSpans(StrSpan(le.signature), sigArgs,
-                                              ExecutionParameters::MAX_ARITY);
-            StrSpan exprArgs[ExecutionParameters::MAX_ARITY];
-            const int32_t exprN = getArgsSpans(expression, exprArgs,
-                                               ExecutionParameters::MAX_ARITY);
-            StrReplacement pairs[2 * ExecutionParameters::MAX_ARITY];
-            int32_t pairN = 0;
+                        const bool negative = curExpr.len >= 2 && curExpr.ptr[0] == '!'
+                            && curExpr.ptr[1] == '(';
+                        bool counterexample = false;
+                        const bool negativeOr = disintegration && negative && le.category == EntityCategory::Or;
+                        if (disintegration && negative && le.category == EntityCategory::Implication && le.elements.size() >= 2) {
+                            // Non-forced paths admit only one quantified witness (I-256).
+                            // Forced paths (forceDeep) also admit multi-witness negative
+                            // implications whose head locals are all bound by premises
+                            // (D-947).
+                            StrSpan premiseLocals[ExecutionParameters::MAX_KEY_SLOTS];
+                            int32_t boundCount = 0;
+                            bool withinCap = true;
+                            for (int32_t e = 0; e + 1 < le.elements.size() && withinCap; ++e) {
+                                StrSpan args[ExecutionParameters::MAX_ARITY];
+                                const int32_t n = getArgsSpans(le.elements[e], args,
+                                    ExecutionParameters::MAX_ARITY);
+                                for (int32_t a = 0; a < n; ++a) {
+                                    if (startsWithSpan(args[a], "u_", 2)) continue;
+                                    if (!spanListContains(premiseLocals, boundCount, args[a])) {
+                                        if (boundCount >= ExecutionParameters::MAX_KEY_SLOTS) {
+                                            withinCap = false;
+                                            break;
+                                        }
+                                        premiseLocals[boundCount++] = args[a];
+                                    }
+                                }
+                            }
+                            bool headCovered = withinCap;
+                            if (headCovered) {
+                                StrSpan headArgs[ExecutionParameters::MAX_ARITY];
+                                const int32_t hn = getArgsSpans(le.elements.back(), headArgs,
+                                    ExecutionParameters::MAX_ARITY);
+                                for (int32_t a = 0; a < hn; ++a) {
+                                    if (startsWithSpan(headArgs[a], "u_", 2)) continue;
+                                    if (!spanListContains(premiseLocals, boundCount, headArgs[a])) {
+                                        headCovered = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            counterexample = headCovered
+                                && (allowMultiWitnessCounterexample ? (boundCount >= 1) : (boundCount == 1));
+                            if (counterexample) assert(le.elements.size() >= 2);
+                        }
 
-            // Map u_x in signature to actual arguments in expression
-            const int32_t argLimit = sigN < exprN ? sigN : exprN;
-            for (int32_t i = 0; i < argLimit; ++i) {
-                pairs[pairN].key = sigArgs[i];
-                pairs[pairN].value = exprArgs[i];
-                ++pairN;
-            }
+                        // Polarity guard: a negated COMPOUND input never instantiates the
+                        // positive template — the polarity travels with the expression.
+                        // Integration never unfolds a negative compound. Disintegration
+                        // may request a one-witness counterexample or the conjunction of
+                        // negated OR leaves. Other negative compounds keep separate doors.
+                        if (!(negative && le.category != EntityCategory::Atomic && !counterexample && !negativeOr)) {
+                            // 2. Create Replacement Map (Signature -> Expression Arguments)
+                            StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
+                            const int32_t sigN = getArgsSpans(le.signature, sigArgs,
+                                                              ExecutionParameters::MAX_ARITY);
+                            StrSpan exprArgs[ExecutionParameters::MAX_ARITY];
+                            const int32_t exprN = getArgsSpans(curExpr, exprArgs,
+                                                               ExecutionParameters::MAX_ARITY);
+                            StrReplacement pairs[2 * ExecutionParameters::MAX_ARITY];
+                            int32_t pairN = 0;
 
-            // One entity per DISTINCT instantiated signature. The signature
-            // carries only `u_` arguments and replaceKeysScratch substitutes
-            // whole argument tokens, so it is computable from the pairs built
-            // so far — BEFORE the fresh-`pi_lev_` mint below. On a probe hit
-            // this occurrence is already unfolded: return without minting,
-            // committing, or recursing (every consumer resolves children by
-            // first-match signature scan, so the first unfold IS this node; a
-            // second unfold would mint divergent `pi_lev_` placeholders and
-            // break the duplicate-identity contract flattenOrLeaves asserts).
-            const ScratchString unsignedSignature =
-                replaceKeysScratch(sArena, StrSpan(le.signature), pairs, pairN);
-            // Registry signatures are positive; an atomic input's sign is part
-            // of its instruction identity and subsequent admission demand.
-            const bool negatedAtomic = le.category == "atomic"
-                && expression.len >= 2 && expression.ptr[0] == '!'
-                && expression.ptr[1] == '(';
-            const StrSpan newSig = (negatedAtomic || counterexample || negativeOr)
-                ? gl::DefinitionExpansion::negateScratch(sArena, StrSpan(unsignedSignature))
-                : StrSpan(unsignedSignature);
-            for (int32_t e = 0; e < instruction.entityCount(); ++e) {
-                if (equalSpans(instruction.signature(e), StrSpan(newSig))) {
-                    return;
-                }
-            }
-
-            // Fresh-bytes builder for "pi_lev_<level>_<n>" on the string arena.
-            const auto appendInt = [](char* buf, int32_t& at, int v) {
-                char tmp[16]; int32_t t = 0;
-                if (v == 0) tmp[t++] = '0';
-                else { int vv = v; while (vv > 0) { tmp[t++] = static_cast<char>('0' + vv % 10); vv /= 10; } }
-                for (int32_t k = t - 1; k >= 0; --k) buf[at++] = tmp[k];
-            };
-            const auto keyPresent = [&](const StrSpan& k) -> bool {
-                for (int32_t p = 0; p < pairN; ++p)
-                    if (equalSpans(pairs[p].key, k)) return true;
-                return false;
-            };
-
-            // 3. Special Handling for "existence" category
-            // We must identify bound variables (args without "u_") in the original elements
-            // and map them to fresh variables.
-            if (le.category == "existence" || counterexample) {
-                for (const std::string& rawElement : le.elements) {
-                    StrSpan elemArgs[ExecutionParameters::MAX_ARITY];
-                    const int32_t elemArgN = getArgsSpans(StrSpan(rawElement),
-                        elemArgs, ExecutionParameters::MAX_ARITY);
-                    for (int32_t a = 0; a < elemArgN; ++a) {
-                        const StrSpan& arg = elemArgs[a];
-                        // Check if argument does NOT start with "u_"
-                        const bool isU = (arg.len >= 2 && arg.ptr[0] == 'u' && arg.ptr[1] == '_');
-                        if (!isU) {
-                            // A bound variable — assign a fresh id iff unseen.
-                            if (!keyPresent(arg)) {
-                                char buf[64]; int32_t at = 0;
-                                const char pref[] = "pi_lev_";
-                                for (int32_t k = 0; k < 7; ++k) buf[at++] = pref[k];
-                                appendInt(buf, at, level);
-                                buf[at++] = '_';
-                                appendInt(buf, at, nameCounter);
-                                const ScratchString freshVar =
-                                    ScratchString::copyFrom(sArena, buf, at);
-                                assert(pairN < 2 * ExecutionParameters::MAX_ARITY
-                                    && "prepareIntegrationCore: replacement pair count exceeds cap");
-                                pairs[pairN].key = arg;
-                                pairs[pairN].value = StrSpan(freshVar);
+                            // Map u_x in signature to actual arguments in expression
+                            const int32_t argLimit = sigN < exprN ? sigN : exprN;
+                            for (int32_t i = 0; i < argLimit; ++i) {
+                                pairs[pairN].key = sigArgs[i];
+                                pairs[pairN].value = exprArgs[i];
                                 ++pairN;
-                                nameCounter++;
+                            }
+
+                            // One entity per DISTINCT instantiated signature. The signature
+                            // carries only `u_` arguments and replaceKeysScratch substitutes
+                            // whole argument tokens, so it is computable from the pairs built
+                            // so far — BEFORE the fresh-`pi_lev_` mint below. On a probe hit
+                            // this occurrence is already unfolded: skip without minting,
+                            // committing, or descending (every consumer resolves children by
+                            // first-match signature scan, so the first unfold IS this node; a
+                            // second unfold would mint divergent `pi_lev_` placeholders and
+                            // break the duplicate-identity contract flattenOrLeaves asserts).
+                            const ScratchString unsignedSignature =
+                                replaceKeysScratch(sArena, le.signature, pairs, pairN);
+                            // Registry signatures are positive; an atomic input's sign is part
+                            // of its instruction identity and subsequent admission demand.
+                            const bool negatedAtomic = le.category == EntityCategory::Atomic && negative;
+                            const StrSpan newSig = (negatedAtomic || counterexample || negativeOr)
+                                ? gl::DefinitionExpansion::negateScratch(sArena, StrSpan(unsignedSignature))
+                                : StrSpan(unsignedSignature);
+                            bool duplicate = false;
+                            for (int32_t e = 0; e < instruction.entityCount(); ++e) {
+                                if (equalSpans(instruction.signature(e), StrSpan(newSig))) {
+                                    duplicate = true;
+                                    break;
+                                }
+                            }
+
+                            if (!duplicate) {
+                                // 3. Special Handling for "existence" category
+                                // We must identify bound variables (args without "u_") in the original elements
+                                // and map them to fresh variables.
+                                if (le.category == EntityCategory::Existence || counterexample) {
+                                    for (const StrSpan& rawElement : le.elements) {
+                                        StrSpan elemArgs[ExecutionParameters::MAX_ARITY];
+                                        const int32_t elemArgN = getArgsSpans(rawElement,
+                                            elemArgs, ExecutionParameters::MAX_ARITY);
+                                        for (int32_t a = 0; a < elemArgN; ++a) {
+                                            const StrSpan& arg = elemArgs[a];
+                                            if (!startsWithSpan(arg, "u_", 2) && !replacementPairsContainKey(pairs, pairN, arg)) {
+                                                // A bound variable — assign a fresh id iff unseen.
+                                                assert(pairN < 2 * ExecutionParameters::MAX_ARITY
+                                                    && "prepareIntegrationCore: replacement pair count exceeds cap");
+                                                pairs[pairN].key = arg;
+                                                pairs[pairN].value = mintFreshNameScratch(sArena, "pi_lev_", level, nameCounter);
+                                                ++pairN;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 4. Instantiate the template: rewrite the elements by the
+                                // replacement map and commit the entity (under the signature
+                                // built for the dedup probe above — byte-identical, the
+                                // bound-variable pairs never match inside a signature) into
+                                // the working instruction.
+                                assert(le.elements.size()
+                                        <= ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                                    && "prepareIntegrationCore: element count exceeds MAX_INSTRUCTION_ELEMENTS");
+                                const int32_t em = instruction.elemMark();
+                                int32_t newElemN = 0;
+                                for (const StrSpan& rawElement : le.elements) {
+                                    StrSpan elemSpan(replaceKeysScratch(sArena, rawElement, pairs, pairN));
+                                    if (negativeOr || (counterexample && newElemN + 1 == le.elements.size()))
+                                        elemSpan = StrSpan(gl::DefinitionExpansion::negateScratch(sArena, elemSpan));
+                                    instruction.addElement(elemSpan);
+                                    ++newElemN;
+                                }
+                                instruction.commitEntity(counterexample ? StrSpan("counterexample", 14)
+                                    : negativeOr ? StrSpan("and", 3) : le.categoryText, StrSpan(newSig),
+                                    le.definedSet, le.arity, em);
+
+                                // 5. Explicit DFS push for nested elements
+                                // If category is "existence" or "and" or "or" or counterexample,
+                                // visit the committed elements in preorder.
+                                if ((le.category == EntityCategory::Existence || le.category == EntityCategory::And
+                                     || le.category == EntityCategory::Or || counterexample)
+                                    && newElemN > 0) {
+                                    ++sp;
+                                    assert(sp < ExecutionParameters::MAX_INSTRUCTION_ENTITIES
+                                        && "prepareIntegrationCore: entity nesting exceeds MAX_INSTRUCTION_ENTITIES");
+                                    frames[sp] = { instruction.entityCount() - 1, 0, newElemN };
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            //if (le.category != "atomic")
-            {
-                // 4. Instantiate the template: rewrite the elements by the
-                // replacement map and commit the entity (under the signature
-                // built for the dedup probe above — byte-identical, the
-                // bound-variable pairs never match inside a signature) into
-                // the working instruction.
-                StrSpan newElems[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
-                int32_t newElemN = 0;
-                assert(le.elements.size()
-                        <= static_cast<size_t>(ExecutionParameters::MAX_INSTRUCTION_ELEMENTS)
-                    && "prepareIntegrationCore: element count exceeds MAX_INSTRUCTION_ELEMENTS");
-                const int32_t em = instruction.elemMark();
-                for (const std::string& rawElement : le.elements) {
-                    newElems[newElemN] =
-                        StrSpan(replaceKeysScratch(sArena, StrSpan(rawElement), pairs, pairN));
-                    if (negativeOr || (counterexample && newElemN + 1 == static_cast<int32_t>(le.elements.size())))
-                        newElems[newElemN] = gl::DefinitionExpansion::negateScratch(sArena, StrSpan(newElems[newElemN]));
-                    instruction.addElement(StrSpan(newElems[newElemN]));
-                    ++newElemN;
-                }
-                instruction.commitEntity(counterexample ? StrSpan("counterexample", 14)
-                    : negativeOr ? StrSpan("and", 3) : StrSpan(le.category), StrSpan(newSig),
-                    StrSpan(le.definedSet), le.arity, em);
-
-                // 5. Recursion
-                // If category is "existence" or "and" or "or", recurse on the NEW elements
-                if (le.category == "existence" || le.category == "and" || le.category == "or" || counterexample) {
-                    for (int32_t k = 0; k < newElemN; ++k) {
-                        prepareIntegrationCore(StrSpan(newElems[k]), instruction, level, nameCounter,
-                            goal, disintegration);
-                    }
-                }
+                while (sp >= 0 && frames[sp].nextElem >= frames[sp].elemCount) --sp;
+                if (sp < 0) break;
+                curExpr = instruction.elemAt(frames[sp].entityIdx, frames[sp].nextElem++);
+                curEntityOverride = nullptr;
             }
         }
 
@@ -409,18 +319,20 @@ void prepareIntegrationCore(StrSpan expression,
         /// @param disintegration Enable the disintegration-only shapes.
         /// @param rootEntity   The entity to instantiate instead of the
         ///                      registry entry, or `nullptr`.
+        /// @param allowMultiWitnessCounterexample Enable multi-witness negative
+        ///                      implications (forced disintegration only).
         /// @return Void.
         /// @see the block-free overload (the body).
 void prepareIntegrationCore(StrSpan expression,
             WorkInstruction& instruction,
             Memory& mb,
             StrSpan goal, bool disintegration = false,
-            const LogicalEntity* rootEntity = nullptr) {
+            const StaticLogicalEntity* rootEntity = nullptr,
+            bool allowMultiWitnessCounterexample = false) {
             prepareIntegrationCore(expression, instruction, mb.level, mb.startIntPi, goal,
-                disintegration, rootEntity);
+                disintegration, rootEntity, allowMultiWitnessCounterexample);
         }
 
-public:
 /// @brief Collect the DISTINCT `u_`-stripped argument names across a
         ///        signature + its elements, as zero-copy slices — 0% heap.
         ///
@@ -454,16 +366,11 @@ int32_t findAllUArgs(StrSpan signature, const StrSpan* elements,
                 const int32_t argN = getArgsSpans(expr, args,
                                                   ExecutionParameters::MAX_ARITY);
                 for (int32_t a = 0; a < argN; ++a) {
-                    const StrSpan& arg = args[a];
-                    if (arg.len >= 2 && arg.ptr[0] == 'u' && arg.ptr[1] == '_') {
-                        const StrSpan tail(arg.ptr + 2, arg.len - 2);
-                        bool seen = false;
-                        for (int32_t j = 0; j < count; ++j)
-                            if (equalSpans(out[j], tail)) { seen = true; break; }
-                        if (!seen) {
-                            assert(count < cap && "findAllUArgs: out capacity exceeded");
-                            out[count++] = tail;
-                        }
+                    if (!startsWithSpan(args[a], "u_", 2)) continue;
+                    const StrSpan tail = stripUPrefixSpan(args[a]);
+                    if (!spanListContains(out, count, tail)) {
+                        assert(count < cap && "findAllUArgs: out capacity exceeded");
+                        out[count++] = tail;
                     }
                 }
             };
@@ -475,7 +382,6 @@ int32_t findAllUArgs(StrSpan signature, const StrSpan* elements,
             return count;
         }
 
-public:
 /// @brief The sorted distinct `u_`-stripped arguments of a rule head and its
         ///        premises — the unchangeables an integration install carries.
         ///
@@ -496,30 +402,10 @@ public:
         /// @see findAllUArgs, CompactRuleProcessor::installIntegrationCompact.
 int32_t collectUnchangeables(StrSpan head, const StrSpan* premises,
             int32_t premiseN, StrSpan* out, int32_t cap) {
-            StrSpan uArgSpans[ExecutionParameters::MAX_KEY_SLOTS];
-            const int32_t uArgN = findAllUArgs(head, premises, premiseN,
-                uArgSpans, ExecutionParameters::MAX_KEY_SLOTS);
-            int32_t n = 0;
-            for (int32_t k = 0; k < uArgN; ++k) {
-                const StrSpan v = uArgSpans[k];
-                int32_t lo = 0, hi = n;
-                bool dup = false;
-                while (lo < hi) {
-                    const int32_t mid = (lo + hi) / 2;
-                    const int c = compareSpans(out[mid], v);
-                    if (c == 0) { dup = true; break; }
-                    if (c < 0) lo = mid + 1; else hi = mid;
-                }
-                if (dup) continue;
-                assert(n < cap && "collectUnchangeables: unchangeable run exceeds cap");
-                for (int32_t x = n; x > lo; --x) out[x] = out[x - 1];
-                out[lo] = v;
-                ++n;
-            }
-            return n;
+            const int32_t n = findAllUArgs(head, premises, premiseN, out, cap);
+            return sortUniqueSpans(out, n);
         }
 
-public:
 /// @brief Fill a compiled integration compact's owner tokens with an
         ///        instance's arguments (D-503).
         ///
@@ -551,59 +437,13 @@ ScratchString fillIntegrationCompactScratch(ScratchArena& arena, StrSpan compact
                 assert(len > 0 && len < static_cast<int>(sizeof(name)));
                 pairs[i] = StrReplacement{ StrSpan(ScratchString::copyFrom(arena, name, len)), owners[i] };
             }
-            for (int32_t a = 0; a < argN; ++a) {
-                bool owned = false;
-                for (int32_t i = 0; i < ownerN && !owned; ++i) owned = equalSpans(args[a], pairs[i].key);
-                assert(owned && "fillIntegrationCompactScratch: a compact token without an owner argument");
-                (void)owned;
-            }
+            for (int32_t a = 0; a < argN; ++a)
+                assert(replacementPairsContainKey(pairs, ownerN, args[a])
+                    && "fillIntegrationCompactScratch: a compact token without an owner argument");
             return replaceKeysScratch(arena, compact, pairs, ownerN);
         }
 
-public:
-/// @brief Rename the chain using the block's existing fresh-variable counters.
-/// @details Preserves binder treatment, expression spelling, output order and allocation ownership.
-/// @param chain Ordered expression chain.
-/// @param mb Owning block supplying fresh-variable state.
-/// @return The constructed result in the existing representation.
-inline std::vector<std::string> renamingChain2(const std::vector<std::string>& chain,
-            Memory& mb) {
-            std::map<std::string, std::string> replacementMap;
-
-            for (const std::string& expr : chain) {
-                std::vector<std::string> args = ce::getArgs(expr);
-                for (const std::string& arg : args) {
-                    // Check for "u_" prefix
-                    if (gl::startsWith(arg, "u_", 2)) {
-                        // Remove "u_"
-                        replacementMap[arg] = arg.substr(2);
-                    }
-                    else {
-                        // If not already mapped, assign new "repl_..." name using mb.startInt
-                        if (replacementMap.find(arg) == replacementMap.end()) {
-                            // Pattern: repl_lev_<mb.level>_<mb.startInt>
-                            std::string newName = "repl_lev_" + std::to_string(mb.level) + "_" + std::to_string(mb.startIntRepl);
-
-                            // Update startInt immediately after use
-                            mb.startIntRepl++;
-
-                            replacementMap[arg] = newName;
-                        }
-                    }
-                }
-            }
-
-            std::vector<std::string> renamedChain;
-            renamedChain.reserve(chain.size());
-            for (const std::string& expr : chain) {
-                renamedChain.push_back(ce::replaceKeysInString(expr, replacementMap));
-            }
-
-            return renamedChain;
-        }
-
-public:
-/// @brief Scratch twin of @ref renamingChain2 — rename a chain's arguments
+/// @brief Rename a chain's arguments
         ///        into caller-owned spans over arena-built renamed elements, with
         ///        no heap `std::vector<std::string>` / `std::map`.
         ///
@@ -645,44 +485,20 @@ int32_t renamingChain2Scratch(ScratchArena& arena,
             constexpr int32_t kPairsCap = ExecutionParameters::MAX_ADMISSION_REM_ARGS;
             StrReplacement pairs[kPairsCap]; int32_t pairN = 0;
 
-            const auto appendInt = [](char* buf, int32_t& at, int v) {
-                char tmp[16]; int32_t t = 0;
-                if (v == 0) tmp[t++] = '0';
-                else { int vv = v; while (vv > 0) { tmp[t++] = static_cast<char>('0' + vv % 10); vv /= 10; } }
-                for (int32_t k = t - 1; k >= 0; --k) buf[at++] = tmp[k];
-            };
-            const auto keyPresent = [&](const StrSpan& k) -> bool {
-                for (int32_t p = 0; p < pairN; ++p)
-                    if (equalSpans(pairs[p].key, k)) return true;
-                return false;
-            };
-
             for (int32_t i = 0; i < chainN; ++i) {
                 StrSpan args[ExecutionParameters::MAX_ARITY];
                 const int32_t argN = getArgsSpans(chain[i], args,
                                                   ExecutionParameters::MAX_ARITY);
                 for (int32_t a = 0; a < argN; ++a) {
                     const StrSpan& arg = args[a];
-                    if (keyPresent(arg)) continue;
+                    if (replacementPairsContainKey(pairs, pairN, arg)) continue;
                     assert(pairN < kPairsCap
                         && "renamingChain2Scratch: replacement pair count exceeds cap");
-                    if (arg.len >= 2 && arg.ptr[0] == 'u' && arg.ptr[1] == '_') {
-                        pairs[pairN].key = arg;
-                        pairs[pairN].value = StrSpan(arg.ptr + 2, arg.len - 2);
-                        ++pairN;
-                    } else {
-                        char buf[64]; int32_t at = 0;
-                        const char pref[] = "repl_lev_";
-                        for (int32_t k = 0; k < 9; ++k) buf[at++] = pref[k];
-                        appendInt(buf, at, mb.level);
-                        buf[at++] = '_';
-                        appendInt(buf, at, mb.startIntRepl);
-                        const ScratchString name = ScratchString::copyFrom(arena, buf, at);
-                        pairs[pairN].key = arg;
-                        pairs[pairN].value = StrSpan(name);
-                        ++pairN;
-                        mb.startIntRepl++;
-                    }
+                    pairs[pairN].key = arg;
+                    pairs[pairN].value = startsWithSpan(arg, "u_", 2)
+                        ? stripUPrefixSpan(arg)
+                        : mintFreshNameScratch(arena, "repl_lev_", mb.level, mb.startIntRepl);
+                    ++pairN;
                 }
             }
 
@@ -690,181 +506,6 @@ int32_t renamingChain2Scratch(ScratchArena& arena,
                 out[i] = StrSpan(replaceKeysScratch(arena, chain[i], pairs, pairN));
 
             return chainN;
-        }
-
-public:
-/// @brief Expand a category signature using the existing binder rules.
-/// @details Preserves binder treatment, expression spelling, output order and allocation ownership.
-/// @param category Compiled logical category.
-/// @param renamedChain Ordered renamed expression chain.
-/// @param cleanSignature Signature after binder preparation.
-/// @param hasPiBoundVars Receives whether the bound variables are unoccupied when provided.
-/// @return The constructed result in the existing representation.
-std::string expandSignatureForIntegration(const std::string& category, const std::vector<std::string>& renamedChain, const std::string& cleanSignature, bool* hasPiBoundVars = nullptr) {
-            // 1. Extract arguments from cleanSignature and assert no 'u_' prefix
-            std::vector<std::string> sigArgsVec = ce::getArgs(cleanSignature);
-            std::set<std::string> sigArgs;
-            std::map<std::string, std::string> toUReplacementMap;
-
-            for (const std::string& arg : sigArgsVec) {
-                assert((arg.size() < 2 || arg.substr(0, 2) != "u_") && "Signature argument already contains 'u_' prefix!");
-                sigArgs.insert("u_" + arg);
-                toUReplacementMap[arg] = "u_" + arg;
-            }
-
-            // 2. Apply "u_" prefix replacements to the entire renamedChain and the signature
-            std::vector<std::string> modifiedChain;
-            modifiedChain.reserve(renamedChain.size());
-            for (const std::string& elem : renamedChain) {
-                modifiedChain.push_back(ce::replaceKeysInString(elem, toUReplacementMap));
-            }
-            std::string modifiedSignature = ce::replaceKeysInString(cleanSignature, toUReplacementMap);
-
-            std::string result;
-
-            // 3. Build Result String based on Category Logic
-            if (category == "and") {
-                if (modifiedChain.empty()) result = modifiedSignature;
-                else if (modifiedChain.size() == 1) result = modifiedChain[0];
-                else {
-                    std::string current = modifiedChain[0];
-                    for (size_t i = 1; i < modifiedChain.size(); ++i) {
-                        current = "(&" + current + modifiedChain[i] + ")";
-                    }
-                    result = current;
-                }
-            }
-            else if (category == "existence") {
-                if (modifiedChain.size() < 2) result = modifiedSignature;
-                else {
-                    std::string body = modifiedChain[0];
-                    std::string head = modifiedChain[1];
-
-                    std::string negatedHead;
-                    if (!head.empty() && head[0] == '!') {
-                        negatedHead = head.substr(1);
-                    }
-                    else {
-                        negatedHead = "!" + head;
-                    }
-
-                    std::vector<std::string> bodyArgs = ce::getArgs(body);
-                    std::set<std::string> boundVars;
-                    for (const auto& arg : bodyArgs) {
-                        if (sigArgs.find(arg) == sigArgs.end()) {
-                            boundVars.insert(arg);
-                        }
-                    }
-
-                    assert(!boundVars.empty() && "Existence must have at least one bound variable after expansion for integration");
-
-                    // Check if bound vars are pi_lev_-prefixed (unoccupied) or not (occupied)
-                    // Format: pi_lev_<level>_<counter>, e.g. pi_lev_0_1
-                    bool allPi = true;
-                    for (const auto& bv : boundVars) {
-                        if (bv.size() < 7 || bv[0] != 'p' || bv[1] != 'i' || bv[2] != '_'
-                            || bv[3] != 'l' || bv[4] != 'e' || bv[5] != 'v' || bv[6] != '_') {
-                            allPi = false;
-                            break;
-                        }
-                    }
-                    if (hasPiBoundVars) {
-                        *hasPiBoundVars = allPi;
-                    }
-
-                    if (allPi) {
-                        // Unoccupied bound vars: preserve binding — !(>[bound](body)(head))
-                        std::string varsStr;
-                        for (const auto& v : boundVars) {
-                            if (!varsStr.empty()) varsStr += ",";
-                            varsStr += v;
-                        }
-                        result = "!(>[" + varsStr + "]" + body + negatedHead + ")";
-                    } else {
-                        // Occupied bound vars: empty binding — (>[](body)(head))
-                        result = "(>[]" + body + head + ")";
-                    }
-                }
-            }
-            else if (category == "implication") {
-                if (modifiedChain.empty()) {
-                    result = modifiedSignature;
-                }
-                else {
-                    std::vector<std::string> chain = modifiedChain;
-                    std::string head = chain.back();
-                    chain.pop_back();
-                    result = gl::ImplicationBuilder::reconstructImplicationFullBind(chain, head);
-                }
-            }
-            else {
-                assert(false && "Forbidden category encountered in expandSignatureForIntegration.");
-                return cleanSignature;
-            }
-
-            // 4. AST Token Parsing to collect all variables in the reconstructed result
-            std::set<std::string> tokens;
-            ce::TreeNode1* root = ce::parseExpr(result);
-
-            std::vector<ce::TreeNode1*> stack;
-            if (root) {
-                stack.push_back(root);
-            }
-
-            while (!stack.empty()) {
-                ce::TreeNode1* curr = stack.back();
-                stack.pop_back();
-
-                std::vector<std::string> args = ce::getArgs(curr->value);
-                for (const std::string& t : args) {
-                    tokens.insert(t);
-                }
-
-                if (curr->left) stack.push_back(curr->left);
-                if (curr->right) stack.push_back(curr->right);
-            }
-
-            ce::deleteTree(root);
-
-            // 5. Final Renaming: Strip "u_" prefix everywhere
-            std::map<std::string, std::string> renameMap;
-
-            for (const std::string& t : tokens) {
-                if (t.size() >= 2 && t[0] == 'u' && t[1] == '_') {
-                    renameMap[t] = t.substr(2);
-                }
-            }
-
-            // 6. Apply Renaming to return the final clean signature
-            return ce::replaceKeysInString(result, renameMap);
-        }
-
-public:
-/// @brief Build the implication and its paired history expression.
-/// @details Preserves binder treatment, expression spelling, output order and allocation ownership.
-/// @param elements Ordered integration premise expressions.
-/// @param signature Consequent signature to instantiate.
-/// @return The constructed result in the existing representation.
-std::pair<std::string, std::string> buildIntegrationInstruction(const std::vector<std::string>& elements, const std::string& signature) {
-            // 1. Build the implication: only pi_-prefixed vars get bound (unoccupied existence bound vars)
-            std::string implication = this->reconstructImplicationForIntegration(elements, signature);
-
-            // 2. History version: strip u_, and strip non-pi_lev_ bound vars from outermost >[...]
-            //    pi_lev_ stays in >[...], occupied (non-pi_lev_) vars get stripped to >[]
-            std::string history = gl::DefinitionExpansion::stripUPrefixAST(implication);
-            if (history.size() > 3 && history[0] == '(' && history[1] == '>' && history[2] == '[') {
-                std::size_t bracketEnd = history.find(']', 3);
-                if (bracketEnd != std::string::npos && bracketEnd > 3) {
-                    std::string bv = history.substr(3, bracketEnd - 3);
-                    bool isPiLev = (bv.size() >= 7 && bv[0] == 'p' && bv[1] == 'i' && bv[2] == '_'
-                        && bv[3] == 'l' && bv[4] == 'e' && bv[5] == 'v' && bv[6] == '_');
-                    if (!isPiLev) {
-                        history = "(>[]" + history.substr(bracketEnd + 1);
-                    }
-                }
-            }
-            // 3. Return pair: .first = history (pi_lev_ kept, others stripped), .second = u_-preserved (for hash matching)
-            return std::make_pair(history, implication);
         }
 
 private:
@@ -891,29 +532,8 @@ private:
         ///      reconstructImplicationFullBindScratch (the reused T5 foundation).
 ScratchString reconstructImplicationForIntegrationScratch(ScratchArena& arena,
             const StrSpan* key, int32_t keyN, StrSpan value) {
-            const ScratchString full =
-                gl::ImplicationBuilder::reconstructImplicationFullBindScratch(arena, key, keyN, value);
-            const StrSpan fs(full);
-            if (fs.len > 3 && fs.ptr[0] == '(' && fs.ptr[1] == '>' && fs.ptr[2] == '[') {
-                int32_t be = -1;
-                for (int32_t p = 3; p < fs.len; ++p)
-                    if (fs.ptr[p] == ']') { be = p; break; }
-                if (be > 3) {
-                    const StrSpan bv(fs.ptr + 3, be - 3);
-                    const bool isPiLev = bv.len >= 7 && bv.ptr[0] == 'p' && bv.ptr[1] == 'i'
-                        && bv.ptr[2] == '_' && bv.ptr[3] == 'l' && bv.ptr[4] == 'e'
-                        && bv.ptr[5] == 'v' && bv.ptr[6] == '_';
-                    if (!isPiLev) {
-                        const int32_t tailLen = fs.len - (be + 1);
-                        char* b = arena.allocBytes(4 + tailLen);
-                        b[0] = '('; b[1] = '>'; b[2] = '['; b[3] = ']';
-                        if (tailLen > 0)
-                            std::memcpy(b + 4, fs.ptr + be + 1, static_cast<size_t>(tailLen));
-                        return ScratchString::wrap(arena, b, 4 + tailLen);
-                    }
-                }
-            }
-            return full;
+            return collapseNonPiBinderScratch(arena,
+                gl::ImplicationBuilder::reconstructImplicationFullBindScratch(arena, key, keyN, value));
         }
 
 public:
@@ -962,29 +582,16 @@ ScratchString expandSignatureForIntegrationScratch(ScratchArena& arena,
             int32_t toUN = 0;
             StrSpan uSigArgs[ExecutionParameters::MAX_ARITY];
             int32_t uSigN = 0;
-            const auto insSorted = [](StrSpan* arr, int32_t& cnt, const StrSpan& v) {
-                int32_t lo = 0, hi = cnt;
-                while (lo < hi) {
-                    const int32_t mid = (lo + hi) / 2;
-                    const int c = compareSpans(arr[mid], v);
-                    if (c == 0) return;
-                    if (c < 0) lo = mid + 1; else hi = mid;
-                }
-                for (int32_t k = cnt; k > lo; --k) arr[k] = arr[k - 1];
-                arr[lo] = v; ++cnt;
-            };
             for (int32_t i = 0; i < sigVecN; ++i) {
                 const StrSpan& arg = sigArgsVec[i];
-                assert((arg.len < 2 || !(arg.ptr[0] == 'u' && arg.ptr[1] == '_'))
+                assert(!startsWithSpan(arg, "u_", 2)
                     && "Signature argument already contains 'u_' prefix!");
-                char* u = arena.allocBytes(2 + arg.len);
-                u[0] = 'u'; u[1] = '_';
-                if (arg.len > 0) std::memcpy(u + 2, arg.ptr, static_cast<size_t>(arg.len));
-                const StrSpan uSpan(u, 2 + arg.len);
+                const StrSpan uSpan(uPrefixScratch(arena, arg));
                 toUPairs[toUN].key = arg;
                 toUPairs[toUN].value = uSpan;
                 ++toUN;
-                insSorted(uSigArgs, uSigN, uSpan);
+                insertSortedUniqueSpan(uSigArgs, uSigN, ExecutionParameters::MAX_ARITY, uSpan,
+                    "expandSignatureForIntegrationScratch: signature argument count exceeds MAX_ARITY");
             }
 
             // 2. u_-prefix the chain + signature.
@@ -996,19 +603,6 @@ ScratchString expandSignatureForIntegrationScratch(ScratchArena& arena,
             const ScratchString modifiedSignature =
                 replaceKeysScratch(arena, cleanSignature, toUPairs, toUN);
 
-            // Arena concat helper.
-            const auto concatN = [&](std::initializer_list<StrSpan> parts) -> ScratchString {
-                int32_t total = 0;
-                for (const StrSpan& p : parts) total += p.len;
-                if (total == 0) return ScratchString();
-                char* b = arena.allocBytes(total);
-                int32_t at = 0;
-                for (const StrSpan& p : parts) {
-                    if (p.len > 0) { std::memcpy(b + at, p.ptr, static_cast<size_t>(p.len)); at += p.len; }
-                }
-                return ScratchString::wrap(arena, b, total);
-            };
-
             // 3. Category logic -> result.
             ScratchString result;
             if (equalSpans(category, StrSpan("and", 3))) {
@@ -1017,8 +611,8 @@ ScratchString expandSignatureForIntegrationScratch(ScratchArena& arena,
                 else {
                     ScratchString current = modifiedChain[0];
                     for (int32_t i = 1; i < chainN; ++i)
-                        current = concatN({ StrSpan("(&", 2), StrSpan(current),
-                                            StrSpan(modifiedChain[i]), StrSpan(")", 1) });
+                        current = concatScratch(arena, { StrSpan("(&", 2), StrSpan(current),
+                                                         StrSpan(modifiedChain[i]), StrSpan(")", 1) });
                     result = current;
                 }
             } else if (equalSpans(category, StrSpan("existence", 9))) {
@@ -1034,25 +628,17 @@ ScratchString expandSignatureForIntegrationScratch(ScratchArena& arena,
                     StrSpan boundVars[ExecutionParameters::MAX_ARITY];
                     int32_t bvN = 0;
                     for (int32_t i = 0; i < bodyArgN; ++i) {
-                        // membership in the sorted u_-sig run (binary_search).
                         const StrSpan& arg = bodyArgs[i];
-                        int32_t lo = 0, hi = uSigN; bool found = false;
-                        while (lo < hi) {
-                            const int32_t mid = (lo + hi) / 2;
-                            const int c = compareSpans(uSigArgs[mid], arg);
-                            if (c == 0) { found = true; break; }
-                            if (c < 0) lo = mid + 1; else hi = mid;
-                        }
-                        if (!found) insSorted(boundVars, bvN, arg);
+                        if (!sortedSpansContain(uSigArgs, uSigN, arg))
+                            insertSortedUniqueSpan(boundVars, bvN, ExecutionParameters::MAX_ARITY, arg,
+                                "expandSignatureForIntegrationScratch: bound variable count exceeds MAX_ARITY");
                     }
                     assert(bvN > 0
                         && "Existence must have at least one bound variable after expansion for integration");
 
                     bool allPi = true;
                     for (int32_t i = 0; i < bvN; ++i) {
-                        const StrSpan& bv = boundVars[i];
-                        if (!(bv.len >= 7 && bv.ptr[0] == 'p' && bv.ptr[1] == 'i' && bv.ptr[2] == '_'
-                            && bv.ptr[3] == 'l' && bv.ptr[4] == 'e' && bv.ptr[5] == 'v' && bv.ptr[6] == '_')) {
+                        if (!startsWithSpan(boundVars[i], "pi_lev_", 7)) {
                             allPi = false;
                             break;
                         }
@@ -1060,21 +646,11 @@ ScratchString expandSignatureForIntegrationScratch(ScratchArena& arena,
                     if (hasPiBoundVars) *hasPiBoundVars = allPi;
 
                     if (allPi) {
-                        // varsStr = comma-joined boundVars (sorted order).
-                        int32_t vlen = 0;
-                        for (int32_t i = 0; i < bvN; ++i) { if (i > 0) ++vlen; vlen += boundVars[i].len; }
-                        char* vb = arena.allocBytes(vlen);
-                        int32_t at = 0;
-                        for (int32_t i = 0; i < bvN; ++i) {
-                            if (i > 0) vb[at++] = ',';
-                            std::memcpy(vb + at, boundVars[i].ptr, static_cast<size_t>(boundVars[i].len));
-                            at += boundVars[i].len;
-                        }
-                        const StrSpan varsStr(vb, vlen);
-                        result = concatN({ StrSpan("!(>[", 4), varsStr, StrSpan("]", 1),
-                                           body, negatedHead, StrSpan(")", 1) });
+                        const ScratchString headVars = buildAtomWithArgsScratch(
+                            arena, StrSpan("!(>[", 4), boundVars, bvN, StrSpan("]", 1));
+                        result = concatScratch(arena, { StrSpan(headVars), body, negatedHead, StrSpan(")", 1) });
                     } else {
-                        result = concatN({ StrSpan("(>[]", 4), body, head, StrSpan(")", 1) });
+                        result = concatScratch(arena, { StrSpan("(>[]", 4), body, head, StrSpan(")", 1) });
                     }
                 }
             } else if (equalSpans(category, StrSpan("implication", 11))) {
@@ -1094,7 +670,6 @@ ScratchString expandSignatureForIntegrationScratch(ScratchArena& arena,
             return gl::DefinitionExpansion::stripUPrefixASTScratch(arena, StrSpan(result));
         }
 
-public:
 /// @brief Scratch twin of @ref buildIntegrationInstruction — build the
         ///        integration instruction's history + hash forms on @p arena, with
         ///        no heap `std::string` / `std::pair`.
@@ -1123,28 +698,8 @@ void buildIntegrationInstructionScratch(ScratchArena& arena,
             const ScratchString implication =
                 reconstructImplicationForIntegrationScratch(arena, elements, elemN, signature);
             outHash = implication;
-            ScratchString history = gl::DefinitionExpansion::stripUPrefixASTScratch(arena, StrSpan(implication));
-            const StrSpan hs(history);
-            if (hs.len > 3 && hs.ptr[0] == '(' && hs.ptr[1] == '>' && hs.ptr[2] == '[') {
-                int32_t be = -1;
-                for (int32_t p = 3; p < hs.len; ++p)
-                    if (hs.ptr[p] == ']') { be = p; break; }
-                if (be > 3) {
-                    const StrSpan bv(hs.ptr + 3, be - 3);
-                    const bool isPiLev = bv.len >= 7 && bv.ptr[0] == 'p' && bv.ptr[1] == 'i'
-                        && bv.ptr[2] == '_' && bv.ptr[3] == 'l' && bv.ptr[4] == 'e'
-                        && bv.ptr[5] == 'v' && bv.ptr[6] == '_';
-                    if (!isPiLev) {
-                        const int32_t tailLen = hs.len - (be + 1);
-                        char* b = arena.allocBytes(4 + tailLen);
-                        b[0] = '('; b[1] = '>'; b[2] = '['; b[3] = ']';
-                        if (tailLen > 0)
-                            std::memcpy(b + 4, hs.ptr + be + 1, static_cast<size_t>(tailLen));
-                        history = ScratchString::wrap(arena, b, 4 + tailLen);
-                    }
-                }
-            }
-            outHistory = history;
+            outHistory = collapseNonPiBinderScratch(arena,
+                gl::DefinitionExpansion::stripUPrefixASTScratch(arena, StrSpan(implication)));
         }
 
 /// @brief Expand one filled integration compact into the premises and the
@@ -1178,50 +733,73 @@ void buildIntegrationInstructionScratch(ScratchArena& arena,
         ///      compile-side twin), buildIntegrationInstructionScratch.
 int32_t expandIntegrationCompactScratch(ScratchArena& arena, StrSpan compact, Memory& mb,
             StrSpan* premises, int32_t premiseCap, StrSpan& head) const {
-            const LogicalEntity* le = this->definitions.compiledEntity(extractExpressionUniversalSpan(compact));
-            assert(le != nullptr && le->category == "implication" && le->elements.size() >= 2
+            const StaticLogicalEntity* le = this->definitions.staticImage().compiledEntity(extractExpressionUniversalSpan(compact));
+            assert(le != nullptr && le->category == EntityCategory::Implication && le->elements.size() >= 2
                 && "expandIntegrationCompactScratch: a compact must name an implication entity");
             StrSpan formals[ExecutionParameters::MAX_ARITY];
-            const int32_t formalN = getArgsSpans(StrSpan(le->signature), formals, ExecutionParameters::MAX_ARITY);
+            const int32_t formalN = getArgsSpans(le->signature, formals, ExecutionParameters::MAX_ARITY);
             StrSpan actuals[ExecutionParameters::MAX_ARITY];
             const int32_t actualN = getArgsSpans(compact, actuals, ExecutionParameters::MAX_ARITY);
             assert(formalN == actualN && "expandIntegrationCompactScratch: compact arity differs from its entity");
             StrReplacement pairs[ExecutionParameters::MAX_ARITY + ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
             int32_t pairN = 0;
             for (int32_t i = 0; i < formalN; ++i) pairs[pairN++] = StrReplacement{ formals[i], actuals[i] };
-            for (const std::string& element : le->elements) {
+            for (const StrSpan& element : le->elements) {
                 StrSpan args[ExecutionParameters::MAX_ARITY];
-                const int32_t argN = getArgsSpans(StrSpan(element), args, ExecutionParameters::MAX_ARITY);
+                const int32_t argN = getArgsSpans(element, args, ExecutionParameters::MAX_ARITY);
                 for (int32_t a = 0; a < argN; ++a) {
-                    bool known = false;
-                    for (int32_t p = 0; p < pairN && !known; ++p) known = equalSpans(pairs[p].key, args[a]);
-                    if (known) continue;
+                    if (replacementPairsContainKey(pairs, pairN, args[a])) continue;
                     assert(pairN < ExecutionParameters::MAX_ARITY + ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
                         && "expandIntegrationCompactScratch: bound placeholders exceed the cap");
-                    char name[64];
-                    const int len = std::snprintf(name, sizeof(name), "pi_lev_%d_%d", mb.level, mb.startIntPi);
-                    assert(len > 0 && len < static_cast<int>(sizeof(name)));
-                    ++mb.startIntPi;
-                    const ScratchString fresh = ScratchString::copyFrom(arena, name, len);
-                    pairs[pairN++] = StrReplacement{ args[a], StrSpan(fresh) };
+                    pairs[pairN++] = StrReplacement{ args[a],
+                        mintFreshNameScratch(arena, "pi_lev_", mb.level, mb.startIntPi) };
                 }
             }
-            const int32_t elementN = static_cast<int32_t>(le->elements.size());
+            const int32_t elementN = le->elements.size();
             assert(elementN - 1 <= premiseCap && "expandIntegrationCompactScratch: premise count exceeds the cap");
             for (int32_t e = 0; e + 1 < elementN; ++e)
-                premises[e] = StrSpan(replaceKeysScratch(arena, StrSpan(le->elements[static_cast<std::size_t>(e)]), pairs, pairN));
-            head = StrSpan(replaceKeysScratch(arena, StrSpan(le->elements.back()), pairs, pairN));
+                premises[e] = StrSpan(replaceKeysScratch(arena, le->elements[e], pairs, pairN));
+            head = StrSpan(replaceKeysScratch(arena, le->elements.back(), pairs, pairN));
             return elementN - 1;
         }
 private:
+/// @brief Format a fresh `"<prefix><level>_<counter>"` identifier onto @p arena and bump @p counter.
+/// @details Prints digits unconditionally via `std::snprintf`; when @p level is negative (for unlevelled test or root blocks), omits the level digits identically across integration-core, renaming, and compact-expansion callers.
+/// @param arena   String-tier scratch arena receiving the identifier bytes.
+/// @param prefix  Identifier stem (such as `"pi_lev_"` or `"repl_lev_"`).
+/// @param level   Owning block level (omitted when negative).
+/// @param counter Monotonic per-block sequence counter; incremented on each call.
+/// @return Non-owning span referencing the newly allocated identifier on @p arena.
+/// @invariant Mints into no interner; asserts non-negative counter and formatted buffer fit.
+static inline StrSpan mintFreshNameScratch(ScratchArena& arena, const char* prefix, int level, int& counter) {
+    assert(counter >= 0 && "mintFreshNameScratch: negative counter");
+    char buf[64];
+    const int len = level < 0
+        ? std::snprintf(buf, sizeof(buf), "%s_%d", prefix, counter)
+        : std::snprintf(buf, sizeof(buf), "%s%d_%d", prefix, level, counter);
+    assert(len > 0 && len < static_cast<int>(sizeof(buf)));
+    ++counter;
+    return StrSpan(ScratchString::copyFrom(arena, buf, len));
+}
+
+/// @brief Collapse non-`pi_lev_` outermost `(>[...]` binder lists to `(>[]`.
+/// @details Scans `(>[` up to the first `]` strictly after index three; when the leading binder prefix is not `pi_lev_`, rebuilds `(>[]` plus trailing text on @p arena via `concatScratch`.
+/// @param arena      Scratch arena receiving the rewritten implication when collapsed.
+/// @param expression Implication string to inspect.
+/// @return Collapsed `ScratchString`, or @p expression unchanged.
+/// @invariant Zero heap; mints into no interner.
+static inline ScratchString collapseNonPiBinderScratch(ScratchArena& arena, const ScratchString& expression) {
+    const StrSpan s(expression);
+    if (s.len > 3 && s.ptr[0] == '(' && s.ptr[1] == '>' && s.ptr[2] == '[') {
+        int32_t be = -1;
+        for (int32_t p = 3; p < s.len; ++p)
+            if (s.ptr[p] == ']') { be = p; break; }
+        if (be > 3 && !startsWithSpan(StrSpan(s.ptr + 3, be - 3), "pi_lev_", 7))
+            return concatScratch(arena, { StrSpan("(>[]", 4), StrSpan(s.ptr + be + 1, s.len - (be + 1)) });
+    }
+    return expression;
+}
+
 const CompiledDefinitionRegistry& definitions;
 };
 }
-
-namespace gl {
-/// @brief Bind definitions used to prepare integration instructions.
-/// @details Construction binds the reader only; instructions and fresh names use caller storage.
-/// @param definitions Read-only compiled definitions and configured signatures.
-/// @return Constructed integration instruction builder.
-inline IntegrationInstructionBuilder::IntegrationInstructionBuilder(const CompiledDefinitionRegistry& definitions) : definitions(definitions) {}
-} // namespace gl

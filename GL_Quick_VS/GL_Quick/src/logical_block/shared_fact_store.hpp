@@ -55,8 +55,100 @@ namespace gl {
         JoinRow row;
         int32_t kind = kStated;
         int32_t textId = 0;
+        std::int32_t blobChunk = 0;
         std::uint32_t blobStart = 0;
         std::uint32_t blobLen = 0;
+    };
+
+    /// @brief One theorem-store rule pre-translated into shared fact store IDs.
+    ///
+    /// @details Built once at single-threaded prover seams per store block and
+    /// stored flat inside `SharedStoreRuleIndex` so parallel workers read it
+    /// without allocating or hashing store names repeatedly.
+    struct PretranslatedStoreRule {
+        int32_t originalIndex = 0;
+        int32_t firstAtom = 0;
+        int16_t premiseCount = 0;
+        /// True iff any premise predicate or fixed argument was absent from `mailInterner()`.
+        uint8_t hasUnsharedPremise = 0;
+        /// Bit `p` is set iff premise `p` is neither in `factPredNegPresent_` nor reflexive `=`.
+        uint64_t nonFactPremiseMask = 0;
+    };
+    static_assert(ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS <= 64,
+        "PretranslatedStoreRule::nonFactPremiseMask requires at most 64 premises");
+
+    /// @brief Frozen per-store-block predicate index and pre-translated rule atoms
+    ///        for `SharedFactIntake`.
+    ///
+    /// @details Covers all active rules in `storeBlock->joinRules` belonging to
+    /// `JoinRuleStore::kPoolAll` that have at least one premise matching a flat
+    /// `(predicate, negation)` present in `SharedFactStore`. Built only at serial
+    /// seams (`prepareStoreRuleIndex`) and read-only during parallel Phase 1.
+    struct SharedStoreRuleIndex {
+        const Memory* storeBlock = nullptr;
+        int32_t ruleCount = 0;
+        uint64_t ruleMutationVersion = 0;
+        int32_t mailInternerCount = 0;
+        int32_t factCount = 0;
+        uint64_t factRebuildVersion = 0;
+
+        LbArena arena{ &staticMemory() };
+        PretranslatedStoreRule* rules = nullptr;
+        int32_t rulesCount = 0;
+        JoinAtom* atoms = nullptr;
+        int32_t atomsCount = 0;
+        int32_t* postingOffsets = nullptr;
+        int32_t postingOffsetsCount = 0;
+        int32_t* postingRuleIds = nullptr;
+        int32_t postingRuleIdsCount = 0;
+        int32_t* unsharedPredRules = nullptr;
+        int32_t unsharedPredRulesCount = 0;
+
+        /// @brief Release all arena-backed arrays and reset metadata, pointers, and counts.
+        /// @details Zeroes `storeBlock`, version/count metadata, and every cached
+        ///          pointer and element count before calling `arena.releaseAll()` so all
+        ///          pool blocks return to `staticMemory()` and subsequent
+        ///          `findStoreRuleIndex()` lookups cannot match a cleared slot.
+        /// @return Nothing.
+        void clear() {
+            storeBlock = nullptr;
+            ruleCount = 0;
+            ruleMutationVersion = 0;
+            mailInternerCount = 0;
+            factCount = 0;
+            factRebuildVersion = 0;
+            rules = nullptr;
+            rulesCount = 0;
+            atoms = nullptr;
+            atomsCount = 0;
+            postingOffsets = nullptr;
+            postingOffsetsCount = 0;
+            postingRuleIds = nullptr;
+            postingRuleIdsCount = 0;
+            unsharedPredRules = nullptr;
+            unsharedPredRulesCount = 0;
+            arena.releaseAll();
+        }
+
+        /// @brief Return candidate indices in `rules` whose premises include `(sharedPred, neg)`.
+        /// @param sharedPred Predicate id in `mailInterner()`.
+        /// @param neg        Negation flag (0 or 1).
+        /// @param out        Receives pointer to contiguous rule indices (or nullptr).
+        /// @param count      Receives candidate count.
+        /// @return Nothing.
+        void postingsFor(NameId sharedPred, int32_t neg, const int32_t*& out, int32_t& count) const {
+            out = nullptr;
+            count = 0;
+            if (sharedPred <= 0) return;
+            const std::size_t slot =
+                (static_cast<std::size_t>(sharedPred) << 1) | (neg != 0 ? 1u : 0u);
+            if (slot + 1 >= static_cast<std::size_t>(postingOffsetsCount)) return;
+            const int32_t begin = postingOffsets[slot];
+            const int32_t end = postingOffsets[slot + 1];
+            if (end <= begin) return;
+            out = postingRuleIds + begin;
+            count = end - begin;
+        }
     };
 
     /// @brief The facts of an incubator batch's anchor block, held once for
@@ -74,11 +166,15 @@ namespace gl {
     ///
     /// The store is written only at single-threaded seams (the grid build's
     /// startup commit and the commit barrier) and read, unchanged, by the
-    /// workers of the parallel phases. Its tables are heap vectors owned by
-    /// the one process-wide store; readers read them through pointers and
-    /// allocate nothing.
+    /// workers of the parallel phases. Its read-side tables live on lazy
+    /// `LbArena`s bound to `staticMemory()` (matching `runMemory()`'s block
+    /// size for contiguous `allocLarge` arrays); `history_` and `mailed_`
+    /// remain host-only barrier-commit structures never read in Phases 1/2/3.
     class SharedFactStore {
     public:
+        /// Maximum distinct theorem-store blocks cached simultaneously.
+        static constexpr int32_t kMaxStoreRuleIndexes = 16;
+
         /// An id no row and no name carries: the stand-in for a rule's fixed
         /// name that neither the shared name space nor the reading block
         /// holds, so the premise matches nothing.
@@ -107,7 +203,7 @@ namespace gl {
 
         /// @brief How many facts the store holds.
         /// @return The fact count; fact indices run from 0 to it.
-        int32_t count() const { return static_cast<int32_t>(facts_.size()); }
+        int32_t count() const { return facts_.size(); }
 
         /// @brief One fact by index.
         ///
@@ -115,35 +211,87 @@ namespace gl {
         /// @return The fact.
         const SharedFact& fact(int32_t index) const {
             assert(index >= 0 && index < count() && "SharedFactStore::fact: index out of range");
-            return facts_[static_cast<std::size_t>(index)];
+            return facts_[index];
         }
 
         /// @brief The rows of the facts that are flat atoms, sorted by
         ///        `JoinRowTable::rowLess`.
         /// @return The first row (nullptr when there is none); each row's
         ///         `source` is its fact's index.
-        const JoinRow* sortedRows() const { return sorted_.empty() ? nullptr : sorted_.data(); }
+        const JoinRow* sortedRows() const { return sortedCount_ == 0 ? nullptr : sorted_; }
 
         /// @brief How many rows `sortedRows` holds.
         /// @return The row count.
-        int32_t sortedCount() const { return static_cast<int32_t>(sorted_.size()); }
+        int32_t sortedCount() const { return sortedCount_; }
 
-        /// The argument positions the store keeps a further sort order for:
-        /// the second, third and fourth argument (the first leads the rows'
-        /// own order).
-        static constexpr int32_t kOrderCount = 3;
+        /// Maximum argument positions the store can keep further sort orders
+        /// for: positions `1 .. MAX_ARITY - 1` (position `0` leads the rows'
+        /// own sorted order).
+        static constexpr int32_t kMaxOrderCount = ExecutionParameters::MAX_ARITY - 1;
 
-        /// @brief The further sort orders of `sortedRows`, one per argument
-        ///        position 1 to `kOrderCount`.
+        /// @brief How many further sort orders `orders()` currently holds.
+        ///
+        /// @details Counts active sorted argument positions `1..MAX_ARITY-1`
+        ///          that have at least one multi-row predicate slice reaching them.
+        /// @return Number of active `JoinRowOrder` entries (`0 <= orderCount() <= kMaxOrderCount`).
+        int32_t orderCount() const { return orderCount_; }
+
+        /// @brief The further sort orders of `sortedRows`, one per active
+        ///        position from `1` to `MAX_ARITY - 1`.
         ///
         /// @details
         /// A join over the facts finds the candidates of an atom that knows
-        /// a later argument but not its first by binary search
-        /// (`JoinRowTable::bestCandidates`) instead of walking every fact of
-        /// the predicate.
+        /// a later argument by O(1) lookup (`JoinArgRangeTable` on
+        /// `orders()[o].argSlots`) instead of walking every fact of the predicate.
         ///
-        /// @return `kOrderCount` orders over the current rows.
+        /// @return `orderCount()` orders over the current rows.
         const JoinRowOrder* orders() const { return orders_; }
+
+        /// @brief Open-addressed O(1) slice table mapping `(nameId, negation, arity)`
+        ///        to its contiguous range `[first, last)` in `sortedRows()`.
+        ///
+        /// @details All `NameId`s stored in this table are positive `mailInterner()`
+        ///          identifiers; negative or missing IDs return `nullptr`.
+        /// @return Immutable reference to the store's `JoinPredSliceTable`.
+        const JoinPredSliceTable& predSlices() const { return predSlices_; }
+
+        /// @brief Open-addressed O(1) lookup table mapping `(sliceId, arg[0])`
+        ///        to its contiguous range `[first, last)` in `sortedRows()`.
+        ///
+        /// @details Built alongside `predSlices()` in `rebuildSorted()`.
+        /// @return Immutable reference to the store's argument-0 `JoinArgRangeTable`.
+        const JoinArgRangeTable& arg0Index() const { return arg0Index_; }
+
+        /// @brief Number of rows belonging to predicate slice @p sliceId.
+        ///
+        /// @details Reads the precomputed slice size recorded by `rebuildSorted()`.
+        /// @param sliceId Zero-based slice identifier (`0 <= sliceId < predSlices().sliceCount`, asserted).
+        /// @return Row count (`>= 1`) of slice @p sliceId in `sortedRows()`.
+        int32_t sliceRowCount(int32_t sliceId) const {
+            assert(sliceId >= 0 && sliceId < predSlices_.sliceCount && sliceId < sliceRowCountLen_
+                && "SharedFactStore::sliceRowCount: sliceId out of range");
+            return sliceRowCount_[sliceId];
+        }
+
+        /// @brief Slice identifier of stored fact @p factIndex, or `-1` if non-flat.
+        ///
+        /// @details Returns the O(1) precomputed slice index in `factSliceId_` written by `rebuildSorted()`.
+        /// @param factIndex Fact index (`0 <= factIndex < count()`, asserted).
+        /// @return Slice index in `[0, predSlices().sliceCount)`, or `-1` for non-flat facts.
+        int32_t factSliceId(int32_t factIndex) const {
+            assert(factIndex >= 0 && factIndex < count() && factIndex < factSliceIdCount_
+                && "SharedFactStore::factSliceId: factIndex out of range");
+            return factSliceId_[factIndex];
+        }
+
+        /// @brief Dense array mapping each fact index `0..count()-1` to its
+        ///        predicate slice id, or `-1` for non-flat facts.
+        ///
+        /// @details Exposes the contiguous read-only backing buffer for tight `SharedFactIntake` loops.
+        /// @return Pointer to `factSliceId_` data (`nullptr` when empty).
+        const int32_t* factSliceIds() const {
+            return factSliceIdCount_ == 0 ? nullptr : factSliceId_;
+        }
 
         /// @brief The fact with a given text.
         ///
@@ -227,7 +375,7 @@ namespace gl {
             // The mailed statements are named first: a fact's history does
             // not run through a statement mailed in the same batch.
             Mail kept;
-            const std::size_t before = facts_.size();
+            const int32_t before = facts_.size();
             for (const auto& statement : batch.statements) {
                 if (!staysMailed(statement.first)) continue;
                 kept.statements.insert(statement);
@@ -267,6 +415,48 @@ namespace gl {
         std::atomic<int64_t> wholeForNoRows{ 0 };
         std::atomic<int64_t> wholeForClasses{ 0 };
 
+        /// @brief Whether the store holds at least one flat atom fact with `(sharedPred, neg)`.
+        /// @param sharedPred Predicate id in `mailInterner()`.
+        /// @param neg        Negation flag (0 or 1).
+        /// @return True when such a flat fact is in the store.
+        bool hasFactPredNeg(NameId sharedPred, int32_t neg) const {
+            if (sharedPred <= 0) return false;
+            const std::size_t slot =
+                (static_cast<std::size_t>(sharedPred) << 1) | (neg != 0 ? 1u : 0u);
+            return slot < static_cast<std::size_t>(factPredNegCount_)
+                && factPredNegPresent_[slot] != 0;
+        }
+
+        /// @brief Total pool blocks currently held by all read-side arenas.
+        /// @details Sums the live block counts across `factDataArena_`,
+        ///          `sortedIndexArena_`, and every cached `SharedStoreRuleIndex::arena`
+        ///          entry so tests and telemetry can verify complete release on `reset()`.
+        /// @return Sum of blocks held by `factDataArena_`, `sortedIndexArena_`,
+        ///         and every cached `SharedStoreRuleIndex::arena` (0 after `reset()`).
+        int64_t readSideBlocksHeld() const;
+
+        /// @brief Whether the store holds any positive non-flat fact.
+        /// @return True if `facts_` contains a positive statement that is not a flat atom.
+        bool hasNonFlatPositiveFacts() const { return hasNonFlatPos_; }
+
+        /// @brief Whether the store holds any negated non-flat fact.
+        /// @return True if `facts_` contains a negated statement that is not a flat atom.
+        bool hasNonFlatNegatedFacts() const { return hasNonFlatNeg_; }
+
+        /// @brief Build or refresh the frozen store-rule index for @p storeBlock.
+        ///
+        /// @param storeBlock Resident theorem-store block whose `joinRules` are indexed.
+        /// @return Nothing.
+        /// @invariant Single-threaded seam only (`reset` clears all cached indexes).
+        void prepareStoreRuleIndex(const Memory& storeBlock);
+
+        /// @brief Look up an up-to-date frozen store-rule index for @p storeBlock.
+        ///
+        /// @param storeBlock Resident theorem-store block.
+        /// @return Pointer to fresh index, or `nullptr` if absent or stale.
+        /// @invariant Thread-safe read during parallel Phase 1 after `prepareStoreRuleIndex`.
+        const SharedStoreRuleIndex* findStoreRuleIndex(const Memory& storeBlock) const;
+
     private:
         /// @brief Add one statement as a fact.
         ///
@@ -294,14 +484,44 @@ namespace gl {
         void rebuildSorted();
 
         bool active_ = false;
-        std::vector<SharedFact> facts_;
-        std::vector<JoinRow> sorted_;
-        std::vector<int32_t> orderIndex_[kOrderCount];    ///< per order, row numbers of `sorted_`
-        JoinRowOrder orders_[kOrderCount];
-        std::vector<int32_t> factOfTextId_;               ///< text id -> fact index + 1
-        std::vector<std::vector<int32_t>> factsOfName_;   ///< name id -> fact indices
+        LbArena factDataArena_{ &staticMemory() };
+        DirtyState factDataDirty_{ DirtyState::Clean };
+        PagedVector<SharedFact> facts_{ &factDataArena_, &factDataDirty_ };
+        PagedVector<int32_t> factOfTextId_{ &factDataArena_, &factDataDirty_ };   ///< text id -> fact index + 1
+
+        LbArena sortedIndexArena_{ &staticMemory() };
+        JoinRow* sorted_ = nullptr;
+        int32_t sortedCount_ = 0;
+        JoinPredSliceSlot* predSliceSlots_ = nullptr;
+        JoinPredSliceTable predSlices_{};
+        JoinArgRangeSlot* arg0Slots_ = nullptr;
+        JoinArgRangeTable arg0Index_{};
+        int32_t* factSliceId_ = nullptr;
+        int32_t factSliceIdCount_ = 0;
+        int32_t* sliceRowCount_ = nullptr;
+        int32_t sliceRowCountLen_ = 0;
+        int32_t* orderIndex_[kMaxOrderCount]{};             ///< per order, row numbers of `sorted_`
+        JoinArgRangeSlot* orderArgSlots_[kMaxOrderCount]{};
+        JoinRowOrder orders_[kMaxOrderCount]{};
+        int32_t orderCount_ = 0;
+        // CSR offsets indexed by NameId (`[0..factsOfNameCap_]`).
+        int32_t* factsOfNameStart_ = nullptr;
+        // Max indexed NameId + 1.
+        int32_t factsOfNameCap_ = 0;
+        // Flat ascending fact indices per NameId.
+        int32_t* factsOfNameEntries_ = nullptr;
+        int32_t factsOfNameEntriesCount_ = 0;
+        uint8_t* factPredNegPresent_ = nullptr;
+        int32_t factPredNegCount_ = 0;
+
+        // Host-only barrier-commit structures (never read in Phases 1/2/3).
         std::map<ExpressionWithValidity, std::vector<OriginLine>> history_;
         std::set<ExpressionWithValidity> mailed_;
+        bool hasNonFlatPos_ = false;
+        bool hasNonFlatNeg_ = false;
+        uint64_t rebuildVersion_ = 0;
+        SharedStoreRuleIndex storeRuleIndexes_[kMaxStoreRuleIndexes];
+        int32_t storeRuleIndexCount_ = 0;
     };
 
     /// @brief The process's shared fact store.

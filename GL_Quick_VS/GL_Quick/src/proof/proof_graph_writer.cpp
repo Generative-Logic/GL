@@ -6,6 +6,7 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../infra/history_mode.hpp"
 #include "proof_graph_writer.hpp"
+#include "../compiler/definition_expansion.hpp"
 #include "../project_paths.hpp"
 #include "../memory_infra/lb_deload.hpp"
 #include <cstdlib>
@@ -47,8 +48,16 @@ bool ProofGraphWriter::hasVacuousTruthAtMain(const Memory& block, const std::str
     if (!lookupOriginKey(block.originInterner, StrSpan(goal), StrSpan("main", 4), key)) return false;
     const int32_t id = block.exprOriginMap.lookup(key);
     if (id == 0) return false;
-    for (const IdOrigin& origin : block.exprOriginMap.recordsAt(id)) {
-        if (origin.first == OriginTag::vacuousTruth) return true;
+    const int32_t runLen = block.exprOriginMap.runLen(id);
+    std::vector<char> peekScratch;
+    for (int32_t j = 0; j < runLen; ++j) {
+        int32_t recLen = 0;
+        const char* bytes = block.exprOriginMap.peekRecordBytes(id, j, recLen, peekScratch);
+        assert(bytes != nullptr && recLen >= 5
+            && "hasVacuousTruthAtMain: truncated origin record");
+        if (static_cast<OriginTag>(static_cast<uint8_t>(bytes[0])) == OriginTag::vacuousTruth) {
+            return true;
+        }
     }
     return false;
 }
@@ -60,6 +69,18 @@ bool ProofGraphWriter::hasVacuousTruthAtMain(const Memory& block, const std::str
 /// @return No value.
 void gl::ProofGraphWriter::findEnds(const std::vector<std::string>& path, const std::filesystem::path& outDirParam) {
     namespace fs = std::filesystem;
+
+    proofReconstructor.clearCaches();
+    struct FindEndsExitGuard {
+        ProofReconstructor& reconstructor;
+        ~FindEndsExitGuard() {
+            reconstructor.clearCaches();
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : genScratchArenas().slotCount() - 1;
+            genScratchArenas().forSlot(slot).releaseAll();
+        }
+    } exitGuard{ proofReconstructor };
 
     // ---- prepare output dir: the caller names it (the run's raw_proof_graph, gl::outputFolder) ----
     assert(!outDirParam.empty() && "findEnds: the debug chapters' folder is named");
@@ -340,9 +361,10 @@ void ProofGraphWriter::generateRawProofGraph(
     int64_t serializedChapters = 0;
     int64_t releasedTheorems = 0;
 
-    // Forget the chapter goals at run start; each chapter enters and leaves
-    // its own.
+    // Forget the chapter goals and per-block caches at run start; each chapter
+    // enters and leaves its own goal.
     proofReconstructor.clearChapterGoals();
+    proofReconstructor.clearCaches();
 
     // Fresh cross-chapter usage graph per export run; the current-chapter
     // theorem is set per loop iteration below and empty outside the loop
@@ -458,13 +480,6 @@ void ProofGraphWriter::generateRawProofGraph(
         return result;
     };
 
-    auto startsWith = [](const std::string& s, const std::string& pref) -> bool {
-        return s.size() >= pref.size() && std::equal(pref.begin(), pref.end(), s.begin());
-        };
-    auto endsWith = [](const std::string& s, const std::string& suf) -> bool {
-        return s.size() >= suf.size() && std::equal(s.end() - suf.size(), s.end(), suf.begin());
-        };
-
     // Generic over the statement-container type: the statified registry and
     // its sibling vectors (ArenaVector) all pass through; each exposes
     // size() + operator[].
@@ -498,13 +513,18 @@ void ProofGraphWriter::generateRawProofGraph(
             fs::path fp = outDir / (std::to_string(idx) + "_" + part + ".txt");
             std::ofstream f(fp.c_str());
 
+            std::string buffer;
+            buffer.reserve(stackRows.size() * 128);
             for (std::size_t r = 0; r < stackRows.size(); ++r) {
                 const std::vector<std::string>& row = stackRows[r];
                 for (std::size_t c = 0; c < row.size(); ++c) {
-                    if (c > 0) f << '\t';
-                    f << row[c];
+                    if (c > 0) buffer.push_back('\t');
+                    buffer.append(row[c]);
                 }
-                f << '\n';
+                buffer.push_back('\n');
+            }
+            if (!buffer.empty()) {
+                f.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             }
             f.flush();
             assert(f.good());
@@ -513,27 +533,52 @@ void ProofGraphWriter::generateRawProofGraph(
             ++serializedChapters;
         };
 
-    auto singleChapterStack = [&](const std::string& theorem) -> std::vector<std::vector<std::string> > {
-        std::vector< std::tuple<
-            std::string,                    // leftExpr
-            std::vector<std::string>,       // args of the current implication node
-            std::set<std::string>           // node->left.arguments
-        > > tempChain;
-
-        std::string head = ce::disintegrateImplication(theorem, tempChain, this->definitions.configurations());
-
-        std::vector<std::string> chain;
-        chain.reserve(tempChain.size());
-        for (std::size_t i = 0; i < tempChain.size(); ++i) {
-            chain.push_back(std::get<0>(tempChain[i]));
+    // Per-theorem chain resolution cached across induction triad chapters and
+    // used to retain consecutive parent blocks within RAM headroom (G-53).
+    Memory* currentParentMb = nullptr;
+    Memory* retainedParentMb = nullptr;
+    auto releaseRetainedParent = [&]() {
+        if (retainedParentMb != nullptr) {
+            const auto t0 = FrameClock::now();
+            retainedParentMb->releaseStaticBlocksDispatch();
+            retainedParentMb = nullptr;
+            releaseSeconds += frameSecondsSince(t0);
         }
-
+    };
+    auto resolveTheoremChain = [&](const std::string& theorem,
+                                   std::string& headOut,
+                                   std::string& chain0Out,
+                                   std::vector<std::string>* args0Out) -> Memory* {
+        std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> tempChain;
+        headOut = ce::disintegrateImplication(theorem, tempChain, this->definitions.configurations());
         Memory* mb = &body;
-        for (std::size_t i = 0; i < chain.size(); ++i) {
-            Memory* child = simpleMapStore.findChild(mb, chain[i]);
-            if (child == NULL) return std::vector<std::vector<std::string> >();
+        for (std::size_t i = 0; i < tempChain.size(); ++i) {
+            Memory* child = simpleMapStore.findChild(mb, std::get<0>(tempChain[i]));
+            if (child == nullptr) {
+                releaseRetainedParent();
+                return nullptr;
+            }
             mb = child;
         }
+        if (mb != retainedParentMb) {
+            releaseRetainedParent();
+        }
+        if (!tempChain.empty()) {
+            chain0Out = std::get<0>(tempChain[0]);
+            if (args0Out != nullptr) *args0Out = ce::getArgs(chain0Out);
+        } else {
+            chain0Out.clear();
+            if (args0Out != nullptr) args0Out->clear();
+        }
+        currentParentMb = mb;
+        return mb;
+    };
+
+    auto singleChapterStack = [&](const std::string& theorem) -> std::vector<std::vector<std::string> > {
+        std::string head;
+        std::string chain0;
+        Memory* mb = resolveTheoremChain(theorem, head, chain0, nullptr);
+        if (mb == nullptr) return std::vector<std::vector<std::string> >();
 
         std::vector<std::vector<std::string> > stack;
         std::set<ExpressionWithValidity> covered;
@@ -551,46 +596,48 @@ void ProofGraphWriter::generateRawProofGraph(
         return stack;
         };
 
-    auto checkZeroStack = [&](const std::string& theorem,
+    auto checkZeroStack = [&](Memory* mb,
+        const std::string& head,
+        const std::vector<std::string>& args0,
         const std::string& inductionVar,
         const std::string& recCounter) -> std::vector<std::vector<std::string> > {
-            std::vector< std::tuple<std::string, std::vector<std::string>, std::set<std::string> > > tempChain;
-            std::string head = ce::disintegrateImplication(theorem, tempChain, this->definitions.configurations());
-
-            std::vector<std::string> chain;
-            chain.reserve(tempChain.size());
-            for (std::size_t i = 0; i < tempChain.size(); ++i) {
-                chain.push_back(std::get<0>(tempChain[i]));
-            }
-
-            Memory* mb = &body;
-            for (std::size_t i = 0; i < chain.size(); ++i) {
-                Memory* child = simpleMapStore.findChild(mb, chain[i]);
-                if (child == NULL) {
-                    return std::vector<std::vector<std::string> >();
-                }
-                mb = child;
-            }
-
-            std::vector<std::string> args0 = ce::getArgs(chain[0]);
-            if (args0.size() < 2) {
+            if (mb == nullptr || args0.size() < 2) {
                 return std::vector<std::vector<std::string> >();
             }
-            const std::string zeroName = args0[1];
+            const std::string& zeroName = args0[1];
+            const std::string keyPrefix = std::string("(=[s(rec") + recCounter;
+            const std::string keySuffix = std::string(",") + zeroName + "])";
 
             std::vector<std::pair<std::string, Memory*>> eqChildren;
             simpleMapStore.forEachChild(mb, [&](const gl::StrSpan& k, Memory* c) {
+                if (c == nullptr) return;
+                if (k.len < static_cast<int32_t>(keyPrefix.size())
+                    || k.len < static_cast<int32_t>(keySuffix.size())) {
+                    return;
+                }
+                if (std::memcmp(k.ptr, keyPrefix.data(), keyPrefix.size()) != 0) return;
+                if (std::memcmp(k.ptr + k.len - keySuffix.size(),
+                                keySuffix.data(), keySuffix.size()) != 0) {
+                    return;
+                }
                 eqChildren.emplace_back(std::string(k.ptr, static_cast<std::size_t>(k.len)), c);
             });
             for (const std::pair<std::string, Memory*>& kv : eqChildren) {
                 const std::string& key = kv.first;
-                if (!startsWith(key, std::string("(=[s(rec") + recCounter)
-                    || !endsWith(key, std::string(",") + zeroName + "])")) {
+                Memory* eqNode = kv.second;
+                // Check header-resident exprKey (skeletonInterner, never deloaded)
+                // and target existence BEFORE reloading eqNode from SSD.
+                const std::vector<std::string> ev = ce::getArgs(eqNode->exprKey());
+                if (ev.empty() || ev[0] != inductionVar) {
                     continue;
                 }
-
-                Memory* eqNode = kv.second;
-                if (eqNode == NULL) {
+                const std::vector<std::string> keyArgs = ce::getArgs(key);
+                if (keyArgs.size() < 2) {
+                    continue;
+                }
+                const std::string tempExpr = std::string("(=[") + keyArgs[0] + "," + zeroName + "])";
+                Memory* mbTarget = simpleMapStore.findChild(mb, tempExpr);
+                if (mbTarget == nullptr) {
                     continue;
                 }
 
@@ -630,22 +677,6 @@ void ProofGraphWriter::generateRawProofGraph(
                 // history line (D-573).
                 if (!inRegistry && !hasVacuousTruthAtMain(*eqNode, head)) continue;
 
-                std::vector<std::string> ev = ce::getArgs(eqNode->exprKey());
-                if (ev.empty() || ev[0] != inductionVar) {
-                    continue;
-                }
-
-                std::vector<std::string> keyArgs = ce::getArgs(key);
-                if (keyArgs.size() < 2) {
-                    continue;
-                }
-                const std::string recName = keyArgs[0];
-
-                const std::string tempExpr = std::string("(=[") + recName + "," + zeroName + "])";
-                Memory* mbTarget = simpleMapStore.findChild(mb, tempExpr);
-                if (mbTarget == NULL) {
-                    continue;
-                }
                 std::vector<std::vector<std::string> > stack;
                 std::set<ExpressionWithValidity> covered;
                 timedBuildStack(
@@ -655,38 +686,32 @@ void ProofGraphWriter::generateRawProofGraph(
             return std::vector<std::vector<std::string> >();
         };
 
-    auto checkInductionConditionStack = [&](const std::string& theorem,
+    auto checkInductionConditionStack = [&](Memory* mb,
+        const std::string& head,
+        const std::vector<std::string>& args0,
         const std::string& inductionVar,
         const std::string& recCounter) -> std::vector<std::vector<std::string> > {
-            std::vector< std::tuple<std::string, std::vector<std::string>, std::set<std::string> > > tempChain;
-            std::string head = ce::disintegrateImplication(theorem, tempChain, this->definitions.configurations());
-
-            std::vector<std::string> chain;
-            chain.reserve(tempChain.size());
-            for (std::size_t i = 0; i < tempChain.size(); ++i) chain.push_back(std::get<0>(tempChain[i]));
-
-            Memory* mb = &body;
-            for (std::size_t i = 0; i < chain.size(); ++i) {
-                Memory* child = simpleMapStore.findChild(mb, chain[i]);
-                if (child == NULL) return std::vector<std::vector<std::string> >();
-                mb = child;
-            }
-
-            std::vector<std::string> args0 = ce::getArgs(chain[0]);
-            if (args0.size() < 4) return std::vector<std::vector<std::string> >();
-            const std::string sName = args0[2];
+            if (mb == nullptr || args0.size() < 4) return std::vector<std::vector<std::string> >();
+            const std::string& sName = args0[2];
+            const std::string keyPrefix = std::string("(in2[rec") + recCounter;
+            const std::string keySuffix = inductionVar + "," + sName + "])";
 
             std::vector<std::pair<std::string, Memory*>> in2Children;
             simpleMapStore.forEachChild(mb, [&](const gl::StrSpan& k, Memory* c) {
+                if (c == nullptr) return;
+                if (k.len < static_cast<int32_t>(keyPrefix.size())
+                    || k.len < static_cast<int32_t>(keySuffix.size())) {
+                    return;
+                }
+                if (std::memcmp(k.ptr, keyPrefix.data(), keyPrefix.size()) != 0) return;
+                if (std::memcmp(k.ptr + k.len - keySuffix.size(),
+                                keySuffix.data(), keySuffix.size()) != 0) {
+                    return;
+                }
                 in2Children.emplace_back(std::string(k.ptr, static_cast<std::size_t>(k.len)), c);
             });
             for (const std::pair<std::string, Memory*>& kv : in2Children) {
-                const std::string& key = kv.first;
-                if (!startsWith(key, std::string("(in2[rec") + recCounter)) continue;
-                if (!endsWith(key, std::string("") + inductionVar + "," + sName + "])")) continue;
-
                 Memory* node = kv.second;
-                if (node == NULL) continue;
                 // The intLocalEncodedStatementsSet probe is a heap mirror
                 // (maintained at every mutation site — I-86) valid on
                 // deloaded/discharged nodes, but the nameMap lookup that
@@ -700,8 +725,14 @@ void ProofGraphWriter::generateRawProofGraph(
                     && node->intLocalEncodedStatementsSet.contains(
                         packStatementKey(locOrigId, NameMap::MAIN_ID));
                 // A vacuous closure leaves no goal statement, only the goal's
-                // history line (D-573).
-                if (!isLocalStatement && !hasVacuousTruthAtMain(*node, head)) continue;
+                // history line (D-573); a strong-step complement reductio
+                // settles the goal in its `__contradiction__!<head>` child.
+                const std::string contraKey = "__contradiction__" + gl::DefinitionExpansion::negate(head);
+                Memory* contraChild = simpleMapStore.findChild(node, contraKey);
+                const bool hasStepReductio = contraChild != nullptr
+                    && proofReconstructor.contradictionLbHoldsRecord(*contraChild,
+                        ExpressionWithValidity(head, "main"));
+                if (!isLocalStatement && !hasVacuousTruthAtMain(*node, head) && !hasStepReductio) continue;
 
                 std::vector<std::vector<std::string> > stack;
                 std::set<ExpressionWithValidity> covered;
@@ -720,30 +751,12 @@ void ProofGraphWriter::generateRawProofGraph(
     // stays with the block where the rule fired). The chapter corresponds to
     // the typing sub-proof that gates induction promotion in updateGlobal.
     // See docs/agentic_swdd/induction_typing_plan.md.
-    auto inductionTypingStack = [&](const std::string& theorem,
-        const std::string& inductionVar,
-        const std::string& /*recCounter*/) -> std::vector<std::vector<std::string> > {
-            std::vector< std::tuple<std::string, std::vector<std::string>, std::set<std::string> > > tempChain;
-            (void)ce::disintegrateImplication(theorem, tempChain, this->definitions.configurations());
-
-            std::vector<std::string> chain;
-            chain.reserve(tempChain.size());
-            for (std::size_t i = 0; i < tempChain.size(); ++i) chain.push_back(std::get<0>(tempChain[i]));
-
-            Memory* mb = &body;
-            for (std::size_t i = 0; i < chain.size(); ++i) {
-                Memory* child = simpleMapStore.findChild(mb, chain[i]);
-                if (child == NULL) return std::vector<std::vector<std::string> >();
-                mb = child;
-            }
-
-            // Anchor N slot (args[0] of the anchor expression in chain[0])
-            std::vector<std::string> args0 = ce::getArgs(chain[0]);
-            if (args0.empty()) return std::vector<std::vector<std::string> >();
-            const std::string nName = args0[0];
-
+    auto inductionTypingStack = [&](Memory* mb,
+        const std::vector<std::string>& args0,
+        const std::string& inductionVar) -> std::vector<std::vector<std::string> > {
+            if (mb == nullptr || args0.empty()) return std::vector<std::vector<std::string> >();
             const std::string typingGoal =
-                std::string("(in[") + inductionVar + "," + nName + "])";
+                std::string("(in[") + inductionVar + "," + args0[0] + "])";
 
             std::vector<std::vector<std::string> > stack;
             std::set<ExpressionWithValidity> covered;
@@ -823,10 +836,21 @@ void ProofGraphWriter::generateRawProofGraph(
                 || exportTheoremUsage.hasPublication(name))
             && "generateRawProofGraph: a walked chapter's theorem was published");
 
+        // Reset per-theorem parent tracking before dispatching chapter walks.
+        currentParentMb = nullptr;
         // Weak and strong induction share the triad's three chapters; only
         // the step chapter's hypothesis row differs (D-500).
         if (method == "induction" || method == "strong induction") {
             auto cacheIt = cachedProofStacks.find(name);
+            if (cacheIt != cachedProofStacks.end()) {
+                releaseRetainedParent();
+            }
+            std::string indHead;
+            std::string indChain0;
+            std::vector<std::string> indArgs0;
+            Memory* indMb = (cacheIt != cachedProofStacks.end())
+                ? nullptr
+                : resolveTheoremChain(name, indHead, indChain0, &indArgs0);
 
             // Chapter order: typing first, then check_zero, then
             // check_induction_condition. Typing is the gate — it establishes
@@ -835,23 +859,26 @@ void ProofGraphWriter::generateRawProofGraph(
             // (chapter index `idx`) so the verifier pairs the induction row
             // with index `idx` and its two siblings at `idx+1`, `idx+2`.
             std::vector<std::vector<std::string> > stT =
-                (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack2 : inductionTypingStack(name, var, recCtr);
+                (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack2 : inductionTypingStack(indMb, indArgs0, var);
             writeStackIndexed(idx, "induction_typing", name, stT);
             mapping << name << '\t' << methodOrig << '\t' << var << '\n';
             ++idx;
 
             std::vector<std::vector<std::string> > st0 =
-                (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack0 : checkZeroStack(name, var, recCtr);
+                (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack0 : checkZeroStack(indMb, indHead, indArgs0, var, recCtr);
             writeStackIndexed(idx, "check_zero", name, st0);
             ++idx;
 
             std::vector<std::vector<std::string> > st1 =
-                (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack1 : checkInductionConditionStack(name, var, recCtr);
+                (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack1 : checkInductionConditionStack(indMb, indHead, indArgs0, var, recCtr);
             writeStackIndexed(idx, "check_induction_condition", name, st1);
             ++idx;
         }
         else if (method == "single chapter proof") {
             auto cacheIt = cachedProofStacks.find(name);
+            if (cacheIt != cachedProofStacks.end()) {
+                releaseRetainedParent();
+            }
             std::vector<std::vector<std::string> > st =
                 (cacheIt != cachedProofStacks.end()) ? cacheIt->second.stack0 : singleChapterStack(name);
             writeStackIndexed(idx, "single_chapter_proof", name, st);
@@ -870,12 +897,14 @@ void ProofGraphWriter::generateRawProofGraph(
             ++idx;
         }
         else if (method == "debug") {
+            releaseRetainedParent();
             std::vector<std::vector<std::string> > st = debugStack(name);
             writeStackIndexed(idx, "debug", name, st);
             mapping << name << '\t' << methodOrig << '\t' << var << '\n';
             ++idx;
         }
         else if (method == "reformulated statement") {
+            releaseRetainedParent();
             std::vector<std::vector<std::string> > st;
             st.push_back(std::vector<std::string>());
             st.back().push_back(name);
@@ -888,6 +917,7 @@ void ProofGraphWriter::generateRawProofGraph(
             ++idx;
         }
         else if (method == "incubator back reformulation") {
+            releaseRetainedParent();
             std::vector<std::vector<std::string>> st;
             st.push_back(std::vector<std::string>());
             st.back().push_back(name);
@@ -900,6 +930,7 @@ void ProofGraphWriter::generateRawProofGraph(
             ++idx;
         }
         else if (method == "or theorem") {
+            releaseRetainedParent();
             std::vector<std::vector<std::string>> st;
             st.push_back(std::vector<std::string>());
             st.back().push_back(name);
@@ -914,6 +945,7 @@ void ProofGraphWriter::generateRawProofGraph(
             ++idx;
         }
         else if (method == "or elimination") {
+            releaseRetainedParent();
             // Pre-split merge chapter: one fabricated row citing the two
             // guard variants (the row's aux slots) plus the licensing or
             // theorem (the seam's citation ledger — a registered merge
@@ -937,6 +969,7 @@ void ProofGraphWriter::generateRawProofGraph(
             ++idx;
         }
         else {
+            releaseRetainedParent();
             std::vector<std::vector<std::string> > empty;
             writeStackIndexed(idx, "unknown", name, empty);
             mapping << name << '\t' << methodOrig << '\t' << var << '\n';
@@ -955,11 +988,34 @@ void ProofGraphWriter::generateRawProofGraph(
         // for the next raw rebind — and on the extent path it has no named file
         // set at all — so the v3 release walk would be wrong on both counts.
         const auto releaseStarted = FrameClock::now();
-        for (Memory* lb : exportReloaded) lb->releaseStaticBlocksDispatch();
+        const bool hasNext = (i + 1 < theoremList.size());
+        const bool canRetain = hasNext && currentParentMb != nullptr
+            && gl::ramBudget().freeBytes() > gl::ramBudget().limitBytes() / 4;
+        if (retainedParentMb != nullptr && (!canRetain || retainedParentMb != currentParentMb)) {
+            retainedParentMb->releaseStaticBlocksDispatch();
+            retainedParentMb = nullptr;
+        }
+        bool currentParentInReloads = false;
+        for (Memory* lb : exportReloaded) {
+            if (canRetain && lb == currentParentMb) {
+                currentParentInReloads = true;
+                continue;
+            }
+            lb->releaseStaticBlocksDispatch();
+        }
         exportReloaded.clear();
+        if (currentParentInReloads) {
+            retainedParentMb = currentParentMb;
+        }
         releaseSeconds += frameSecondsSince(releaseStarted);
         ++releasedTheorems;
     }
+    releaseRetainedParent();
+    proofReconstructor.clearCaches();
+    const unsigned exportScratchSlot = (gl::WorkerContext::coreId() >= 0)
+        ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : genScratchArenas().slotCount() - 1;
+    genScratchArenas().forSlot(exportScratchSlot).releaseAll();
     g_exportReloadSink = nullptr;
     mapping.close();
 

@@ -9,7 +9,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <mutex>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace gl {
@@ -43,9 +46,9 @@ namespace gl {
     ///
     /// The ONLY shared mutable state is the primary handle plus the file-size
     /// high-water, touched under `mutex_` on `open` / `close` / `preallocate`
-    /// / `grow` and on a thread's FIRST I/O (to register its per-thread
-    /// handle). It is NEVER touched on the byte-copy path of a stable-size
-    /// re-dump, which is the whole point.
+    /// / `grow` / `shrink` and on a thread's FIRST I/O (to register its
+    /// per-thread handle). It is NEVER touched on the byte-copy path of a
+    /// stable-size re-dump, which is the whole point.
     ///
     /// **Failure policy (Rule 19).** Every I/O failure, short transfer, or
     /// growth failure asserts loudly naming the actionable knob — a failed
@@ -134,6 +137,20 @@ namespace gl {
         /// @param newSize Target logical size in bytes; >= current `fileSize()`.
         void grow(int64_t newSize);
 
+        /// @brief Truncate the file's logical size down to `newSize`.
+        ///
+        /// @details
+        /// Called after slab coalescing retracts the allocator's high-water
+        /// below the chunk-rounded file end. Truncates the underlying OS file
+        /// and credits the released bytes back to `DeloadDiskBudget`. Asserts
+        /// `0 <= newSize <= fileSize()`, that the file is open, and that the OS
+        /// truncation succeeded (Rule 19). Calling with `newSize == fileSize()`
+        /// is a no-op. Under `mutex_`.
+        ///
+        /// @param newSize Target logical size in bytes; `0 <= newSize <= fileSize()`.
+        /// @return Nothing.
+        void shrink(int64_t newSize);
+
         /// @brief Positioned write: place `len` bytes from `buf` at `offset`.
         ///
         /// @details
@@ -164,8 +181,8 @@ namespace gl {
         void readAt(int64_t offset, void* buf, int64_t len);
 
         /// @brief The file's current logical size.
-        /// @return The size set by the last `preallocate` / `grow`; 0 before
-        ///         any sizing.
+        /// @return The size set by the last `preallocate` / `grow` / `shrink`;
+        ///         0 before any sizing.
         int64_t fileSize() const;
 
         /// @brief The open file's path.
@@ -228,20 +245,21 @@ namespace gl {
     /// the LB's image, so an LB's ~6x growth over a batch is ~3 class
     /// promotions — a handful of allocator touches per LB across the whole run.
     ///
-    /// **Why slabs over a best-fit in-file heap or an append log.** A best-fit
-    /// heap degenerates into external fragmentation + its own compaction pass;
-    /// an append log rewrites a fresh tail every eviction and grows the file to
-    /// Σ(all evictions × image), forcing multi-GiB compaction — the thick I/O
-    /// the extent design bounds. O(1) power-of-two slabs with in-place re-dump
-    /// give zero steady-state file growth and no external fragmentation, at a
-    /// bounded <= 2x internal slack per slab.
+    /// **Why power-of-two slabs with coalescing free spans.** Power-of-two
+    /// slab classes let stable or shrinking re-dumps overwrite in place with
+    /// zero allocator traffic, while coalescing and splitting returned spans
+    /// avoids stranding lower-class holes across lockstep promotions. A best-fit
+    /// span search reuses (and splits when larger) returned spans, and trailing
+    /// frees retract `highWater_` directly so trailing chunks can be shrunk.
     ///
-    /// **Allocation.** A free-list hit reuses a returned slab's offset; a miss
-    /// bump-allocates from the high-water. **Free** returns the slab's offset
-    /// to its class free-list (at LB discharge, when the LB flips Raw->Canonical
-    /// and never raw-reloads again). **reset** recycles all offsets from 0 (the
-    /// batch-start purge). The file grow that a bump past the file's end
-    /// implies is the WIRING's job (`PositionedFile::grow`); this allocator is
+    /// **Allocation.** A best-fit free-span search reuses (and splits when larger)
+    /// a returned extent span; a miss bump-allocates from the high-water.
+    /// **Free** coalesces the returned slab with adjacent free spans, retracts
+    /// `highWater_` when the trailing span is freed, and inserts non-trailing
+    /// spans into the free maps (on class promotion or LB discharge).
+    /// **reset** recycles all offsets from 0 (the batch-start purge). The file
+    /// grow/shrink that a high-water move implies is the WIRING's job
+    /// (`PositionedFile::grow` / `PositionedFile::shrink`); this allocator is
     /// pure offset bookkeeping so it is unit-testable in isolation.
     ///
     /// **Concurrency.** All mutating entry points take `mutex_`. In production
@@ -250,8 +268,8 @@ namespace gl {
     /// re-dump never calls it).
     ///
     /// @invariant `allocatedBytes()` == Σ class sizes of currently-live slabs;
-    ///            `highWaterBytes()` is monotone within one epoch and returns
-    ///            to 0 on `reset`.
+    ///            `highWaterBytes()` returns to 0 when all slabs are freed or
+    ///            on `reset`.
     /// @see `PositionedFile`, `D-195`.
     class ExtentAllocator {
     public:
@@ -263,7 +281,7 @@ namespace gl {
         ///
         /// @details
         /// The base class size (the k=0 class) equals `blockBytes`; every
-        /// class is `blockBytes << k`. Clears free-lists, high-water, and the
+        /// class is `blockBytes << k`. Clears free spans, high-water, and the
         /// live accounting. Asserts `blockBytes > 0`.
         ///
         /// @param blockBytes The pool block size (256 KiB in production).
@@ -273,44 +291,51 @@ namespace gl {
         ///
         /// @details
         /// Rounds `bytes` up to a whole number of blocks, then to the next
-        /// power-of-two block multiple — that class. Reuses a free-list offset
-        /// for the class if one exists, else bump-allocates from the
-        /// high-water. Adds the class size to `allocatedBytes()`. `bytes == 0`
-        /// still yields the minimum (k=0) slab. Asserts `bytes >= 0` and the
-        /// allocator initialized. Under `mutex_`.
+        /// power-of-two block multiple — that class. Searches the coalesced free
+        /// spans for the smallest free span at least `classBytes` (splitting off
+        /// any trailing remainder back into the free maps), else bump-allocates
+        /// from the high-water. Adds the class size to `allocatedBytes()`.
+        /// `bytes == 0` still yields the minimum (k=0) slab. Asserts `bytes >= 0`
+        /// and the allocator initialized. Under `mutex_`.
         ///
         /// @param bytes The image size to hold (header + payload); >= 0.
         /// @return The slab's offset and its class capacity.
         SlabAllocation allocSlab(int64_t bytes);
 
-        /// @brief Return a slab to its class free-list.
+        /// @brief Return a slab, coalesce with adjacent free spans, and retract
+        ///        the trailing high-water when freed.
         ///
         /// @details
-        /// The slab's offset becomes reusable by a later `allocSlab` of the
-        /// same class. Subtracts the class size from `allocatedBytes()`.
-        /// Asserts `classBytes` is a power-of-two block multiple and the
-        /// allocator initialized. Does NOT shrink the file or the high-water
-        /// (slack is reclaimed only by `reset`). Under `mutex_`.
+        /// Merges `[offset, offset + classBytes)` with any contiguous free
+        /// neighbor on the left or right. If the merged span reaches
+        /// `highWater_`, retracts `highWater_` to the merged start; otherwise
+        /// records the merged span in the free maps. Subtracts the class size
+        /// from `allocatedBytes()`. Asserts valid offset/class alignment, range,
+        /// no overlap with existing free spans, and allocator initialized. Under
+        /// `mutex_`.
         ///
         /// @param offset     The slab offset returned by `allocSlab`.
         /// @param classBytes The slab's class capacity (from the allocation).
+        /// @return Nothing.
         void freeSlab(int64_t offset, int64_t classBytes);
 
-        /// @brief Clear all free-lists and reset the high-water to 0.
+        /// @brief Clear all free spans and reset the high-water to 0.
         ///
         /// @details
         /// The batch-start purge: after `reset`, offsets recycle from 0, so a
         /// batch always starts with a deterministic empty extent. Keeps the
         /// block granularity. Under `mutex_`.
+        ///
+        /// @return Nothing.
         void reset();
 
         /// @brief Σ class sizes of currently-live slabs (live + internal slack).
         /// @return `extentAllocatedBytes` — the allocated-side telemetry.
         int64_t allocatedBytes() const;
 
-        /// @brief The bump high-water: the max file bytes the allocations imply.
-        /// @return The offset one past the highest bump-allocated slab; feeds
-        ///         the file-grow decision and `extentFileBytes` telemetry.
+        /// @brief The byte offset one past the highest live slab (or 0 when none).
+        /// @return The offset one past the highest live slab; feeds the file
+        ///         grow/shrink decisions and `extentFileBytes` telemetry.
         int64_t highWaterBytes() const;
 
         /// @brief The slab class capacity that would hold `bytes` (no allocation).
@@ -334,7 +359,8 @@ namespace gl {
         int64_t blockBytes_ = 0;
         int64_t highWater_ = 0;
         int64_t allocatedBytes_ = 0;
-        std::vector<std::vector<int64_t>> freeLists_;   // indexed by class index
+        std::map<int64_t, int64_t> freeByOffset_;            // offset -> spanBytes
+        std::set<std::pair<int64_t, int64_t>> freeBySize_;   // (spanBytes, offset)
     };
 
 }

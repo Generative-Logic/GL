@@ -710,6 +710,8 @@ Compilation installs no runtime rules. Ordinary disintegration of a unary implic
 
 **D-468 exception.** A configured definition whose whole body is one implication and whose head does not mention every variable its premise binds (`primeseq`: `P(i)=x` implies `prime(x)`, the index `i` absent from the head) has no binder-covering contrapositive: the reversed rule would leave that variable unbound. `compiler/supporting_rule_compiler.cpp`, `isContrapositionUncoveredDefinition`, recognizes it before grouping or direct reversal; "configured" is `expressionsFromConfig` membership, so generated implication compacts of the same shape keep the coverage assert. The forward rule remains installed; no reversed rule is prepared.
 
+**Self-reversing implication exception ([D-1081](../40_decisions.md#d-1081)).** A single-premise implication whose negated head equals its premise (`A => !A` or `!A => A`, such as `empty` or `emptyRelation`) has itself as its contrapositive. Preparing a reversal adds no new rule, and compiling the reversal of a configured public definition whose whole body is that implication ([D-349](../40_decisions.md#d-349)) deduplicates back to the public definition name instead of an `implication<N>` compact. `compiler/supporting_rule_compiler.cpp`, `SupportingRuleCompiler::isContrapositionSelfReversal`, skips it before grouping or direct reversal; the forward rule remains installed.
+
 ---
 
 <!-- GL-PAGE-FOOTER -->

@@ -8,7 +8,101 @@
 #include "canonicalizer.hpp"
 #include "scope_syntax.hpp"
 #include "../compiler/definition_expansion.hpp"
+#include "../memory_infra/replacement_key_index.hpp"
+#include "../proof/worker_context.hpp"
+#include <cassert>
+#include <cstdint>
+#include <cstring>
 namespace gl {
+
+/// @brief Return the scratch-arena slot index for the current worker or single-threaded fallback.
+/// @details Uses `WorkerContext::coreId()` when non-negative, otherwise selects `slotCount - 1`.
+/// @param slotCount Total arena slots on the tier (positive).
+/// @return Zero-based slot index.
+/// @invariant Mints and allocates nothing.
+GL_FORCEINLINE unsigned workerScratchSlot(unsigned slotCount) noexcept {
+    return gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : slotCount - 1;
+}
+
+/// @brief Return the scratch arena on the general tier bound to the active worker slot.
+/// @details Uses `WorkerContext::coreId()` when running on a worker thread, or the final reserved slot single-threaded (`D-163`).
+/// @return Borrowed per-worker `ScratchArena` in `genScratchArenas()`.
+/// @invariant Mints and allocates nothing.
+/// @see workerStringScratch, genScratchArenas.
+GL_FORCEINLINE ScratchArena& workerGenScratch() {
+    return genScratchArenas().forSlot(workerScratchSlot(genScratchArenas().slotCount()));
+}
+
+/// @brief Return the scratch arena on the string tier bound to the active worker slot.
+/// @details Uses `WorkerContext::coreId()` when running on a worker thread, or the final reserved slot single-threaded (`D-163`).
+/// @return Borrowed per-worker `ScratchArena` in `scratchArenas()`.
+/// @invariant Mints and allocates nothing.
+/// @see workerGenScratch, scratchArenas.
+GL_FORCEINLINE ScratchArena& workerStringScratch() {
+    return scratchArenas().forSlot(workerScratchSlot(scratchArenas().slotCount()));
+}
+
+/// @brief Whether @p scope or any ancestor is already wiped or queued for wiping.
+/// @details Walks `nameMap.parentOf` upward testing `intValidityNamesToFilter` and `pendingWipeScopes`.
+/// @param body  Owning logic block holding the validity forest and wipe sets.
+/// @param scope Scope identifier to inspect (`0` returns `false`).
+/// @return True when @p scope or an ancestor appears in either closed set.
+/// @invariant Pure read; allocates and mints nothing.
+/// @see ImplicationSubproofs::scopeClosedOrQueued, IfScopeIdentity::collectOpenIfScopes.
+inline bool scopeClosedOrQueued(const Memory& body, NameId scope) {
+    for (NameId s = scope; s != 0; s = body.nameMap.parentOf(s))
+        if (body.intValidityNamesToFilter.contains(s) || body.pendingWipeScopes.contains(s)) return true;
+    return false;
+}
+
+/// @brief Append `count` packed `StatementKey` values from @p keyAt into @p ordered in decoded `(template, scope)` order.
+/// @details Fast-paths `count <= 1` without allocating sort temporaries; otherwise sorts ordinal indices `[0, count)` via `ChunkSortedOrdinals` comparing decoded template or statement text (`nameMap` when @p statements is true, `templateInterner` otherwise) then `nameMap.decodeView(validity)` under `compareSpans`.
+/// @tparam KeyAt Callable `int64_t(int32_t index)` returning the unsorted packed key at `index`.
+/// @param mb         Owning block providing `templateInterner` and `nameMap`.
+/// @param arena      General-tier scratch arena hosting temporary sort ordinals (byte-bump storage reclaimed on return; page-tier @p ordered storage unaffected).
+/// @param count      Number of unsorted keys supplied by @p keyAt (non-negative, asserted).
+/// @param keyAt      Indexed accessor over `[0, count)`.
+/// @param ordered    Output vector appended in ascending canonical decoded `(template, scope)` order.
+/// @param statements True to decode `orig` from `mb.nameMap` instead of `mb.templateInterner`.
+/// @return Nothing.
+/// @invariant Deterministic (`I-84`); zero heap allocations; mints nothing.
+template <typename KeyAt>
+inline void sortTemplateKeysDecoded(const Memory& mb, ScratchArena& arena, int32_t count,
+        KeyAt&& keyAt, PagedVector<int64_t>& ordered, bool statements = false) {
+    assert(count >= 0 && "sortTemplateKeysDecoded: expected non-negative count");
+    if (count <= 1) {
+        if (count == 1) ordered.push_back(keyAt(0));
+        return;
+    }
+    ScratchScope sortScope(arena);
+    const auto decodeOrig = [&](NameId id) {
+        return statements ? mb.nameMap.decodeView(id) : mb.templateInterner.decodeView(id);
+    };
+    const auto less = [&](int32_t a, int32_t b) {
+        const StatementKey ka = Codec<StatementKey>::decode(keyAt(a));
+        const StatementKey kb = Codec<StatementKey>::decode(keyAt(b));
+        const int c = compareSpans(decodeOrig(ka.orig), decodeOrig(kb.orig));
+        return c != 0 ? c < 0 : compareSpans(mb.nameMap.decodeView(ka.validity),
+            mb.nameMap.decodeView(kb.validity)) < 0;
+    };
+    ChunkSortedOrdinals<decltype(less)> order(arena, count, 0, less);
+    for (int32_t i = 0; i < count; ++i) ordered.push_back(keyAt(order.next()));
+}
+
+/// @brief Append packed `StatementKey` entries from @p unsorted into @p ordered in decoded `(template, scope)` order.
+/// @details Convenience overload forwarding `(unsorted.size(), [&](int32_t i) { return unsorted[i]; })` to the indexed `sortTemplateKeysDecoded` template.
+/// @param mb         Owning block providing `templateInterner` and `nameMap`.
+/// @param arena      General-tier scratch arena hosting temporary sort ordinals.
+/// @param unsorted   Input vector of packed `StatementKey` values.
+/// @param ordered    Output vector appended in ascending decoded `(template, scope)` order.
+/// @param statements True to decode `orig` from `mb.nameMap` instead of `mb.templateInterner`.
+/// @return Nothing.
+/// @invariant Deterministic (`I-84`); zero heap allocations; mints nothing.
+inline void sortTemplateKeysDecoded(const Memory& mb, ScratchArena& arena,
+        const PagedVector<int64_t>& unsorted, PagedVector<int64_t>& ordered, bool statements = false) {
+    sortTemplateKeysDecoded(mb, arena, unsorted.size(), [&](int32_t i) { return unsorted[i]; }, ordered, statements);
+}
 /// @brief Match admission and source templates against complete canonical scope views.
 /// @details Owns canonical text, template projection and matching operations without
 /// changing source-record ownership or the target-scope comparison contract.
@@ -38,7 +132,7 @@ inline bool integrationValueSeenAtScope(Memory& mb,const ArenaIntegrationMap& en
 /// @details The peer outlives this matcher; derived indices remain on Memory.
 /// @param canonicalizer Scope initialization and complete class-view operations.
 /// @return Constructed canonical template matcher.
-CanonicalTemplateMatcher(Canonicalizer& canonicalizer);
+CanonicalTemplateMatcher(Canonicalizer& canonicalizer) : canonicalizer(canonicalizer) {}
 
 /// @brief Canonicalize fixed admission arguments without binding placeholders.
         /// @details Mixed chains identify fixed names with u_; already renamed
@@ -66,13 +160,20 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
             const StrSpan* key, int32_t keyN, const StrSpan* remainingArgs, int32_t remN,
             NameId canonicalScope, ScratchArena& sArena, StrSpan* outChain,
             StrSpan* outRemaining, bool& excludedAnchor,
-            const StrReplacement* substitutions = nullptr, int32_t substitutionN = 0) {
+            const StrReplacement* substitutions = nullptr, int32_t substitutionN = 0,
+            const ReplacementKeyIndex* subIndex = nullptr) {
             assert(canonicalScope != 0);
             assert(keyN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
                 && remN <= ExecutionParameters::MAX_ADMISSION_REM_ARGS);
-            canonicalizer.initializeCanonicalScope(mb, canonicalScope);
+            if (substitutions == nullptr || substitutionN == 0) {
+                canonicalizer.initializeCanonicalScope(mb, canonicalScope);
+            }
             const auto representativeOf = [&](StrSpan name) {
                 if (substitutions != nullptr) {
+                    if (subIndex != nullptr) {
+                        const int32_t idx = subIndex->find(name);
+                        return idx >= 0 ? substitutions[idx].value : name;
+                    }
                     for (int32_t i = 0; i < substitutionN; ++i)
                         if (equalSpans(name, substitutions[i].key)) return substitutions[i].value;
                     return name;
@@ -87,12 +188,8 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
             const auto fixedArgument = [&](StrSpan token) {
                 if (startsWithSpan(token, "u_", 2)) return true;
                 if (prefixedChain || equalSpans(token, StrSpan("marker", 6))) return false;
-                for (int32_t r = 0; r < remN; ++r)
-                    if (equalSpans(token, remainingArgs[r])) return true;
-                bool numbered = !token.empty();
-                for (int32_t i = 0; i < token.len; ++i)
-                    if (token[i] < '0' || token[i] > '9') numbered = false;
-                return !numbered;
+                if (spanListContains(remainingArgs, remN, token)) return true;
+                return !isDecimalSpan(token);
             };
             StrSpan canonicalKey[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
             StrSpan canonicalRemaining[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
@@ -105,15 +202,15 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
                 if (!text.empty() && text[0] == '!') text = StrSpan(text.ptr + 1, text.len - 1);
                 if (!startsWithSpan(text, "(Anchor", 7)) continue;
                 forEachSubstitutionToken(text, [&](StrSpan token) {
-                    const bool prefixed = startsWithSpan(token, "u_", 2);
-                    const StrSpan name = prefixed ? StrSpan(token.ptr + 2, token.len - 2) : token;
+                    const StrSpan name = stripUPrefixSpan(token);
                     if (fixedArgument(token) && !equalSpans(name, representativeOf(name))) excludedAnchor = true;
                 });
             }
-            const int32_t canonicalBucket = excludedAnchor ? 0 : mb.canonicalEquivalenceClassesMap.lookup(canonicalScope);
+            const int32_t canonicalBucket = excludedAnchor ? 0
+                : ((substitutions != nullptr && substitutionN != 0) ? 1
+                    : mb.canonicalEquivalenceClassesMap.lookup(canonicalScope));
             if (!excludedAnchor && (substitutionN != 0
                 || (canonicalBucket != 0 && mb.canonicalEquivalenceClassesMap.runLen(canonicalBucket) != 0))) {
-                assert(keyN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS && remN <= ExecutionParameters::MAX_ADMISSION_REM_ARGS);
                 // Bare arguments in a mixed u_-prefixed chain are bound
                 // variables. In an already renamed chain, remainingArgs
                 // identifies the concrete arguments. Keep that distinction
@@ -123,17 +220,10 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
                     StrReplacement pairs[ExecutionParameters::MAX_ARITY];
                     int32_t pairN = 0;
                     forEachSubstitutionToken(key[i], [&](StrSpan token) {
-                        const bool prefixed = startsWithSpan(token, "u_", 2);
-                        if (!fixedArgument(token)) return;
-                        for (int32_t p = 0; p < pairN; ++p)
-                            if (equalSpans(pairs[p].key, token)) return;
-                        const StrSpan original = prefixed ? StrSpan(token.ptr + 2, token.len - 2) : token;
-                        const StrSpan representative = representativeOf(original);
-                        char* text = sArena.allocBytes(representative.len + 2);
-                        text[0] = 'u'; text[1] = '_';
-                        std::memcpy(text + 2, representative.ptr, representative.len);
+                        if (!fixedArgument(token) || replacementPairsContainKey(pairs, pairN, token)) return;
+                        const StrSpan representative = representativeOf(stripUPrefixSpan(token));
                         assert(pairN < ExecutionParameters::MAX_ARITY);
-                        pairs[pairN++] = {token, StrSpan(text, representative.len + 2)};
+                        pairs[pairN++] = {token, StrSpan(uPrefixScratch(sArena, representative))};
                     });
                     canonicalKey[i] = StrSpan(replaceKeysScratch(sArena, key[i], pairs, pairN));
                 }
@@ -141,10 +231,7 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
                     const StrSpan canonical = representativeOf(remainingArgs[i]);
                     canonicalRemaining[i] = StrSpan(ScratchString::copyFrom(sArena, canonical.ptr, canonical.len));
                 }
-                std::sort(canonicalRemaining, canonicalRemaining + remN,
-                    [](StrSpan a, StrSpan b) { return compareSpans(a,b) < 0; });
-                remN = static_cast<int32_t>(std::unique(canonicalRemaining, canonicalRemaining + remN,
-                    [](StrSpan a, StrSpan b) { return equalSpans(a,b); }) - canonicalRemaining);
+                remN = sortUniqueSpans(canonicalRemaining, remN);
                 key = canonicalKey; remainingArgs = canonicalRemaining;
                 renameRemainingArgs = remainingArgs;
                 renameRemainingN = remN;
@@ -159,7 +246,7 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
                         for (int32_t i = 0; i < keyN && !present; ++i)
                             forEachSubstitutionToken(key[i], [&](StrSpan token) {
                                 if (startsWithSpan(token, "u_", 2)
-                                    && equalSpans(StrSpan(token.ptr + 2, token.len - 2), remainingArgs[r])) present = true;
+                                    && equalSpans(stripUPrefixSpan(token), remainingArgs[r])) present = true;
                             });
                         if (present) renameRemaining[renameRemainingN++] = remainingArgs[r];
                     }
@@ -188,18 +275,20 @@ inline int32_t canonicalAdmissionChain(Memory& mb,
         /// @param key Stable logical record key.
         /// @param scope Effective scope of the record.
         /// @param text Expression or marked template to index.
+        /// @param refreshExisting True to promote already-present token edges to head.
         /// @return Nothing.
 inline void indexCanonicalText(CanonicalUseIndex& index, int64_t key,
-                                       NameId scope, StrSpan text) {
+                                       NameId scope, StrSpan text,
+                                       bool refreshExisting = false) {
             index.remember(key);
             StrSpan literalGoal, body;
             if (gl::ScopeSyntax::splitSubproofPayload(text,literalGoal,body)) text=body;
 
-            if (!text.empty() && !containsSpan(text, StrSpan("[", 1))) index.add(key, scope, text);
+            if (!text.empty() && !containsSpan(text, StrSpan("[", 1))) index.add(key, scope, text, refreshExisting);
             forEachSubstitutionToken(text, [&](StrSpan token) {
-                index.add(key, scope, token);
+                index.add(key, scope, token, refreshExisting);
                 if (startsWithSpan(token, "u_", 2) && token.len > 2)
-                    index.add(key, scope, StrSpan(token.ptr + 2, token.len - 2));
+                    index.add(key, scope, StrSpan(token.ptr + 2, token.len - 2), refreshExisting);
             });
         }
 
@@ -256,53 +345,325 @@ inline ScratchString canonicalAdmissionText(Memory& mb, StrSpan text, NameId sco
                 ScratchArena& arena, bool prefixed = false, StrSpan protect = StrSpan()) {
             assert(scope != 0);
             const ScratchString owned = ScratchString::copyFrom(arena, text.ptr, text.len);
-            text = StrSpan(owned);
-            StrSpan literalGoal, payload;
-            if (gl::ScopeSyntax::splitSubproofPayload(text,literalGoal,payload)) {
-                const ScratchString normalized = canonicalAdmissionText(mb,payload,scope,arena,prefixed,protect);
-                const StrSpan normalizedText(normalized);
-                const int32_t prefix = static_cast<int32_t>(payload.ptr-text.ptr);
-                char* bytes=arena.allocBytes(prefix+normalizedText.len);
-                std::memcpy(bytes,text.ptr,prefix);
-                std::memcpy(bytes+prefix,normalizedText.ptr,normalizedText.len);
-                return ScratchString::wrap(arena,bytes,prefix+normalizedText.len);
-            }
-
             canonicalizer.initializeCanonicalScope(mb, scope);
-            StrSpan body = text;
-            if (!body.empty() && body[0] == '!') body = StrSpan(body.ptr + 1, body.len - 1);
-            if (startsWithSpan(body, "(Anchor", 7) || startsWithSpan(body, "Anchor", 6)) return owned;
             const int32_t bucket = mb.canonicalEquivalenceClassesMap.lookup(scope);
-            if (bucket == 0) return owned;
+            if (bucket == 0 || mb.canonicalEquivalenceClassesMap.runLen(bucket) == 0) return owned;
+            bool changed = false;
+            const StrSpan result = canonicalAdmissionTextPrepared(
+                mb, StrSpan(owned), scope, arena, prefixed, protect, changed);
+            return changed ? ScratchString::wrap(arena, const_cast<char*>(result.ptr), result.len) : owned;
+        }
+
+/// @brief Whether an integration goal is one of the block's retired
+        ///        hypothesis goals.
+        ///
+        /// @details
+        /// A weak step block whose usefulness test found its hypothesis dead
+        /// (`Memory::hypothesisRetired`) keeps the hypothesis's own goals in
+        /// `Memory::hypothesisOwnGoalIds`: the premises of its one instance
+        /// that are not keys on the block's chain, and their marked forms. An
+        /// instruction, park or marker preparation whose original goal is one
+        /// of them serves only the dead hypothesis and takes no fill. The goal
+        /// is compared literally first, then through the complete class view
+        /// at @p scope (`canonicalAdmissionText` of both sides), since a class
+        /// re-key may have respelled the instruction's goal. In a block
+        /// without a retired hypothesis the answer is false after one flag
+        /// test; the check itself has the runtime scope
+        /// `RETIRED_HYPOTHESIS_GOAL`.
+        ///
+        /// @param mb    The owning block.
+        /// @param goal  The instruction's original goal text (non-empty).
+        /// @param scope The scope the instruction lives at (registered).
+        /// @return True iff the block's hypothesis is retired and @p goal
+        ///         equals one of its own goals up to the classes at @p scope.
+        /// @invariant Mints into no interner and writes no statement, rule or
+        ///            admission record. The class read initializes @p scope's
+        ///            canonical classes when they were never built
+        ///            (`Canonicalizer::initializeCanonicalScope`), which may
+        ///            stage a subproof recheck; scopes are initialized at their
+        ///            creation, so this is rare. Heap-free (the slot's string
+        ///            scratch, released on return).
+        /// @see InductionUsefulness::retireDeadHypothesis,
+        ///      AdmissionMemory::route3BaseGatesRefuse.
+inline bool retiredHypothesisGoal(Memory& mb, StrSpan goal, NameId scope) {
+            if (!mb.hypothesisRetired) return false;
+            RT_SCOPE_HERE("RETIRED_HYPOTHESIS_GOAL");
+            assert(goal.len > 0 && scope != 0 && "retiredHypothesisGoal: a goal at a registered scope");
+            for (int32_t i = 0; i < mb.hypothesisOwnGoalCount; ++i)
+                if (equalSpans(mb.nameMap.decodeView(mb.hypothesisOwnGoalIds[i]), goal)) return true;
+            ScratchArena& strings = workerStringScratch();
+            ScratchScope frame(strings);
+            // Owned copies: the canonical reads below initialize the scope's
+            // classes, and the caller's span may alias an interner.
+            const ScratchString goalCopy = ScratchString::copyFrom(strings, goal.ptr, goal.len);
+            const ScratchString canonicalGoal = canonicalAdmissionText(mb, StrSpan(goalCopy), scope, strings);
+            for (int32_t i = 0; i < mb.hypothesisOwnGoalCount; ++i) {
+                const StrSpan ownView = mb.nameMap.decodeView(mb.hypothesisOwnGoalIds[i]);
+                const ScratchString own = ScratchString::copyFrom(strings, ownView.ptr, ownView.len);
+                if (equalSpans(StrSpan(canonicalAdmissionText(mb, StrSpan(own), scope, strings)),
+                        StrSpan(canonicalGoal)))
+                    return true;
+            }
+            return false;
+        }
+
+        /// @brief Zero-copy-when-unchanged variant of `canonicalAdmissionText`
+        ///        assuming `initializeCanonicalScope(mb, scope)` and non-empty
+        ///        class bucket are already verified by the caller.
+        /// @details Returns `text` directly (`changedOut = false`) without
+        ///          allocating or copying onto `arena` when no substitution fires.
+        /// @param mb         Resident logic block holding canonical member representatives.
+        /// @param text       Input expression or subproof carrier text.
+        /// @param scope      Interned non-zero scope id.
+        /// @param arena      String-scratch arena used only when @p changedOut becomes true.
+        /// @param prefixed   True when tokens carry the `u_` variable prefix.
+        /// @param protect    Optional protected token excluded from substitution.
+        /// @param changedOut Receives true iff any token was rewritten.
+        /// @return Original @p text when unchanged, or rewritten span allocated on @p arena.
+        inline StrSpan canonicalAdmissionTextPrepared(Memory& mb, StrSpan text, NameId scope,
+                ScratchArena& arena, bool prefixed, StrSpan protect, bool& changedOut) {
+            return canonicalAdmissionTextImpl(mb, text, scope, arena, prefixed, protect, nullptr, changedOut);
+        }
+
+        /// @brief Single-pass relevance check + prepared canonical normalization.
+        /// @details Assumes `initializeCanonicalScope(mb, scope)` and non-empty
+        ///          class bucket are already verified by the caller. Walks
+        ///          substitution tokens once to report both whether any token is
+        ///          a class member at @p scope (`anyClassMemberOut`) and whether
+        ///          any token rewrites (`changedOut`), allocating on @p arena
+        ///          only when @p changedOut becomes true.
+        /// @param mb                Resident logic block holding canonical member representatives.
+        /// @param text              Input expression or subproof carrier text.
+        /// @param scope             Interned non-zero scope id.
+        /// @param arena             String-scratch arena used only when @p changedOut becomes true.
+        /// @param prefixed          True when tokens carry the `u_` variable prefix.
+        /// @param protect           Optional protected token excluded from substitution.
+        /// @param anyClassMemberOut Receives true iff any token is a class member at @p scope.
+        /// @param changedOut        Receives true iff any token was rewritten.
+        /// @return Original @p text when unchanged, or rewritten span allocated on @p arena.
+        inline StrSpan canonicalAdmissionTextAndRelevance(Memory& mb, StrSpan text, NameId scope,
+                ScratchArena& arena, bool prefixed, StrSpan protect,
+                bool& anyClassMemberOut, bool& changedOut) {
+            return canonicalAdmissionTextImpl(mb, text, scope, arena, prefixed, protect,
+                &anyClassMemberOut, changedOut);
+        }
+
+        /// @brief Shared implementation of `canonicalAdmissionTextPrepared` and
+        ///        `canonicalAdmissionTextAndRelevance`.
+        /// @details Walks substitution tokens once; when @p anyClassMemberOut is
+        ///          non-null, records whether any token hits `canonicalMemberRepresentatives`
+        ///          at @p scope.
+        /// @param mb                Resident logic block holding canonical member representatives.
+        /// @param text              Input expression or subproof carrier text.
+        /// @param scope             Interned non-zero scope id.
+        /// @param arena             String-scratch arena used only when @p changedOut becomes true.
+        /// @param prefixed          True when tokens carry the `u_` variable prefix.
+        /// @param protect           Optional protected token excluded from substitution.
+        /// @param anyClassMemberOut Optional output flag receiving class-membership relevance.
+        /// @param changedOut        Receives true iff any token was rewritten.
+        /// @return Original @p text when unchanged, or rewritten span allocated on @p arena.
+        inline StrSpan canonicalAdmissionTextImpl(Memory& mb, StrSpan text, NameId scope,
+                ScratchArena& arena, bool prefixed, StrSpan protect,
+                bool* anyClassMemberOut, bool& changedOut) {
+            assert(scope != 0);
+            StrSpan cur = text;
+            StrSpan literalGoal, payload;
+            while (gl::ScopeSyntax::splitSubproofPayload(cur, literalGoal, payload)) {
+                cur = payload;
+            }
+            const int32_t prefix = static_cast<int32_t>(cur.ptr - text.ptr);
+
+            StrSpan body = cur;
+            if (!body.empty() && body[0] == '!') body = StrSpan(body.ptr + 1, body.len - 1);
+            if (startsWithSpan(body, "(Anchor", 7) || startsWithSpan(body, "Anchor", 6)) {
+                if (anyClassMemberOut != nullptr) *anyClassMemberOut = false;
+                changedOut = false;
+                return text;
+            }
             StrReplacement pairs[ExecutionParameters::MAX_ARITY];
             int32_t count = 0;
-            const bool bare = !containsSpan(text, StrSpan("[", 1));
+            bool anyMember = false;
+            const bool bare = !containsSpan(cur, StrSpan("[", 1));
             const auto token = [&](StrSpan original) {
                 if (equalSpans(original, StrSpan("marker", 6)) || equalSpans(original, protect)) return;
-                const bool prefix = prefixed && startsWithSpan(original, "u_", 2);
-                const StrSpan name = prefix ? StrSpan(original.ptr + 2, original.len - 2) : original;
-                for (int32_t i = 0; i < count; ++i) if (equalSpans(pairs[i].key, original)) return;
-                StrSpan replacement=canonicalArgumentAtScope(mb,name,scope);
-                if(equalSpans(replacement,name)) return;
-                if (prefix) {
-                    char* buffer = arena.allocBytes(replacement.len + 2);
-                    buffer[0] = 'u'; buffer[1] = '_';
-                    std::memcpy(buffer + 2, replacement.ptr, replacement.len);
-                    replacement = StrSpan(buffer, replacement.len + 2);
+                const bool prefixFlag = prefixed && startsWithSpan(original, "u_", 2);
+                const StrSpan name = prefixFlag ? stripUPrefixSpan(original) : original;
+                if (anyClassMemberOut != nullptr) {
+                    const NameId member = mb.nameMap.lookup(name);
+                    if (member == 0) return;
+                    const int64_t* rep = mb.lbMemory.canonicalMemberRepresentatives.find(packInt32Pair(member, scope));
+                    if (rep == nullptr) return;
+                    anyMember = true;
+                    const NameId canon = canonicalRecordNormal(*rep);
+                    if (canon == 0 || canon == member) return;
+                    if (replacementPairsContainKey(pairs, count, original)) return;
+                    StrSpan replacement = mb.nameMap.decodeView(canon);
+                    if (prefixFlag) replacement = StrSpan(uPrefixScratch(arena, replacement));
+                    assert(count < ExecutionParameters::MAX_ARITY);
+                    pairs[count++] = { original, replacement };
+                    return;
                 }
+                if (replacementPairsContainKey(pairs, count, original)) return;
+                StrSpan replacement = canonicalArgumentAtScope(mb, name, scope);
+                if (equalSpans(replacement, name)) return;
+                if (prefixFlag) replacement = StrSpan(uPrefixScratch(arena, replacement));
                 assert(count < ExecutionParameters::MAX_ARITY);
-                pairs[count++] = {original, replacement};
+                pairs[count++] = { original, replacement };
             };
-            if (bare) token(text);
-            else forEachSubstitutionToken(text, token);
-            if (count == 0) return owned;
-            if (bare) return ScratchString::copyFrom(arena, pairs[0].value.ptr, pairs[0].value.len);
-            return replaceKeysScratch(arena, text, pairs, count);
+            if (bare) token(cur);
+            else forEachSubstitutionToken(cur, token);
+            if (anyClassMemberOut != nullptr) *anyClassMemberOut = anyMember;
+            if (count == 0) {
+                changedOut = false;
+                return text;
+            }
+            changedOut = true;
+            const StrSpan normalizedText = bare
+                ? StrSpan(ScratchString::copyFrom(arena, pairs[0].value.ptr, pairs[0].value.len))
+                : StrSpan(replaceKeysScratch(arena, cur, pairs, count));
+            if (prefix == 0) return normalizedText;
+            return StrSpan(concatScratch(arena, { StrSpan(text.ptr, prefix), normalizedText }));
+        }
+
+        /// @brief Extract the shape prefix of @p text up to `'['`, or @p text when `'['` is absent.
+        /// @details Scans sequentially for `'['` and returns the leading slice. Pure read.
+        /// @param text Statement or template span.
+        /// @return Leading slice before the first `'['`, or all of @p text.
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see ensureCanonicalTemplateIndex, knownStatementShapeLabel.
+        static inline StrSpan shapePrefixSpan(StrSpan text) {
+            assert(text.len >= 0 && (text.len == 0 || text.ptr != nullptr)
+                && "shapePrefixSpan: expected valid text span");
+            int32_t length = 0;
+            while (length < text.len && text.ptr[length] != '[') ++length;
+            return StrSpan(text.ptr, length);
+        }
+
+        /// @brief Index the bare substitution tokens of one authoritative source key.
+        /// @details Mirrors `canonicalAdmissionTextPrepared`'s subproof-prefix strip,
+        ///          `Anchor` exclusion, bare-token handling, `"marker"` skip, and
+        ///          optional `u_`-prefix stripping so `index.sources` maps every
+        ///          concrete member name that could become non-canonical at a
+        ///          descendant target scope directly to the source key.
+        /// @param index    Source dependency index (`CanonicalTemplateIndex::sources`).
+        /// @param key      Packed `(orig, sourceScope)` logical source key.
+        /// @param scope    Exact owning source scope (`sourceScope`).
+        /// @param text     Source statement or template text.
+        /// @param prefixed True when non-statement templates carry rigid `u_` prefixes.
+        /// @return Nothing.
+        /// @invariant Never mints into `mb.nameMap` or `mb.templateInterner`.
+        /// @see ensureCanonicalTemplateIndex, textHasNonCanonicalAt.
+        static inline void indexSourceTokens(CanonicalUseIndex& index, int64_t key,
+                NameId scope, StrSpan text, bool prefixed) {
+            index.remember(key);
+            StrSpan cur = text;
+            StrSpan literalGoal, payload;
+            while (gl::ScopeSyntax::splitSubproofPayload(cur, literalGoal, payload)) {
+                cur = payload;
+            }
+            StrSpan body = cur;
+            if (!body.empty() && body[0] == '!') body = StrSpan(body.ptr + 1, body.len - 1);
+            if (startsWithSpan(body, "(Anchor", 7) || startsWithSpan(body, "Anchor", 6)) return;
+            const auto addToken = [&](StrSpan original) {
+                if (equalSpans(original, StrSpan("marker", 6))) return;
+                const StrSpan name = (prefixed && startsWithSpan(original, "u_", 2))
+                    ? stripUPrefixSpan(original) : original;
+                if (!name.empty()) index.add(key, scope, name);
+            };
+            if (!containsSpan(cur, StrSpan("[", 1))) addToken(cur);
+            else forEachSubstitutionToken(cur, addToken);
+        }
+
+        /// @brief Test whether @p text contains any token whose normal representative
+        ///        at @p scope differs from itself.
+        /// @details Shares exact subproof-prefix, `Anchor`, `"marker"`, and
+        ///          `prefixed` `u_`-strip semantics with `canonicalAdmissionTextPrepared`,
+        ///          returning true iff canonicalizing @p text at @p scope would change it.
+        /// @param mb       Owning block holding `nameMap` and `canonicalMemberRepresentatives`.
+        /// @param text     Source statement or template text.
+        /// @param scope    Initialized non-zero comparison target scope.
+        /// @param prefixed True when non-statement templates carry rigid `u_` prefixes.
+        /// @return True iff at least one concrete token in @p text rewrites at @p scope.
+        /// @invariant Pure read; allocates and mints nothing.
+        /// @see canonicalAdmissionTextPrepared, ensureCanonicalTemplateIndex.
+        inline bool textHasNonCanonicalAt(Memory& mb, StrSpan text, NameId scope, bool prefixed) {
+            assert(scope != 0 && "textHasNonCanonicalAt: expected registered target scope");
+            const int32_t bucket = mb.canonicalEquivalenceClassesMap.lookup(scope);
+            if (bucket == 0 || mb.canonicalEquivalenceClassesMap.runLen(bucket) == 0) return false;
+            StrSpan cur = text;
+            StrSpan literalGoal, payload;
+            while (gl::ScopeSyntax::splitSubproofPayload(cur, literalGoal, payload)) {
+                cur = payload;
+            }
+            StrSpan body = cur;
+            if (!body.empty() && body[0] == '!') body = StrSpan(body.ptr + 1, body.len - 1);
+            if (startsWithSpan(body, "(Anchor", 7) || startsWithSpan(body, "Anchor", 6)) return false;
+            bool hasNonCanon = false;
+            const auto checkToken = [&](StrSpan original) {
+                if (hasNonCanon || equalSpans(original, StrSpan("marker", 6))) return;
+                const StrSpan name = (prefixed && startsWithSpan(original, "u_", 2))
+                    ? stripUPrefixSpan(original) : original;
+                const NameId member = mb.nameMap.lookup(name);
+                if (member != 0 && canonicalMemberIdAtScope(mb, member, scope) != member)
+                    hasNonCanon = true;
+            };
+            if (!containsSpan(cur, StrSpan("[", 1))) checkToken(cur);
+            else forEachSubstitutionToken(cur, checkToken);
+            return hasNonCanon;
+        }
+
+        /// @brief Seed Set-2 pending projections for a newly requested `(queryLabel, sourceScope) -> targetScope` target.
+        /// @details Registers `targetScope -> sourceScope` in `index.sourcesByTarget`
+        ///          and walks only non-canonical class members at @p targetScope,
+        ///          queuing matching keys of @p queryLabel from `index.sources`
+        ///          that are live in @p map and not yet projected in `index.forms`.
+        /// @tparam Map         Authoritative map or set.
+        /// @param mb           Owning block holding complete canonical classes.
+        /// @param map          Authoritative store checked for key liveness.
+        /// @param index        Derived canonical template index.
+        /// @param queryLabel   Positive shape label id being queried.
+        /// @param sourceScope  Exact source scope of queried keys.
+        /// @param targetScope  Initialized comparison scope.
+        /// @param arena        Per-slot general scratch arena for straddling class views.
+        /// @return Nothing.
+        /// @invariant Never projects keys whose tokens are all canonical at @p targetScope (Set 1).
+        /// @see matchingCanonicalTemplates, matchingCanonicalTemplatesPrepared.
+        template<class Map>
+        inline void seedTargetNonCanonicalKeys(Memory& mb, const Map& map, CanonicalTemplateIndex& index,
+                int32_t queryLabel, NameId sourceScope, NameId targetScope, ScratchArena& arena) {
+            index.sourcesByTarget.insert(targetScope, sourceScope);
+            const int32_t bucket = mb.canonicalEquivalenceClassesMap.lookup(targetScope);
+            if (bucket == 0) return;
+            const int32_t classCount = mb.canonicalEquivalenceClassesMap.runLen(bucket);
+            for (int32_t ci = 0; ci < classCount; ++ci) {
+                ScratchScope clsScope(arena);
+                int32_t blen = 0;
+                const char* bp = mb.canonicalEquivalenceClassesMap.peekRecordBytes(bucket, ci, blen, arena);
+                const EquivalenceClassView view{ bp, blen };
+                const int32_t mCount = view.memberCount();
+                for (int32_t mi = 0; mi < mCount; ++mi) {
+                    const NameId member = view.memberId(mi);
+                    if (canonicalMemberIdAtScope(mb, member, targetScope) == member) continue;
+                    index.sources.forEach(sourceScope, mb.nameMap.decodeView(member), [&](int64_t key) {
+                        const StatementKey src = Codec<StatementKey>::decode(key);
+                        const int32_t* labelPtr = index.labelByOrig.find(src.orig);
+                        assert(labelPtr != nullptr
+                            && "CanonicalTemplateMatcher::seedTargetNonCanonicalKeys: indexed source missing shape label");
+                        if (*labelPtr != queryLabel) return;
+                        const int64_t identity = packInt32Pair(src.orig, targetScope);
+                        if (index.forms.lookup(identity) == 0 && map.lookup(key) != 0) {
+                            index.enqueueProjection(identity, queryLabel);
+                        }
+                    });
+                }
+            }
         }
 
 /// @brief Extend template-shape and scope postings for newly stored keys.
-        /// @details Existing projections remain in place. New keys are projected
-        /// only into previously requested target scopes for their shape and owner.
+        /// @details Existing projections remain in place. New keys index their
+        /// bare tokens into `index.sources` and are queued only for active
+        /// target scopes where at least one token is non-canonical (Set 2);
+        /// unchanged keys are served directly in O(1) via Set 1.
         /// @tparam Map Authoritative template-keyed map or set.
         /// @param mb Owning block and template interner.
         /// @param map Source records whose original keys remain authoritative.
@@ -314,18 +675,21 @@ template<class Map>
         inline void ensureCanonicalTemplateIndex(Memory& mb,const Map& map,CanonicalTemplateIndex& index,ScratchArena& arena,bool statements=false) {
             RT_SCOPE_HERE("CANONICAL_MATCH_INDEX_SYNC");
             index.sources.synchronize(map,arena,[&](int64_t key) {
-                index.sources.remember(key);
                 const StatementKey source=Codec<StatementKey>::decode(key);
                 const StrSpan text=statements ? mb.nameMap.decodeView(source.orig) : mb.templateInterner.decodeView(source.orig);
-                int32_t length=0;
-                while(length<text.len && text[length]!='[') ++length;
-                const int32_t label=index.labels.mint(StrSpan(text.ptr,length));
+                const int32_t label = index.labels.mint(shapePrefixSpan(text));
+                index.labelByOrig.upsert(source.orig, label);
+                indexSourceTokens(index.sources, key, source.validity, text, !statements);
                 const int64_t shapeScope=packInt32Pair(label,source.validity);
                 index.keysByShape.insert(shapeScope,key);
                 index.scopesByShape.insert(label,source.validity);
                 index.targetsByShape.forEach(shapeScope,[&](int64_t target) {
-                    const int64_t identity=packInt32Pair(source.orig,static_cast<NameId>(target));
-                    if(index.forms.lookup(identity)==0) index.enqueueProjection(identity);
+                    const NameId targetScope = static_cast<NameId>(target);
+                    const int64_t identity=packInt32Pair(source.orig,targetScope);
+                    if (index.forms.lookup(identity) == 0
+                        && textHasNonCanonicalAt(mb, text, targetScope, !statements)) {
+                        index.enqueueProjection(identity, label);
+                    }
                 });
             });
         }
@@ -349,18 +713,13 @@ template<class Map>
 template<class Map>
         inline void matchingCanonicalTemplates(Memory& mb, const Map& map, CanonicalTemplateIndex& index,
                 StrSpan expression, NameId sourceScope, NameId targetScope,
-                PagedVector<int64_t>& output, ScratchArena& arena, bool statements=false) {
+                PagedVector<int64_t>& output, ScratchArena& arena, bool statements=false,
+                bool sortOutput=true) {
             RT_SCOPE_HERE("CANONICAL_MATCH_QUERY");
             assert(sourceScope == targetScope || mb.nameMap.isStrictAncestor(sourceScope, targetScope));
             const auto originalText = [&](int32_t id) -> StrSpan {
                 return statements ? mb.nameMap.decodeView(id) : mb.templateInterner.decodeView(id);
             };
-            const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : scratchArenas().slotCount() - 1;
-            ScratchArena& strings = scratchArenas().forSlot(slot);
-            ScratchScope queryLifetime(strings);
-            const ScratchString queryText = ScratchString::copyFrom(strings, expression.ptr, expression.len);
-            expression = StrSpan(queryText);
             canonicalizer.initializeCanonicalScope(mb, targetScope);
             bool relevant = false;
             const int32_t view = mb.canonicalEquivalenceClassesMap.lookup(targetScope);
@@ -368,7 +727,8 @@ template<class Map>
                 StrSpan literalGoal, dependencyText = expression, payload;
                 if (gl::ScopeSyntax::splitSubproofPayload(expression,literalGoal,payload)) dependencyText = payload;
                 forEachSubstitutionToken(dependencyText, [&](StrSpan token) {
-                    if (!statements && startsWithSpan(token, "u_", 2)) token = StrSpan(token.ptr + 2, token.len - 2);
+                    if (relevant) return;
+                    if (!statements) token = stripUPrefixSpan(token);
                     const NameId member = mb.nameMap.lookup(token);
                     if (member != 0 && mb.lbMemory.canonicalMemberRepresentatives.lookup(packInt32Pair(member, targetScope)) != 0)
                         relevant = true;
@@ -381,76 +741,209 @@ template<class Map>
                 return;
             }
 
-            const auto enqueue = [&](int64_t key, NameId target) {
-                const StatementKey source = Codec<StatementKey>::decode(key);
-                if (source.validity != target && !mb.nameMap.isStrictAncestor(source.validity, target)) return;
-                const int64_t identity = packInt32Pair(source.orig, target);
-                if (index.forms.lookup(identity) == 0) index.enqueueProjection(identity);
-            };
-            const auto shape = [&](StrSpan text) {
-                int32_t length = 0;
-                while (length < text.len && text[length] != '[') ++length;
-                return index.labels.mint(StrSpan(text.ptr, length));
-            };
-            ensureCanonicalTemplateIndex(mb,map,index,arena,statements);
-            const int64_t shapeScope = packInt32Pair(shape(expression), sourceScope);
+            ScratchArena& strings = workerStringScratch();
+            ScratchScope queryLifetime(strings);
+            const ScratchString queryText = ScratchString::copyFrom(strings, expression.ptr, expression.len);
+            expression = StrSpan(queryText);
+
+            ensureCanonicalTemplateIndex(mb, map, index, arena, statements);
+            const int32_t queryLabel = index.labels.mint(shapePrefixSpan(expression));
+            const int64_t shapeScope = packInt32Pair(queryLabel, sourceScope);
             if (index.targetsByShape.insert(shapeScope, targetScope)) {
-                index.dirty=DirtyState::Restructured;
-                index.keysByShape.forEach(shapeScope, [&](int64_t key) {
-                    if (map.lookup(key) != 0) enqueue(key, targetScope);
-                });
+                index.dirty = DirtyState::Restructured;
+                seedTargetNonCanonicalKeys(mb, map, index, queryLabel, sourceScope, targetScope, arena);
             }
+            const int64_t queryPendingKey = packInt32Pair(queryLabel, targetScope);
+            const int64_t unlabeledPendingKey = packInt32Pair(0, targetScope);
+            const bool hasLabeledPending = index.pendingByShape.containsKey(queryPendingKey);
+            const bool hasUnlabeledPending = index.pendingByShape.containsKey(unlabeledPendingKey);
+            if (hasLabeledPending || hasUnlabeledPending) {
+                rebuildPendingCanonicalTemplates(mb, index, queryLabel, targetScope,
+                    mb.canonicalEquivalenceClassesMap.runLen(view) != 0,
+                    hasLabeledPending, hasUnlabeledPending, arena, strings, statements);
+            }
+            ScratchScope queryFrame(strings);
+            bool queryChanged = false;
+            const StrSpan canonical = (mb.canonicalEquivalenceClassesMap.runLen(view) != 0)
+                ? canonicalAdmissionTextPrepared(mb, expression, targetScope, strings, !statements, StrSpan(), queryChanged)
+                : expression;
+            collectCanonicalTemplateMatches(mb, map, index, canonical, sourceScope, targetScope,
+                output, arena, statements, sortOutput);
+        }
+
+        /// @brief Rebuild queued pending entries for `(queryLabel, targetScope)` and `(0, targetScope)`.
+        /// @details Shared helper unifying the rebuild/erase loops of `matchingCanonicalTemplates`
+        ///          and `matchingCanonicalTemplatesPrepared`.
+        /// @param mb                  Owning block and canonical classes.
+        /// @param index               Canonical comparison cache owning pending queues.
+        /// @param queryLabel          Shape label id of the active query.
+        /// @param targetScope         Scope where forms are normalized.
+        /// @param hasNonEmptyClasses  Whether @p targetScope holds any canonical equivalence class.
+        /// @param hasLabeledPending   Whether `pendingByShape` has entries for `(queryLabel, targetScope)`.
+        /// @param hasUnlabeledPending Whether `pendingByShape` has entries for `(0, targetScope)`.
+        /// @param arena               Caller page-tier scratch.
+        /// @param strings             Caller string scratch.
+        /// @param statements          True when keys reference `mb.nameMap`; false for `templateInterner`.
+        /// @return Nothing.
+        inline void rebuildPendingCanonicalTemplates(Memory& mb, CanonicalTemplateIndex& index,
+                int32_t queryLabel, NameId targetScope, bool hasNonEmptyClasses,
+                bool hasLabeledPending, bool hasUnlabeledPending,
+                ScratchArena& arena, ScratchArena& strings, bool statements) {
+            const auto originalText = [&](int32_t id) -> StrSpan {
+                return statements ? mb.nameMap.decodeView(id) : mb.templateInterner.decodeView(id);
+            };
+            const int64_t queryPendingKey = packInt32Pair(queryLabel, targetScope);
+            const int64_t unlabeledPendingKey = packInt32Pair(0, targetScope);
             DirtyState dirty = DirtyState::Clean;
             PagedVector<int64_t> pending(&arena, &dirty);
-            index.pending.forEach(targetScope, [&](int64_t key) { pending.push_back(key); });
-            const auto less = [&](int32_t a, int32_t b) {
-                return compareSpans(originalText(Codec<StatementKey>::decode(pending[a]).orig),
-                    originalText(Codec<StatementKey>::decode(pending[b]).orig)) < 0;
-            };
-            ChunkSortedOrdinals<decltype(less)> order(arena, pending.size(), 0, less);
-            for (int32_t i = 0; i < pending.size(); ++i) {
+            if (hasLabeledPending) {
+                index.pendingByShape.forEach(queryPendingKey, [&](int64_t key) { pending.push_back(key); });
+            }
+            const int32_t labeledCount = pending.size();
+            if (hasUnlabeledPending) {
+                index.pendingByShape.forEach(unlabeledPendingKey, [&](int64_t key) { pending.push_back(key); });
+            }
+            if (pending.empty()) return;
+            const auto processPendingKey = [&](int64_t key) {
                 RT_SCOPE_HERE("CANONICAL_MATCH_REBUILD");
                 RT_NOTE_ITERATIONS_HERE(1);
                 ++index.rebuildCount;
                 ScratchScope frame(strings);
-                const int64_t key = pending[order.next()];
                 const StatementKey original = Codec<StatementKey>::decode(key);
-                const ScratchString canonical = canonicalAdmissionText(mb,
-                    originalText(original.orig), targetScope, strings, !statements);
-                const int32_t result = mb.templateInterner.encode(StrSpan(canonical));
+                const StrSpan origText = originalText(original.orig);
+                bool changed = false;
+                const StrSpan canonicalSpan = hasNonEmptyClasses
+                    ? canonicalAdmissionTextPrepared(mb, origText, targetScope, strings, !statements, StrSpan(), changed)
+                    : origText;
+                const int32_t result = (!statements && !changed)
+                    ? original.orig
+                    : mb.templateInterner.encode(canonicalSpan);
                 const int32_t* previous = index.forms.find(key);
                 if (previous == nullptr || *previous != result) {
                     if (previous != nullptr) index.matches.erase(packInt32Pair(*previous, targetScope), original.orig);
                     index.forms.upsert(key, result);
                     index.matches.insert(packInt32Pair(result, targetScope), original.orig);
-                    index.uses.erase(key, arena);
+                    if (previous != nullptr) index.uses.erase(key, arena);
                     indexCanonicalText(index.uses, key, targetScope, originalText(original.orig));
-                    // Equal forms have exactly the same token dependencies.
-                    if (!equalSpans(originalText(original.orig), StrSpan(canonical)))
+                    if (changed)
                         indexCanonicalText(index.uses, key, targetScope, mb.templateInterner.decodeView(result));
                 }
+            };
+            if (pending.size() == 1) {
+                processPendingKey(pending[0]);
+            } else {
+                const auto less = [&](int32_t a, int32_t b) {
+                    return compareSpans(originalText(Codec<StatementKey>::decode(pending[a]).orig),
+                        originalText(Codec<StatementKey>::decode(pending[b]).orig)) < 0;
+                };
+                ChunkSortedOrdinals<decltype(less)> order(arena, pending.size(), 0, less);
+                for (int32_t i = 0; i < pending.size(); ++i) processPendingKey(pending[order.next()]);
             }
             for (int32_t i = 0; i < pending.size(); ++i) {
+                const int64_t shapeKey = (i < labeledCount) ? queryPendingKey : unlabeledPendingKey;
+                const bool shapeErased = index.pendingByShape.erase(shapeKey, pending[i]);
+                assert(shapeErased);
                 const bool erased = index.pending.erase(targetScope, pending[i]);
                 assert(erased);
             }
-            if (!pending.empty()) index.dirty = DirtyState::Restructured;
+            index.dirty = DirtyState::Restructured;
             index.pending.maintain();
-            ScratchScope queryFrame(strings);
-            const ScratchString canonical = canonicalAdmissionText(mb, expression, targetScope, strings, !statements);
-            const int32_t query = mb.templateInterner.lookup(StrSpan(canonical));
-            if (query == 0) return;
+            index.pendingByShape.maintain();
+        }
+
+        /// @brief Emit exact and projected canonical matches from @p map and @p index into @p output.
+        /// @details Shared lookup tail unifying `matchingCanonicalTemplates` and
+        ///          `matchingCanonicalTemplatesPrepared`.
+        /// @tparam Map         Authoritative map queried without mutation.
+        /// @param mb           Owning block.
+        /// @param map          Authoritative map.
+        /// @param index        Synchronized canonical comparison cache.
+        /// @param canonical    Already-normalized query expression span.
+        /// @param sourceScope  Exact original ownership scope permitted by the route.
+        /// @param targetScope  Scope where forms are normalized.
+        /// @param output       Destination vector receiving matching keys.
+        /// @param arena        Caller page-tier scratch.
+        /// @param statements   True when keys reference `mb.nameMap`; false for `templateInterner`.
+        /// @param sortOutput   Whether to deduplicate and sort output keys.
+        /// @return Nothing.
+        template<class Map>
+        inline void collectCanonicalTemplateMatches(Memory& mb, const Map& map,
+                CanonicalTemplateIndex& index, StrSpan canonical, NameId sourceScope,
+                NameId targetScope, PagedVector<int64_t>& output, ScratchArena& arena,
+                bool statements, bool sortOutput) {
+            const int32_t exactOrig = statements ? mb.nameMap.lookup(canonical)
+                                                 : mb.templateInterner.lookup(canonical);
+            const int64_t exactKey = exactOrig != 0 ? packInt32Pair(exactOrig, sourceScope) : 0;
+            const bool hasExact = exactOrig != 0 && map.lookup(exactKey) != 0;
+            const int32_t query = statements ? mb.templateInterner.lookup(canonical) : exactOrig;
+            if (query == 0) {
+                if (hasExact) output.push_back(exactKey);
+                return;
+            }
+            if (!sortOutput) {
+                if (hasExact) output.push_back(exactKey);
+                index.matches.forEach(packInt32Pair(query, targetScope), [&](int64_t original) {
+                    if (hasExact && static_cast<int32_t>(original) == exactOrig) return;
+                    const int64_t key = packInt32Pair(static_cast<int32_t>(original), sourceScope);
+                    if (map.lookup(key) != 0) output.push_back(key);
+                });
+                return;
+            }
+            DirtyState dirty = DirtyState::Clean;
             TypedColdSet<int64_t> found(&arena, &dirty);
+            if (hasExact) found.mint(exactKey);
             index.matches.forEach(packInt32Pair(query, targetScope), [&](int64_t original) {
                 const int64_t key = packInt32Pair(static_cast<int32_t>(original), sourceScope);
                 if (map.lookup(key) != 0) found.mint(key);
             });
-            const auto resultLess = [&](int32_t a, int32_t b) {
-                return compareSpans(originalText(Codec<StatementKey>::decode(found.keyAt(a + 1)).orig),
-                    originalText(Codec<StatementKey>::decode(found.keyAt(b + 1)).orig)) < 0;
-            };
-            ChunkSortedOrdinals<decltype(resultLess)> resultOrder(arena, found.count(), 0, resultLess);
-            for (int32_t i = 0; i < found.count(); ++i) output.push_back(found.keyAt(resultOrder.next() + 1));
+            if (found.count() == 0) return;
+            sortTemplateKeysDecoded(mb, arena, found.count(), [&](int32_t i) { return found.keyAt(i + 1); },
+                output, statements);
+        }
+
+/// @brief Query a pre-normalized, pre-synchronized canonical template index.
+        /// @details Caller guarantees `initializeCanonicalScope(mb, targetScope)`
+        ///          with a non-empty class bucket, `ensureCanonicalTemplateIndex`
+        ///          already synchronized, and `canonicalExpression` already
+        ///          normalized at @p targetScope with shape label @p queryLabel.
+        /// @tparam Map Authoritative map queried without mutation.
+        /// @param mb                  Owning block and current canonical classes.
+        /// @param map                 Authoritative map queried without mutation.
+        /// @param index               Pre-synchronized canonical comparison cache.
+        /// @param canonicalExpression Query expression already normalized at @p targetScope.
+        /// @param queryLabel          Shape label id of @p canonicalExpression (> 0).
+        /// @param sourceScope         Exact original ownership scope permitted by this route.
+        /// @param targetScope         Scope where both compared forms are normalized.
+        /// @param output              Caller-owned vector receiving matching source keys.
+        /// @param arena               Caller-owned page-tier scratch.
+        /// @param strings             Caller-owned string scratch (holding @p canonicalExpression below any rewind).
+        /// @param statements          Use NameMap originals for statement keys.
+        /// @param sortOutput          Whether to sort returned keys.
+        /// @return Nothing.
+template<class Map>
+        inline void matchingCanonicalTemplatesPrepared(Memory& mb, const Map& map, CanonicalTemplateIndex& index,
+                StrSpan canonicalExpression, int32_t queryLabel, NameId sourceScope, NameId targetScope,
+                PagedVector<int64_t>& output, ScratchArena& arena, ScratchArena& strings,
+                bool statements=true, bool sortOutput=false) {
+            RT_SCOPE_HERE("CANONICAL_MATCH_QUERY");
+            assert(queryLabel != 0);
+            assert(sourceScope == targetScope || mb.nameMap.isStrictAncestor(sourceScope, targetScope));
+            const int64_t shapeScope = packInt32Pair(queryLabel, sourceScope);
+            if (index.targetsByShape.insert(shapeScope, targetScope)) {
+                index.dirty = DirtyState::Restructured;
+                seedTargetNonCanonicalKeys(mb, map, index, queryLabel, sourceScope, targetScope, arena);
+            }
+            const int64_t queryPendingKey = packInt32Pair(queryLabel, targetScope);
+            const int64_t unlabeledPendingKey = packInt32Pair(0, targetScope);
+            const bool hasLabeledPending = index.pendingByShape.containsKey(queryPendingKey);
+            const bool hasUnlabeledPending = index.pendingByShape.containsKey(unlabeledPendingKey);
+            if (hasLabeledPending || hasUnlabeledPending) {
+                rebuildPendingCanonicalTemplates(mb, index, queryLabel, targetScope,
+                    /*hasNonEmptyClasses=*/true, hasLabeledPending, hasUnlabeledPending,
+                    arena, strings, statements);
+            }
+            collectCanonicalTemplateMatches(mb, map, index, canonicalExpression, sourceScope,
+                targetScope, output, arena, statements, sortOutput);
         }
 
 /// @brief Test admission identity at its effective scope while retaining ownership.
@@ -471,6 +964,74 @@ template<class Map>
                 StrSpan expression, StrSpan validity, NameId target = 0) {
             return canonicalTemplatePresentIf(mb, map, index, expression, validity, target,
                 [](int64_t) { return true; });
+        }
+
+/// @brief Test whether @p expression matches canonically at @p validity or at `"main"` for @p validity.
+        /// @details Resolves @p validity once as target scope and probes `canonicalTemplatePresent` at @p validity and `"main"`.
+        /// @tparam Map Authoritative marked-template map or set.
+        /// @param mb Owning block.
+        /// @param map Authoritative records.
+        /// @param index Derived comparisons for this record kind.
+        /// @param expression Query template.
+        /// @param validity Target validity scope name.
+        /// @return True iff either probe matches canonically.
+        /// @invariant Adds no record; may extend the derived index only.
+        /// @see canonicalTemplatePresent.
+template<class Map>
+        inline bool templatePresentAtScopeOrMain(Memory& mb, const Map& map, CanonicalTemplateIndex& index,
+                StrSpan expression, StrSpan validity) {
+            assert(expression.len > 0 && "templatePresentAtScopeOrMain: expression must be non-empty");
+            assert(validity.len > 0 && "templatePresentAtScopeOrMain: validity scope must be non-empty");
+            const NameId target = mb.nameMap.lookup(validity);
+            return canonicalTemplatePresent(mb, map, index, expression, validity, target)
+                || canonicalTemplatePresent(mb, map, index, expression, StrSpan("main", 4), target);
+        }
+
+/// @brief Look up the shape label of @p expression in `statementMatches`, optionally syncing the index.
+        /// @details When @p ensureIndex is true, synchronizes `statementMatches` against `mb.intKnownStatements` on worker scratch first.
+        /// @param mb Owning block holding `intKnownStatements` and `canonicalUses.statementMatches`.
+        /// @param expression Statement text whose shape prefix is queried.
+        /// @param ensureIndex Whether to synchronize `statementMatches` before looking up the label.
+        /// @return Positive shape label identifier in `statementMatches.labels`, or `0` when absent.
+        /// @invariant Mints nothing into `mb.nameMap`.
+        /// @see shapePrefixSpan, anyKnownStatementOfShapeAtOrAbove.
+        inline int32_t knownStatementShapeLabel(Memory& mb, StrSpan expression, bool ensureIndex = true) {
+            assert(expression.len > 0 && "knownStatementShapeLabel: expression must be non-empty");
+            if (ensureIndex) {
+                ScratchArena& arena = workerGenScratch();
+                ScratchScope frame(arena);
+                ensureCanonicalTemplateIndex(
+                    mb, mb.intKnownStatements, mb.lbMemory.canonicalUses.statementMatches, arena, true);
+            }
+            return mb.lbMemory.canonicalUses.statementMatches.labels.lookup(shapePrefixSpan(expression));
+        }
+
+/// @brief Return whether any known statement with shape @p label at @p scope or an ancestor satisfies @p predicate.
+        /// @details Walks `mb.nameMap` ancestors in order, probes `keysByShape` for `(label, ancestor)`, skips keys absent from `mb.intKnownStatements`, and stops on the first known statement for which @p predicate returns true.
+        /// @tparam Predicate Callable `bool(StrSpan knownStatement)`.
+        /// @param mb Owning block (`intKnownStatements`, `nameMap`, and `statementMatches` read-only).
+        /// @param label Positive shape label returned by `knownStatementShapeLabel`.
+        /// @param scope Registered query validity scope identifier.
+        /// @param predicate Callable tested on each candidate statement span; returning true stops the scan.
+        /// @return True iff @p predicate accepted at least one active known statement.
+        /// @invariant Mints and allocates nothing.
+        /// @see knownStatementShapeLabel.
+template<class Predicate>
+        static inline bool anyKnownStatementOfShapeAtOrAbove(const Memory& mb, int32_t label, NameId scope,
+                Predicate&& predicate) {
+            assert(label > 0 && "anyKnownStatementOfShapeAtOrAbove: expected positive shape label");
+            assert(scope != 0 && "anyKnownStatementOfShapeAtOrAbove: expected registered validity scope");
+            const CanonicalTemplateIndex& index = mb.lbMemory.canonicalUses.statementMatches;
+            bool hit = false;
+            const int32_t ancestorN = mb.nameMap.ancLen(scope);
+            for (int32_t k = 0; k < ancestorN && !hit; ++k) {
+                index.keysByShape.forEachWhile(packInt32Pair(label, mb.nameMap.ancAt(scope, k)), [&](int64_t key) {
+                    if (mb.intKnownStatements.lookup(key) == 0) return true;
+                    hit = predicate(mb.nameMap.decodeView(Codec<StatementKey>::decode(key).orig));
+                    return !hit;
+                });
+            }
+            return hit;
         }
 
 /// @brief Test admission identity owned at a scope or at any strict
@@ -503,9 +1064,7 @@ template<class Map>
                 StrSpan expression, StrSpan validity) {
             const NameId target = mb.nameMap.lookup(validity);
             if (target == 0) return false;
-            const unsigned slot = gl::WorkerContext::coreId() >= 0
-                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchArena& strings = workerStringScratch();
             ScratchScope frame(strings);
             const ScratchString text = ScratchString::copyFrom(strings, expression.ptr, expression.len);
             const ScratchString scope = ScratchString::copyFrom(strings, validity.ptr, validity.len);
@@ -547,20 +1106,19 @@ template<class Map, class Accept>
             if (source == 0) return false;
             if (target == 0) target = source;
             assert(source == target || mb.nameMap.isStrictAncestor(source, target));
-            const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                : genScratchArenas().slotCount() - 1;
-            ScratchArena& arena = genScratchArenas().forSlot(slot);
-            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchArena& arena = workerGenScratch();
+            ScratchArena& strings = workerStringScratch();
             ScratchScope frame(arena), textFrame(strings);
             const ScratchString original = ScratchString::copyFrom(strings, expression.ptr, expression.len);
             canonicalizer.initializeCanonicalScope(mb, target);
-            const int32_t raw = mb.templateInterner.lookup(StrSpan(original));
-            if (raw != 0 && map.lookup(packInt32Pair(raw, source)) != 0 && accept(packInt32Pair(raw, source)))
-                return true;
+            const auto probe = [&](StrSpan candidate) {
+                const int32_t id = mb.templateInterner.lookup(candidate);
+                const int64_t key = packInt32Pair(id, source);
+                return id != 0 && map.lookup(key) != 0 && accept(key);
+            };
+            if (probe(StrSpan(original))) return true;
             const ScratchString canonical = canonicalAdmissionText(mb, StrSpan(original), target, strings, true);
-            const int32_t normalized = mb.templateInterner.lookup(StrSpan(canonical));
-            if (normalized != 0 && map.lookup(packInt32Pair(normalized, source)) != 0
-                && accept(packInt32Pair(normalized, source))) return true;
+            if (probe(StrSpan(canonical))) return true;
             DirtyState dirty = DirtyState::Clean;
             PagedVector<int64_t> matches(&arena, &dirty);
             matchingCanonicalTemplates(mb, map, index, StrSpan(canonical), source, target, matches, arena);
@@ -569,15 +1127,14 @@ template<class Map, class Accept>
             return false;
         }
 
+        /// @brief Initialize canonical scope state on `mb` through the bound canonicalizer.
+        /// @param mb    Owning block.
+        /// @param scope Target validity scope id.
+        void initializeCanonicalScope(Memory& mb, NameId scope) const {
+            canonicalizer.initializeCanonicalScope(mb, scope);
+        }
+
 private:
 Canonicalizer& canonicalizer;
 };
 }
-
-namespace gl {
-/// @brief Bind complete-scope canonicalization operations.
-/// @details The peer outlives this matcher; derived indices remain on Memory.
-/// @param canonicalizer Scope initialization and complete class-view operations.
-/// @return Constructed canonical template matcher.
-inline CanonicalTemplateMatcher::CanonicalTemplateMatcher(Canonicalizer& canonicalizer) : canonicalizer(canonicalizer) {}
-} // namespace gl

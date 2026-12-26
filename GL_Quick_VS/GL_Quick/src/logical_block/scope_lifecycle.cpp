@@ -5,6 +5,9 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "scope_lifecycle.hpp"
+#include "admission_memory.hpp"
+#include "../infra/diagnostics_log.hpp"
+#include "../proof/theorem_publisher.hpp"
 namespace gl {
 /// @brief Bind inputs for scope lifecycle.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -12,14 +15,14 @@ namespace gl {
 /// @param deactivationSweepOwed Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param globalDependencies Borrowed Dependencies interface or state; must outlive this component.
-/// @param pendingSubtreeDeactivations Borrowed std::vector interface or state; must outlive this component.
+/// @param pendingSubtreeDeactivations Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param pendingSubtreeDeactivationsMutex Borrowed std::mutex interface or state; must outlive this component.
-/// @param pendingTwinDeactivations Borrowed std::vector interface or state; must outlive this component.
+/// @param pendingTwinDeactivations Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param pendingTwinDeactivationsMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
 /// @param anchorScopeQueries Borrowed AnchorScopeQueries interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-ScopeLifecycle::ScopeLifecycle(Memory& body, bool& deactivationSweepOwed, const CompiledDefinitionRegistry& definitions, Dependencies& globalDependencies, std::vector<Memory*>& pendingSubtreeDeactivations, std::mutex& pendingSubtreeDeactivationsMutex, std::vector<Memory*>& pendingTwinDeactivations, std::mutex& pendingTwinDeactivationsMutex, SimpleMapStore& simpleMapStore, AnchorScopeQueries& anchorScopeQueries) : body(body), deactivationSweepOwed(deactivationSweepOwed), definitions(definitions), globalDependencies(globalDependencies), pendingSubtreeDeactivations(pendingSubtreeDeactivations), pendingSubtreeDeactivationsMutex(pendingSubtreeDeactivationsMutex), pendingTwinDeactivations(pendingTwinDeactivations), pendingTwinDeactivationsMutex(pendingTwinDeactivationsMutex), simpleMapStore(simpleMapStore), anchorScopeQueries(anchorScopeQueries) {}
+ScopeLifecycle::ScopeLifecycle(Memory& body, bool& deactivationSweepOwed, const CompiledDefinitionRegistry& definitions, Dependencies& globalDependencies, StaticStageVector<Memory*>& pendingSubtreeDeactivations, std::mutex& pendingSubtreeDeactivationsMutex, StaticStageVector<Memory*>& pendingTwinDeactivations, std::mutex& pendingTwinDeactivationsMutex, SimpleMapStore& simpleMapStore, AnchorScopeQueries& anchorScopeQueries) : body(body), deactivationSweepOwed(deactivationSweepOwed), definitions(definitions), globalDependencies(globalDependencies), pendingSubtreeDeactivations(pendingSubtreeDeactivations), pendingSubtreeDeactivationsMutex(pendingSubtreeDeactivationsMutex), pendingTwinDeactivations(pendingTwinDeactivations), pendingTwinDeactivationsMutex(pendingTwinDeactivationsMutex), simpleMapStore(simpleMapStore), anchorScopeQueries(anchorScopeQueries) {}
 
 //#pragma optimize("", off)
 
@@ -62,7 +65,7 @@ void ScopeLifecycle::deactivateRecursively() {
         // 2. Check if all children are deactivated — an order-free question,
         //    so the unordered probe answers it without sorting the children.
         const bool allChildrenDeactivated = !simpleMapStore.anyChild(node,
-            [](const Memory* child) { return child && child->isActive; });
+            [](const Memory* child) { return child && (child->isActive || child->pendingStratumActivation); });
 
         // 3. Deactivate node if conditions are met:
         //    - All children are inactive
@@ -84,6 +87,8 @@ void ScopeLifecycle::deactivateRecursively() {
         // (and thus the theorem set) was non-deterministic. An already-inactive
         // node needs no survey (deactivation is monotonic; isActive implies
         // !dischargedForever, so the persistent registry is still populated).
+        assert(!(node->isActive && node->pendingStratumActivation)
+            && "deactivateRecursively: active and pending-stratum states are mutually exclusive");
         if (node->isActive) {
             const int mainValidityCount = mainGoalCount(*node);
 
@@ -116,9 +121,10 @@ void ScopeLifecycle::deactivateRecursively() {
 /// are cached pre-teardown via `cachedProofStacks`.
 ///
 /// The closing tree-wide prune is owed (`deactivationSweepOwed`), not run
-/// here: `proveKernel` settles it with one `deactivateRecursively` sweep
-/// after the iteration's theorem drains
-/// (D-451).
+/// here: `ProofBarrier::finish` settles it with one `deactivateRecursively`
+/// sweep after `MemorySteward::quiesce()` and before discharging
+/// `allActive` (D-451); `OrTheoremBuilder::constructOrTheoremsInRun` settles
+/// its own companion retirements.
 ///
 /// @param theorem Theorem text identifying the per-theorem LBs.
 /// @param root    Root sentinel from which to walk.
@@ -164,6 +170,7 @@ void ScopeLifecycle::deactivateUnnecessary(const std::string& theorem, Memory& r
     for (const std::string& seed : { head, gl::DefinitionExpansion::negate(head) }) {
         if (Memory* twin = simpleMapStore.findChild(node, "__contradiction__" + seed)) {
             twin->isActive = false;
+            twin->pendingStratumActivation = false;
         }
     }
 
@@ -188,11 +195,20 @@ void ScopeLifecycle::deactivateUnnecessary(const std::string& theorem, Memory& r
         const std::string k_eq_side = "(=[s(" + recArg + ")," + zeroArgName + "])";
 
         if (Memory* c1 = simpleMapStore.findChild(node, k_rec_in2)) {
+            if (c1->weakTransferAdmissions) c1->weakTransferCancelled = true;
             c1->isActive = false;
-
+            c1->pendingStratumActivation = false;
+            simpleMapStore.forEachChild(c1, [](const gl::StrSpan&, Memory* child) {
+                if (!child) return;
+                child->isActive = false;
+                child->pendingStratumActivation = false;
+                child->contradictionTheoremId = 0;
+                child->stepReductioAuxyIndex = -1;
+            });
         }
         if (Memory* c2 = simpleMapStore.findChild(node, k_eq_side)) {
             c2->isActive = false;
+            c2->pendingStratumActivation = false;
 
         }
         // No asserts: partial deactivation is still useful/safe.
@@ -205,7 +221,7 @@ void ScopeLifecycle::deactivateUnnecessary(const std::string& theorem, Memory& r
         // child instead of sorting all of them (an anchor block can hold
         // thousands).
         const bool anyActiveChild = simpleMapStore.anyChild(block,
-            [](const Memory* child) { return child && child->isActive; });
+            [](const Memory* child) { return child && (child->isActive || child->pendingStratumActivation); });
         // Disable the LB when no active children AND no MAIN-namescope
         // toBeProved entries remain. Entries at deeper scopes (hypothetical,
         // OR-branch, integration boundaries) do NOT keep the LB alive —
@@ -218,6 +234,8 @@ void ScopeLifecycle::deactivateUnnecessary(const std::string& theorem, Memory& r
         // residency) is the determinism fix — the old residency gate skipped a
         // deloaded-but-active block, and which blocks are deloaded is
         // timing-dependent, so the deactivation decision was non-deterministic.
+        assert(!(block->isActive && block->pendingStratumActivation)
+            && "deactivateUnnecessary: active and pending-stratum states are mutually exclusive");
         if (!anyActiveChild && block->isActive)
         {
             // I-48 survey on the packed keys: the low 32 bits carry the
@@ -228,11 +246,13 @@ void ScopeLifecycle::deactivateUnnecessary(const std::string& theorem, Memory& r
         }
     }
 
-    // The global prune of the tree is owed, not run here: proveKernel settles
-    // it with one deactivateRecursively sweep right after the iteration's
-    // theorem drains, before anything else reads isActive. The sweep is a
-    // monotone fixpoint, so one sweep after all walks leaves the same inactive
-    // set as one sweep per walk (D-451).
+    // The global prune of the tree is owed, not run here:
+    // ProofBarrier::finish settles it with one deactivateRecursively sweep
+    // right after MemorySteward::quiesce() and before discharging allActive,
+    // while OrTheoremBuilder::constructOrTheoremsInRun settles any companion
+    // retirements it introduces. The sweep is a monotone fixpoint, so one
+    // sweep after all walks leaves the same inactive set as one sweep per
+    // walk (D-451).
     deactivationSweepOwed = true;
 }
 
@@ -353,9 +373,10 @@ int ScopeLifecycle::mainGoalCount(const Memory& block) {
 /// `__contradiction__` + the negated head) and the step block of every
 /// other triad of the conjecture are switched off with the flip contract of
 /// `drainPendingTwinDeactivations` (`isActive` false,
-/// `contradictionTheoremId` cleared, `dischargedForever` untouched). So is
+/// `pendingStratumActivation` false, `contradictionTheoremId` cleared,
+/// `dischargedForever` untouched). So is every child of those blocks and
 /// every other triad's zero block that an earlier uncovered step woke; the
-/// parked ones stay parked, since their step blocks can no longer close.
+/// parked zero blocks stay parked, since their step blocks can no longer close.
 /// Absent contradiction blocks are the contracted no-twin case.
 ///
 /// @param conjecture The conjecture expression of the win.
@@ -366,11 +387,25 @@ int ScopeLifecycle::mainGoalCount(const Memory& block) {
 int ScopeLifecycle::retireStepWinSiblings(const std::string& conjecture, const StepWinRecord& win) {
     Memory* goalBlock = win.goalBlock;
     int switchedOff = 0;
-    const auto switchOff = [&switchedOff](Memory* block) {
-        if (!block->isActive) return;
-        block->contradictionTheoremId = 0;
-        block->isActive = false;
-        ++switchedOff;
+    const auto switchOff = [&switchedOff, this](Memory* block) {
+        if (block->weakTransferAdmissions) block->weakTransferCancelled = true;
+        if (block->isActive || block->pendingStratumActivation) {
+            if (block->isActive) ++switchedOff;
+            block->contradictionTheoremId = 0;
+            block->stepReductioAuxyIndex = -1;
+            block->isActive = false;
+            block->pendingStratumActivation = false;
+        }
+        simpleMapStore.forEachChild(block, [&switchedOff](const gl::StrSpan&, Memory* child) {
+            if (!child) return;
+            if (child->isActive) {
+                child->isActive = false;
+                ++switchedOff;
+            }
+            child->contradictionTheoremId = 0;
+            child->stepReductioAuxyIndex = -1;
+            child->pendingStratumActivation = false;
+        });
     };
 
     for (const std::string& seed : { win.head, gl::DefinitionExpansion::negate(win.head) }) {
@@ -400,6 +435,73 @@ int ScopeLifecycle::retireStepWinSiblings(const std::string& conjecture, const S
         switchOff(zero);
     }
     return switchedOff;
+}
+
+/// @brief Wake or cancel weak steps whose guards match ordinary conjectures.
+///
+/// @details Ordinary wins, retractions and vacuity settle before this walk.
+/// Cancel affected waits before consulting the current publication registry.
+/// Keep waiting when any guard lacks a first-class proof of one of its rows.
+///
+/// @param admissionMemory Replays a woken step's held seed admissions.
+/// @param publisher The current batch's theorem publication registry.
+/// @param proofBurstNumber The completed proof burst, or zero during setup.
+/// @return Nothing.
+/// @invariant Runs single-threaded after ordinary proof and retirement drains.
+/// @see retireStepWinSiblings, TheoremPublisher::refreshTransferProofs.
+void ScopeLifecycle::settleWeakTransfers(AdmissionMemory& admissionMemory, TheoremPublisher& publisher,
+        int proofBurstNumber) {
+    auto& waits = globalDependencies.weakTransferWaits;
+    auto& checkers = globalDependencies.weakTransferCheckers;
+    if (waits.empty()) return;
+    ScratchArena& strings = scratchArenas().forSlot(scratchArenas().slotCount() - 1);
+    bool waiting = false;
+    for (std::size_t i = 0; i < waits.size(); ++i) {
+        WeakTransferWait& wait = waits[i];
+        if (wait.state == WeakTransferStep::Active && !wait.step->isActive) wait.state = WeakTransferStep::Finished;
+        if (wait.state != WeakTransferStep::Waiting) continue;
+        assert(wait.step->weakTransferAdmissions && wait.step->parentMemory == wait.goal);
+        assert(globalDependencies.stepBlockOriginal.at(wait.step) == wait.originalIndex);
+        assert(wait.goalName != 0 && !wait.guards.empty());
+        const std::string& conjecture = globalDependencies.originalAuxyMap.at(wait.originalIndex).expr;
+        const StrSpan head(wait.head);
+        ScratchScope scratch(strings);
+        const StrSpan complement = DefinitionExpansion::negateScratch(strings, head);
+        const bool open = wait.goal->isActive && !wait.goal->dischargedForever &&
+            wait.goal->intToBeProved.lookup(packStatementKey(wait.goalName, NameMap::MAIN_ID)) != 0 &&
+            wait.goal->pendingDisprovedGoals.lookup(head) == 0 && wait.goal->pendingDisprovedGoals.lookup(complement) == 0 &&
+            wait.goal->retiredGoalHeads.lookup(head) == 0 && !StatementKnowledge::hasContradictedAncestor(wait.goal);
+        if (open && !wait.step->dischargedForever && !wait.step->weakTransferCancelled &&
+                globalDependencies.stepWins.find(conjecture) == globalDependencies.stepWins.end()) {
+            waiting = true;
+            continue;
+        }
+        assert(!wait.step->isActive);
+        wait.state = WeakTransferStep::Cancelled;
+        wait.step->weakTransferCancelled = true;
+        wait.step->weakTransferAdmissions.reset();
+        diagnosticsLog() << "[weak transfer] cancelled subscriber=" << i << " burst=" << proofBurstNumber << '\n';
+    }
+    if (!waiting) return;
+
+    publisher.refreshTransferProofs(proofBurstNumber);
+    for (std::size_t i = 0; i < waits.size(); ++i) {
+        WeakTransferWait& wait = waits[i];
+        if (wait.state != WeakTransferStep::Waiting) continue;
+        const bool ready = std::all_of(wait.guards.begin(), wait.guards.end(), [&](const WeakTransferGuard& guard) {
+            assert(!guard.checkers.empty());
+            return std::any_of(guard.checkers.begin(), guard.checkers.end(),
+                [&](std::size_t id) { return checkers.at(id).proved; });
+        });
+        if (!ready) continue;
+        assert(!wait.step->isActive && !wait.step->dischargedForever && !wait.step->weakTransferCancelled);
+        wait.state = WeakTransferStep::Active;
+        wait.step->weakTransferActivationBurst = proofBurstNumber;
+        wait.step->isActive = true;
+        wait.step->hasWork = true;
+        admissionMemory.replayWeakTransferAdmissions(*wait.step);
+        diagnosticsLog() << "[weak transfer] activated subscriber=" << i << " burst=" << proofBurstNumber << '\n';
+    }
 }
 
 /// @brief Settle one step block that proved its goal in the finished burst.
@@ -434,7 +536,7 @@ int ScopeLifecycle::retireStepWinSiblings(const std::string& conjecture, const S
 ///            before the barrier's discharge loop.
 /// @see retryWaitingPromotions, ProofBarrier::settleStepWins.
 ScopeLifecycle::StepWinEvent ScopeLifecycle::settleStepClosure(Memory& stepBlock, MemorySteward& steward,
-    const std::vector<std::tuple<int, uint64_t, int>>& closures) {
+    const StaticStageVector<UpdateGlobalTuple>& closures) {
     const auto itTriad = this->globalDependencies.stepBlockOriginal.find(&stepBlock);
     assert(itTriad != this->globalDependencies.stepBlockOriginal.end()
         && "settleStepClosure: a closed step block without its triad record");
@@ -483,9 +585,10 @@ ScopeLifecycle::StepWinEvent ScopeLifecycle::settleStepClosure(Memory& stepBlock
     // cover every premise level (D-516).
     uint64_t stepLevels = 0;
     bool stepClosureFound = false;
-    for (const std::tuple<int, uint64_t, int>& closure : closures) {
-        if (this->globalDependencies.auxyOriginalMap.at(std::get<0>(closure)) != originalIndex) continue;
-        stepLevels |= std::get<1>(closure);
+    for (int32_t ci = 0; ci < closures.size(); ++ci) {
+        const UpdateGlobalTuple closure = closures[ci];
+        if (this->globalDependencies.auxyOriginalMap.at(closure.auxyIndex) != originalIndex) continue;
+        stepLevels |= closure.levelsMask;
         stepClosureFound = true;
     }
     assert(stepClosureFound && "settleStepClosure: a closed step block without its closure in this burst");
@@ -520,6 +623,37 @@ ScopeLifecycle::StepWinEvent ScopeLifecycle::settleStepClosure(Memory& stepBlock
     return event;
 }
 
+/// @brief Name the triad of a weak step block carrying a usefulness test.
+///
+/// @details
+/// Reads the step block's triad from `Dependencies::stepBlockOriginal`, its
+/// conjecture from `Dependencies::originalAuxyMap` and its induction variable
+/// from `Dependencies::originalInductionVariableMap`. Changes nothing:
+/// `switchedOff` stays `false`. The barrier's diagnostics lines for the test
+/// (`[STEP-USELESS]`, `[STEP-USEFULNESS-END]`, `[HYPOTHESIS-RETIRED]`) name
+/// the step with it.
+///
+/// @param stepBlock A weak step block (a weak triad's step, asserted).
+/// @return The conjecture and the induction variable of the triad.
+/// @invariant Reads only.
+/// @see switchOffUselessStep, ProofBarrier::settleUselessSteps.
+ScopeLifecycle::UselessStepEvent ScopeLifecycle::describeUsefulnessStep(const Memory& stepBlock) const {
+    const auto itTriad = this->globalDependencies.stepBlockOriginal.find(&stepBlock);
+    assert(itTriad != this->globalDependencies.stepBlockOriginal.end()
+        && "describeUsefulnessStep: a step block without its triad record");
+    const int originalIndex = itTriad->second;
+    assert(this->globalDependencies.strongInductionOriginals.count(originalIndex) == 0
+        && "describeUsefulnessStep: only a weak step is tested");
+    const auto itVariable =
+        this->globalDependencies.originalInductionVariableMap.find(originalIndex);
+    assert(itVariable != this->globalDependencies.originalInductionVariableMap.end()
+        && "describeUsefulnessStep: a step block's triad has no induction variable");
+    UselessStepEvent event;
+    event.conjecture = this->globalDependencies.originalAuxyMap.at(originalIndex).expr;
+    event.inductionVariable = std::get<0>(itVariable->second);
+    return event;
+}
+
 /// @brief Switch off a weak step block whose usefulness test caught its
 ///        hypothesis head.
 ///
@@ -541,20 +675,7 @@ ScopeLifecycle::StepWinEvent ScopeLifecycle::settleStepClosure(Memory& stepBlock
 ScopeLifecycle::UselessStepEvent ScopeLifecycle::switchOffUselessStep(Memory& stepBlock) {
     assert(stepBlock.usefulnessTest == Memory::UsefulnessTest::Caught
         && "switchOffUselessStep: the block's usefulness test has not caught its head");
-    const auto itTriad = this->globalDependencies.stepBlockOriginal.find(&stepBlock);
-    assert(itTriad != this->globalDependencies.stepBlockOriginal.end()
-        && "switchOffUselessStep: a step block without its triad record");
-    const int originalIndex = itTriad->second;
-    assert(this->globalDependencies.strongInductionOriginals.count(originalIndex) == 0
-        && "switchOffUselessStep: only a weak step is tested");
-    const auto itVariable =
-        this->globalDependencies.originalInductionVariableMap.find(originalIndex);
-    assert(itVariable != this->globalDependencies.originalInductionVariableMap.end()
-        && "switchOffUselessStep: a step block's triad has no induction variable");
-
-    UselessStepEvent event;
-    event.conjecture = this->globalDependencies.originalAuxyMap.at(originalIndex).expr;
-    event.inductionVariable = std::get<0>(itVariable->second);
+    UselessStepEvent event = describeUsefulnessStep(stepBlock);
     if (stepBlock.isActive) {
         stepBlock.contradictionTheoremId = 0;
         stepBlock.isActive = false;

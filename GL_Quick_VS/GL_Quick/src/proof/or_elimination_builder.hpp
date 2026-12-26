@@ -41,8 +41,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -58,7 +56,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -67,8 +64,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -139,6 +134,8 @@ struct OrEliminationProbeRecord {
     bool probed = false;
     std::unordered_set<std::string> rows;
     std::size_t registryEntries = 0;
+    std::size_t listSize = 0;
+    uint64_t epoch = 0;
 };
 
 /// @brief One licensing candidate of the or-elimination probe: a row of
@@ -468,6 +465,8 @@ const ProverParameters& parameters;
 ProofHistory& proofHistory;
 std::mutex& theoremListMutex;
 TheoremPublisher& theoremPublisher;
+std::size_t scannedWatermark_ = 0;
+uint64_t scannedEpoch_ = 0;
 };
 }
 #include "../proof/theorem_publisher.hpp"

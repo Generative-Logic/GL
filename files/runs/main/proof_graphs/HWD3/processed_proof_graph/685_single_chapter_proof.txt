@@ -1,0 +1,11 @@
+(in2[x,y,g])	main	contradiction	(in2[x,y,f])	main	!(in2[x,y,f])	main	!(in2[x,y,g])	main
+!(in2[x,y,f])	main	disintegration	(&!(in2[x,y,f])!(and23[x,n,y,a]))	main
+(&!(in2[x,y,f])!(and23[x,n,y,a]))	main	expansion	!(or13[x,y,f,n,a])	main
+!(or13[x,y,f,n,a])	main	implication	(>[x̃,ỹ]!(in2[x̃,ỹ,g])!(or13[x̃,ỹ,f,n,a]))	main	!(in2[x,y,g])	main
+(>[x̃,ỹ]!(in2[x̃,ỹ,g])!(or13[x̃,ỹ,f,n,a]))	main	contraposition	(>[x̃,ỹ](or13[x̃,ỹ,f,n,a])(in2[x̃,ỹ,g]))	main
+(>[x̃,ỹ](or13[x̃,ỹ,f,n,a])(in2[x̃,ỹ,g]))	main	expansion	(implication6547[f,n,a,g])	main
+(implication6547[f,n,a,g])	main	disintegration	(&(implication6546[g,f,n,a])(implication6547[f,n,a,g]))	main
+(&(implication6546[g,f,n,a])(implication6547[f,n,a,g]))	main	expansion	(appendToSequence[n,a,f,g])	main
+!(in2[x,y,g])	main	task formulation
+(in2[x,y,f])	main	task formulation
+(appendToSequence[n,a,f,g])	main	task formulation

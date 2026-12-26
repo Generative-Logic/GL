@@ -427,6 +427,13 @@ namespace gl {
             && "releaseSlotScratch: staged rule-index writes outlive their window");
         strings.forSlot(slot).releaseAll();
         gen.forSlot(slot).releaseAll();
+        if (&gen == &genScratchArenas()) {
+            assert(workQueueScratchArenas().initialized()
+                && "releaseSlotScratch: workQueueScratchArenas not initialized alongside genScratchArenas");
+            assert(workQueueScratchArenas().slotCount() == gen.slotCount()
+                && "releaseSlotScratch: the work-queue and gen registries differ in slot count");
+            workQueueScratchArenas().forSlot(slot).releaseAll();
+        }
     }
 
 }  // namespace gl

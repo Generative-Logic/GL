@@ -1,50 +1,50 @@
 {
   "batch": "IncubatorGauss3",
-  "built_at": "2026-12-02 08:00:58",
+  "built_at": "2026-12-26 10:34:15",
   "generates": true,
-  "id": "bbab7ae82251cd709e9da184709d197755a295efb605d2527d8a12c7a80848ca",
+  "id": "26ae2d0820d37c574b7ef0b69566e89edbcf37fe4791a3759f8f2bbea45ca73b",
   "inputs": {
-    "config": "43c0724e5d3b3d4079b6d3daa3d0508497ef2bad8542672c50f4b4bb8f3409da",
+    "config": "b88a640b02f154a9657cb1f5032b4b1bf5d9d63ff1f8f510c150459bca43f96f",
     "conjectures": null,
-    "definitions": "fd14e057abb9ac0b6d3afdfe99ada88569bb2502ac152fbac7f3b3bf31c58978",
-    "visu": "5d39834a2aae1abc983e31713145c17a7df517269232be3974da55621c21265a"
+    "definitions": "9c49c861e7b650b146a115606c08f44d89a94b2f9fb2a78157d7dd5d0792bff6",
+    "visu": "6658e872c8ca442559aaefb8174c9f712f10206538e4b1793f4d1fe50d240cc5"
   },
   "outputs": {
-    "GL_binaries/GL_binary_IncubatorGauss3.json": "609561b89ad23bba939e48c3a571f2eec9525395537438bf79f5802e9b35788b",
-    "GL_binaries/GL_binary_shared.json": "e0d06dd7f774b3b9d01ef6cf0eda6af3cdaaabb057cb4c0e46f563e5cea9d36d",
-    "GL_binaries/GL_compilation_state_IncubatorGauss3.json": "c43833ef6a4a85cddae314f08ca503cb76c1d575b2aba9874da022280155dc2c",
-    "GL_binaries/GL_compilation_state_shared.json": "c43833ef6a4a85cddae314f08ca503cb76c1d575b2aba9874da022280155dc2c",
-    "incubator/raw_proof_graph/global_theorem_list.txt": "49ee46f8e126a9873086a7f01cbd7d6e3843465f7a754a9142916822f9e1e844",
+    "GL_binaries/GL_binary_IncubatorGauss3.json": "ae9b2b0d3723e3fa0c382ec72912a1ce47f02db1a7a4903b9b7ccf0c3e2a0654",
+    "GL_binaries/GL_binary_shared.json": "54b759d75d7ea4360187654e7b7deb6994a5e86b0129efaaf19802e650be3650",
+    "GL_binaries/GL_compilation_state_IncubatorGauss3.json": "172035cedbfcdbf3f258f948eb2bf2f3f167b6a1ebb580d9fed4f4b7828b0c6b",
+    "GL_binaries/GL_compilation_state_shared.json": "172035cedbfcdbf3f258f948eb2bf2f3f167b6a1ebb580d9fed4f4b7828b0c6b",
+    "incubator/raw_proof_graph/global_theorem_list.txt": "daeab143bcbd0062961330164b8dabc97bca557bc6496da925d1e719e12ae8a2",
     "incubator/theorems/compiled_theorems.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "incubator/theorems/conjectures.txt": "f72eb962640265180b1a146e672e6a5d3688eb0bb7e2777fd7369f1ef4636b54",
-    "incubator/theorems/conjectures_IncubatorGauss3.txt": "f72eb962640265180b1a146e672e6a5d3688eb0bb7e2777fd7369f1ef4636b54",
+    "incubator/theorems/conjectures.txt": "c52c0d6fd7fd11f4ee55a4b7eed0ccb0d9d3f54474e0c362641a6b8db1e313a6",
+    "incubator/theorems/conjectures_IncubatorGauss3.txt": "c52c0d6fd7fd11f4ee55a4b7eed0ccb0d9d3f54474e0c362641a6b8db1e313a6",
     "incubator/theorems/mirror_pairs.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "incubator/theorems/precompiled_external_theorems.txt": "93c29f64f2e774a165cb3ece2fff2ac10711690b4858ec4a90f1e1b2f55a6105",
-    "incubator/theorems/reshuffled_conjectures.txt": "f72eb962640265180b1a146e672e6a5d3688eb0bb7e2777fd7369f1ef4636b54",
+    "incubator/theorems/precompiled_external_theorems.txt": "deb29a1bd5e3d06e90ce7ea11aef153398f9d1a4d2e64f87d7e4035e812e4c11",
+    "incubator/theorems/reshuffled_conjectures.txt": "c52c0d6fd7fd11f4ee55a4b7eed0ccb0d9d3f54474e0c362641a6b8db1e313a6",
     "incubator/theorems/reshuffled_mirrored_conjectures.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "incubator/theorems/theorems.txt": "b614419c27ca7406c47e0cab35f661ac3008cd757fdb49857f0ac0ee82502ced"
+    "incubator/theorems/theorems.txt": "5a1d39ebdd6eb2ee2a96a6d88fff473e915d0ea4e58a99c03cb3933da24d9c70"
   },
   "pool_mode": "append",
   "precursors": [
     {
       "batch": "IncubatorPeano1",
-      "id": "39dcec9eff2f399ec96a553052ac61279439f603a71736e13385c6dab7f882b2"
+      "id": "08a658c8cf3ae457b04b4a05b4cbef888a04e64376f6d56960a959934006b13d"
     },
     {
       "batch": "IncubatorPeano2",
-      "id": "6ce914d70a26076b5cc8e97e3463b05abd2056bc25d73c81a07ef8acbc35d985"
+      "id": "6d03538e8e123963f9351a8b8b5a1058afe374a8a1be3546fadb2a4d1c7b62d0"
     },
     {
       "batch": "Peano",
-      "id": "9bd915580301f6e856932e2563fdc204f5548c4ccbe345c6b9d470108061ef0c"
+      "id": "5c9180b7b98d3734f86f6db7a194ebd0ab5db7c69db85938e9395a9567633386"
     },
     {
       "batch": "IncubatorGauss1",
-      "id": "a275fff8780c6d7d0316098c1a080607da211dd45a8239c27b5e12f2a6a98334"
+      "id": "b5edfb378d7b95d20d5c8ba495d41984471766369f37f0266fb2479ed51b84f3"
     },
     {
       "batch": "IncubatorGauss2",
-      "id": "7d430ee0f9ffe4f69e84679efdc1a32808754fc10c307e4dc02132a111c1147d"
+      "id": "d89e9ff9165c0e8b706204311d739b0b9d9280d2b5b9d01f916a6cbe524b4d52"
     }
   ],
   "raw_folder": "incubator/raw_proof_graph",

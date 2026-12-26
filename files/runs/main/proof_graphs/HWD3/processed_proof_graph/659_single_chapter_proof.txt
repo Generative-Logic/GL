@@ -1,0 +1,20 @@
+(sumOut[N,+,i0,i1,i0,P,Q,R])	main	implication	(>[y](in[y,N])(>[S](sumRun[N,+,i0,i1,i0,P,Q,R,S])(>[](in2[i0,y,S])(sumOut[N,+,i0,i1,i0,P,Q,R]))))	main	(in2[i0,x,f])	main	(in[x,N])	main	(sumRun[N,+,i0,i1,i0,P,Q,R,f])	main
+(>[y](in[y,N])(>[S](sumRun[N,+,i0,i1,i0,P,Q,R,S])(>[](in2[i0,y,S])(sumOut[N,+,i0,i1,i0,P,Q,R]))))	main	expansion	(implication20222[N,+,i0,i1,i0,P,Q,R])	main
+(implication20222[N,+,i0,i1,i0,P,Q,R])	main	reformulation for integration flattened	(sumOut[N,+,i0,i1,i0,P,Q,R])_integration_goal	main
+(sumRun[N,+,i0,i1,i0,P,Q,R,f])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃,f̃](EnumerationRelationSet1[i0,b̃,f̃])(>[P̃,Q̃,R̃](sumAt[i0,i1,i0,P̃,Q̃,R̃,b̃])(>[](in[b̃,N])(sumRun[N,+,i0,i1,i0,P̃,Q̃,R̃,f̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(EnumerationRelationSet1[i0,x,f])	main	(in[x,N])	main	(sumAt[i0,i1,i0,P,Q,R,x])	main
+(in[x,N])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(in[ỹ,N]))	main	(in2[i0,x,f])	main
+(in2[i0,x,f])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,f̃](EnumerationRelationSet1[ã,b̃,f̃])(in2[ã,b̃,f̃])))	main	(AnchorFTA[N,0_copy,s,+,*,1_copy,i2,id])	main	(EnumerationRelationSet1[i0,x,f])	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(in[ỹ,N]))	main	expansion	(implication1[f,N])	main
+(implication1[f,N])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,X,N])	main	disintegration	!(>[X](interval[N,+,i0,i0,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,i0,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,i0,f])	main
+(sequence[N,+,i0,i0,f])	main	disintegration	!(>[f](EnumerationRelationSet1[i0,x,f])!(sequence[N,+,i0,i0,f]))	main
+(EnumerationRelationSet1[i0,x,f])	main	disintegration	!(>[f](EnumerationRelationSet1[i0,x,f])!(sequence[N,+,i0,i0,f]))	main
+!(>[f](EnumerationRelationSet1[i0,x,f])!(sequence[N,+,i0,i0,f]))	main	expansion	(existence20[i0,x,N,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b,f](EnumerationRelationSet1[i0,b,f])(>[P,Q,R](sumAt[i0,i1,i0,P,Q,R,b])(>[](in[b,N])(sumRun[N,+,i0,i1,i0,P,Q,R,f])))))	main	theorem
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,f](EnumerationRelationSet1[a,b,f])(in2[a,b,f])))	main	theorem
+(AnchorFTA[N,0_copy,s,+,*,1_copy,i2,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(existence20[i0,x,N,+])	main	task formulation
+(sumAt[i0,i1,i0,P,Q,R,x])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

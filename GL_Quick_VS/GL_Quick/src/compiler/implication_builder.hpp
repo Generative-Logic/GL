@@ -39,11 +39,11 @@ static std::string reconstructImplicationFullBind(const std::vector<std::string>
             // parallel bool. The returned implication is the one std::string, built directly.
             const std::size_t keyCount = key.size();
             const std::size_t chainCount = keyCount + 1;  // key ++ [value]
-            constexpr int kChainCap = 64;  // safe bound: the measured max chain is 14 (a 13-premise implication); 64 leaves wide margin
+            constexpr int kChainCap = ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS;  // a rule at the storage cap and its head
             constexpr int kArity = ExecutionParameters::MAX_ARITY;
             constexpr int kAllArgs = kChainCap * kArity;
             assert(chainCount <= static_cast<std::size_t>(kChainCap)
-                && "reconstructImplicationFullBind: chain exceeds cap (64)");
+                && "reconstructImplicationFullBind: chain exceeds MAX_RULE_CHAIN_ELEMENTS");
 
             StrSpan argsChain[kChainCap][kArity];
             int argCount[kChainCap];
@@ -136,17 +136,18 @@ static std::string reconstructImplicationFullBind(const std::vector<std::string>
         /// @param keyCount Number of premises.
         /// @param value    Consequent span.
         /// @return The fully-bound `(>[...]...)` implication as a `ScratchString`.
-        /// @invariant `keyCount + 1 <= 64` (the measured-max chain cap, asserted).
+        /// @invariant `keyCount + 1 <= MAX_RULE_CHAIN_ELEMENTS` (asserted): a rule at
+        ///            the storage cap and its head.
         /// @see reconstructImplicationFullBind
 static ScratchString reconstructImplicationFullBindScratch(ScratchArena& arena,
             const StrSpan* key, int keyCount, const StrSpan& value) {
             const std::size_t keyN = static_cast<std::size_t>(keyCount);
             const std::size_t chainCount = keyN + 1;  // key ++ [value]
-            constexpr int kChainCap = 64;
+            constexpr int kChainCap = ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS;
             constexpr int kArity = ExecutionParameters::MAX_ARITY;
             constexpr int kAllArgs = kChainCap * kArity;
             assert(chainCount <= static_cast<std::size_t>(kChainCap)
-                && "reconstructImplicationFullBindScratch: chain exceeds cap (64)");
+                && "reconstructImplicationFullBindScratch: chain exceeds MAX_RULE_CHAIN_ELEMENTS");
 
             StrSpan argsChain[kChainCap][kArity];
             int argCount[kChainCap];

@@ -51,6 +51,8 @@ namespace gl {
         static constexpr uint32_t Local = 2u;
         /// A case table (`LogicalEntity::caseTable`): only its K-rules fire.
         static constexpr uint32_t CaseTable = 4u;
+        /// At least one flattened leaf is a positive compiled conjunction with prepared refutations.
+        static constexpr uint32_t HasAndLeaf = 8u;
         static constexpr uint32_t kFacetCount = 8u;
 
         TypedColdMap<int64_t, OrImplicationSource> sources;

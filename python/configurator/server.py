@@ -394,7 +394,7 @@ class RunProcess:
         """
         with self.lock:
             if self.process is None:
-                return {"state": "idle", "books": report.books(books_of) if books_of else {}}
+                return {"state": "idle", "books": report.books(books_of) if books_of else []}
             code = self.process.poll()
             if code is not None and self.ended is None:
                 self.ended = time.time()
@@ -1035,13 +1035,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         folder, name = STATIC_DIR, "index.html" if url.path in ("/", "") else url.path.lstrip("/")
         if url.path.startswith("/proofs/"):
-            # A proof book of a run: /proofs/<run>/<book>/<file>, read from the folder the pipeline writes it to.
-            parts = (url.path + ("" if url.path.count("/") > 3 else "/")).split("/", 4)
-            if len(parts) != 5 or parts[3] not in report.BOOKS or parts[2] not in model.list_runs():
+            # A run's Proof Library (/proofs/<run>/...) or a branch proof book (/proofs/<run>/<tip>/<file>),
+            # read from files/runs/<run>/books/.
+            parts = url.path.split("/", 3)
+            run_name = parts[2] if len(parts) > 2 else ""
+            if run_name not in model.list_runs():
                 self._send(404, "not found", "text/plain; charset=utf-8")
                 return
-            folder, name = report.book_folder(parts[2], parts[3]), unquote(parts[4]) or "index.html"
+            folder = report.books_folder(run_name)
+            name = unquote(parts[3]) if len(parts) > 3 else ""
+            name = name or "index.html"
+            if name.endswith("/"):
+                name += "index.html"
         path = (folder / name).resolve()
+        if path.is_dir() and folder.resolve() in path.parents:
+            path = (path / "index.html").resolve()
         if folder.resolve() not in path.parents or not path.is_file():
             self._send(404, "not found", "text/plain; charset=utf-8")
             return

@@ -8,20 +8,38 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
 from itertools import permutations
 from pathlib import Path
 
-from .citation_policy import is_reflexive_equality_text, resolve_citation_source
+from .citation_policy import (
+    is_reflexive_equality_expression,
+    resolve_citation_source,
+)
+from .conjunction_refutation import (
+    build_conjunction_refutation_plan,
+    build_helper_formulation_plan,
+    is_conjunction_refutation_expansion,
+)
+from .contraposition import (
+    build_contraposition_plan,
+    build_grouping_plan,
+    validate_auxiliary_scopes,
+)
+from .definition_projection import build_definition_projection_plan, build_table_join_plan
 from .graph import (
     ORDINARY_SCOPE,
     INTEGRATION_GOAL_SCOPE,
+    INTEGRATION_GOAL_SUFFIX,
     Chapter,
+    Dependency,
     ProofRow,
     ScopedExpression,
     TheoremRecord,
     find_theorem,
+    load_json_cached,
     load_theorem_records,
     sha256_file,
 )
@@ -41,6 +59,7 @@ from .mpl import (
     parse_mpl,
     to_mpl,
 )
+from .or_introduction import match_or_introduction
 from .types import EQUALITY, infer_expression_variables, load_type_environment
 
 
@@ -125,6 +144,7 @@ ACTION_BY_TAG = {
     "reformulated from": "theorem_reformulate",
     "symmetry of equality": "equality_symmetric",
     "symmetry of inequality": "inequality_symmetric",
+    "equality contraposition": "equality_contrapose",
     "task formulation": "assume",
     "theorem": "theorem_reference",
     "vacuous truth": "ex_falso",
@@ -836,8 +856,7 @@ def _definition_from_expansion(row: ProofRow) -> dict[str, object]:
                     elements.append(cursor.premise)
                     cursor = cursor.conclusion
                 if category == "existence":
-                    assert isinstance(cursor, Negation)
-                    cursor = cursor.inner
+                    cursor = cursor.inner if isinstance(cursor, Negation) else Negation(cursor)
                 elements.append(cursor)
     assert len(elements) >= 2 or (category == "and" and len(elements) == 1)
 
@@ -1550,6 +1569,10 @@ def _schema3_action_metadata(
     first. One worklist builds every context, subproofs and contradiction
     scopes in depth order and then the OR contexts, and defers a context
     whose parent is not built yet to a later round.
+    A contradiction scope's assumption is the negation of the product its
+    closing ``contradiction`` row concludes, a double negation cancelled:
+    a negated product ``!X`` assumes ``X``, a positive product ``P`` assumes
+    ``!P``.
     A ``reformulated
     from`` row must cite one alpha-resolved theorem, end in a
     compiled existence definition, and carry constructive totality evidence
@@ -1673,9 +1696,17 @@ def _schema3_action_metadata(
                 )
             ]
             assert len(contradiction_rows) == 1
-            assert contradiction_rows[0].conclusion.expression == Negation(
-                row.conclusion.expression
-            )
+            # The scope assumes the negation of its product; a positive
+            # product has two producers, the positive compound reductio and
+            # the step-head reductio (D-1014).
+            contradiction_expr = contradiction_rows[0].conclusion.expression
+            assert (
+                contradiction_expr == Negation(row.conclusion.expression)
+                or (
+                    isinstance(row.conclusion.expression, Negation)
+                    and contradiction_expr == row.conclusion.expression.inner
+                )
+            ), f"contradiction scope {namespace} does not assume the negated product"
             template_expression = under_parent(Implication(
                 (),
                 row.conclusion.expression,
@@ -1845,7 +1876,11 @@ def _schema3_action_metadata(
         # (D-460).
         from .or_convergence import case_split_cases
         source_atom, disjuncts = case_split_cases(compact, binary_entries)
-        assert disjuncts.count(row.conclusion.expression) == 1
+        # The case is a disjunct of its source. A source whose arguments
+        # coincide can hold one disjunct more than once (a gate's truth table
+        # at equal inputs: its rows (0,1,0) and (1,0,0) are one conjunction); GL
+        # opens one case scope for it, and this context assumes that disjunct.
+        assert row.conclusion.expression in disjuncts
         template_expression = Implication(
             (),
             row.conclusion.expression,
@@ -2441,6 +2476,8 @@ def selected_source_indices(selection, records):
 def _ordered_selected_theorems(
     selection: dict[str, object],
     records: tuple[TheoremRecord, ...],
+    *,
+    parsed_cache: dict[int, TheoremRecord] | None = None,
 ) -> tuple[list[tuple[dict[str, object], TheoremRecord]], dict[int, set[int]]]:
     """
     @brief Resolve the selected theorem corpus and topologically order its dependencies.
@@ -2499,11 +2536,21 @@ def _ordered_selected_theorems(
         resolved.append(
             (
                 selected,
-                find_theorem(
-                    records,
-                    str(selected["theorem"]),
-                    str(selected["method"]),
-                    source_index,
+                (
+                    find_theorem(
+                        records,
+                        str(selected["theorem"]),
+                        str(selected["method"]),
+                        source_index,
+                    )
+                    if parsed_cache is None
+                    else find_theorem(
+                        records,
+                        str(selected["theorem"]),
+                        str(selected["method"]),
+                        source_index,
+                        parsed_cache=parsed_cache,
+                    )
                 ),
             )
         )
@@ -2558,20 +2605,22 @@ def _ordered_selected_theorems(
             for source_index in dependency["required_source_indices"]
         }
         assert not selected_indices.intersection(imported_indices)
+        allowed_citation_indices = citation_indices | imported_indices
+        allowed_selected_indices = selected_indices | imported_indices
         for _, theorem in resolved:
             for cited in theorem_citations(theorem):
                 matches = all_by_alpha.get(alpha_key(cited), [])
                 if not matches:
                     continue
                 matches = [match for match in matches
-                           if match.source_index in citation_indices | imported_indices]
+                           if match.source_index in allowed_citation_indices]
                 assert matches, (
                     f"source {theorem.source_index} cites an unselected theorem")
                 assert len(matches) == 1, (
                     f"source {theorem.source_index} citation is alpha-ambiguous"
                 )
                 cited_index = matches[0].source_index
-                assert cited_index in selected_indices | imported_indices, (
+                assert cited_index in allowed_selected_indices, (
                     f"source {theorem.source_index} cites unselected theorem "
                     f"source {cited_index}"
                 )
@@ -2612,6 +2661,271 @@ def _ordered_selected_theorems(
     return [by_index[index] for index in ordered_indices], dependencies
 
 
+_NAMESPACE_ARGUMENT = re.compile(r"(?<=[\[,])[^\[\],()]+(?=[,\]])")
+
+
+def _merge_repeated_goal_expansions(chapter: Chapter) -> Chapter:
+    """
+    @brief Map the bound names of a further expansion of a subproof goal onto the expansion its discharge cites.
+
+    @details
+    A subproof scope proves one compact goal from the premises of the goal's
+    expansion; its ``premise element`` rows cite that expansion and its
+    ``validity name`` row cites the expansion's head. A chapter can hold two
+    expansions of one goal with different bound names and premise elements
+    of both in one scope: the base chapter of an induction holds the parent
+    block's expansion and the base block's (HWD2, the row "`shifter`,
+    k = j + 1, r ≤ n give `shlInv` at r"). Such a proof shows "for all v3, v4:
+    P(v3) and P(v4) give H(v4)", and instantiating v3 := v4 gives the goal.
+    This function makes that instantiation on the rows, before the
+    certificate is built:
+
+    1. In each subproof namespace whose premise elements cite more than one
+       expansion, the canonical expansion is the one whose head (innermost
+       conclusion) the namespace's one ``validity name`` row cites; of
+       several with that head, the first in row order.
+    2. Every other expansion cited there must be the canonical one up to a
+       renaming of its bound names in binder order (equal `alpha_key`, same
+       proof scope). Its bound names are mapped, in binder order, onto the
+       canonical expansion's bound names.
+    3. The map is applied only inside the subproof: to the free occurrences
+       of the mapped names in the conclusions of the rows whose namespace is
+       the subproof namespace or lies below it, in the dependencies that
+       point there, and in the argument names that the part of a namespace
+       below the subproof namespace spells. A name bound inside such an
+       expression keeps its binder. Every citation of the other expansion
+       (the expression at the namespace where the premise elements cite it)
+       becomes the canonical expansion, so the other expansion row equals
+       the canonical one. Rows outside the subproof keep every name: a
+       theorem row at ``main`` binds its own names, which can be spelled
+       like the mapped ones, and a row inside that cites it cites it
+       unchanged, so the citation still resolves by expression and
+       namespace while the citing row's own conclusion is instantiated.
+       A renamed expression that equals an expression of the chapter takes
+       that expression's source spelling.
+    4. A row that thereby becomes identical to an earlier row (same
+       conclusion, namespace, tag and dependencies) is dropped: the earlier
+       row states the same expression in the same scope, citations resolve
+       by expression and scope, and the scope pass requires one expansion row
+       per goal and scope. Rows that were identical before stay as they are.
+
+    The substitution maps fresh bound names of one expansion onto fresh bound
+    names of another expansion of the same goal in the same scope; every row
+    derived under assumptions about the first stays derivable about the
+    second, and the Lean kernel checks the result. The chapter is returned
+    unchanged, and the scope pass's assertion of one premise template per
+    namespace stops the export as before, when a namespace with several
+    expansions has no ``validity name`` row citing the head of one of them,
+    when an expansion is not the canonical one up to such a renaming, when
+    the map would send a name onto a name that it maps itself, or when one
+    such subproof lies inside another.
+
+    @param chapter Parsed processed-proof chapter.
+    @return The chapter itself when no namespace cites more than one
+            expansion, or when the instantiation does not apply; otherwise a
+            new chapter with the renamed rows, duplicates dropped.
+    @invariant A mapped name never lands under a binder of its target name
+               (asserted): the substitution captures nothing.
+    @see _schema3_action_metadata
+    @see _chapter_certificate
+    """
+
+    templates_by_namespace: dict[str, list[ScopedExpression]] = {}
+    template_namespaces: dict[tuple[str, ScopedExpression], set[str]] = {}
+    for row in chapter.rows:
+        if row.tag != "premise element" or len(row.dependencies) != 1:
+            continue
+        dependency = row.dependencies[0]
+        cited = templates_by_namespace.setdefault(row.namespace, [])
+        if dependency.scoped_expression not in cited:
+            cited.append(dependency.scoped_expression)
+        template_namespaces.setdefault((row.namespace, dependency.scoped_expression), set()).add(dependency.namespace)
+    repeated = {namespace: cited for namespace, cited in templates_by_namespace.items() if len(cited) > 1}
+    if not repeated:
+        return chapter
+
+    def binder_order(expression: Expression) -> list[str]:
+        """
+        @brief The bound names of an expression in binder order.
+        @details A binder's names come before those of its premise and then
+        its conclusion, the order `alpha_key` numbers them in.
+        @param expression Any expression.
+        @return The bound names, repeated as often as they are bound.
+        """
+        if isinstance(expression, Atom):
+            return []
+        if isinstance(expression, Conjunction):
+            return [name for part in expression.parts for name in binder_order(part)]
+        if isinstance(expression, Negation):
+            return binder_order(expression.inner)
+        assert isinstance(expression, Implication)
+        return [*expression.bound_variables, *binder_order(expression.premise),
+                *binder_order(expression.conclusion)]
+
+    def head_of(expression: Expression) -> Expression:
+        """
+        @brief The innermost conclusion of an implication chain.
+        @param expression Any expression.
+        @return The expression itself when it is no implication.
+        """
+        while isinstance(expression, Implication):
+            expression = expression.conclusion
+        return expression
+
+    def in_subtree(namespace: str, subproof: str) -> bool:
+        """
+        @brief Whether a namespace is a subproof namespace or lies below it.
+        @param namespace Any namespace.
+        @param subproof A subproof namespace.
+        @return True for the subproof itself and every scope opened inside it.
+        """
+        return namespace == subproof or namespace.startswith(subproof + "_boundary_")
+
+    renamings: dict[str, dict[str, str]] = {}
+    template_replacements: dict[tuple[ScopedExpression, str], ScopedExpression] = {}
+    for namespace, cited in repeated.items():
+        heads = [
+            row.dependencies[0].expression
+            for row in chapter.rows
+            if row.tag == "validity name" and len(row.dependencies) == 1
+            and row.dependencies[0].namespace == namespace
+        ]
+        if len(heads) != 1:
+            return chapter
+        canonical_candidates = [template for template in cited if head_of(template.expression) == heads[0]]
+        if not canonical_candidates:
+            return chapter
+        canonical = canonical_candidates[0]
+        canonical_binders = binder_order(canonical.expression)
+        renaming: dict[str, str] = {}
+        for template in cited:
+            if template == canonical:
+                continue
+            if (template.proof_scope != canonical.proof_scope
+                    or alpha_key(template.expression) != alpha_key(canonical.expression)):
+                return chapter
+            for source, target in zip(binder_order(template.expression), canonical_binders, strict=True):
+                if source != target and renaming.setdefault(source, target) != target:
+                    return chapter
+            for cited_at in template_namespaces[(namespace, template)]:
+                template_replacements[(template, cited_at)] = canonical
+        if not renaming or set(renaming) & set(renaming.values()):
+            return chapter
+        renamings[namespace] = renaming
+    if any(in_subtree(inner, outer) for outer in renamings for inner in renamings if inner != outer):
+        return chapter
+
+    def renaming_at(namespace: str) -> dict[str, str] | None:
+        """
+        @brief The name map of the subproof a namespace lies in.
+        @param namespace Any namespace.
+        @return The map of the one merged subproof containing it, or None
+                outside every merged subproof.
+        """
+        for subproof, renaming in renamings.items():
+            if in_subtree(namespace, subproof):
+                return renaming
+        return None
+
+    def substitute_free(expression: Expression, renaming: dict[str, str], bound: frozenset[str]) -> Expression:
+        """
+        @brief Rename the free occurrences of the mapped names in one expression.
+        @details A name bound by an enclosing binder of the expression keeps
+        its spelling, and so does its binder.
+        @param expression Any expression.
+        @param renaming The subproof's name map.
+        @param bound The names bound by the enclosing binders inside the expression.
+        @return The expression with every free mapped name renamed.
+        """
+        if isinstance(expression, Atom):
+            arguments = []
+            for argument in expression.arguments:
+                if argument in renaming and argument not in bound:
+                    assert renaming[argument] not in bound, (
+                        f"merging repeated goal expansions captures {argument!r} in {to_mpl(expression)}")
+                    arguments.append(renaming[argument])
+                else:
+                    arguments.append(argument)
+            return Atom(expression.head, tuple(arguments))
+        if isinstance(expression, Conjunction):
+            return Conjunction(tuple(substitute_free(part, renaming, bound) for part in expression.parts))
+        if isinstance(expression, Negation):
+            return Negation(substitute_free(expression.inner, renaming, bound))
+        assert isinstance(expression, Implication)
+        inner = bound | frozenset(expression.bound_variables)
+        return Implication(expression.bound_variables, substitute_free(expression.premise, renaming, inner),
+                           substitute_free(expression.conclusion, renaming, inner))
+
+    spellings: dict[tuple[Expression, str], ScopedExpression] = {}
+    for row in chapter.rows:
+        for scoped in (row.conclusion, *(dependency.scoped_expression for dependency in row.dependencies)):
+            spellings.setdefault((scoped.expression, scoped.proof_scope), scoped)
+
+    def rename_scoped(scoped: ScopedExpression, namespace: str) -> ScopedExpression:
+        """
+        @brief Apply the instantiation to one expression stated or cited at a namespace.
+        @details A citation of a further expansion becomes the canonical
+        expansion. Inside a merged subproof the free mapped names are
+        renamed; a renamed expression that equals an expression of the
+        chapter takes that expression's record, so equal expressions keep one
+        spelling. Anything else is returned as it is.
+        @param scoped A row's conclusion or a dependency's expression.
+        @param namespace The row's or the dependency's namespace.
+        @return The instantiated scoped expression.
+        """
+        replacement = template_replacements.get((scoped, namespace))
+        if replacement is not None:
+            return replacement
+        renaming = renaming_at(namespace)
+        if renaming is None:
+            return scoped
+        renamed = substitute_free(scoped.expression, renaming, frozenset())
+        if renamed == scoped.expression:
+            return scoped
+        existing = spellings.get((renamed, scoped.proof_scope))
+        if existing is not None:
+            return existing
+        suffix = INTEGRATION_GOAL_SUFFIX if scoped.proof_scope == INTEGRATION_GOAL_SCOPE else ""
+        return ScopedExpression(renamed, to_mpl(renamed) + suffix, scoped.proof_scope)
+
+    def rename_namespace(namespace: str) -> str:
+        """
+        @brief Apply the name map to the part of a namespace below its merged subproof.
+        @details The subproof namespace itself names the goal, whose
+        arguments are no mapped names.
+        @param namespace A row's or a dependency's namespace.
+        @return The renamed namespace.
+        """
+        for subproof, renaming in renamings.items():
+            if in_subtree(namespace, subproof):
+                below = namespace[len(subproof):]
+                return subproof + _NAMESPACE_ARGUMENT.sub(
+                    lambda match: renaming.get(match.group(0), match.group(0)), below)
+        return namespace
+
+    rows: list[ProofRow] = []
+    first_original: dict[tuple, tuple] = {}
+    for row in chapter.rows:
+        original = (row.conclusion, row.namespace, row.tag, row.dependencies)
+        renamed_row = ProofRow(
+            row.source_line,
+            rename_scoped(row.conclusion, row.namespace),
+            rename_namespace(row.namespace),
+            row.tag,
+            tuple(
+                Dependency(rename_scoped(dependency.scoped_expression, dependency.namespace),
+                           rename_namespace(dependency.namespace))
+                for dependency in row.dependencies
+            ),
+        )
+        content = (renamed_row.conclusion, renamed_row.namespace, renamed_row.tag, renamed_row.dependencies)
+        earlier = first_original.setdefault(content, original)
+        if earlier != original:
+            continue
+        rows.append(renamed_row)
+    return Chapter(chapter.path, chapter.number, chapter.role, tuple(rows), chapter.source_sha256)
+
+
 def _chapter_certificate(
     chapter: Chapter,
     signatures: dict[str, tuple[str, ...]],
@@ -2620,11 +2934,17 @@ def _chapter_certificate(
     certificate_theorems: dict[str, list[dict[str, object]]] | None = None,
     certificate_schema: int = 2,
     binary_entries: dict[str, dict[str, object]] | None = None,
+    *,
+    all_theorem_keys: frozenset[str] | set[str] | None = None,
+    combined_references: dict[str, list[dict[str, object]]] | None = None,
 ) -> dict:
     """
     @brief Convert one proof chapter into typed topological certificate steps.
     @details Dependencies are resolved against exact local rows, alpha-equivalent
     theorem rows, integration templates, and explicitly selected prior theorems.
+    A chapter whose subproof scope cites two expansions of its goal first has
+    the other expansion's bound names mapped onto the cited one
+    (`_merge_repeated_goal_expansions`); every pass below reads that chapter.
     A schema-3 chapter records its action metadata and scope contexts
     (`_schema3_action_metadata`). A schema-2 chapter records the definition of
     each conjunction integration row and, when it has a row or citation outside
@@ -2642,25 +2962,25 @@ def _chapter_certificate(
     @return JSON-ready chapter certificate.
     """
 
+    # Two expansions of one subproof goal in one scope become one before any
+    # pass reads the rows (`_merge_repeated_goal_expansions`).
+    chapter = _merge_repeated_goal_expansions(chapter)
     compact_rules = compact_rule_rows(chapter, binary_entries or {})
     expressions = [record["rule"] for record in compact_rules.values()]
-    imported_theorem_keys = set((certificate_theorems or {}))
-    selected_theorem_keys = set(selected_theorems)
-    for row in chapter.rows:
-        conclusion_key = alpha_key(row.conclusion.expression)
-        if not (
-            certificate_schema == 3
-            and conclusion_key in selected_theorem_keys | imported_theorem_keys
-        ):
+    if all_theorem_keys is None:
+        all_theorem_keys = set(selected_theorems) | set(certificate_theorems or ())
+    if certificate_schema == 3:
+        for row in chapter.rows:
+            if alpha_key(row.conclusion.expression) not in all_theorem_keys:
+                expressions.append(row.conclusion.expression)
+            for dependency in row.dependencies:
+                if alpha_key(dependency.expression) not in all_theorem_keys:
+                    expressions.append(dependency.expression)
+    else:
+        for row in chapter.rows:
             expressions.append(row.conclusion.expression)
-        for dependency in row.dependencies:
-            dependency_key = alpha_key(dependency.expression)
-            if (
-                certificate_schema == 3
-                and dependency_key in selected_theorem_keys | imported_theorem_keys
-            ):
-                continue
-            expressions.append(dependency.expression)
+            for dependency in row.dependencies:
+                expressions.append(dependency.expression)
     try:
         variable_types = infer_expression_variables(expressions, signatures)
     except AssertionError as error:
@@ -2672,33 +2992,8 @@ def _chapter_certificate(
         _expression_key(row.conclusion, row.namespace)
         for row in chapter.rows
     }
-    produced_alpha_keys = {
-        _alpha_expression_key(row.conclusion, row.namespace)
-        for row in chapter.rows
-    }
     available: dict[tuple[str, str, str], str] = {}
     theorem_available: dict[tuple[str, str, str], str] = {}
-
-    def citation_resolution(dependency, tag):
-        """
-        @brief Apply the shared citation policy to current certificate sources.
-
-        @details Only emitted rows are available locally. Registered theorem
-        ambiguity is checked by the certificate's unique-reference selector.
-
-        @param dependency Parsed expression with exact namespace and proof scope.
-        @param tag Tag of the row consuming this citation.
-        @return Shared disposition and local step identifier when applicable.
-        """
-        return resolve_citation_source(
-            tag, _expression_key(dependency.scoped_expression, dependency.namespace),
-            _alpha_expression_key(dependency.scoped_expression, dependency.namespace),
-            available, theorem_available, produced_keys,
-            selected_theorem_reference(dependency.expression) is not None,
-            dependency.scoped_expression.proof_scope == INTEGRATION_GOAL_SCOPE,
-            optional_companion=tag == "or theorem",
-            reflexive=is_reflexive_equality_text(
-                str(_scoped_expression_json(dependency.scoped_expression)["mpl"])))
 
     imported_theorems = certificate_theorems or {}
 
@@ -2713,8 +3008,9 @@ def _chapter_certificate(
         @return Source-kind plus theorem reference record, or None when absent.
         """
 
-        matches = selected_theorems.get(alpha_key(expression), [])
-        imported_matches = imported_theorems.get(alpha_key(expression), [])
+        expr_alpha = alpha_key(expression)
+        matches = selected_theorems.get(expr_alpha, ())
+        imported_matches = imported_theorems.get(expr_alpha, ())
         assert not (matches and imported_matches), (
             "theorem citation occurs in both selected and imported certificates"
         )
@@ -2732,12 +3028,13 @@ def _chapter_certificate(
 
     action_metadata: dict[int, dict[str, object]] = {}
     scope_contexts: list[dict[str, object]] = []
-    combined_references: dict[str, list[dict[str, object]]] = {}
-    for key in set(selected_theorems) | set(imported_theorems):
-        combined_references[key] = [
-            *selected_theorems.get(key, []),
-            *imported_theorems.get(key, []),
-        ]
+    if combined_references is None:
+        combined_references = {}
+        for key in set(selected_theorems) | set(imported_theorems):
+            combined_references[key] = [
+                *selected_theorems.get(key, ()),
+                *imported_theorems.get(key, ()),
+            ]
     opens_scope = certificate_schema != 3 and _chapter_opens_scope(chapter)
     if certificate_schema == 3:
         assert binary_entries is not None
@@ -2774,43 +3071,163 @@ def _chapter_certificate(
                 assert not set(record) & set(action_metadata.get(source_line, {}))
                 action_metadata.setdefault(source_line, {}).update(record)
 
+    rows = chapter.rows
+    row_dep_info: list[
+        list[
+            tuple[
+                object,
+                tuple[str, str, str],
+                tuple[str, str, str],
+                tuple[str, dict[str, object]] | None,
+                bool,
+                bool,
+                bool,
+                bool,
+            ]
+        ]
+    ] = []
+    unmet = [0] * len(rows)
+    dep_satisfied: list[list[bool]] = []
+    waiters_exact: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
+    waiters_alias: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
+    ready_heap: list[int] = []
+    for row_idx, row in enumerate(rows):
+        row_tag = row.tag
+        opt_comp = row_tag == "or theorem"
+        deps_meta = []
+        satisfied_flags: list[bool] = []
+        pending_count = 0
+        for dep_idx, dependency in enumerate(row.dependencies):
+            exact_key = _expression_key(dependency.scoped_expression, dependency.namespace)
+            alias_key = _alpha_expression_key(dependency.scoped_expression, dependency.namespace)
+            matched_ref = selected_theorem_reference(dependency.expression)
+            registered = matched_ref is not None
+            is_template = dependency.scoped_expression.proof_scope == INTEGRATION_GOAL_SCOPE
+            reflex = is_reflexive_equality_expression(dependency.expression)
+            deps_meta.append((
+                dependency,
+                exact_key,
+                alias_key,
+                matched_ref,
+                registered,
+                is_template,
+                opt_comp,
+                reflex,
+            ))
+            init_status = resolve_citation_source(
+                row_tag,
+                exact_key,
+                alias_key,
+                available,
+                theorem_available,
+                produced_keys,
+                registered,
+                is_template,
+                optional_companion=opt_comp,
+                reflexive=reflex,
+            )[0]
+            if init_status == "pending":
+                satisfied_flags.append(False)
+                pending_count += 1
+                waiters_exact.setdefault(exact_key, []).append((row_idx, dep_idx))
+                if row_tag != "zoom in":
+                    waiters_alias.setdefault(alias_key, []).append((row_idx, dep_idx))
+            else:
+                satisfied_flags.append(True)
+        row_dep_info.append(deps_meta)
+        dep_satisfied.append(satisfied_flags)
+        unmet[row_idx] = pending_count
+        if pending_count == 0:
+            heapq.heappush(ready_heap, -row_idx)
+
+    def _mark_available_exact(row_exact_key: tuple[str, str, str], step_id_value: str) -> None:
+        """
+        @brief Record an emitted step by exact scope key and wake ready waiters.
+        @details Newly unlocked dependency rows enter the max-index heap once
+        every pending citation on that row has been satisfied.
+        @param row_exact_key Exact conclusion, namespace, and proof-scope key.
+        @param step_id_value Emitted certificate step identifier for this row.
+        @return None.
+        """
+        if row_exact_key not in available:
+            for waiter_row, waiter_dep in waiters_exact.pop(row_exact_key, ()):
+                flags = dep_satisfied[waiter_row]
+                if not flags[waiter_dep]:
+                    flags[waiter_dep] = True
+                    unmet[waiter_row] -= 1
+                    if unmet[waiter_row] == 0:
+                        heapq.heappush(ready_heap, -waiter_row)
+        available[row_exact_key] = step_id_value
+
     steps: list[dict[str, object]] = []
-    pending = list(chapter.rows)
-    while pending:
-        ready_index = next(
-            (index for index in range(len(pending) - 1, -1, -1)
-             if all(citation_resolution(dependency, pending[index].tag)[0] != "pending"
-                    for dependency in pending[index].dependencies)), None)
-        if ready_index is None:
+    emitted = [False] * len(rows)
+    emitted_count = 0
+    while emitted_count < len(rows):
+        if not ready_heap:
             unresolved = [
-                (row.source_line,
-                 [_expression_key(dependency.scoped_expression, dependency.namespace)
-                  for dependency in row.dependencies
-                  if citation_resolution(dependency, row.tag)[0] == "pending"])
-                for row in pending]
+                (
+                    rows[idx].source_line,
+                    [
+                        exact_key
+                        for _, exact_key, alias_key, _, registered, is_template, opt_comp, reflex in row_dep_info[idx]
+                        if resolve_citation_source(
+                            rows[idx].tag,
+                            exact_key,
+                            alias_key,
+                            available,
+                            theorem_available,
+                            produced_keys,
+                            registered,
+                            is_template,
+                            optional_companion=opt_comp,
+                            reflexive=reflex,
+                        )[0] == "pending"
+                    ],
+                )
+                for idx in range(len(rows))
+                if not emitted[idx]
+            ]
             raise AssertionError(
                 f"proof rows are not topologically resolvable in {chapter.path.name}: "
                 f"{unresolved!r}"
             )
-        row = pending.pop(ready_index)
+        row_idx = -heapq.heappop(ready_heap)
+        row = rows[row_idx]
+        emitted[row_idx] = True
+        emitted_count += 1
         assert row.tag in ACTION_BY_TAG, (
             f"unsupported proof tag {row.tag!r} in {chapter.path.name}:{row.source_line}"
         )
         step_id = f"chapter_{chapter.number}_line_{row.source_line}"
         references: list[dict[str, object]] = []
-        for dependency in row.dependencies:
-            key = _expression_key(
-                dependency.scoped_expression,
-                dependency.namespace,
-            )
+        for (
+            dependency,
+            key,
+            alias_key,
+            matched_reference,
+            registered,
+            is_template,
+            opt_comp,
+            reflex,
+        ) in row_dep_info[row_idx]:
             reference = {
                 "expression": _scoped_expression_json(
                     dependency.scoped_expression
                 ),
                 "namespace": dependency.namespace,
             }
-            matched_reference = selected_theorem_reference(dependency.expression)
-            kind, resolved_step = citation_resolution(dependency, row.tag)
+            kind, resolved_step = resolve_citation_source(
+                row.tag,
+                key,
+                alias_key,
+                available,
+                theorem_available,
+                produced_keys,
+                registered,
+                is_template,
+                optional_companion=opt_comp,
+                reflexive=reflex,
+            )
             if kind == "optional":
                 continue
             if kind == "theorem":
@@ -2869,7 +3286,7 @@ def _chapter_certificate(
                     "step": rule_step["id"],
                 }],
             })
-            available[_expression_key(row.conclusion, row.namespace)] = step_id
+            _mark_available_exact(_expression_key(row.conclusion, row.namespace), step_id)
             continue
         step = {
             "id": step_id,
@@ -2880,10 +3297,7 @@ def _chapter_certificate(
             "namespace": row.namespace,
             "dependencies": references,
         }
-        from .conjunction_refutation import (
-            build_conjunction_refutation_plan, is_conjunction_refutation_expansion)
         refutation_sources = [item.expression for item in row.dependencies]
-        from .or_introduction import match_or_introduction
         introduction = (match_or_introduction(row.conclusion.expression, refutation_sources[0], binary_entries or {})
                         if row.tag == "expansion" and len(refutation_sources) == 1 else None)
         if introduction is not None:
@@ -2892,18 +3306,15 @@ def _chapter_certificate(
             step["introduction"] = introduction
         elif row.tag == "expansion" and is_conjunction_refutation_expansion(
                 row.conclusion.expression, refutation_sources, binary_entries or {}):
-            from .contraposition import validate_auxiliary_scopes
             validate_auxiliary_scopes(row.namespace, [item.namespace for item in row.dependencies])
             step["action"] = "conjunction_refute"
             step["refutation"] = build_conjunction_refutation_plan(
                 row.conclusion.expression, refutation_sources, binary_entries or {})
         elif row.tag == "helper formulation":
-            from .conjunction_refutation import build_helper_formulation_plan
             assert not row.dependencies, "a helper formulation cites nothing"
             step["refutation"] = build_helper_formulation_plan(
                 row.conclusion.expression, binary_entries or {})
         elif row.tag == "definition projection":
-            from .definition_projection import build_definition_projection_plan
             assert len(row.dependencies) == len(references) == 1
             source = row.dependencies[0]
             assert source.namespace == row.namespace
@@ -2912,7 +3323,6 @@ def _chapter_certificate(
             step["projection"] = build_definition_projection_plan(
                 row.conclusion.expression, source.expression, binary_entries or {})
         elif row.tag == "table join":
-            from .definition_projection import build_table_join_plan
             assert len(row.dependencies) == len(references) >= 2
             cited = [dependency.expression for dependency in row.dependencies]
             step["join"] = build_table_join_plan(
@@ -2935,8 +3345,6 @@ def _chapter_certificate(
                 row.conclusion.expression, first.scoped_expression.expression,
                 second.scoped_expression.expression)
         elif row.tag in ("implication grouping", "contraposition"):
-            from .contraposition import (
-                build_contraposition_plan, build_grouping_plan, validate_auxiliary_scopes)
             assert len(references) == len(row.dependencies)
             validate_auxiliary_scopes(row.namespace, [item.namespace for item in row.dependencies])
             sources = [item.scoped_expression.expression for item in row.dependencies]
@@ -3031,19 +3439,26 @@ def _chapter_certificate(
         if row.source_line in action_metadata:
             step.update(action_metadata[row.source_line])
         steps.append(step)
-        available[_expression_key(row.conclusion, row.namespace)] = step_id
+        _mark_available_exact(_expression_key(row.conclusion, row.namespace), step_id)
         if row.tag == "theorem":
             alpha_row_key = _alpha_expression_key(row.conclusion, row.namespace)
             assert alpha_row_key not in theorem_available, (
                 f"duplicate alpha-equivalent theorem row in {chapter.path.name}"
             )
+            for waiter_row, waiter_dep in waiters_alias.pop(alpha_row_key, ()):
+                flags = dep_satisfied[waiter_row]
+                if not flags[waiter_dep]:
+                    flags[waiter_dep] = True
+                    unmet[waiter_row] -= 1
+                    if unmet[waiter_row] == 0:
+                        heapq.heappush(ready_heap, -waiter_row)
             theorem_available[alpha_row_key] = step_id
 
     result = {
         "number": chapter.number,
         "role": chapter.role,
         "source_file": chapter.path.name,
-        "source_sha256": sha256_file(chapter.path),
+        "source_sha256": chapter.source_sha256 or sha256_file(chapter.path),
         "variable_types": variable_types,
         "steps": steps,
     }
@@ -3056,6 +3471,8 @@ def binary_entries_with_overrides(
     records: tuple[TheoremRecord, ...],
     resolved_selections: list[tuple[object, TheoremRecord]],
     binary_path: Path,
+    *,
+    parsed_cache: dict[int, TheoremRecord] | None = None,
 ) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]], dict[str, dict[str, object]]]:
     """
     @brief Load the GL binary and complete it from the selected chapters' own rows.
@@ -3090,25 +3507,37 @@ def binary_entries_with_overrides(
         and the completed binary entries.
     """
 
-    binary_entries = json.loads(binary_path.read_text(encoding="utf-8"))
-    assert isinstance(binary_entries, dict)
+    raw_binary = load_json_cached(binary_path)
+    assert isinstance(raw_binary, dict)
+    binary_entries = dict(raw_binary)
     # A run's binary folder always holds the shared binary; a fixture folder
     # of single batch binaries holds none, and its OR heads come from their
     # theorems.
     shared_path = binary_path.with_name("GL_binary_shared.json")
     shared_entries: dict[str, dict[str, object]] = {}
     if shared_path.is_file() and shared_path != binary_path:
-        shared_entries = json.loads(shared_path.read_text(encoding="utf-8"))
-        assert isinstance(shared_entries, dict)
+        loaded_shared = load_json_cached(shared_path)
+        assert isinstance(loaded_shared, dict)
+        shared_entries = loaded_shared
     constructed_or_definitions: dict[str, dict[str, object]] = {}
     for theorem_record in records:
         if theorem_record.method != "or theorem":
             continue
-        theorem = find_theorem(
-            records,
-            to_mpl(theorem_record.expression),
-            theorem_record.method,
-            theorem_record.source_index,
+        theorem = (
+            find_theorem(
+                records,
+                to_mpl(theorem_record.expression),
+                theorem_record.method,
+                theorem_record.source_index,
+            )
+            if parsed_cache is None
+            else find_theorem(
+                records,
+                to_mpl(theorem_record.expression),
+                theorem_record.method,
+                theorem_record.source_index,
+                parsed_cache=parsed_cache,
+            )
         )
         definition = _constructed_or_definition(theorem, binary_entries, shared_entries)
         head = str(definition["head"])
@@ -3125,30 +3554,30 @@ def binary_entries_with_overrides(
     for _, theorem in resolved_selections:
         for chapter in theorem.chapters:
             for row in chapter.rows:
-                from .conjunction_refutation import is_conjunction_refutation_expansion
-                if row.tag == "expansion" and is_conjunction_refutation_expansion(
-                        row.conclusion.expression, [item.expression for item in row.dependencies], binary_entries):
+                row_tag = row.tag
+                if row_tag not in {"reformulated from", "expansion", "expansion for integration", "compilation"}:
                     continue
                 if len(row.dependencies) != 1:
                     continue
-                if is_introduction_compact_row(row, binary_entries):
-                    continue
-                from .or_introduction import match_or_introduction
-                if row.tag == "expansion" and match_or_introduction(
-                        row.conclusion.expression, row.dependencies[0].expression, binary_entries) is not None:
-                    continue
-                if row.tag == "reformulated from":
+                if row_tag == "expansion":
+                    if is_conjunction_refutation_expansion(
+                            row.conclusion.expression, [row.dependencies[0].expression], binary_entries):
+                        continue
+                    if is_introduction_compact_row(row, binary_entries):
+                        continue
+                    if match_or_introduction(
+                            row.conclusion.expression, row.dependencies[0].expression, binary_entries) is not None:
+                        continue
+                if row_tag == "reformulated from":
                     target_cursor = row.conclusion.expression
                     while isinstance(target_cursor, Implication):
                         target_cursor = target_cursor.conclusion
                     assert isinstance(target_cursor, Atom)
                     source = target_cursor
-                elif row.tag in {"expansion", "expansion for integration"}:
+                elif row_tag in {"expansion", "expansion for integration"}:
                     source = row.dependencies[0].expression
-                elif row.tag == "compilation":
-                    source = row.conclusion.expression
                 else:
-                    continue
+                    source = row.conclusion.expression
                 if (
                     not isinstance(source, Atom)
                     # A typed `=` expands to its two subsets by
@@ -3184,29 +3613,47 @@ def build_certificate(
     proof_graph: Path,
     config_path: Path,
     binary_path: Path,
+    *,
+    records: tuple[TheoremRecord, ...] | None = None,
+    theorem_list_hash: str | None = None,
+    parsed_cache: dict[int, TheoremRecord] | None = None,
+    preloaded_certificates: dict[Path, tuple[str, dict[str, object]]] | None = None,
 ) -> dict:
     """
     @brief Build a typed certificate for every selected theorem.
     @details The complete theorem graph, compiled definition closure, chapter
     rows, action metadata, hashes, coverage, and exclusions are asserted and
-    serialized without invoking GL.
+    serialized without invoking GL. Optional session parameters allow callers
+    that build dependent corpora in one run to reuse loaded theorem registries,
+    parsed chapters, and just-emitted dependency certificates while still
+    validating every hash and structural invariant.
     @param selection_path Selection schema naming the desired theorem corpus.
     @param proof_graph Existing processed proof-graph directory.
     @param config_path Typed GL configuration used by the source corpus.
     @param binary_path Tracked GL binary definition fixture.
+    @param records Optional preloaded theorem registry for @p proof_graph.
+    @param theorem_list_hash Optional precomputed SHA-256 of the theorem list.
+    @param parsed_cache Optional per-registry source-index cache of parsed theorems.
+    @param preloaded_certificates Optional mapping from resolved dependency path
+        to `(sha256, certificate)` produced earlier in the same export session.
     @return Complete backend-neutral certificate.
     """
 
-    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    selection = load_json_cached(selection_path)
     assert isinstance(selection, dict)
     selection_schema = int(selection.get("schema_version", 0))
     assert selection_schema in {1, 2, 3}
-    records = load_theorem_records(proof_graph)
+    records = records if records is not None else load_theorem_records(proof_graph)
     resolved_selections, theorem_edges = _ordered_selected_theorems(
         selection,
         records,
+        parsed_cache=parsed_cache,
     )
-    theorem_list_hash = sha256_file(proof_graph / "global_theorem_list.txt")
+    theorem_list_hash = (
+        theorem_list_hash
+        if theorem_list_hash is not None
+        else sha256_file(proof_graph / "global_theorem_list.txt")
+    )
     if selection_schema in {2, 3}:
         assert theorem_list_hash == str(selection["theorem_list_sha256"])
 
@@ -3223,11 +3670,13 @@ def build_certificate(
             dependency_path = (
                 selection_path.parent / str(dependency_spec["certificate"])
             ).resolve()
-            dependency_hash = sha256_file(dependency_path)
-            assert dependency_hash == str(dependency_spec["certificate_sha256"])
-            dependency_certificate = json.loads(
-                dependency_path.read_text(encoding="utf-8")
-            )
+            if preloaded_certificates is not None and dependency_path in preloaded_certificates:
+                dependency_hash, dependency_certificate = preloaded_certificates[dependency_path]
+                assert dependency_hash == str(dependency_spec["certificate_sha256"])
+            else:
+                dependency_hash = sha256_file(dependency_path)
+                assert dependency_hash == str(dependency_spec["certificate_sha256"])
+                dependency_certificate = load_json_cached(dependency_path)
             assert isinstance(dependency_certificate, dict)
             dependency_id = str(dependency_spec["id"])
             assert dependency_certificate["corpus"]["id"] == dependency_id
@@ -3326,7 +3775,9 @@ def build_certificate(
             )
 
     constructed_or_definitions, compiled_overrides, binary_entries = (
-        binary_entries_with_overrides(records, resolved_selections, binary_path)
+        binary_entries_with_overrides(
+            records, resolved_selections, binary_path, parsed_cache=parsed_cache
+        )
     )
     selected_expressions = []
     for _, theorem in resolved_selections:
@@ -3338,29 +3789,23 @@ def build_certificate(
                     dependency.expression
                     for dependency in row.dependencies
                 )
-    compiled_roots = {
-        atom.head
-        for expression in selected_expressions
-        for atom in iter_atoms(expression)
-        if (
-            atom.head in binary_entries
-            and binary_entries[atom.head].get("category") != "atomic"
-        )
-    }
+    compiled_roots: set[str] = set()
+    all_signature_heads: set[str] = set()
+    for expression in selected_expressions:
+        for atom in iter_atoms(expression):
+            head = atom.head
+            all_signature_heads.add(head)
+            entry = binary_entries.get(head)
+            if entry is not None and entry.get("category") != "atomic":
+                compiled_roots.add(head)
     environment = load_type_environment(
         config_path,
         binary_path,
         extra_roots=tuple(sorted(compiled_roots - {"AnchorPeano"})),
         compiled_overrides=compiled_overrides,
-        extra_signature_names=tuple(
-            sorted(
-                {
-                    atom.head
-                    for expression in selected_expressions
-                    for atom in iter_atoms(expression)
-                }
-            )
-        ),
+        extra_signature_names=tuple(sorted(all_signature_heads)),
+        config_data=load_json_cached(config_path),
+        binary_data=load_json_cached(binary_path),
     )
 
     for references in imported_references.values():
@@ -3409,6 +3854,14 @@ def build_certificate(
             }
         )
 
+    combined_references: dict[str, list[dict[str, object]]] = {}
+    for key in set(selected_references) | set(imported_references):
+        combined_references[key] = [
+            *selected_references.get(key, ()),
+            *imported_references.get(key, ()),
+        ]
+    all_theorem_keys = frozenset(combined_references)
+
     theorem_certificates: list[dict[str, object]] = []
     for selected, theorem in resolved_selections:
         selected_id = str(selected["id"])
@@ -3422,6 +3875,8 @@ def build_certificate(
                 certificate_theorems=imported_references,
                 certificate_schema=(3 if selection_schema == 3 else 2),
                 binary_entries=binary_entries,
+                all_theorem_keys=all_theorem_keys,
+                combined_references=combined_references,
             )
             for chapter in theorem.chapters
         ]
@@ -3746,8 +4201,7 @@ def write_certificate(certificate: dict, output_path: Path) -> None:
     """
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(certificate, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    encoded = (
+        json.dumps(certificate, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
+    output_path.write_bytes(encoded)

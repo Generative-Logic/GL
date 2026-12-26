@@ -51,7 +51,9 @@ const configOf = () => S.run.configs[S.view.config];
 const configNamed = (name) => S.run.configs.find((c) => c.name === name);
 const anchorsOfRun = () => S.interfaces.interfaces.filter((i) => i.name.startsWith("Anchor")).map((i) => i.name);
 function usage(config, name) { return config.mpls.find((u) => u.name === name); }
-function generated(config) { return config.mpls.filter((u) => (u.count || 0) > 0).map((u) => u.name); }
+function generated(config) {
+  return config.mpls.filter((u) => (u.count || 0) > 0 || u.special_shapes || u.domain).map((u) => u.name);
+}
 function anchorValues(config, type) {
   const anchor = ifaceOf(config.anchor);
   return anchor ? anchor.args.filter((a) => a.type === type).map((a) => a.name) : [];
@@ -109,6 +111,11 @@ function shortcutTags() {
 function setShortcutCount(tip, count) {
   const b = batchNamed(tip);
   if (count <= 1) delete b.shortcut_batches; else b.shortcut_batches = count;
+  changed();
+}
+function setBookTitle(tip, value) {
+  const b = batchNamed(tip), clean = value.trim();
+  if (clean) b.book_title = clean; else delete b.book_title;
   changed();
 }
 function setBranch(tip) {
@@ -644,9 +651,9 @@ function newRunDialog() {
       "files/runs/<run>/: its run file, its configs compiled into configs/, and everything it produces — a folder per batch " +
       "and the proof books — so runs never overwrite each other."],
     examples: ["Run primes on files/definitions: files/runs/primes/run.json, its configs in files/runs/primes/configs/, its " +
-      "proof book in files/runs/primes/full_proof_graph/, and every MPL of files/definitions (prime, fold, interval, …) at its " +
+      "per-branch proof books in files/runs/primes/books/<tip>/, and every MPL of files/definitions (prime, fold, interval, …) at its " +
       "configs' disposal.",
-    "Run scratch, a copy of run main: main's configs and its tree of thirteen batches under the new name, to change one " +
+    "Run scratch, a copy of run main: main's configs and its tree of seventeen batches under the new name, to change one " +
       "config's supplied conjectures without touching main.",
     "Run primes on Documents/my MPLs: a folder of your own, started with the MPL editor's Save MPL as…; its interfaces.json was " +
       "created with the atomic MPLs when its first MPL was saved."] }, "new-run")],
@@ -770,19 +777,28 @@ function batchNameProblem(name, except) {
     return "A batch name must be new, capitals aside: it names the batch's folder.";
   return name === "Visu" ? "Visu is reserved: ConfigVisu.json is the verifier's configuration." : "";
 }
-// A shortcut choice belongs to a tip; a batch that is no tip any more drops it, and a tip keeps at most as many batches
-// as its path has.
+// Shortcut choices and book titles belong only to tips; non-tips drop them, and a tip keeps at most as many batches
+// as its path has and trims its book title.
 function tidyShortcuts() {
   for (const b of S.run.batches) {
-    if (!b.shortcut_batches) continue;
-    if (childrenOf(b.name).length) delete b.shortcut_batches;
-    else if (b.shortcut_batches > rootPath(b.name).length) b.shortcut_batches = rootPath(b.name).length;
-    if (b.shortcut_batches === 1) delete b.shortcut_batches;
+    if (childrenOf(b.name).length) {
+      delete b.shortcut_batches;
+      delete b.book_title;
+      continue;
+    }
+    if (b.shortcut_batches) {
+      if (b.shortcut_batches > rootPath(b.name).length) b.shortcut_batches = rootPath(b.name).length;
+      if (b.shortcut_batches === 1) delete b.shortcut_batches;
+    }
+    if (b.book_title !== undefined) {
+      const clean = typeof b.book_title === "string" ? b.book_title.trim() : "";
+      if (clean) b.book_title = clean; else delete b.book_title;
+    }
   }
 }
 // A config dropped onto a batch makes a new batch of it below that batch; dropped onto the tree's empty space, a batch
 // not connected yet (the run's root when the tree is empty). A tip that gets its first child hands its shortcut choice
-// on to it, one batch longer, so that the shortcut still starts at the same batch.
+// and book title on to it so the branch keeps both.
 function newBatchDialog(configName, parent) {
   if (refuseWhileLocked()) return;
   const field = h("input", { type: "text", value: freeBatchName(configName), "data-id": "new-batch-name" });
@@ -799,8 +815,10 @@ function newBatchDialog(configName, parent) {
     if (parent) {
       const above = batchNamed(parent);
       record.parent = parent;
-      if (!childrenOf(parent).length && above.shortcut_batches) {
-        record.shortcut_batches = above.shortcut_batches + 1; delete above.shortcut_batches; }
+      if (!childrenOf(parent).length) {
+        if (above.shortcut_batches) { record.shortcut_batches = above.shortcut_batches + 1; delete above.shortcut_batches; }
+        if (above.book_title) { record.book_title = above.book_title; delete above.book_title; }
+      }
     }
     S.run.batches.push(record);
     tidyShortcuts();
@@ -967,19 +985,19 @@ function runView() {
       "it in the tree, its root path; where the tree forks, each branch goes on from the batches the branches share. The " +
       "page compiles every change at once and shows what it compiles to; Save writes the run and its batch configs.",
     "Configs are named and may be shared: two batches may use one config, also on one branch."],
-    examples: ["The run main has thirteen batches, from IncubatorPeano1 to the branch tips ENT2 and HWD1: Peano proves laws " +
-      "such as a + b = b + a, Gauss the sum formula 2·(0 + 1 + … + n) = n·(n + 1), FTA1 and FTA2 the fundamental theorem of " +
-      "arithmetic, ENT1 that a·x = b·y + c is solvable exactly when gcd(a, b) divides c, ENT2 laws of powers and special " +
-      "primes, HWD1 facts of hardware gates such as a full adder.",
-      "A tree whose common part runs IncubatorPeano1 … FTA2, then forks into two branches, ENT1 and ENT2 on one, HWD1 on " +
-      "the other: a full run runs every batch once, IncubatorPeano1 … FTA2 once for both branches."] }, "run-intro"),
+    examples: ["The run main has seventeen batches, from IncubatorPeano1 to the branch tips ENT2, HWD3 and FTAD: Peano proves laws " +
+      "such as a + b = b + a, Gauss the sum formula 2·(0 + 1 + … + n) = n·(n + 1), FTA1 the fundamental theorem of " +
+      "arithmetic from its minimal supplied lemmas, FTA2 the follow-up arithmetic lemmas needed downstream, ENT1 that a·x = b·y + c is solvable exactly when gcd(a, b) divides c, ENT2 laws of powers and special " +
+      "primes, HWD1 to HWD3 facts of hardware gates, multi-bit circuits and fast adders, and FTAD proves the fundamental theorem of arithmetic from conjectures it generates itself.",
+      "A tree whose common part runs IncubatorPeano1 … Gauss, then forks into the supplied branch FTA1, FTA2 (before ENT1, ENT2 and HWD1 to HWD3) " +
+      "and the parallel discovery branch IncubatorFTA1, IncubatorFTA2, FTAD: a full run runs every batch once, the shared root path once for all branches."] }, "run-intro"),
     runCard(),
     runPanel(),
     headed("h2", "Configs", { text: ["Each config holds a batch's settings: open it with a click to change its MPLs, conjecture " +
       "filters, limits and prover. Drag a config onto a batch of the tree below to make a new batch of it there, a child of " +
       "that batch; drag it onto the tree's empty space to make a batch not connected yet.",
       "A config several batches use changes for all of them. Delete… removes a config no batch uses."],
-    examples: ["FTA2 and ENT1 of run main: two configs, both on AnchorFTA, FTA2 with its supplied conjectures fta, ENT1 with ent1."] },
+    examples: ["FTA2 and ENT1 of run main: two configs, both on AnchorFTA, FTA2 with its supplied conjectures fta2, ENT1 with ent1."] },
     "run-configs"),
     configsCard(),
     headed("h2", "Tree", { text: ["The run's batches, laid out from the root at the top down to the tips; siblings stand left " +
@@ -1007,7 +1025,7 @@ function runView() {
       "files <Name>.mpl with their interfaces in the folder's interfaces.json. The MPL editor changes them; this page reads the " +
       "folder as saved. A run starts only when every MPL it uses compiles.", "Change… points the run at another folder (Save " +
       "writes it into the run file)."],
-    examples: ["Run main uses files/definitions: 47 definitions such as fold, interval and prime, plus in, =, in2 and in3.",
+    examples: ["Run main uses files/definitions: its definitions, such as fold, interval and prime, plus in, =, in2 and in3.",
       "An MPL with a problem is marked here; Problems below lists the problems of the MPLs the run uses."] }, "run-mpls"),
     mplFolderCard());
 }
@@ -1109,6 +1127,10 @@ function treeCard() {
       h("button", { class: "icon danger", "data-id": `tree-remove-${name}`, title: `Remove batch ${name}`,
         onclick: () => removeBatchDialog(name) }, "✕"),
       shortcutBox),
+    isTip ? h("label", { class: "node-book-title", title: `Proof book title for branch ${name} (defaults to ${name})` },
+      "Book", h("input", { type: "text", class: "book-title-input", "data-id": `book-title-${name}`,
+        value: b.book_title || "", placeholder: name, "aria-label": `Proof book title for branch ${name}`,
+        onchange: (e) => setBookTitle(name, e.target.value) })) : null,
     h("span", { class: "tree-port", "data-id": `tree-port-${name}`, title: `Drag onto another batch to make it a child of ${name}`,
       onpointerdown: (e) => startDrag(e, "port", name, `child of ${name}`) }));
   };
@@ -1207,7 +1229,7 @@ async function saveFolderDialog() {
       "file, interfaces.json and the conjectures files) and the compiled batch configs and supplied conjectures. Only a run that " +
       "compiles is saved, and the folder must be new or empty. Load run from folder… brings it back.",
     examples: ["Run main to Documents/GL run variants/main_20261031_1530: run.json, mpls/fold.mpl …, mpls/interfaces.json, " +
-      "mpls/peano.conjectures, configs/ConfigPeano.json …, configs/ConjecturesPeano.txt and the list gl_run_variant.json."] }, "save-folder")],
+      "mpls/fta.conjectures …, configs/ConfigPeano.json …, configs/ConjecturesFTA1.txt … and the list gl_run_variant.json."] }, "save-folder")],
   async () => {
     if (unsaved() && !(await save())) return;
     const folder = f.field.value.trim();
@@ -1340,8 +1362,10 @@ function runCard() {
     "differ from what the run compiles to. Stop, shown while the run goes, ends it with every process it started. Every run writes " +
     `into its own folder files/runs/${S.runName}/, so runs never overwrite each other.`,
     "Full run (the default) runs every batch of the tree once, each in its own folder files/runs/<run>/<batch>/, and " +
-    "finishes every branch: its proof graphs are processed and verified and its Lean export checked; the run's two proof " +
-    "books show every branch, a section per batch and one chapter numbering across the tree, with the tree on top. With a " +
+    "finishes every branch: its proof graphs are processed and verified and, where Lean is installed, its Lean export is " +
+    "checked; where the OSS CAD Suite is installed, the run's circuits are compiled to hardware and read back; each branch gets its " +
+    "own proof book under books/<tip>/ with chapters numbered from 0, inter-book links in the tree on top, and a Proof " +
+    "Library landing page at books/index.html. With a " +
     "tip's Branch box ticked on the tree, Run runs that branch alone (main.py --branch <tip>); the books then show it and " +
     "every other branch still up to date, the others greyed in their tree. Shortcut runs only the last batches of the ticked branch — or of the only branch — again, those " +
     "its Shortcut boxes tick, in their own folders, from the folders of the batches above them, and writes the run's proof " +
@@ -1349,8 +1373,8 @@ function runCard() {
     "ticked one from exactly these configs, supplied conjectures and MPLs; the ticked batches are prepared from their " +
     "configs and supplied conjectures as they are now."],
   ["Run main starts main.py --run files/runs/main/run.json; a full run ends with the proof books.",
-    "Branch HWD1 ticked: Run starts main.py --run files/runs/main/run.json --branch HWD1 " +
-    "and runs IncubatorPeano1 … FTA2 and HWD1, not ENT1 and ENT2.", "Shortcut of branch ENT2 with ENT1 and ENT2 ticked " +
+    "Branch HWD3 ticked: Run starts main.py --run files/runs/main/run.json --branch HWD3 " +
+    "and runs IncubatorPeano1 … FTA2 and HWD1 to HWD3, not ENT1, ENT2 or FTAD.", "Shortcut of branch ENT2 with ENT1 and ENT2 ticked " +
     "starts main.py --run files/runs/main/run.json --branch ENT2 --shortcut and proves only ENT1 and ENT2 " +
     "again; it writes the run's books.", "A run that does not compile cannot start: Run stays grey until the error shown on " +
     "the page is fixed."], "run-command");
@@ -1395,12 +1419,12 @@ function makeInert(el) {
   if (!el.querySelector("[data-live]")) { el.inert = true; return; }
   for (const child of el.children) makeInert(child);
 }
-let runStatus = { state: "idle", books: {} };
+let runStatus = { state: "idle", books: [] };
 // The run's state is asked every second while it runs, every 6 s otherwise; Run and Stop ask at once.
 let pollTimer = null;
 async function pollStatus() {
   clearTimeout(pollTimer);
-  const before = runStatus.state, booksBefore = JSON.stringify(runStatus.books || {});
+  const before = runStatus.state, booksBefore = JSON.stringify(runStatus.books || []);
   try { runStatus = await api("GET", `/api/status${S.runName ? "?name=" + encodeURIComponent(S.runName) : ""}`); }
   catch (e) {
     // A server that stopped answers nothing (a network TypeError); a server that answers with an error says why.
@@ -1412,7 +1436,7 @@ async function pollStatus() {
   if (before !== runStatus.state && (before === "running" || runStatus.state === "running")) renderSoon();
   // A run that ended may have built the batches the shortcut starts from again; books that appeared or went tell of a
   // run outside the GUI.
-  const booksChanged = JSON.stringify(runStatus.books || {}) !== booksBefore;
+  const booksChanged = JSON.stringify(runStatus.books || []) !== booksBefore;
   if (S.runMode === "shortcut" && ((before === "running" && runStatus.state !== "running") || booksChanged)) refreshShortcut();
   // A run that ended changed the free disk space and emptied its deload folder: the page checks this computer again.
   if (before === "running" && runStatus.state !== "running") scheduleCheck();
@@ -1558,9 +1582,9 @@ function closeLoadPopup() {
   shrink.onfinish = () => { done(); shrink.cancel(); };
 }
 function runPanel() {
-  const books = runStatus.books || {};
+  const books = Array.isArray(runStatus.books) ? runStatus.books : [];
   const ours = runStatus.run === S.runName;
-  if (runStatus.state === "idle" || !ours) return Object.values(books).some(Boolean) ?
+  if (runStatus.state === "idle" || !ours) return books.some((b) => b.main || b.incubator) ?
     h("div", { class: "card run-panel" }, h("h3", {}, `Proofs of run ${S.runName}`), bookButtons(books, S.runName)) : null;
   const what = runKind(runStatus);
   const title = runStatus.state === "running" ? `${what} running` : runStatus.state === "stopped" ? `${what} stopped` :
@@ -1580,15 +1604,25 @@ const runKind = (st) => st.shortcut ? (st.branch ? `Shortcut of branch ${st.bran
 const runOf = (st) => st.shortcut ? `The shortcut of run ${st.run}` : st.branch ? `Branch ${st.branch} of run ${st.run}` :
   `Run ${st.run}`;
 const seconds = (s) => s === null || s === undefined ? "\u2014" : s.toFixed(1);
-// The books of a run: its main and incubator book, which its full run, a branch run and the shortcut all write anew,
-// each opened from the run's folder; they show every branch whose batches are up to date.
-const BOOK_LABELS = [["main", "Open the proof book", "button run"], ["incubator", "Incubator book", "button"]];
+// The per-branch books of a run: Proof Library plus each branch's main and optional incubator book, opened by its human title under
+// files/runs/<run>/books/<tip>/.
 function bookButtons(books, run) {
-  const present = BOOK_LABELS.filter(([book]) => books[book]);
+  const present = (Array.isArray(books) ? books : []).filter((b) => b.main || b.incubator);
   if (!present.length) return null;
-  return h("p", { class: "book-links" }, ...present.flatMap(([book, label, cls]) => [h("a", { class: cls,
-    href: `/proofs/${encodeURIComponent(run)}/${book}/index.html`, target: "_blank", rel: "noopener",
-    "data-id": `open-${book.replace("_", "-")}-book` }, label), " "]));
+  const single = present.length === 1;
+  const libraryButton = present.length > 1 ? [h("a", { class: "button",
+    href: `/proofs/${encodeURIComponent(run)}/index.html`, target: "_blank", rel: "noopener",
+    "data-id": "open-library" }, "Open proof library"), " "] : [];
+  return h("p", { class: "book-links" }, ...libraryButton, ...present.flatMap((b) => {
+    const items = [];
+    if (b.main) items.push(h("a", { class: "button run",
+      href: `/proofs/${encodeURIComponent(run)}/${encodeURIComponent(b.tip)}/index.html`, target: "_blank", rel: "noopener",
+      "data-id": `open-book-${b.tip}` }, single && !b.incubator ? `Open ${b.title}` : b.title), " ");
+    if (b.incubator) items.push(h("a", { class: "button",
+      href: `/proofs/${encodeURIComponent(run)}/${encodeURIComponent(b.tip)}/incubator/index.html`, target: "_blank",
+      rel: "noopener", "data-id": `open-incubator-book-${b.tip}` }, `${b.title} (incubator)`), " ");
+    return items;
+  }));
 }
 // The report of a run that ended, `kind` naming the run (runKind).
 function reportTable(r, kind) {
@@ -1603,22 +1637,34 @@ function reportTable(r, kind) {
       h("tr", { class: "total" }, h("td", {}, "All batches"), cells({ theorems: sum("theorems"), conjecturer: sum("conjecturer"),
         ce_filter: sum("ce_filter"), prover: sum("prover"), total: sum("total") }))),
     h("p", { class: "muted" }, `${kind}: `, h("b", {}, `${seconds(r.overall)} s`),
-      r.shortcut ? " (with proof processing, HTML and verifier; no Lean)  \u00b7  Verifier: " :
-        " (with proof processing, HTML, verifier and Lean)  \u00b7  Verifier: ",
+      r.lean ? " (with proof processing, HTML, verifier and Lean)  \u00b7  Verifier: " :
+        " (with proof processing, HTML and verifier; no Lean)  \u00b7  Verifier: ",
       r.verifier ? h("b", {}, `${r.verifier.checks.toLocaleString("en")} checks, ${r.verifier.failures} failures`) : "\u2014",
-      "  \u00b7  Lean kernel check: ", h("b", {}, r.lean || "not run")));
+      "  \u00b7  Lean kernel check: ", h("b", {}, r.lean || "not run"),
+      r.hardware ? ["  \u00b7  Hardware round trip: ", h("b", {}, r.hardware === "not run" ?
+        "not run (no OSS CAD Suite)" : `${r.hardware.passed} of ${r.hardware.circuits} circuits`)] : null));
 }
 // The books of a started run that did not finish well (it failed or was stopped): never its main action, and each named
 // for the run that wrote it. A book the run wrote before it ended (the verifier reported failures: main.py exits with
 // 1 once every output is written) is this run's; any other is an earlier run's and says so. Null without a book.
-const ENDED_BOOK_NAMES = [["main", "Proof book"], ["incubator", "Incubator book"]];
 function endedBookLinks(st) {
-  const present = ENDED_BOOK_NAMES.filter(([book]) => st.run_books[book]);
+  const present = (Array.isArray(st.run_books) ? st.run_books : []).filter((b) => b.main || b.incubator);
   if (!present.length) return null;
-  return h("p", { class: "book-links" }, ...present.flatMap(([book, name]) => [h("a", { class: "button",
-    href: `/proofs/${encodeURIComponent(st.run)}/${book}/index.html`, target: "_blank", rel: "noopener",
-    "data-id": `open-${book}-book` }, st.run_books_written[book] ? `${name} of this run, written before it ended` :
-    `${name} of an earlier run (not from this run)`), " "]));
+  return h("p", { class: "book-links" }, ...present.flatMap((b) => {
+    const written = (st.run_books_written && st.run_books_written[b.tip]) || {};
+    const items = [];
+    if (b.main) items.push(h("a", { class: "button",
+      href: `/proofs/${encodeURIComponent(st.run)}/${encodeURIComponent(b.tip)}/index.html`, target: "_blank",
+      rel: "noopener", "data-id": `open-book-${b.tip}` }, written.main ?
+      `Proof book (${b.title}) of this run, written before it ended` :
+      `Proof book (${b.title}) of an earlier run (not from this run)`), " ");
+    if (b.incubator) items.push(h("a", { class: "button",
+      href: `/proofs/${encodeURIComponent(st.run)}/${encodeURIComponent(b.tip)}/incubator/index.html`, target: "_blank",
+      rel: "noopener", "data-id": `open-incubator-book-${b.tip}` }, written.incubator ?
+      `Incubator book (${b.title}) of this run, written before it ended` :
+      `Incubator book (${b.title}) of an earlier run (not from this run)`), " ");
+    return items;
+  }));
 }
 // The last lines of the log the failure report shows; the Console shows the whole log.
 const FAILURE_LINES = 12;
@@ -1736,8 +1782,8 @@ function conjecturesSetting(b) {
       "off: a conjectures file of the run's MPL folder, written with named variables and edited in the MPL editor (Edit opens " +
       "it). The compile numbers their variables and writes them next to the batch configs, as Conjectures<Batch>.txt for each " +
       "batch of the config.",
-    examples: ["Peano adds peano, successor cancellation (e + s(a) = s(c) ⇒ e + a = c), to its generated conjectures; " +
-      "FTA2 proves fta, its lemmas and the fundamental theorem of arithmetic."] }, "basics:supplied_conjectures");
+    examples: ["FTA1 proves fta, the supplied steps of the Fundamental Theorem of Arithmetic, and generates none; " +
+      "FTA2 proves fta2, the follow-up lemmas needed by ENT1, ENT2 and HWD1 to HWD3."] }, "basics:supplied_conjectures");
 }
 function basicsTab(b) {
   const rename = (e) => { if (e.target.value.trim() !== b.name) renameConfig(b, e.target.value.trim()); };
@@ -1762,7 +1808,7 @@ function basicsTab(b) {
         h("input", { type: "checkbox", checked: b.generate_conjectures !== false, "data-id": "batch-generate", "aria-label": "Generate conjectures",
           onchange: (e) => { if (e.target.checked) delete b.generate_conjectures; else b.generate_conjectures = false; changed(); } }),
         { text: "Off: the batch proves only its supplied conjectures.",
-          examples: ["Peano: on, it generates conjectures and adds its supplied ones. FTA2: off, it proves only the rows of its supplied file."] },
+          examples: ["Peano: on, it generates its conjectures. FTA2: off, it proves only the rows of its supplied file."] },
         "basics:generate"),
       conjecturesSetting(b),
       textSetting(b, "theorems_folder", "Theorems folder", "theorems",
@@ -1783,7 +1829,8 @@ function basicsTab(b) {
 // MPLs tab: which run MPLs the batch uses, in its order, with usage and combinable deviations
 // Usage columns: field, label, default, explanation, example. Sizes count atoms: premises and conclusion, not the anchor.
 const USAGE = [["count", "Max per conjecture", 0, "How many atoms of this MPL one generated conjecture may hold. 0 removes the " +
-  "MPL from generation; supplied conjectures and proofs still use it.",
+  "MPL from generation; supplied conjectures and proofs still use it. The atoms of a closure law, one property stated of " +
+  "each term of one operation atom (a | b, b + c = d, a | d ⇒ a | c), count once.",
   "= at 2 (Peano): a + b = c, b = c ⇒ 0 = a is kept; with 1 it is rejected (two equations)."],
   ["max_size_building", "Max atoms, building", 0, "The longest chain this MPL may be part of while conjectures are built; " +
     "0 means no limit.",
@@ -1803,13 +1850,40 @@ const MORE_USAGE = [["min_size", "Minimum size", 1, "The fewest atoms of a conje
     "n ∈ N, n is not a value of s ⇒ n = 0."],
   ["negated_conclusion", "May be a negated conclusion", false, "A conjecture whose conclusion is of this MPL also yields a " +
     "copy with its conclusion negated, and so does each of its copies with a negated premise.",
-  "= (FTA1): a ≤ b, c ≤ b ⇒ a = c also yields a ≤ b, c ≤ b ⇒ a ≠ c; its copy a ≤ b, c ≰ b ⇒ a = c (≤ may be negated) " +
+  "= (FTAD): a ≤ b, c ≤ b ⇒ a = c also yields a ≤ b, c ≤ b ⇒ a ≠ c; its copy a ≤ b, c ≰ b ⇒ a = c (≤ may be negated) " +
     "yields a ≤ b, c ≰ b ⇒ a ≠ c."],
   ["positive_premise", "May be a positive premise", true, "With no, this MPL is a premise only in negated form: a conjecture " +
     "with a positive premise of it is dropped once its copy with that premise negated has been made (May be negated). " +
     "Conclusions of the MPL are not affected. A positive equality premise only renames a variable or names a constant.",
-  "= at no (FTA1): a = b, a < c ⇒ b ≤ c is dropped (it says what a < c ⇒ a ≤ c says); 0 ≠ a ⇒ 1 ≤ a and " +
-    "a ≤ b, b ≤ a ⇒ a = b are kept."]];
+  "= at no (FTAD): a = b, a < c ⇒ b ≤ c is dropped (it says what a < c ⇒ a ≤ c says); 0 ≠ a ⇒ 1 ≤ a and " +
+    "a ≤ b, b ≤ a ⇒ a = b are kept."],
+  ["special_shapes", "Special shapes", false, "Allow this operator (1 output) to emit operator-existence and operator-uniqueness special shapes " +
+    "(ground numbered existence queries for (1)-typed outputs in incubator mode, or domain-guarded existence and input- or output-uniqueness conjectures in main batches).",
+  "remainder (FTAD): count 0 with Special shapes yes conjectures its natural domain without pairing into chains."],
+  ["domain", "May be a domain", false, "Allow this unary property or 2-input relation with one input anchored by a slot rule " +
+    "to act as a unary domain predicate in operator-existence special shapes.",
+  "in (FTAD) or preorder with slot m fixed at i0, i1, or i2 acts as x ∈ N, 0 ≤ x, 1 ≤ x, 2 ≤ x."],
+  ["incubator_equality_head", "Incubator equality head", true,
+    "In incubator mode, rewrite a positive operator conclusion into an equality over a fresh output variable " +
+    "(op[..., x] ⇒ x = a) and seed disproofs under the predecessor block. Set to no for set- or sequence-building " +
+    "operators settled directly without equality heads.",
+  "appendToSequence (IncubatorFTA2): no settles appendToSequence directly like addToSet and limitSequence, " +
+    "while fold keeps yes for numeric calculation heads."],
+  ["incubator_back_reformulation", "Incubator back-reformulation", true,
+    "In incubator mode, back-reformulate proved equality-head theorems (op[..., x] ⇒ x = a) across any outer " +
+    "premise chain back into direct operator facts op[..., a] (and extract positive simple facts from them), " +
+    "broadcasting the direct rule when Incubator broadcast is yes.",
+  "fold (IncubatorFTA2): yes back-reformulates EnumerationRelationSet*(P) ⇒ (fold[..., P, ...] = r) into direct fold[..., P, ..., r] facts."],
+  ["incubator_broadcast", "Incubator broadcast", true,
+    "In incubator mode, broadcast proved lemmas of this MPL (and their existence reformulations) as rules to other " +
+    "blocks. Set to no for terminal set- or relation-building lemmas that only feed simple facts.",
+  "appendToSequence, limitSequence, addToSet, limitSet, subset, inSequence, divisorSet, hasMinimum, primeFactorSeq " +
+    "(IncubatorFTA2): no keeps their lemmas in theorems.txt without broadcasting them across leaf blocks."],
+  ["incubator_negated_head_contradiction", "Incubator negated-head contradiction", false,
+    "In incubator mode, spawn a negated-head contradiction logic block (__contradiction__!head) for conjectures whose " +
+    "conclusion head is this MPL without enabling batch-wide try_contradiction_negated_head.",
+  "prime (IncubatorFTA2): yes settles prime(2) and prime(3) directly under AnchorIncubator8 without spawning " +
+    "negated-head contradiction blocks across the rest of the batch."]];
 const MPLS_INTRO = { text: "Every MPL of the run, by name; a ticked one is used by the batch. Its Order number is its place in the " +
   "order the conjecture generator tries the batch's MPLs, and ↑ ↓ move it earlier or later. A slot chip shows the run's interface " +
   "(filled: combinable); click it to let this batch deviate (highlighted). The columns set how the generator uses each MPL; " +
@@ -1874,25 +1948,127 @@ function mplsTab(b) {
 // A batch with a new anchor drops the two-equation values its anchor does not have, as an MPL that leaves the batch
 // drops its rules (dropRules): such a value has no chip to remove it, and the compile refuses it.
 function dropAnchorValues(b) {
-  const e = b.filters.equalities;
-  if (!e) return;
+  const f = b.filters || {};
   const values = ifaceOf(b.anchor).args.map((a) => a.name);
-  for (const k of ["first_avoids", "conclusion_first"]) {
-    if (!e[k]) continue;
-    e[k] = e[k].filter((v) => values.includes(v));
-    if (!e[k].length) delete e[k];
+  const e = f.equalities;
+  if (e) {
+    for (const k of ["first_avoids", "conclusion_first"]) {
+      if (!e[k]) continue;
+      e[k] = e[k].filter((v) => values.includes(v));
+      if (!e[k].length) delete e[k];
+    }
+    if (!Object.keys(e).length) delete f.equalities;
   }
-  if (!Object.keys(e).length) delete b.filters.equalities;
+  if (f.slots) {
+    for (const [mpl, args] of Object.entries(f.slots)) {
+      for (const [arg, rule] of Object.entries(args)) {
+        if (rule.conclusion_only_from && rule.conclusion_only_from.values) {
+          rule.conclusion_only_from.values = rule.conclusion_only_from.values.filter((v) => values.includes(v));
+          if (!rule.conclusion_only_from.values.length) delete rule.conclusion_only_from;
+        }
+        if (!Object.keys(rule).length) delete args[arg];
+      }
+      if (!Object.keys(args).length) delete f.slots[mpl];
+    }
+    if (!Object.keys(f.slots).length) delete f.slots;
+  }
+  if (f.slot_tuples) {
+    for (const [mpl, spec] of Object.entries(f.slot_tuples)) {
+      spec.tuples = (spec.tuples || []).filter((row) => row.every((v) => values.includes(v)));
+      if (!spec.tuples.length) delete f.slot_tuples[mpl];
+    }
+    if (!Object.keys(f.slot_tuples).length) delete f.slot_tuples;
+  }
+  if (f.disjoint_slot_groups) {
+    const pruneConds = (ref) => {
+      for (const ck of ["when", "when_not"]) {
+        if (!ref[ck]) continue;
+        for (const [s, v] of Object.entries(ref[ck])) {
+          if (!values.includes(v)) delete ref[ck][s];
+        }
+        if (!Object.keys(ref[ck]).length) delete ref[ck];
+      }
+    };
+    for (const grp of f.disjoint_slot_groups) {
+      for (const ref of grp.group_a || []) pruneConds(ref);
+      for (const ref of grp.group_b || []) pruneConds(ref);
+      for (const edge of grp.propagate_a || []) pruneConds(edge);
+      for (const edge of grp.propagate_b || []) pruneConds(edge);
+    }
+  }
 }
 function dropRules(b, name) {
   const f = b.filters || {};
-  if (f.slots) delete f.slots[name];
+  if (f.slots) {
+    delete f.slots[name];
+    for (const args of Object.values(f.slots)) {
+      for (const r of Object.values(args)) {
+        if (r.conclusion_only_from && r.conclusion_only_from.premises) {
+          r.conclusion_only_from.premises = r.conclusion_only_from.premises.filter((n) => n !== name);
+        }
+      }
+    }
+  }
   if (f.restated) f.restated = f.restated.filter((n) => n !== name);
   if (f.unnested) f.unnested = f.unnested.filter((n) => n !== name);
   for (const k of ["never_conclusion", "only_conclusion"]) if (f[k]) f[k] = f[k].filter((n) => n !== name);
   if (f.forbidden_pairs) f.forbidden_pairs = f.forbidden_pairs.filter((p) => !p.includes(name));
+  if (f.forbidden_premise_pairs) {
+    f.forbidden_premise_pairs = f.forbidden_premise_pairs.filter((p) => !p.includes(name));
+    if (!f.forbidden_premise_pairs.length) delete f.forbidden_premise_pairs;
+  }
   if (f.group_limits) f.group_limits.forEach((g) => { g.mpls = g.mpls.filter((n) => n !== name); });
   if (f.equalities && f.equalities.forbid) f.equalities.forbid = f.equalities.forbid.filter((n) => n !== name);
+  if (f.slot_tuples) { delete f.slot_tuples[name]; if (!Object.keys(f.slot_tuples).length) delete f.slot_tuples; }
+  if (f.allowed_producer_pairs) {
+    delete f.allowed_producer_pairs[name];
+    for (const [k, spec] of Object.entries(f.allowed_producer_pairs)) {
+      spec.pairs = (spec.pairs || []).filter(([a, p]) => a !== name && p !== name);
+      if (!spec.pairs.length) delete f.allowed_producer_pairs[k];
+    }
+    if (!Object.keys(f.allowed_producer_pairs).length) delete f.allowed_producer_pairs;
+  }
+  if (f.producer_contains_slot) {
+    delete f.producer_contains_slot[name];
+    for (const [k, spec] of Object.entries(f.producer_contains_slot)) {
+      spec.producers = (spec.producers || []).filter((p) => p !== name);
+      if (!spec.producers.length) delete f.producer_contains_slot[k];
+    }
+    if (!Object.keys(f.producer_contains_slot).length) delete f.producer_contains_slot;
+  }
+  if (f.disjoint_slot_groups) {
+    f.disjoint_slot_groups = f.disjoint_slot_groups
+      .map((g) => {
+        const next = {
+          group_a: (g.group_a || []).filter((r) => r.mpl !== name),
+          group_b: (g.group_b || []).filter((r) => r.mpl !== name),
+        };
+        if (g.propagate_a) {
+          const kept = g.propagate_a.filter((r) => r.mpl !== name);
+          if (kept.length) next.propagate_a = kept;
+        }
+        if (g.propagate_b) {
+          const kept = g.propagate_b.filter((r) => r.mpl !== name);
+          if (kept.length) next.propagate_b = kept;
+        }
+        return next;
+      })
+      .filter((g) => g.group_a.length && g.group_b.length);
+    if (!f.disjoint_slot_groups.length) delete f.disjoint_slot_groups;
+  }
+  if (f.required_premises) {
+    f.required_premises = f.required_premises
+      .filter((r) => r.premise !== name && r.requires !== name)
+      .map((r) => {
+        if (!Array.isArray(r.conclusion_requires)) return r;
+        const kept = r.conclusion_requires.filter((a) => a.requires !== name);
+        const next = { ...r };
+        if (kept.length) next.conclusion_requires = kept;
+        else delete next.conclusion_requires;
+        return next;
+      });
+    if (!f.required_premises.length) delete f.required_premises;
+  }
 }
 
 // Filters tab
@@ -2150,6 +2326,6 @@ const LIMITS_INTRO = { text: "How the conjecture generator combines atoms and wh
 examples: ["Most atoms: Peano sets 5, so its conjectures hold at most five atoms; IncubatorGauss3 sets 2."] };
 const PROVER_INTRO = { text: "How hard and how the prover searches. An empty field keeps the prover's default; a value you set is " +
   "marked “• set”, and ↺ returns it to the default.",
-examples: ["Proof iterations: Peano sets 22, so each of its proof blocks runs at most 22 rounds of inference; FTA1 sets 200."] };
+examples: ["Proof iterations: Peano sets 22, so each of its proof blocks runs at most 22 rounds of inference; ENT1 sets 200; FTA1, FTA2 and FTAD set 250."] };
 
 boot();

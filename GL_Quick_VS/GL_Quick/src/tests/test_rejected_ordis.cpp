@@ -6,13 +6,12 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
-/// @brief Unit tests for `rejectedMapOrdis` — the parked or-cohort map of the
-///        admission-based ordis polarity.
+/// @brief Unit tests for OR cohort parking, admission demand matching, and OR uniqueness ledger.
 ///
 /// @details
 /// Coverage for the `RejectedMapOrdisValue` codec family (byte twins, run
 /// order, blob view, snapshot), the map-level scope-wipe erase, and the
-/// `applyEquivalenceClassToRejectedMapOrdis` equi-class hook (I-37 drop +
+/// `applyEquivalenceClassToRejectedMapOrdis2` equi-class hook (I-37 drop +
 /// re-mail, never a direct re-insert). The mirror contract with
 /// `rejectedMap` is the tested property throughout.
 
@@ -23,6 +22,7 @@
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "case_processor_fixture.hpp"
 #include "disintegration_processor_fixture.hpp"
 #include "equality_propagation_fixture.hpp"
 #include "equivalence_admission_rewriter_fixture.hpp"
@@ -200,40 +200,9 @@ TEST(rejected_ordis, snapshot_matches_records_at) {
     tArena.popTo(mark);
 }
 
-// Scope-wipe semantics at the map level: the wipeHashMem enrollment erases
-// exactly the keys whose validity half is closed, survivors untouched (the
-// same eraseBlobIf predicate shape wipeSubtree applies).
-TEST(rejected_ordis, scope_erase_blob_if_drops_closed_validity) {
-    gl::tests::ProverFixture ea("Peano");
-    gl::Memory m;
-    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
-        gl::genScratchArenas().slotCount() - 1);
-
-    const int64_t pkMain = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap),
-        "(in2[marker,mm,3])", "main");
-    const int64_t pkSub = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap),
-        "(in2[marker,mm,3])", "main_boundary_sub_(h[1])");
-    const gl::NameId subVid = gl::Codec<gl::StatementKey>::decode(pkSub).validity;
-
-    const int32_t sMM = ((m).valueInterner).encode("(or0[1,mm,3,2])");
-    const int lv[] = { 1 };
-    gl::insertRejectedOrdisValue(((((m).overallHashMemory)).rejectedMapOrdis), pkMain,
-        gl::RejectedMapOrdisValue(sMM, lv, 1), ((m).valueInterner), tArena);
-    gl::insertRejectedOrdisValue(((((m).overallHashMemory)).rejectedMapOrdis), pkSub,
-        gl::RejectedMapOrdisValue(sMM, lv, 1), ((m).valueInterner), tArena);
-
-    ((((m).overallHashMemory)).rejectedMapOrdis).eraseBlobIf(
-        [subVid](int64_t k) {
-            return gl::Codec<gl::StatementKey>::decode(k).validity == subVid;
-        });
-
-    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(pkSub) == 0);
-    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(pkMain) != 0);
-}
-
-// applyEquivalenceClassToRejectedMapOrdis — drops the changed key and mails
+// applyEquivalenceClassToRejectedMapOrdis2 — drops the changed key and mails
 // the rewritten OR STATEMENT onto sameIterationInternalMail (drop + mail,
-// never a direct re-key into rejectedMapOrdis) — I-37 for the parked map.
+// never a direct re-key into rejectedMapOrdis2) — I-37 for the parked map.
 TEST(prover, apply_equi_rejected_ordis_drops_and_mails) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory m;
@@ -245,7 +214,7 @@ TEST(prover, apply_equi_rejected_ordis_drops_and_mails) {
     const int32_t stmtId =
         ((m).valueInterner).encode("(or0[1,it_5_lev_1_2,3,2])");
     const int lv[] = { 0, 4 };
-    gl::insertRejectedOrdisValue(((((m).overallHashMemory)).rejectedMapOrdis), oldPk,
+    gl::insertRejectedOrdisValue(((((m).overallHashMemory)).rejectedMapOrdis2), oldPk,
         gl::RejectedMapOrdisValue(stmtId, lv, 2), ((m).valueInterner), tArena);
 
     gl::EquivalenceClass cls;
@@ -254,14 +223,14 @@ TEST(prover, apply_equi_rejected_ordis_drops_and_mails) {
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::RejectedValidityBuckets buckets(&tArena, &dirty);
     seedFixtureClassEvidence(m,cls,gl::StrSpan("main"));
-    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis(cls, m, gl::StrSpan("main", 4), buckets);
+    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, m, gl::StrSpan("main", 4), buckets);
 
     // Old key dropped; NO direct re-key under the canonical template.
-    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(oldPk) == 0);
+    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis2).lookup(oldPk) == 0);
     int64_t canonPk = 0;
     if (gl::lookupTemplateKey(((m).templateInterner), ((m).nameMap),
             "(in2[marker,it_0_lev_1_2,3])", "main", canonPk)) {
-        ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(canonPk) == 0);
+        ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis2).lookup(canonPk) == 0);
     }
 
     // Rewritten or statement mailed onto sameIterationInternalMail at "main".
@@ -278,43 +247,38 @@ TEST(prover, apply_equi_rejected_ordis_drops_and_mails) {
 }
 
 TEST(prover, canonical_or_value_rewrite_preserves_other_values_and_ancestor_citations) {
-    for(bool second : {false,true}) {
-        gl::tests::ProverFixture analyzer("Peano");
-        analyzer.parameters.trackHistory=true;
-        gl::Memory memory;
-        auto& arena=gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount()-1);
-        const auto child=((memory).nameMap).encodePush(gl::NameMap::MAIN_ID,"park_child");
-        const std::string validity=((memory).nameMap).decode(child);
-        const auto key=gl::mintTemplateKey(((memory).templateInterner),((memory).nameMap),"(in2[c,marker,d])",validity);
-        gl::EquivalenceClass cls; cls.setMembersFromNames({"a","b"},((memory).nameMap));
-        seedFixtureClassEvidence(memory,cls,gl::StrSpan("main"));
-        const int level=2;
-        const int changed=((memory).valueInterner).encode("(or0[b,c])");
-        const int untouched=((memory).valueInterner).encode("(or0[f,g])");
-        const auto check=[&](auto& map) {
-            gl::insertRejectedOrdisValue(map,key,gl::RejectedMapOrdisValue(changed,&level,1),((memory).valueInterner),arena);
-            gl::insertRejectedOrdisValue(map,key,gl::RejectedMapOrdisValue(untouched,&level,1),((memory).valueInterner),arena);
-            gl::DirtyState dirty=gl::DirtyState::Clean;
-            gl::RejectedValidityBuckets buckets(&arena,&dirty);
-            gl::TypedColdSet<int64_t> selected(&arena,&dirty); selected.mint(key);
-            gl::tests::EquivalenceAdmissionRewriterFixture::applyEquivalenceClassToRejectedOrdisCore(analyzer.equivalenceAdmissionRewriter, cls,memory,gl::StrSpan(validity),map,buckets,&selected);
-            const int run=map.lookup(key);
-            ASSERT_TRUE(run!=0);
-            ASSERT_EQ(map.runLen(run),1);
-            ASSERT_EQ(map.recordAt(run,0).orStatement,untouched);
-        };
-        if(second) check(((((memory).overallHashMemory)).rejectedMapOrdis2));
-        else check(((((memory).overallHashMemory)).rejectedMapOrdis));
-        const auto mail=gl::makeHeapMail(((memory).sameIterationInternalMail),((memory).nameMap),((memory).originInterner));
-        ASSERT_EQ(mail.statements.size(),size_t(1));
-        bool cited=false;
-        for(const auto& item:((mail).exprOriginMap)) for(const auto& row:item.second)
-            for(const auto& dependency:row.second)
-                if(dependency.original=="(=[b,a])") {
-                    ASSERT_EQ(dependency.validityName,std::string("main")); cited=true;
-                }
-        ASSERT_TRUE(cited);
-    }
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory=true;
+    gl::Memory memory;
+    auto& arena=gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount()-1);
+    const auto child=((memory).nameMap).encodePush(gl::NameMap::MAIN_ID,"park_child");
+    const std::string validity=((memory).nameMap).decode(child);
+    const auto key=gl::mintTemplateKey(((memory).templateInterner),((memory).nameMap),"(in2[c,marker,d])",validity);
+    gl::EquivalenceClass cls; cls.setMembersFromNames({"a","b"},((memory).nameMap));
+    seedFixtureClassEvidence(memory,cls,gl::StrSpan("main"));
+    const int level=2;
+    const int changed=((memory).valueInterner).encode("(or0[b,c])");
+    const int untouched=((memory).valueInterner).encode("(or0[f,g])");
+    auto& map = memory.overallHashMemory.rejectedMapOrdis2;
+    gl::insertRejectedOrdisValue(map,key,gl::RejectedMapOrdisValue(changed,&level,1),((memory).valueInterner),arena);
+    gl::insertRejectedOrdisValue(map,key,gl::RejectedMapOrdisValue(untouched,&level,1),((memory).valueInterner),arena);
+    gl::DirtyState dirty=gl::DirtyState::Clean;
+    gl::RejectedValidityBuckets buckets(&arena,&dirty);
+    gl::TypedColdSet<int64_t> selected(&arena,&dirty); selected.mint(key);
+    analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, memory, gl::StrSpan(validity), buckets, &selected);
+    const int run=map.lookup(key);
+    ASSERT_TRUE(run!=0);
+    ASSERT_EQ(map.runLen(run),1);
+    ASSERT_EQ(map.recordAt(run,0).orStatement,untouched);
+    const auto mail=gl::makeHeapMail(((memory).sameIterationInternalMail),((memory).nameMap),((memory).originInterner));
+    ASSERT_EQ(mail.statements.size(),size_t(1));
+    bool cited=false;
+    for(const auto& item:((mail).exprOriginMap)) for(const auto& row:item.second)
+        for(const auto& dependency:row.second)
+            if(dependency.original=="(=[b,a])") {
+                ASSERT_EQ(dependency.validityName,std::string("main")); cited=true;
+            }
+    ASSERT_TRUE(cited);
 }
 
 // The parked-or hook reads the per-apply posting index: only keys at the
@@ -327,7 +291,7 @@ TEST(prover, canonical_or_value_rewrite_preserves_other_values_and_ancestor_cita
 TEST(prover, apply_equi_rejected_ordis_uses_token_postings_and_refreshes) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory m;
-    auto& rmo = ((((m).overallHashMemory)).rejectedMapOrdis);
+    auto& rmo = ((((m).overallHashMemory)).rejectedMapOrdis2);
     gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
         gl::genScratchArenas().slotCount() - 1);
     auto park = [&](const char* tmpl, const char* vld, const char* stmt) {
@@ -359,7 +323,7 @@ TEST(prover, apply_equi_rejected_ordis_uses_token_postings_and_refreshes) {
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::RejectedValidityBuckets buckets(&tArena, &dirty);
     seedFixtureClassEvidence(m,cls,gl::StrSpan("main"));
-    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis(cls, m, gl::StrSpan("main", 4), buckets);
+    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, m, gl::StrSpan("main", 4), buckets);
 
     ASSERT_TRUE(buckets.built());
     ASSERT_EQ(buckets.countAtBuild(), 5);
@@ -387,14 +351,14 @@ TEST(prover, apply_equi_rejected_ordis_uses_token_postings_and_refreshes) {
     const int64_t late = park("(in2[marker,it_5_lev_1_2,6])", "main",
                               "(or0[1,it_5_lev_1_2,6,2])");
     seedFixtureClassEvidence(m,cls,gl::StrSpan("main"));
-    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis(cls, m, gl::StrSpan("main", 4), buckets);
+    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, m, gl::StrSpan("main", 4), buckets);
     ASSERT_EQ(buckets.countAtBuild(), 4);
     ASSERT_TRUE(rmo.lookup(late) == 0);
     ASSERT_EQ(rmo.count(), 3);
 
     // No insert since: the index is the cached one, nothing to drop.
     seedFixtureClassEvidence(m,cls,gl::StrSpan("main"));
-    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis(cls, m, gl::StrSpan("main", 4), buckets);
+    ea.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, m, gl::StrSpan("main", 4), buckets);
     ASSERT_EQ(buckets.countAtBuild(), 4);
     ASSERT_EQ(rmo.count(), 3);
 }
@@ -429,118 +393,8 @@ namespace {
     }
 } // namespace
 
-// The two-route or arm, route-neither: with NO product-of-disintegration
-// signal and NO admission demand, the cohort PARKS — no cohort rows, no
-// release staging, no mail; rejectedMapOrdis gains one entry per
-// operator-based product template (the equality disjunct contributes no
-// key), value = the clean or statement + the seed level run. A subsequent
-// revisitRejectedOrdis on a parked key erases the cohort, resets the
-// known-statement registries (the un-know), and re-deposits the statement
-// on sameIterationInternalMail. The hypothetical path (allowOrProbe=false)
-// neither opens nor parks.
-TEST(prover, ordis_park_on_probe_miss_and_revive) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::WorkInstruction wi(&lb);
-    buildOrInstruction(wi, "(or98[u_4,u_5])",
-                       { "(existence97[u_1,u_4,u_3])", "(=[u_4,u_5])" });
-
-    gl::tests::ProverFixture analyzer("Peano");
-    // Artificial isolated registry entry (the test_memory synthetic-seed
-    // pattern): the existence-category disjunct must be operator-backed
-    // WITHOUT reading the on-disk spontaneous binaries — the unit-test
-    // gate runs before any pipeline priming, on a possibly empty
-    // files/GL_binaries. Elements use config-level operator cores only;
-    // w1 is the single non-u_ witness the product-template route marks.
-    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["existence97"] =
-        gl::LogicalEntity("existence",
-            { "(in[w1,u_1])", "(in2[u_2,w1,u_3])" },
-            "(existence97[u_1,u_2,u_3])", 3);
-    analyzer.supportingRuleCompiler.compileDisintegrationPackages();
-    gl::Memory memory;
-    ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
-    ((memory).intToBeProved).assignSet(gl::packStatementKey(
-        ((memory).nameMap).encode("(freeze_goal[1])"), gl::NameMap::MAIN_ID),
-        nullptr, 0);   // no goals, no or branches: keep the cohort opening live
-    gl::CollectedArena collected(&lb);
-    gl::NewVarStore newVarMap(&lb);
-    int seedLv[1] = { 0 };
-
-    // Hypothetical path first: neither open nor park.
-    gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(analyzer.disintegrationProcessor, gl::StrSpan("(or98[u_4,u_5])", 15), wi,
-        memory, 0, collected, newVarMap, gl::StrSpan("main", 4),
-        /*trackHistoryLocal=*/true, /*allowOrDisintegration=*/false,
-        seedLv, 1, /*allowOrProbe=*/false);
-    ASSERT_EQ(((((memory).overallHashMemory)).rejectedMapOrdis).count(), 0);
-
-    // Real deposit, no demand: PARK.
-    gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(analyzer.disintegrationProcessor, gl::StrSpan("(or98[u_4,u_5])", 15), wi,
-        memory, 0, collected, newVarMap, gl::StrSpan("main", 4),
-        /*trackHistoryLocal=*/true, /*allowOrDisintegration=*/false,
-        seedLv, 1, /*allowOrProbe=*/true);
-
-    const int32_t cohortId = gl::mintOrCohortId(((memory).lbStateInterner),
-        ((memory).lbStateInterner).encode(gl::StrSpan("main", 4)),
-        ((memory).lbStateInterner).encode(gl::StrSpan("(or98[4,5])", 11)));
-    ASSERT_TRUE(((memory).orDisjunctCount).lookup(cohortId) == 0);
-    ASSERT_TRUE(((memory).pendingOrReleases).lookup(cohortId) == 0);
-    ASSERT_EQ(gl::decodeInternalMailStatements(
-        ((memory).sameIterationInternalMail), ((memory).nameMap)).size(),
-        static_cast<std::size_t>(0));
-
-    const int32_t parkedKeys = ((((memory).overallHashMemory)).rejectedMapOrdis).count();
-    ASSERT_TRUE(parkedKeys >= 1);
-    std::string firstTemplate;
-    for (int32_t id = 1; id <= parkedKeys; ++id) {
-        const int64_t pk = ((((memory).overallHashMemory)).rejectedMapOrdis).keyAt(id);
-        const auto tv = gl::decodeTemplateKey(pk, ((memory).templateInterner),
-                                              ((memory).nameMap));
-        // Every park key sits at main and no equality-shaped template exists.
-        ASSERT_EQ(tv.second, std::string("main"));
-        ASSERT_TRUE(tv.first.rfind("(=[", 0) != 0);
-        if (id == 1) firstTemplate = tv.first;
-        const gl::RejectedOrdisValueSet vals = gl::rejectedOrdisRecordsAt(
-            ((((memory).overallHashMemory)).rejectedMapOrdis), pk, ((memory).valueInterner));
-        ASSERT_EQ(vals.size(), static_cast<std::size_t>(1));
-        ASSERT_EQ(((memory).valueInterner).decode(vals.begin()->orStatement),
-                  std::string("(or98[4,5])"));
-        ASSERT_TRUE((vals.begin()->levels == std::set<int>{ 0 }));
-    }
-
-    // Seed the statement as a KNOWN local statement (the state a real park
-    // leaves behind: the or was consumed flat at arrival), then revive and
-    // pin the un-know.
-    const gl::NameId stmtId = ((memory).nameMap).encode("(or98[4,5])");
-    gl::upsertStatementKey(((memory).intKnownStatements),
-        gl::packStatementKey(stmtId, gl::NameMap::MAIN_ID),
-        /*local=*/true);
-    ASSERT_TRUE(((memory).intKnownStatements).find(
-        gl::StatementKey{ stmtId, gl::NameMap::MAIN_ID }) != nullptr);
-
-    analyzer.rejectedSourceReplay.revisitRejectedOrdis(gl::StrSpan(firstTemplate),
-                                  memory, gl::StrSpan("main", 4));
-
-    // The woken key is erased; the known row is reset; the statement is
-    // re-deposited at main with the parked level run.
-    {
-        int64_t wokenPk = 0;
-        ASSERT_TRUE(gl::lookupTemplateKey(((memory).templateInterner),
-            ((memory).nameMap), firstTemplate, "main", wokenPk));
-        ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).lookup(wokenPk) == 0);
-    }
-    ASSERT_TRUE(((memory).intKnownStatements).find(
-        gl::StatementKey{ stmtId, gl::NameMap::MAIN_ID }) == nullptr);
-    const auto mailRows = gl::decodeInternalMailStatements(
-        ((memory).sameIterationInternalMail), ((memory).nameMap));
-    ASSERT_EQ(mailRows.size(), static_cast<std::size_t>(1));
-    ASSERT_TRUE(mailRows[0].first.original == "(or98[4,5])");
-    ASSERT_TRUE(mailRows[0].first.validityName == "main");
-    ASSERT_EQ(mailRows[0].second, (std::set<int>{ 0 }));
-}
-
-// Algebra product-template admission alone leaves a cohort parked, with no
-// starter or branch mail. The admission entry remains available to its owner.
+// Algebra product-template admission alone leaves a cohort parked in rejectedMapOrdis2,
+// with no starter or branch mail. The admission entry remains available to its owner.
 TEST(prover, ordis_algebra_admission_alone_keeps_cohort_parked) {
     gl::GlobalMemoryManager g;
     g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
@@ -549,9 +403,12 @@ TEST(prover, ordis_algebra_admission_alone_keeps_cohort_parked) {
     // Ranking would pick the in3 disjunct (more tokens); the demand admits
     // the in2 disjunct.
     buildOrInstruction(wi, "(or98[u_4,u_5])",
-                       { "(in3[u_7,u_8,u_9,4])", "(in2[u_4,u_7,3])" });
+                       { "(in3[u_7,u_8,u_9,4])", "(comp98[u_4,u_7,3,4])" });
 
     gl::tests::ProverFixture analyzer("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["comp98"] =
+        gl::LogicalEntity("and", { "(in2[u_1,u_2,u_3])", "(in[u_1,u_4])" }, "(comp98[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
     gl::Memory memory;
     ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
     ((memory).intToBeProved).assignSet(gl::packStatementKey(
@@ -560,14 +417,12 @@ TEST(prover, ordis_algebra_admission_alone_keeps_cohort_parked) {
     gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
         gl::genScratchArenas().slotCount() - 1);
 
-    // Register the demand: the in2 disjunct's product template (an operator
-    // disjunct probes as itself).
+    // Register the algebra demand: the comp98 disjunct's text.
     const int64_t demandPk = gl::mintTemplateKey(((memory).templateInterner),
-        ((memory).nameMap), "(in2[4,7,3])", "main");
+        ((memory).nameMap), "(comp98[4,7,3,4])", "main");
     gl::AdmissionMapValue demand;
     demand.standardMaxAdmissionDepth = 30;
     demand.standardMaxSecondaryNumber = 1;
-    demand.ordisOnly = true;   // the probe reads tagged and untagged alike
     gl::insertAdmissionValue(((((memory).overallHashMemory)).admissionMap), demandPk,
                              demand, ((memory).valueInterner), tArena);
 
@@ -583,7 +438,7 @@ TEST(prover, ordis_algebra_admission_alone_keeps_cohort_parked) {
     const int32_t cohortId = gl::mintOrCohortId(((memory).lbStateInterner),
         ((memory).lbStateInterner).encode(gl::StrSpan("main", 4)),
         ((memory).lbStateInterner).encode(gl::StrSpan("(or98[4,5])", 11)));
-    ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).count() > 0);
+    ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis2).count() > 0);
     const int32_t cntRow = ((memory).orDisjunctCount).lookup(cohortId);
     ASSERT_TRUE(cntRow == 0);
     ASSERT_TRUE(((memory).pendingOrReleases).lookup(cohortId) == 0);
@@ -621,8 +476,10 @@ TEST(prover, ternary_or_stages_source_without_exclusion_rules) {
             { "(in[u_1,u_2])", "(in2[u_1,u_3,u_2])",
               "(in3[u_1,u_2,u_3,u_4])" },
             "(or96[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
     // A hand-registered or takes the mint door's K-rule step explicitly
     // (every production mint site does it); the seam adds the rest.
+    analyzer.definitions.indexCompiledOr("or96");
     analyzer.orRuleCompiler.compileOrKRules("or96");
     analyzer.orRuleCompiler.preMintReducedOrs();
 
@@ -691,6 +548,8 @@ TEST(prover, single_exclusion_not_emitted_for_binary_or) {
         gl::LogicalEntity("or",
             { "(in[u_1,u_2])", "(in2[u_1,u_3,u_2])" },
             "(or97[u_1,u_2,u_3])", 3);
+    analyzer.definitions.indexCompiledOr("or97");
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
     analyzer.orRuleCompiler.compileOrKRules("or97");
     analyzer.orRuleCompiler.preMintReducedOrs();
 
@@ -743,6 +602,8 @@ TEST(prover, quaternary_or_stages_source_without_exclusion_rules) {
             { "(ina[u_1])", "(inb[u_2])", "(inc[u_1,u_2])",
               "(ind[u_2,u_3])" },
             "(or98[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
+    analyzer.definitions.indexCompiledOr("or98");
     analyzer.orRuleCompiler.compileOrKRules("or98");
     analyzer.orRuleCompiler.preMintReducedOrs();
 
@@ -953,8 +814,6 @@ TEST(rejected_ordis2, reused_family_rmw_on_second_instance) {
     ASSERT_EQ(vals.size(), static_cast<std::size_t>(1));
     ASSERT_EQ(vals.begin()->orStatement, stmtId);
     ASSERT_TRUE((vals.begin()->levels == std::set<int>{ 0, 2 }));
-    // Independence: the OLD park index never sees the filing.
-    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(pk) == 0);
 }
 
 // Scope-wipe semantics: the wipeHashMem enrollment erases exactly the
@@ -986,10 +845,9 @@ TEST(rejected_ordis2, scope_erase_blob_if_drops_closed_validity) {
     ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis2).lookup(pkMain) != 0);
 }
 
-// revisitRejectedOrdis2: the wake erases exactly the probed key, resets the
+// revisitRejectedOrdis2: the wake erases the probed key, resets the
 // known-statement registries (the un-know), and re-deposits the statement
-// on sameIterationInternalMail with the filed level run. Entries under
-// OTHER ordis2 keys and in the OLD rejectedMapOrdis survive untouched.
+// on sameIterationInternalMail with the filed level run, leaving other keys untouched.
 TEST(prover, revisit_rejected_ordis2_wakes_erases_and_unknows) {
     gl::tests::ProverFixture analyzer("Peano");
     gl::Memory m;
@@ -1007,11 +865,6 @@ TEST(prover, revisit_rejected_ordis2_wakes_erases_and_unknows) {
         pkA, stmtId, lv, 1, ((m).valueInterner), tArena);
     gl::insertRejectedOrdisIdsBlob(((((m).overallHashMemory)).rejectedMapOrdis2),
         pkB, stmtId, lv, 1, ((m).valueInterner), tArena);
-    // An old-map park under a product-template key must not be touched.
-    const int64_t pkOld = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap),
-        "(in3[10,marker,12,4])", "main");
-    gl::insertRejectedOrdisIdsBlob(((((m).overallHashMemory)).rejectedMapOrdis),
-        pkOld, stmtId, lv, 1, ((m).valueInterner), tArena);
 
     // Seed the statement as a KNOWN local statement (the state a real park
     // leaves behind), then wake key A and pin the un-know.
@@ -1024,7 +877,6 @@ TEST(prover, revisit_rejected_ordis2_wakes_erases_and_unknows) {
 
     ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis2).lookup(pkA) == 0);
     ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis2).lookup(pkB) != 0);
-    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(pkOld) != 0);
     ASSERT_TRUE(((m).intKnownStatements).find(
         gl::StatementKey{ sId, gl::NameMap::MAIN_ID }) == nullptr);
     const auto mailRows = gl::decodeInternalMailStatements(
@@ -1154,19 +1006,13 @@ TEST(prover, ordis2_park_files_disjunct_texts) {
     gl::NewVarStore newVarMap(&lb);
     int seedLv[1] = { 0 };
 
-    // Real deposit, no route: PARK — dual filing.
+    // Real deposit, no route: PARK — ordis2 index gets exactly ONE key
+    // (the eligible disjunct's clean ground text; equality disjunct contributes nothing).
     gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(analyzer.disintegrationProcessor, gl::StrSpan("(or96[u_4,u_5])", 15), wi,
         memory, 0, collected, newVarMap, gl::StrSpan("main", 4),
         /*trackHistoryLocal=*/true, /*allowOrDisintegration=*/false,
         seedLv, 1, /*allowOrProbe=*/true);
 
-    // Old index: at least one product-template key (the witness-marker
-    // body fact), none of them the disjunct text itself is required —
-    // discipline unchanged (I-178).
-    ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).count() >= 1);
-
-    // New index: exactly ONE key — the eligible disjunct's clean ground
-    // text; the equality disjunct contributes nothing.
     ASSERT_EQ(((((memory).overallHashMemory)).rejectedMapOrdis2).count(), 1);
     int64_t filedPk = 0;
     ASSERT_TRUE(gl::lookupTemplateKey(((memory).templateInterner),
@@ -1274,6 +1120,7 @@ TEST(prover, ordis2_shared_demand_opens_all_sources_in_both_arrival_orders) {
             gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["preorder95"] = gl::LogicalEntity(
                 "existence", { "(in[w1,u_1])", "(in3[u_4,w1,u_5,u_2])" },
                 "(preorder95[u_1,u_2,u_4,u_5])", 4);
+            gl::CompiledDefinitionFixture::sync(analyzer.definitions);
             gl::Memory memory;
             ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
             ((memory).intToBeProved).assignSet(gl::packStatementKey(
@@ -1352,8 +1199,6 @@ TEST(prover, ordis2_shared_demand_opens_all_sources_in_both_arrival_orders) {
 // drainAdmissionKeysOrdis2: mints the packed demand key, RMW-inserts the
 // {sourceImplId, levels} record, and wakes rejectedMapOrdis2 under the SAME
 // key — the filed statement is un-known and re-deposited on internal mail.
-// The OLD rejectedMapOrdis is NEVER probed (an entry under the same text
-// survives untouched).
 TEST(prover, drain_admission_keys_ordis2_mints_and_wakes) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory m;
@@ -1361,17 +1206,11 @@ TEST(prover, drain_admission_keys_ordis2_mints_and_wakes) {
     gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
         gl::genScratchArenas().slotCount() - 1);
 
-    // A parked or filed in the NEW index under the text the demand will
-    // name — and in the OLD index under the SAME text (an
-    // operator-application disjunct's product template IS its text), to
-    // pin the no-cross-wake contract.
     const int64_t parkPk = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap),
         "(strictOrder[1,4,10,12])", "main");
     const int32_t stmtId = ((m).valueInterner).encode("(or90[1,4,10,12])");
     const int plv[] = { 2 };
     gl::insertRejectedOrdisIdsBlob(((((m).overallHashMemory)).rejectedMapOrdis2),
-        parkPk, stmtId, plv, 1, ((m).valueInterner), tArena);
-    gl::insertRejectedOrdisIdsBlob(((((m).overallHashMemory)).rejectedMapOrdis),
         parkPk, stmtId, plv, 1, ((m).valueInterner), tArena);
 
     // Seed the statement as KNOWN (the state a real park leaves behind).
@@ -1407,11 +1246,9 @@ TEST(prover, drain_admission_keys_ordis2_mints_and_wakes) {
     ASSERT_EQ(vals.begin()->sourceImplId, srcImpl);
     ASSERT_TRUE((vals.begin()->levels == std::set<int>{ 0, 3 }));
 
-    // The wake hit the NEW index only: its key erased, the OLD index's
-    // entry under the same text intact, the known row reset, the statement
+    // The wake hit rejectedMapOrdis2: its key erased, the known row reset, the statement
     // re-deposited with the filed levels.
     ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis2).lookup(parkPk) == 0);
-    ASSERT_TRUE(((((m).overallHashMemory)).rejectedMapOrdis).lookup(parkPk) != 0);
     ASSERT_TRUE(((m).intKnownStatements).find(
         gl::StatementKey{ sId, gl::NameMap::MAIN_ID }) == nullptr);
     const auto mailRows = gl::decodeInternalMailStatements(
@@ -1527,8 +1364,9 @@ TEST(prover, ordis2_pair_or_first_park_wake_open) {
 // ---------------------------------------------------------------------------
 
 // ordis2DemandSlotQualifies — the sharpened matrix: subset over non-anchor
-// others, key-language filters via ordis2KeyEligible; anchors never
-// qualify, anchor-only-bound args reject (the A14 shape mints no demand —
+// others (an anchor-slot argument and a `u_` fixed name count as bound),
+// key-language filters via ordis2KeyEligible; anchors never qualify,
+// arguments bound by the anchor alone reject (the A14 shape mints no demand —
 // the maintainer's 2026-08-10 filter decision).
 TEST(ordis2, slot_qualification_matrix) {
     gl::tests::ProverFixture ea("Peano");
@@ -1601,6 +1439,66 @@ TEST(ordis2, slot_qualification_matrix) {
                                      gl::StrSpan(slotAllAnch) };
         ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 5, 4));
     }
+    {   // A rule from a definition's body: no anchor premise, the slot holds
+        // fixed names of the block (u_4, u_10) that no other premise names
+        // and one variable (1) that the other premises bind. The fixed names
+        // are ground by construction, so the slot qualifies.
+        const std::string v1 = "(in2[1,2,u_13])";
+        const std::string v2 = "(in2[1,3,u_14])";
+        const std::string v3 = "(in[1,u_1])";
+        const std::string slotBody = "(zzcomp[u_1,u_4,u_10,1])";
+        const gl::StrSpan key[4] = { gl::StrSpan(v1), gl::StrSpan(v2),
+                                     gl::StrSpan(v3), gl::StrSpan(slotBody) };
+        ASSERT_TRUE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 4, 3));
+        // With a second variable that no other premise binds it does not.
+        const std::string slotOpen = "(zzcomp[u_1,u_4,9,1])";
+        const gl::StrSpan openKey[4] = { gl::StrSpan(v1), gl::StrSpan(v2),
+                                         gl::StrSpan(v3), gl::StrSpan(slotOpen) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(openKey, 4, 3));
+        // Three premises: below the floor.
+        const gl::StrSpan shortKey[3] = { gl::StrSpan(v1), gl::StrSpan(v2),
+                                          gl::StrSpan(slotBody) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(shortKey, 3, 2));
+        // The route is polarity-transparent for such a slot too.
+        const std::string slotBodyNeg = "!(zzcomp[u_1,u_4,u_10,1])";
+        const gl::StrSpan negKey[4] = { gl::StrSpan(v1), gl::StrSpan(v2),
+                                        gl::StrSpan(v3), gl::StrSpan(slotBodyNeg) };
+        ASSERT_TRUE(ea.admissionPolicy.ordis2DemandSlotQualifies(negKey, 4, 3));
+        // A slot of fixed names only, one of them (u_1) named by another
+        // premise: every argument is ground and one is bound substantively,
+        // so the slot qualifies and asks for a ground fact.
+        const std::string slotGround = "(zzcomp[u_1,u_4,u_10,u_9])";
+        const gl::StrSpan groundKey[4] = { gl::StrSpan(v1), gl::StrSpan(v2),
+                                           gl::StrSpan(v3), gl::StrSpan(slotGround) };
+        ASSERT_TRUE(ea.admissionPolicy.ordis2DemandSlotQualifies(groundKey, 4, 3));
+        // Fixed names that no premise of the rule names, and nothing else:
+        // no argument is bound substantively.
+        const std::string slotLoose = "(zzcomp[u_4,u_9,u_10,u_4])";
+        const gl::StrSpan looseKey[4] = { gl::StrSpan(v1), gl::StrSpan(v2),
+                                          gl::StrSpan(v3), gl::StrSpan(slotLoose) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(looseKey, 4, 3));
+    }
+    {   // The anchor case with rule variables (D-287): an argument that only
+        // the anchor premise names counts as bound beside substantive ones;
+        // a slot the anchor alone binds does not qualify; a variable that no
+        // premise names leaves the slot open.
+        const std::string anchorBare = "(AnchorPeano[1,2,3,4,5,6])";
+        const std::string c1 = "(in3[1,4,10,5])";
+        const std::string c2 = "(in3[12,9,11,5])";
+        const std::string c3 = "(in2[10,12,5])";
+        const std::string slotAnchorArg = "(zzcomp[1,4,10,6])";
+        const std::string slotAnchorOnly = "(zzcomp[2,3,6,2])";
+        const std::string slotOpenArg = "(zzcomp[1,4,10,77])";
+        const gl::StrSpan keyA[5] = { gl::StrSpan(anchorBare), gl::StrSpan(c1), gl::StrSpan(c2),
+                                      gl::StrSpan(c3), gl::StrSpan(slotAnchorArg) };
+        ASSERT_TRUE(ea.admissionPolicy.ordis2DemandSlotQualifies(keyA, 5, 4));
+        const gl::StrSpan keyB[5] = { gl::StrSpan(anchorBare), gl::StrSpan(c1), gl::StrSpan(c2),
+                                      gl::StrSpan(c3), gl::StrSpan(slotAnchorOnly) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(keyB, 5, 4));
+        const gl::StrSpan keyC[5] = { gl::StrSpan(anchorBare), gl::StrSpan(c1), gl::StrSpan(c2),
+                                      gl::StrSpan(c3), gl::StrSpan(slotOpenArg) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(keyC, 5, 4));
+    }
 }
 
 // The justification-split minimum-premise floor: an integration-justified
@@ -1657,6 +1555,42 @@ TEST(ordis2, integration_floor_qualifies_six_premise_rule) {
     }
 }
 
+// A 2-premise existence integration rule `(in[m, u_1]) (compound[u_..., m])`
+// qualifies on its positive compound slot under `integrationJustified = true`,
+// so a goal like `hasMinimum` demands its missing witness compound (e.g.
+// `minimum`) once `in[a, N]` binds `m`.
+TEST(ordis2, integration_two_premise_existence_witness_rule_qualifies) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["zzcomp"] =
+        gl::LogicalEntity("existence",
+            { "(in[w1,u_1])", "(in2[u_2,w1,u_3])" },
+            "(zzcomp[u_1,u_2,u_3,u_4])", 4);
+    ea.supportingRuleCompiler.compileDisintegrationPackages();
+
+    const std::string inPrem = "(in[m,u_1])";
+    const std::string slotOk = "(zzcomp[u_1,u_4,u_9,m])";
+    {
+        const gl::StrSpan key[2] = { gl::StrSpan(inPrem), gl::StrSpan(slotOk) };
+        ASSERT_TRUE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 2, 1, /*integrationJustified=*/true));
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 2, 1, /*integrationJustified=*/false));
+    }
+    {   // Negated slot is refused.
+        const std::string negSlot = "!(zzcomp[u_1,u_4,u_9,m])";
+        const gl::StrSpan key[2] = { gl::StrSpan(inPrem), gl::StrSpan(negSlot) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 2, 1, /*integrationJustified=*/true));
+    }
+    {   // Extra unbound variable in compound is refused.
+        const std::string unboundSlot = "(zzcomp[u_1,u_4,k,m])";
+        const gl::StrSpan key[2] = { gl::StrSpan(inPrem), gl::StrSpan(unboundSlot) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 2, 1, /*integrationJustified=*/true));
+    }
+    {   // Other premise not `(in[w, u_...])` is refused.
+        const std::string eqPrem = "(=[m,u_1])";
+        const gl::StrSpan key[2] = { gl::StrSpan(eqPrem), gl::StrSpan(slotOk) };
+        ASSERT_FALSE(ea.admissionPolicy.ordis2DemandSlotQualifies(key, 2, 1, /*integrationJustified=*/true));
+    }
+}
+
 // The integration floor end-to-end through makeNormalizedKeysForAdmission:
 // a five-non-anchor-premise key installs a tagged demand variant as a
 // general rule but NOT as an integration-justified one (floor 6 > 4); a
@@ -1687,10 +1621,12 @@ TEST(ordis2, install_route_integration_floor_gates_demand_variant) {
         std::vector<std::string> key = { anchor };
         for (int i = 0; i < binderN; ++i) key.push_back(binders[i]);
         key.push_back(slot);
-        ea.admissionMarkers.makeNormalizedKeysForAdmission(key, m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap),
-            ((m).ruleInterner), "(=[u_10,u_12])", /*minNumOperatorsKey=*/100,
-            "(>[9]dummyImpl(=[9,9]))", "main", /*mbTrap=*/nullptr,
-            integrationJustified);
+        std::vector<gl::StrSpan> keySpans;
+        for (const auto& ks : key) keySpans.emplace_back(ks);
+        ea.admissionMarkers.makeNormalizedKeysForAdmission(keySpans.data(), static_cast<int32_t>(keySpans.size()), m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap),
+            ((m).ruleInterner), gl::StrSpan("(=[u_10,u_12])"), /*minNumOperatorsKey=*/100,
+            gl::StrSpan("(>[9]dummyImpl(=[9,9]))"), gl::StrSpan("main"), 0,
+            gl::RuleIndexOp{}, nullptr, integrationJustified);
         int found = 0;
         integrationTagged = 0;
         const gl::JoinRuleStore& store = (m).joinRules;
@@ -1752,9 +1688,11 @@ TEST(ordis2, install_route_installs_verbatim_tagged_variant) {
         "(in3[u_12,u_9,u_11,u_5])",
         "(in2[u_10,u_12,u_5])",
         "(zzcomp[u_1,u_4,u_10,u_12])" };
-    ea.admissionMarkers.makeNormalizedKeysForAdmission(key, m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap),
-        ((m).ruleInterner), "(=[u_10,u_12])", /*minNumOperatorsKey=*/100,
-        "(>[9]dummyImpl(=[9,9]))", "main");
+    std::vector<gl::StrSpan> keySpans;
+    for (const auto& ks : key) keySpans.emplace_back(ks);
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(keySpans.data(), static_cast<int32_t>(keySpans.size()), m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap),
+        ((m).ruleInterner), gl::StrSpan("(=[u_10,u_12])"), /*minNumOperatorsKey=*/100,
+        gl::StrSpan("(>[9]dummyImpl(=[9,9]))"), gl::StrSpan("main"), 0);
 
     int found = 0;
     const gl::JoinRuleStore& store = (m).joinRules;
@@ -1812,7 +1750,6 @@ TEST(prover, ordis_no_goals_neither_opens_nor_parks) {
     ASSERT_TRUE(((memory).orDisjunctCount).lookup(cohortId) == 0);
     ASSERT_TRUE(((memory).orPendingBranches).lookup(cohortId) == 0);
     ASSERT_EQ(((memory).pendingOrReleases).count(), 0);
-    ASSERT_EQ(((((memory).overallHashMemory)).rejectedMapOrdis).count(), 0);
     ASSERT_EQ(((((memory).overallHashMemory)).rejectedMapOrdis2).count(), 0);
     ASSERT_EQ(gl::decodeInternalMailStatements(
         ((memory).sameIterationInternalMail), ((memory).nameMap)).size(),
@@ -2127,7 +2064,6 @@ TEST(prover, ordis2_route_c_skips_known_leaf_and_consumes_stale_demand) {
     ASSERT_TRUE(((memory).orDisjunctCount).lookup(cohortId) == 0);
     ASSERT_TRUE(((memory).pendingOrReleases).lookup(cohortId) == 0);
     // ... the satisfied or is not parked ...
-    ASSERT_EQ(((((memory).overallHashMemory)).rejectedMapOrdis).count(), 0);
     ASSERT_EQ(((((memory).overallHashMemory)).rejectedMapOrdis2).count(), 0);
     // ... and the stale demand entry was consumed.
     ASSERT_TRUE(((((memory).overallHashMemory)).admissionMapOrdis2).lookup(demandPk)
@@ -2150,6 +2086,7 @@ TEST(prover, ordis2_retained_demand_cleanup_respects_fact_scope) {
         gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["preorder95"] = gl::LogicalEntity(
             "existence", { "(in[w1,u_1])", "(in3[u_4,w1,u_5,u_2])" },
             "(preorder95[u_1,u_2,u_4,u_5])", 4);
+        gl::CompiledDefinitionFixture::sync(analyzer.definitions);
         gl::Memory memory;
         ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
         const gl::NameId target = ((memory).nameMap).encodePush(
@@ -2325,12 +2262,18 @@ TEST(prover, or_unique_gate_suppresses_equi_variant_deposit) {
     ((lb).intToBeProved).assignSet(gl::packStatementKey(
         gl::encodeExpression(orSpan("(in3[1,2,3])"), orSpan("main"), ((lb).nameMap)).originalId, gl::NameMap::MAIN_ID),
         nullptr, 0);
-    // Hand-registered binary or (the registry-or rig): two
-    // operator-application leaves over config-level cores.
+    // Hand-registered binary or (the registry-or rig): one atomic leaf and
+    // one compiled non-atomic compound leaf (ordis2KeyEligible).
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["preorder97"] =
+        gl::LogicalEntity("and",
+            { "(in2[u_1,u_2,u_3])", "(in[u_1,u_4])" },
+            "(preorder97[u_1,u_2,u_3,u_4])", 4);
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["or97"] =
         gl::LogicalEntity("or",
-            { "(in[u_1,u_2])", "(in2[u_1,u_3,u_2])" },
+            { "(in[u_1,u_2])", "(preorder97[u_1,u_3,u_2,u_1])" },
             "(or97[u_1,u_2,u_3])", 3);
+    ea.supportingRuleCompiler.compileDisintegrationPackages();
+    ea.definitions.indexCompiledOr("or97");
     ea.orRuleCompiler.compileOrKRules("or97");
     ea.orRuleCompiler.preMintReducedOrs();
 
@@ -2352,7 +2295,7 @@ TEST(prover, or_unique_gate_suppresses_equi_variant_deposit) {
     ASSERT_TRUE(firstRow != nullptr);
     ASSERT_TRUE(firstRow->fullyDisintegrated);
     const int32_t parkedAfterFirst =
-        ((((lb).overallHashMemory)).rejectedMapOrdis).count();
+        ((((lb).overallHashMemory)).rejectedMapOrdis2).count();
     ASSERT_TRUE(parkedAfterFirst >= 1);
     ASSERT_TRUE(ea.caseLedger.orEquiRepresentativeRecorded(lb,
         orSpan("(or97[b,7,9])"), orSpan("main")));
@@ -2372,7 +2315,7 @@ TEST(prover, or_unique_gate_suppresses_equi_variant_deposit) {
         std::string("(or97[a,7,9])"), std::string("main"));
     ASSERT_TRUE(variantRow != nullptr);            // registered (passive)
     ASSERT_FALSE(variantRow->fullyDisintegrated);  // never disintegrated
-    ASSERT_EQ(((((lb).overallHashMemory)).rejectedMapOrdis).count(),
+    ASSERT_EQ(((((lb).overallHashMemory)).rejectedMapOrdis2).count(),
               parkedAfterFirst);                   // no new park keys
     {
         const int32_t ledgerRow = ((lb).processedOrLedger).lookup(
@@ -2384,7 +2327,7 @@ TEST(prover, or_unique_gate_suppresses_equi_variant_deposit) {
     // An unrelated or of the same operator processes fully: new park
     // keys, second ledger row.
     orDeposit("(or97[c,7,9])");
-    ASSERT_TRUE(((((lb).overallHashMemory)).rejectedMapOrdis).count()
+    ASSERT_TRUE(((((lb).overallHashMemory)).rejectedMapOrdis2).count()
                 > parkedAfterFirst);
     {
         const int32_t ledgerRow = ((lb).processedOrLedger).lookup(
@@ -2565,6 +2508,183 @@ TEST(prover, retire_duplicate_or_cohorts_keeps_most_advanced) {
     ASSERT_NE(((memory).orDisjunctCount).lookup(cidA), 0);
 }
 
+TEST(prover, processed_or_lookup_shared_canon_refcount_clear_recanonicalize_wipe) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+
+    const char* textB = "(or97[b,7,9])";
+    const char* textA = "(or97[a,7,9])";
+    const gl::NameId idB = memory.nameMap.encode(textB);
+    const gl::NameId idA = memory.nameMap.encode(textA);
+
+    analyzer.caseLedger.recordProcessedOr(memory, idB, gl::NameMap::MAIN_ID);
+    analyzer.caseLedger.recordProcessedOr(memory, idA, gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.isBuilt());
+
+    // Cold build on first probe.
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(
+        memory, orSpan(textB), orSpan("main")));
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.isBuilt());
+
+    // Merge {a, b} -> both entries now share canonical id (or97[a,7,9]), refcount == 2.
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(memory);
+    analyzer.caseLedger.recanonicalizeProcessedOrLedger(memory, gl::NameMap::MAIN_ID);
+
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idB), idA);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idA), idA);
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.containsCanonical(gl::NameMap::MAIN_ID, idA));
+
+    // Clearing idB drops refcount from 2 to 1; idA still keeps canonical presence alive.
+    analyzer.caseLedger.clearProcessedOr(memory, idB, gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.containsOriginal(gl::NameMap::MAIN_ID, idB));
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.containsCanonical(gl::NameMap::MAIN_ID, idA));
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(
+        memory, orSpan(textA), orSpan("main")));
+
+    // Idempotent second clear of idB leaves refcount at 1.
+    analyzer.caseLedger.clearProcessedOr(memory, idB, gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.containsCanonical(gl::NameMap::MAIN_ID, idA));
+
+    // Clearing idA drops refcount to 0; canonical lookup now misses cleanly.
+    analyzer.caseLedger.clearProcessedOr(memory, idA, gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.containsCanonical(gl::NameMap::MAIN_ID, idA));
+    ASSERT_FALSE(analyzer.caseLedger.orEquiRepresentativeRecorded(
+        memory, orSpan(textA), orSpan("main")));
+
+    // Re-record idB (under {a, b} -> canon idA), clear derived index (subtree-wipe path),
+    // and verify clean rebuild serves equality-canonical probe textA.
+    analyzer.caseLedger.recordProcessedOr(memory, idB, gl::NameMap::MAIN_ID);
+    memory.lbMemory.processedOrLookup.clear();
+    ASSERT_FALSE(memory.lbMemory.processedOrLookup.isBuilt());
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(
+        memory, orSpan(textA), orSpan("main")));
+    ASSERT_TRUE(memory.lbMemory.processedOrLookup.isBuilt());
+}
+
+TEST(prover, retire_duplicate_or_cohorts_skips_singletons_and_passive_rows) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+
+    // Populate 20 passive ledger entries with no open cohorts.
+    for (int i = 0; i < 20; ++i) {
+        const std::string passive = "(or97[p" + std::to_string(i) + ",7,9])";
+        const gl::NameId pid = memory.nameMap.encode(passive);
+        analyzer.caseLedger.recordProcessedOr(memory, pid, gl::NameMap::MAIN_ID);
+    }
+
+    const int32_t parentId = memory.lbStateInterner.encode(gl::StrSpan("main", 4));
+    const char* singleText = "(or97[s0,7,9])";
+    const gl::NameId idSingle = memory.nameMap.encode(singleText);
+    analyzer.caseLedger.recordProcessedOr(memory, idSingle, gl::NameMap::MAIN_ID);
+    const int32_t sigSingle = memory.lbStateInterner.encode(orSpan(singleText));
+    const int32_t cidSingle = gl::mintOrCohortId(memory.lbStateInterner, parentId, sigSingle);
+    memory.orDisjunctCount.insert(cidSingle, 2);
+
+    // Less than 2 open cohorts across block: early return leaves everything intact.
+    analyzer.caseProcessor.retireDuplicateOrCohorts(memory);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidSingle), 0);
+    ASSERT_EQ(*memory.orDisjunctCount.find(cidSingle), 2);
+
+    // Open two cohorts that will merge on {a, b}, while keeping singleton open cohort.
+    const char* textB = "(or97[b,7,9])";
+    const char* textA = "(or97[a,7,9])";
+    const gl::NameId idB = memory.nameMap.encode(textB);
+    const gl::NameId idA = memory.nameMap.encode(textA);
+    analyzer.caseLedger.recordProcessedOr(memory, idB, gl::NameMap::MAIN_ID);
+    analyzer.caseLedger.recordProcessedOr(memory, idA, gl::NameMap::MAIN_ID);
+    const int32_t cidB = gl::mintOrCohortId(
+        memory.lbStateInterner, parentId, memory.lbStateInterner.encode(orSpan(textB)));
+    const int32_t cidA = gl::mintOrCohortId(
+        memory.lbStateInterner, parentId, memory.lbStateInterner.encode(orSpan(textA)));
+    memory.orDisjunctCount.insert(cidB, 2);
+    memory.orDisjunctCount.insert(cidA, 2);
+
+    // Pre-merge: distinct canonical runs -> no retirement.
+    analyzer.caseProcessor.retireDuplicateOrCohorts(memory);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidB), 0);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidA), 0);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidSingle), 0);
+
+    // Post-merge: B and A share canonical idA, ties break to byte-lex smaller textA;
+    // B retires while A, cidSingle, and all 20 passive rows remain.
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(memory);
+    analyzer.caseLedger.recanonicalizeProcessedOrLedger(memory, gl::NameMap::MAIN_ID);
+
+    analyzer.caseProcessor.retireDuplicateOrCohorts(memory);
+    ASSERT_EQ(memory.orDisjunctCount.lookup(cidB), 0);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidA), 0);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidSingle), 0);
+    ASSERT_EQ(memory.processedOrLedger.runLen(
+        memory.processedOrLedger.lookup(gl::NameMap::MAIN_ID)), 22);
+}
+
+TEST(prover, processed_or_lookup_partial_recanonicalize_and_three_way_retire) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+
+    const char* textC = "(or97[c,7,9])";
+    const char* textB = "(or97[b,7,9])";
+    const char* textA = "(or97[a,7,9])";
+    const char* textZ = "(or97[z,7,9])";
+    const gl::NameId idC = memory.nameMap.encode(textC);
+    const gl::NameId idB = memory.nameMap.encode(textB);
+    const gl::NameId idA = memory.nameMap.encode(textA);
+    const gl::NameId idZ = memory.nameMap.encode(textZ);
+
+    for (gl::NameId id : { idC, idB, idA, idZ }) {
+        analyzer.caseLedger.recordProcessedOr(memory, id, gl::NameMap::MAIN_ID);
+    }
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(
+        memory, orSpan(textA), orSpan("main")));
+
+    // Partial-member update with unrelated member: selected.empty() early-return path.
+    gl::DirtyState mDirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::NameId> unrelated(&memory.lbMemory.manager, &mDirty);
+    unrelated.push_back(memory.nameMap.encode("q_unused"));
+    analyzer.caseLedger.recanonicalizeProcessedOrLedger(memory, gl::NameMap::MAIN_ID, &unrelated);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idB), idB);
+
+    // Partial-member update with {b}: only {a, b, c} class-merged, z stays untouched.
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b", "c" }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(memory);
+    gl::PagedVector<gl::NameId> members(&memory.lbMemory.manager, &mDirty);
+    members.push_back(memory.nameMap.encode("b"));
+    members.push_back(memory.nameMap.encode("c"));
+    analyzer.caseLedger.recanonicalizeProcessedOrLedger(memory, gl::NameMap::MAIN_ID, &members);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idB), idA);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idC), idA);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idZ), idZ);
+
+    // 3-way cohort + 1 already-closed cohort in the same canonical run:
+    // openN == 3 (A, B, C open), keep best-scored/byte-smallest (A), retire B and C.
+    const int32_t parentId = memory.lbStateInterner.encode(gl::StrSpan("main", 4));
+    const int32_t cidC = gl::mintOrCohortId(
+        memory.lbStateInterner, parentId, memory.lbStateInterner.encode(orSpan(textC)));
+    const int32_t cidB = gl::mintOrCohortId(
+        memory.lbStateInterner, parentId, memory.lbStateInterner.encode(orSpan(textB)));
+    const int32_t cidA = gl::mintOrCohortId(
+        memory.lbStateInterner, parentId, memory.lbStateInterner.encode(orSpan(textA)));
+    memory.orDisjunctCount.insert(cidC, 2);
+    memory.orDisjunctCount.insert(cidB, 2);
+    memory.orDisjunctCount.insert(cidA, 2);
+
+    analyzer.caseProcessor.retireDuplicateOrCohorts(memory);
+    ASSERT_EQ(memory.orDisjunctCount.lookup(cidC), 0);
+    ASSERT_EQ(memory.orDisjunctCount.lookup(cidB), 0);
+    ASSERT_NE(memory.orDisjunctCount.lookup(cidA), 0);
+}
+
 
 namespace {
     struct InheritedOrFixture {
@@ -2689,7 +2809,6 @@ TEST(or_mail, recipient_eligibility_and_suppression) {
         ASSERT_EQ(((f.memory).orImplications).sources.count() > 0, eligible);
         ASSERT_EQ(((f.memory).orDisjunctCount).count() > 0, eligible);
         if (!eligible) {
-            ASSERT_EQ(((((f.memory).overallHashMemory)).rejectedMapOrdis).count(), 0);
             ASSERT_EQ(((((f.memory).overallHashMemory)).rejectedMapOrdis2).count(), 0);
         }
         ASSERT_TRUE(f.known(f.expression, gl::NameMap::MAIN_ID));
@@ -2752,7 +2871,6 @@ TEST(or_mail, unconditional_ordis_flag_opens_without_demand_only_with_proof_work
         const bool proofWork = mode != 0;
         ASSERT_EQ(((f.memory).orDisjunctCount).count(), proofWork ? 1 : 0);
         if (proofWork) ASSERT_EQ(*((f.memory).orDisjunctCount).find(f.cohort()), 2);
-        ASSERT_EQ(((((f.memory).overallHashMemory)).rejectedMapOrdis).count(), 0);
         ASSERT_EQ(((((f.memory).overallHashMemory)).rejectedMapOrdis2).count(), 0);
         ASSERT_TRUE(((f.memory).lbMemory.pendingUnconditionalOrdis).empty());
         ASSERT_EQ(((f.memory).lbMemory.forcedOrCohorts).count(), proofWork ? 1 : 0);
@@ -2856,7 +2974,6 @@ TEST(or_mail, depth_limit_keeps_exclusion_source_without_cases_or_parks) {
     ASSERT_EQ(((((f.memory).overallHashMemory)).originals).count(), 0);
     ASSERT_EQ(((f.memory).orImplications).sources.count(), 1);
     ASSERT_EQ(((f.memory).orDisjunctCount).count(), 0);
-    ASSERT_EQ(((((f.memory).overallHashMemory)).rejectedMapOrdis).count(), 0);
     ASSERT_EQ(((((f.memory).overallHashMemory)).rejectedMapOrdis2).count(), 0);
 }
 
@@ -2930,6 +3047,45 @@ TEST(or_mail, depth_counts_only_ordis_scopes) {
     ASSERT_EQ(((f.memory).orDisjunctCount).count(), 1);
 }
 
+TEST(or_mail, depth_resets_at_positive_contradiction_scope) {
+    // At max_or_depth 1 an enclosing `_ordis_` blocks another OR directly under
+    // it, but a positive-product `contradiction_(...)` child gets a fresh
+    // OR-depth budget while enforcing max_or_depth inside itself; a negated
+    // `contradiction_!(...)` keeps counting the outer `_ordis_`.
+    InheritedOrFixture f;
+    f.goal();
+    f.analyzer.parameters.max_or_depth = 1;
+    const gl::NameId ordisScope = ((f.memory).nameMap).encodePush(
+        gl::NameMap::MAIN_ID, gl::StrSpan("ordis_(or77[1,2])_((in[1,2]))", 29));
+    const gl::NameId posContra = ((f.memory).nameMap).encodePush(
+        ordisScope, gl::StrSpan("contradiction_(zzp[1,2])", 24));
+    const gl::NameId negContra = ((f.memory).nameMap).encodePush(
+        ordisScope, gl::StrSpan("contradiction_!(zzp[1,2])", 25));
+    const std::string posName = ((f.memory).nameMap).decode(posContra);
+    const std::string negName = ((f.memory).nameMap).decode(negContra);
+    const int levels[] = {0};
+    const gl::TransientOrigin origin{true, gl::OriginTag::premiseElement, nullptr, 0};
+
+    // Negated contradiction scope under ordis still has currentOrDepth == 1 -> blocked.
+    f.analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan(f.expression), f.memory,
+        -1, 0, levels, 1, origin, -1, -1, gl::StrSpan(negName),
+        /*doNotDisintegrate=*/false, /*allowOrDisintegration=*/false,
+        /*registeredOut=*/nullptr, /*recursionHead=*/false,
+        /*convergenceMailOut=*/nullptr, /*replayKinds=*/0,
+        /*replayIntegrationDepth=*/-1, /*integrationPremise=*/true);
+    ASSERT_EQ(cohortAt(f, negName), 0);
+
+    // Positive-product contradiction scope under ordis resets OR depth -> opens.
+    f.analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan(f.expression), f.memory,
+        -1, 0, levels, 1, origin, -1, -1, gl::StrSpan(posName),
+        /*doNotDisintegrate=*/false, /*allowOrDisintegration=*/false,
+        /*registeredOut=*/nullptr, /*recursionHead=*/false,
+        /*convergenceMailOut=*/nullptr, /*replayKinds=*/0,
+        /*replayIntegrationDepth=*/-1, /*integrationPremise=*/true);
+    ASSERT_NE(cohortAt(f, posName), 0);
+    ASSERT_EQ(((f.memory).orDisjunctCount).count(), 1);
+}
+
 TEST(or_mail, equivalent_inherited_or_is_not_processed_twice) {
     InheritedOrFixture f;
     f.goal();
@@ -3000,8 +3156,11 @@ TEST(or_mail, inherited_cases_refute_then_converge_and_discharge_at_main) {
 TEST(prover, unresolved_existence_cannot_open_or_park_or) {
     for (bool routeB : {false, true}) {
         gl::tests::ProverFixture analyzer("Peano");
+        gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["preorder97"] = gl::LogicalEntity("and",
+            {"(in2[u_1,u_2,u_3])", "(in[u_1,u_4])"},
+            "(preorder97[u_1,u_2,u_3,u_4])", 4);
         gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or97"] = gl::LogicalEntity("or",
-            {"(in2[u_1,u_2,u_3])", "(=[u_1,u_2])"},
+            {"(preorder97[u_1,u_2,u_3,1])", "(=[u_1,u_2])"},
             "(or97[u_1,u_2,u_3])", 3);
         gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["existence97"] = gl::LogicalEntity("existence",
             {"(in[w,u_1])", "(or97[w,u_2,u_3])"},
@@ -3022,7 +3181,6 @@ TEST(prover, unresolved_existence_cannot_open_or_park_or) {
         ASSERT_TRUE(((memory).pendingOrReleases).empty());
         ASSERT_TRUE(((memory).orPendingBranches).empty());
         ASSERT_TRUE(((memory).processedOrLedger).empty());
-        ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).empty());
         ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis2).empty());
         output.statements.forEachSorted([&](gl::StrSpan statement, gl::StrSpan) {
             ASSERT_FALSE(gl::CompactExpressionSyntax::isOrCompactSpan(statement));
@@ -3033,8 +3191,11 @@ TEST(prover, unresolved_existence_cannot_open_or_park_or) {
 TEST(prover, admitted_existence_releases_only_its_admitted_or_path) {
     for (bool routeB : {false, true}) {
         gl::tests::ProverFixture analyzer("Peano");
+        gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["preorder97"] = gl::LogicalEntity("and",
+            {"(in2[u_1,u_2,u_3])", "(in[u_1,u_4])"},
+            "(preorder97[u_1,u_2,u_3,u_4])", 4);
         gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or97"] = gl::LogicalEntity("or",
-            {"(in2[u_1,u_2,u_3])", "(=[u_1,u_2])"},
+            {"(preorder97[u_1,u_2,u_3,1])", "(=[u_1,u_2])"},
             "(or97[u_1,u_2,u_3])", 3);
         gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["existence97"] = gl::LogicalEntity("existence",
             {"(in[w,u_1])", "(or97[w,u_2,u_3])"},
@@ -3057,10 +3218,10 @@ TEST(prover, admitted_existence_releases_only_its_admitted_or_path) {
         });
         if (routeB) {
             ASSERT_EQ(((memory).pendingOrReleases).count(), 1);
-            ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).empty());
+            ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis2).empty());
         } else {
             ASSERT_TRUE(((memory).pendingOrReleases).empty());
-            ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).count() > 0);
+            ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis2).count() > 0);
         }
     }
 }
@@ -3112,7 +3273,6 @@ TEST(prover, inner_witness_follows_its_admitted_outer_witness_before_or_processi
         ASSERT_EQ(admittedOuterTyping, outerDemand);
         ASSERT_EQ(output.orSources.count(), outerDemand ? 1 : 0);
         ASSERT_EQ(((memory).pendingOrReleases).count(), outerDemand ? 1 : 0);
-        ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis).empty());
         ASSERT_TRUE(((((memory).overallHashMemory)).rejectedMapOrdis2).empty());
     }
 }
@@ -3405,6 +3565,238 @@ TEST(prover, goal_rule_demanded_at_reads_the_source_head) {
         childName, tArena));
 }
 
+// A source rule spelled with rule variables, a theorem of the store, demands
+// a disjunct for a goal when the rule has one instance in which a premise of
+// the demand's sign and operator is the demand, the head is a goal at the
+// demand scope or an ancestor, and every other premise, the anchor premise
+// included, is a statement known at the demand scope or an ancestor; a
+// positive equality of one value holds without a statement
+// (D-1056).
+TEST(prover, goal_rule_demanded_at_binds_a_head_with_rule_variables) {
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    // Where a goal or a statement sits: main (an ancestor of the demand
+    // scope), the demand's own scope (a child of main), or a sibling scope
+    // off the chain.
+    enum class At { Main, Child, Sibling };
+    struct Placed { const char* text; At at; };
+    // A fresh block with the demand (strictOrder94[1,4,7,20]) at the child
+    // scope, one demand record per rule, the goals, the known statements
+    // (encoded and known) and the statements that are encoded but not known;
+    // the answer.
+    const auto demanded = [&tArena](const std::vector<std::string>& rules, const std::vector<Placed>& goals,
+        const std::vector<Placed>& known, const std::vector<Placed>& unknown) -> bool {
+        gl::Memory m;
+        ASSERT_EQ(m.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+        const gl::NameId child = m.nameMap.encodePush(gl::NameMap::MAIN_ID, "goal94_case");
+        const gl::NameId sibling = m.nameMap.encodePush(gl::NameMap::MAIN_ID, "goal94_other");
+        const auto scopeOf = [&](At at) {
+            return at == At::Main ? gl::NameMap::MAIN_ID : at == At::Child ? child : sibling;
+        };
+        const std::string childText = m.nameMap.decode(child);
+        const int64_t key = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(strictOrder94[1,4,7,20])",
+            childText);
+        const int lv[] = { 0 };
+        for (const std::string& rule : rules)
+            gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, key,
+                m.ruleInterner.encode(rule), lv, 1, m.ruleInterner, tArena);
+        for (const Placed& goal : goals)
+            m.intToBeProved.assignSet(gl::packStatementKey(m.nameMap.encode(goal.text), scopeOf(goal.at)),
+                nullptr, 0);
+        const auto encode = [&](const Placed& statement) {
+            const gl::NameId scopeId = scopeOf(statement.at);
+            const std::string scopeText = m.nameMap.decode(scopeId);
+            m.intEncodedStatements.push_back(gl::encodeExpression(literalSpan(statement.text),
+                gl::StrSpan(scopeText.data(), static_cast<int32_t>(scopeText.size())), m.nameMap, 0, scopeId));
+            return gl::StatementKey{ m.nameMap.encode(statement.text), scopeId };
+        };
+        for (const Placed& statement : known) {
+            const gl::StatementKey statementKey = encode(statement);
+            m.intKnownStatements.insert(statementKey, gl::StatementFlags{ true, false });
+            m.intStatementLevelsMap.assignSet(statementKey, lv, 1);
+        }
+        for (const Placed& statement : unknown) encode(statement);
+        return gl::CaseProcessor::goalRuleDemandedAt(m, literalSpan("(strictOrder94[1,4,7,20])"),
+            gl::StrSpan(childText.data(), static_cast<int32_t>(childText.size())), tArena);
+    };
+    // A theorem over the anchor with the given demanded premise and head: the
+    // premise (strictOrder94[1,4,13,10]) binds 13 to 7 and 10 to 20.
+    const std::string chain = "(>[1,2,3,4](Anchor94[1,2,3,4])(>[9,10](in2[9,10,3])"
+        "(>[11,12](agree94[1,4,9,11,12])(>[13]";
+    const auto theorem = [&chain](const char* premise, const char* head) {
+        return chain + premise + "(>[14](in2[13,14,11])" + head + ")))))";
+    };
+    const std::string rule = theorem("(strictOrder94[1,4,13,10])", "(in2[13,14,12])");
+    // The instance 2 = 2, 3 = 3, 9 = 19, 11 = 30, 14 = 8 and 12 = 21 of the
+    // other premises, known at main, and the goal its head reads.
+    const Placed anchor{ "(Anchor94[1,2,3,4])", At::Main };
+    const Placed member{ "(in2[19,20,3])", At::Main };
+    const Placed agreement{ "(agree94[1,4,19,30,21])", At::Main };
+    const Placed value{ "(in2[7,8,30])", At::Main };
+    const std::vector<Placed> full = { anchor, member, agreement, value };
+    const std::vector<Placed> goalAtMain = { { "(in2[7,8,21])", At::Main } };
+
+    // The full instance with the goal at main: true.
+    ASSERT_TRUE(demanded({ rule }, goalAtMain, full, {}));
+    // One premise's statement known at the demand's own scope, on the chain: true.
+    ASSERT_TRUE(demanded({ rule }, goalAtMain, { anchor, member, agreement, { "(in2[7,8,30])", At::Child } }, {}));
+    // The goal at the demand's own scope: true.
+    ASSERT_TRUE(demanded({ rule }, { { "(in2[7,8,21])", At::Child } }, full, {}));
+    // The anchor premise without its statement: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { member, agreement, value }, {}));
+    // The premise (in2[9,10,3]) without its statement: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { anchor, agreement, value }, {}));
+    // The premise (agree94[1,4,9,11,12]) without its statement: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { anchor, member, value }, {}));
+    // The premise (in2[13,14,11]) without its statement: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { anchor, member, agreement }, {}));
+    // A premise's statement known only at the sibling scope, off the chain: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { anchor, member, agreement, { "(in2[7,8,30])", At::Sibling } }, {}));
+    // A premise's statement encoded but not known: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { anchor, member, agreement }, { value }));
+    // The pieces present but not as one instance: 11 is 30 in agree94 and 31 in in2: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { anchor, member, agreement, { "(in2[7,8,31])", At::Main } }, {}));
+    // An anchor statement with 5 where the demand bound the variable 1 to 1: false.
+    ASSERT_FALSE(demanded({ rule }, goalAtMain, { { "(Anchor94[5,2,3,4])", At::Main }, member, agreement, value },
+        {}));
+
+    // No goal: false.
+    ASSERT_FALSE(demanded({ rule }, {}, full, {}));
+    // The goal only at the sibling scope, off the demand scope's chain: false.
+    ASSERT_FALSE(demanded({ rule }, { { "(in2[7,8,21])", At::Sibling } }, full, {}));
+    // A goal with 5 where the demand bound the variable 13 to 7: false.
+    ASSERT_FALSE(demanded({ rule }, { { "(in2[5,8,21])", At::Main } }, full, {}));
+    // Only the negated goal: false.
+    ASSERT_FALSE(demanded({ rule }, { { "!(in2[7,8,21])", At::Main } }, full, {}));
+    // Only a goal of another operator: false.
+    ASSERT_FALSE(demanded({ rule }, { { "(in3[7,8,21])", At::Main } }, full, {}));
+    // A head with rule variables is not read as spelled: a goal whose text
+    // equals the head's text, variable numbers taken as names, is no fit.
+    ASSERT_FALSE(demanded({ rule }, { { "(in2[13,14,12])", At::Main } }, full, {}));
+    // A negated head and the negated goal with the full instance: true.
+    const std::string negatedHead = theorem("(strictOrder94[1,4,13,10])", "!(in2[13,14,12])");
+    ASSERT_TRUE(demanded({ negatedHead }, { { "!(in2[7,8,21])", At::Main } }, full, {}));
+
+    // A repeated head variable the demand bound to 7 needs 7 in both places.
+    const std::string boundTwice = theorem("(strictOrder94[1,4,13,10])", "(pair94[13,13])");
+    ASSERT_FALSE(demanded({ boundTwice }, { { "(pair94[7,8])", At::Main } }, full, {}));
+    ASSERT_TRUE(demanded({ boundTwice }, { { "(pair94[7,7])", At::Main } }, full, {}));
+    // A repeated head variable the demand left open takes one value of the
+    // goal, which the premise (in2[13,14,11]) must then hold.
+    const std::string openTwice = theorem("(strictOrder94[1,4,13,10])", "(pair94[14,14])");
+    const std::vector<Placed> atFive = { anchor, member, agreement, { "(in2[7,5,30])", At::Main } };
+    ASSERT_FALSE(demanded({ openTwice }, { { "(pair94[5,6])", At::Main } }, atFive, {}));
+    ASSERT_TRUE(demanded({ openTwice }, { { "(pair94[5,5])", At::Main } }, atFive, {}));
+    // The goal's value 5 for 14 against the statement (in2[7,8,30]): false.
+    ASSERT_FALSE(demanded({ openTwice }, { { "(pair94[5,5])", At::Main } }, full, {}));
+    // A head of a fixed name and variables: the goal must hold the name.
+    const std::string fixedName = theorem("(strictOrder94[1,4,13,10])", "(in2[13,14,u_21])");
+    ASSERT_TRUE(demanded({ fixedName }, goalAtMain, full, {}));
+    ASSERT_FALSE(demanded({ fixedName }, { { "(in2[7,8,22])", At::Main } }, full, {}));
+
+    // No premise of the demand's operator: false.
+    ASSERT_FALSE(demanded({ theorem("(lessEq94[1,4,13,10])", "(in2[13,14,12])") }, goalAtMain, full, {}));
+    // Only a premise of the demand's operator with the other sign: false.
+    ASSERT_FALSE(demanded({ theorem("!(strictOrder94[1,4,13,10])", "(in2[13,14,12])") }, goalAtMain, full, {}));
+    // A premise whose fixed argument u_2 differs from the demand's 1 does not bind: false.
+    ASSERT_FALSE(demanded({ theorem("(strictOrder94[u_2,4,13,10])", "(in2[13,14,12])") }, goalAtMain, full, {}));
+
+    // Two premises of the demand's shape, 13 below 10 and 15 below 13, the
+    // head over 15. As the demanded premise the first needs the statement
+    // (strictOrder94[1,4,7,7]); the second binds 15 to 7 and 13 to 20 and
+    // needs (strictOrder94[1,4,20,10]) with the same 10 as (in2[9,10,3]).
+    const std::string twoPremises = chain + "(strictOrder94[1,4,13,10])(>[15](strictOrder94[1,4,15,13])"
+        "(>[14](in2[15,14,11])(in2[15,14,12])))))))";
+    const Placed member25{ "(in2[19,25,3])", At::Main };
+    ASSERT_TRUE(demanded({ twoPremises }, goalAtMain,
+        { anchor, member25, agreement, value, { "(strictOrder94[1,4,20,25])", At::Main } }, {}));
+    // Neither premise gives an instance: false.
+    ASSERT_FALSE(demanded({ twoPremises }, goalAtMain, { anchor, member25, agreement, value }, {}));
+
+    // A positive equality premise (=[13,15]) with 15 read from (in2[15,14,11]).
+    const std::string equality = chain + "(strictOrder94[1,4,13,10])(>[14,15](in2[15,14,11])"
+        "(>[](=[13,15])(in2[13,14,12])))))))";
+    // Both arguments 7: it holds without a statement: true.
+    ASSERT_TRUE(demanded({ equality }, goalAtMain, full, {}));
+    // The arguments 7 and 6 need the statement (=[7,6]): false without it, true with it.
+    const std::vector<Placed> atSix = { anchor, member, agreement, { "(in2[6,8,30])", At::Main } };
+    ASSERT_FALSE(demanded({ equality }, goalAtMain, atSix, {}));
+    ASSERT_TRUE(demanded({ equality }, goalAtMain,
+        { anchor, member, agreement, { "(in2[6,8,30])", At::Main }, { "(=[7,6])", At::Main } }, {}));
+    // A positive equality between two variables no other premise names holds
+    // at one common value: true.
+    const std::string looseEquality = chain + "(strictOrder94[1,4,13,10])(>[14](in2[13,14,11])"
+        "(>[15,16](=[15,16])(in2[13,14,12])))))))";
+    ASSERT_TRUE(demanded({ looseEquality }, goalAtMain, full, {}));
+
+    // A premise that shares no open variable with the others, (other94[16])
+    // with two fitting statements: the first decides, true with the rest of
+    // the instance, false without it.
+    const std::string independent = "(>[1,2,3,4](Anchor94[1,2,3,4])(>[16](other94[16])(>[9,10](in2[9,10,3])"
+        "(>[11,12](agree94[1,4,9,11,12])(>[13](strictOrder94[1,4,13,10])(>[14](in2[13,14,11])"
+        "(in2[13,14,12])))))))";
+    const Placed other40{ "(other94[40])", At::Main };
+    const Placed other41{ "(other94[41])", At::Main };
+    ASSERT_TRUE(demanded({ independent }, goalAtMain, { anchor, other40, other41, member, agreement, value }, {}));
+    ASSERT_FALSE(demanded({ independent }, goalAtMain, { anchor, other40, other41, member, agreement }, {}));
+
+    // A key with two records, a rule in the block's names whose head is no
+    // goal and the theorem with its instance: true.
+    const std::string blockRule = "(>[](strictOrder94[u_1,u_4,u_7,u_20])(goal94[u_7,u_20]))";
+    ASSERT_FALSE(demanded({ blockRule }, goalAtMain, full, {}));
+    ASSERT_TRUE(demanded({ blockRule, rule }, goalAtMain, full, {}));
+}
+
+// A source rule whose other premises hold more open variables than eight
+// premises of the widest arity can (8 x 21 = 168) is read whole
+// (D-1107): eighteen premises of ten fresh
+// variables each, 180 variables, all fitting one statement known at main,
+// demand the disjunct for the goal its head reads; without that statement, no
+// demand. Two-letter names keep the rule's text inside one 2,048-byte page of
+// the interners.
+TEST(prover, goal_rule_demanded_at_reads_a_rule_of_one_hundred_eighty_variables) {
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    std::string rule = "(>[1,2,3,4](Anchor94[1,2,3,4])(>[10,13](strictOrder94[1,4,13,10])";
+    int32_t variableN = 0;
+    for (int32_t k = 0; k < 18; ++k) {
+        std::string variables;
+        for (int32_t j = 0; j < 10; ++j) {
+            if (j > 0) variables += ",";
+            variables += std::string(1, static_cast<char>('a' + k)) + std::to_string(j);
+            ++variableN;
+        }
+        rule += "(>[" + variables + "](wide94[" + variables + "])";
+    }
+    rule += "(goal94[13,10])" + std::string(20, ')');
+    ASSERT_TRUE(variableN > gl::ExecutionParameters::MAX_EXPRESSIONS * gl::ExecutionParameters::MAX_ARITY);
+    ASSERT_TRUE(rule.size() < 2048u);
+    const auto demanded = [&tArena, &rule](bool wideKnown) -> bool {
+        gl::Memory m;
+        ASSERT_EQ(m.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+        const gl::NameId child = m.nameMap.encodePush(gl::NameMap::MAIN_ID, "goal94_case");
+        const std::string childText = m.nameMap.decode(child);
+        const int64_t key = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(strictOrder94[1,4,7,20])",
+            childText);
+        const int lv[] = { 0 };
+        gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, key,
+            m.ruleInterner.encode(rule), lv, 1, m.ruleInterner, tArena);
+        m.intToBeProved.assignSet(gl::packStatementKey(m.nameMap.encode("(goal94[7,20])"),
+            gl::NameMap::MAIN_ID), nullptr, 0);
+        std::vector<std::string> known = { "(Anchor94[1,2,3,4])" };
+        if (wideKnown) known.push_back("(wide94[a,b,c,d,e,f,g,h,i,j])");
+        for (const std::string& text : known) {
+            m.intEncodedStatements.push_back(gl::encodeExpression(gl::StrSpan(text), literalSpan("main"),
+                m.nameMap, 0, gl::NameMap::MAIN_ID));
+            const gl::StatementKey statementKey{ m.nameMap.encode(text), gl::NameMap::MAIN_ID };
+            m.intKnownStatements.insert(statementKey, gl::StatementFlags{ true, false });
+            m.intStatementLevelsMap.assignSet(statementKey, lv, 1);
+        }
+        return gl::CaseProcessor::goalRuleDemandedAt(m, literalSpan("(strictOrder94[1,4,7,20])"),
+            gl::StrSpan(childText.data(), static_cast<int32_t>(childText.size())), tArena);
+    };
+    ASSERT_TRUE(demanded(true));
+    ASSERT_FALSE(demanded(false));
+}
+
 // A demand of the induction hypothesis opens its OR at deposit like any
 // demand, its disjunct first, a free disjunction included; the fresh cohort
 // is recorded for the release below an unsettled induction scope (D-575,
@@ -3559,4 +3951,783 @@ TEST(prover, revisit_rejected_ordis2_keeps_a_free_disjunction_parked) {
     analyzer.rejectedSourceReplay.revisitRejectedOrdis2(leaf, m, main);
     ASSERT_TRUE(parks.lookup(pk) == 0);
     ASSERT_EQ(mailCount(), static_cast<std::size_t>(2));
+}
+
+// `CaseProcessor::goalRuleDemanded` iterates every matched demand key, accepts
+// exact and non-first canonical-equivalent goal-rule demand keys, and rejects
+// ordinary non-goal demands and prepared-subgoal-only demands
+// (D-1224).
+TEST(prover, goal_rule_demanded_matches_exact_and_canonical_keys_and_rejects_non_goal_demands) {
+    gl::Memory m;
+    ASSERT_EQ(m.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    const int lv[] = { 0 };
+    const int64_t nonGoalPk = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(preorder94[1,2,9,5])", "main");
+    const int64_t goalPk = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(preorder94[1,2,9,6])", "main");
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, nonGoalPk,
+        m.ruleInterner.encode("(>[]dummy(d[1]))"), lv, 1, m.ruleInterner, tArena);
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, goalPk,
+        m.ruleInterner.encode("(>[](preorder94[u_1,u_2,u_9,u_6])(goal94[u_9,u_6]))"), lv, 1,
+        m.ruleInterner, tArena);
+
+    gl::PagedVector<int64_t> nonGoalOnly(&tArena, &dirty);
+    nonGoalOnly.push_back(nonGoalPk);
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemanded(m, nonGoalOnly, tArena));
+
+    // A prepared subgoal alone does not satisfy goalRuleDemanded.
+    const int64_t preparedGoal = gl::mintTemplateKey(m.templateInterner, m.nameMap,
+        "(goal94[9,6])", "main");
+    m.integrationPrepared.mint(preparedGoal);
+    gl::PagedVector<int64_t> bothKeys(&tArena, &dirty);
+    bothKeys.push_back(nonGoalPk);
+    bothKeys.push_back(goalPk);
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemanded(m, bothKeys, tArena));
+
+    // Promoting (goal94[9,6]) to an open goal makes goalPk match even when it
+    // is the second key in the matched list.
+    const gl::NameId goalId = m.nameMap.encode("(goal94[9,6])");
+    m.intToBeProved.assignSet(gl::packStatementKey(goalId, gl::NameMap::MAIN_ID), nullptr, 0);
+    ASSERT_TRUE(gl::CaseProcessor::goalRuleDemanded(m, bothKeys, tArena));
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemanded(m, nonGoalOnly, tArena));
+}
+
+// Route (c) opens both a direct `OrHead` free disjunction and a D-1191
+// disguised leaf-set free disjunction when an open-goal rule demands a
+// disjunct, without marking `LbMemory::hypothesisOrCohorts`, while an ordinary
+// non-goal demand still parks the disguised free disjunction
+// (D-1224).
+TEST(prover, ordis2_route_c_opens_free_and_disguised_free_disjunction_for_goal_rule_demand) {
+    const FreeOrRegistryGuard guard;
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory& memory = analyzer.body;
+    const std::string anchor = "(" + analyzer.anchorInfo.name + "[1,2,3,4,5,6])";
+    memory.setExprKey(anchor);
+    const std::string orCompact =
+        analyzer.structuralCompiler.compileExpression("!(&!(preorder[1,4,9,10])!(preorder[1,4,10,9]))");
+    const std::string orAlt =
+        analyzer.structuralCompiler.compileExpression("!(&!(preorder[1,4,9,10])!(preorder[1,4,11,12]))");
+    analyzer.definitions.syncStaticImage();
+    const std::string orCore = orCompact.substr(0, orCompact.find('['));
+    const std::string altCore = orAlt.substr(0, orAlt.find('['));
+    const std::string rule = "(>[1,2,3,4,5,6]" + anchor
+        + "(>[9](in[9,1])(>[10](in[10,1])" + orCompact + ")))";
+    const int lv[] = { 0 };
+    for (const std::string& text : { anchor, std::string("(implication9[])"),
+             std::string("(in[a,1])"), std::string("(in[b,1])"),
+             std::string("(in[c,1])"), std::string("(in[d,1])") }) {
+        const gl::NameId id = memory.nameMap.encode(text);
+        memory.intKnownStatements.insert(gl::StatementKey{ id, gl::NameMap::MAIN_ID },
+            gl::StatementFlags{ true, false });
+        memory.intStatementLevelsMap.assignSet(gl::StatementKey{ id, gl::NameMap::MAIN_ID }, lv, 1);
+    }
+    ASSERT_TRUE(analyzer.rejectedSourceReplay.deferDemandBuiltRule(
+        memory, gl::StrSpan(rule), literalSpan("(implication9[])")));
+    memory.expandedImplications.mint(gl::LbStatePairKey{
+        memory.lbStateInterner.encode(rule), memory.lbStateInterner.encode("main") });
+
+    const std::string directUSig = orCore + "[u_1,u_4,u_a,u_b])";
+    const std::string directSig = orCore + "[1,4,a,b])";
+    const std::string disguisedUSig = altCore + "[u_1,u_4,u_a,u_b,u_b,u_a])";
+    const std::string disguisedSig = altCore + "[1,4,a,b,b,a])";
+    const std::string disguisedGoalUSig = altCore + "[u_1,u_4,u_c,u_d,u_d,u_c])";
+    const std::string disguisedGoalSig = altCore + "[1,4,c,d,d,c])";
+    const auto& registry = gl::DemandBuiltRuleRegistry::instance();
+    ASSERT_TRUE(registry.isFreeDisjunction(gl::StrSpan(directSig), memory, &analyzer.definitions));
+    ASSERT_FALSE(registry.isFreeDisjunction(gl::StrSpan(disguisedSig), memory));
+    ASSERT_TRUE(registry.isFreeDisjunction(gl::StrSpan(disguisedSig), memory, &analyzer.definitions));
+    ASSERT_TRUE(registry.isFreeDisjunction(gl::StrSpan(disguisedGoalSig), memory, &analyzer.definitions));
+
+    memory.intToBeProved.assignSet(gl::packStatementKey(
+        memory.nameMap.encode("(goal94[a,b])"), gl::NameMap::MAIN_ID), nullptr, 0);
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+
+    // Non-goal demand must still park the disguised free disjunction.
+    const int64_t nonGoalPk = gl::mintTemplateKey(memory.templateInterner, memory.nameMap,
+        "(preorder[1,4,a,b])", "main");
+    gl::insertAdmissionOrdis2IdsBlob(memory.overallHashMemory.admissionMapOrdis2, nonGoalPk,
+        memory.ruleInterner.encode("(>[]dummy(d[1]))"), lv, 1, memory.ruleInterner, tArena);
+    {
+        gl::WorkInstruction wi(&lb);
+        buildOrInstruction(wi, disguisedUSig.c_str(),
+            { "(preorder[u_1,u_4,u_a,u_b])", "(preorder[u_1,u_4,u_b,u_a])" });
+        gl::CollectedArena collected(&lb);
+        gl::NewVarStore newVarMap(&lb);
+        gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(
+            analyzer.disintegrationProcessor, gl::StrSpan(disguisedUSig), wi, memory, 0,
+            collected, newVarMap, gl::StrSpan("main", 4), true, false, lv, 1, true);
+    }
+    const int32_t nonGoalCohort = gl::mintOrCohortId(memory.lbStateInterner,
+        memory.lbStateInterner.encode(gl::StrSpan("main", 4)),
+        memory.lbStateInterner.encode(gl::StrSpan(disguisedSig)));
+    ASSERT_EQ(memory.orDisjunctCount.lookup(nonGoalCohort), 0);
+    ASSERT_NE(memory.overallHashMemory.rejectedMapOrdis2.lookup(nonGoalPk), 0);
+
+    // Goal-rule demand opens the direct free disjunction without setting hypothesisOrCohorts.
+    gl::insertAdmissionOrdis2IdsBlob(memory.overallHashMemory.admissionMapOrdis2, nonGoalPk,
+        memory.ruleInterner.encode("(>[](preorder[u_1,u_4,u_a,u_b])(goal94[u_a,u_b]))"),
+        lv, 1, memory.ruleInterner, tArena);
+    {
+        gl::WorkInstruction wi(&lb);
+        buildOrInstruction(wi, directUSig.c_str(),
+            { "(preorder[u_1,u_4,u_a,u_b])", "(preorder[u_1,u_4,u_b,u_a])" });
+        gl::CollectedArena collected(&lb);
+        gl::NewVarStore newVarMap(&lb);
+        gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(
+            analyzer.disintegrationProcessor, gl::StrSpan(directUSig), wi, memory, 0,
+            collected, newVarMap, gl::StrSpan("main", 4), true, false, lv, 1, true);
+    }
+    const int32_t directCohort = gl::mintOrCohortId(memory.lbStateInterner,
+        memory.lbStateInterner.encode(gl::StrSpan("main", 4)),
+        memory.lbStateInterner.encode(gl::StrSpan(directSig)));
+    ASSERT_NE(memory.orDisjunctCount.lookup(directCohort), 0);
+    ASSERT_EQ(memory.lbMemory.hypothesisOrCohorts.lookup(directCohort), 0);
+
+    // Goal-rule demand also opens the disguised D-1191 free disjunction without
+    // setting hypothesisOrCohorts.
+    memory.intToBeProved.assignSet(gl::packStatementKey(
+        memory.nameMap.encode("(goal94[c,d])"), gl::NameMap::MAIN_ID), nullptr, 0);
+    const int64_t goalPk = gl::mintTemplateKey(memory.templateInterner, memory.nameMap,
+        "(preorder[1,4,c,d])", "main");
+    gl::insertAdmissionOrdis2IdsBlob(memory.overallHashMemory.admissionMapOrdis2, goalPk,
+        memory.ruleInterner.encode("(>[](preorder[u_1,u_4,u_c,u_d])(goal94[u_c,u_d]))"),
+        lv, 1, memory.ruleInterner, tArena);
+    {
+        gl::WorkInstruction wi(&lb);
+        buildOrInstruction(wi, disguisedGoalUSig.c_str(),
+            { "(preorder[u_1,u_4,u_c,u_d])", "(preorder[u_1,u_4,u_d,u_c])" });
+        gl::CollectedArena collected(&lb);
+        gl::NewVarStore newVarMap(&lb);
+        gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(
+            analyzer.disintegrationProcessor, gl::StrSpan(disguisedGoalUSig), wi, memory, 0,
+            collected, newVarMap, gl::StrSpan("main", 4), true, false, lv, 1, true);
+    }
+    const int32_t disguisedGoalCohort = gl::mintOrCohortId(memory.lbStateInterner,
+        memory.lbStateInterner.encode(gl::StrSpan("main", 4)),
+        memory.lbStateInterner.encode(gl::StrSpan(disguisedGoalSig)));
+    ASSERT_NE(memory.orDisjunctCount.lookup(disguisedGoalCohort), 0);
+    ASSERT_EQ(memory.lbMemory.hypothesisOrCohorts.lookup(disguisedGoalCohort), 0);
+    ASSERT_EQ(memory.overallHashMemory.rejectedMapOrdis2.lookup(goalPk), 0);
+}
+
+// `revisitRejectedOrdis2` wakes both direct and D-1191 disguised parked free
+// disjunctions (and also builds the matching deferred `OrHead` instances via
+// `buildDemandedOrCaseInstances`) when `goalRuleDemandedAt` holds, while keeping
+// them parked and unbuilt when only a non-goal demand is stored
+// (D-1224).
+TEST(prover, revisit_rejected_ordis2_wakes_free_disjunction_for_goal_rule_demand) {
+    const FreeOrRegistryGuard guard;
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory& m = analyzer.body;
+    const std::string anchor = "(" + analyzer.anchorInfo.name + "[1,2,3,4,5,6])";
+    m.setExprKey(anchor);
+    const std::string orCompact =
+        analyzer.structuralCompiler.compileExpression("!(&!(preorder[1,4,9,10])!(preorder[1,4,10,9]))");
+    const std::string orAlt =
+        analyzer.structuralCompiler.compileExpression("!(&!(preorder[1,4,9,10])!(preorder[1,4,11,12]))");
+    analyzer.definitions.syncStaticImage();
+    const std::string orCore = orCompact.substr(0, orCompact.find('['));
+    const std::string altCore = orAlt.substr(0, orAlt.find('['));
+    const std::string rule = "(>[1,2,3,4,5,6]" + anchor
+        + "(>[9](in[9,1])(>[10](in[10,1])" + orCompact + ")))";
+    const int lv[] = { 0 };
+    for (const std::string& text : { anchor, std::string("(implication9[])"),
+             std::string("(in[a,1])"), std::string("(in[b,1])") }) {
+        const gl::NameId id = m.nameMap.encode(text);
+        m.intKnownStatements.insert(gl::StatementKey{ id, gl::NameMap::MAIN_ID },
+            gl::StatementFlags{ true, false });
+        m.intStatementLevelsMap.assignSet(gl::StatementKey{ id, gl::NameMap::MAIN_ID }, lv, 1);
+    }
+    ASSERT_TRUE(analyzer.rejectedSourceReplay.deferDemandBuiltRule(
+        m, gl::StrSpan(rule), literalSpan("(implication9[])")));
+    m.expandedImplications.mint(gl::LbStatePairKey{
+        m.lbStateInterner.encode(rule), m.lbStateInterner.encode("main") });
+
+    const std::string directSig = orCore + "[1,4,a,b])";
+    const std::string disguisedSig = altCore + "[1,4,a,b,b,a])";
+    const auto& registry = gl::DemandBuiltRuleRegistry::instance();
+    ASSERT_TRUE(registry.isFreeDisjunction(gl::StrSpan(directSig), m, &analyzer.definitions));
+    ASSERT_FALSE(registry.isFreeDisjunction(gl::StrSpan(disguisedSig), m));
+    ASSERT_TRUE(registry.isFreeDisjunction(gl::StrSpan(disguisedSig), m, &analyzer.definitions));
+
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    const gl::StrSpan leaf = literalSpan("(preorder[1,4,a,b])");
+    const gl::StrSpan main = literalSpan("main");
+    auto& parks = m.overallHashMemory.rejectedMapOrdis2;
+    const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(preorder[1,4,a,b])", "main");
+    gl::insertRejectedOrdisIdsBlob(parks, pk, m.valueInterner.encode(directSig), lv, 1,
+        m.valueInterner, tArena);
+    gl::insertRejectedOrdisIdsBlob(parks, pk, m.valueInterner.encode(disguisedSig), lv, 1,
+        m.valueInterner, tArena);
+    for (const std::string& parked : { directSig, disguisedSig })
+        gl::upsertStatementKey(m.intKnownStatements,
+            gl::packStatementKey(m.nameMap.encode(parked), gl::NameMap::MAIN_ID), /*local=*/true);
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, pk,
+        m.ruleInterner.encode("(>[]dummy(d[1]))"), lv, 1, m.ruleInterner, tArena);
+
+    const auto mailCount = [&]() {
+        return gl::decodeInternalMailStatements(m.sameIterationInternalMail, m.nameMap).size();
+    };
+    analyzer.rejectedSourceReplay.revisitRejectedOrdis2(leaf, m, main);
+    ASSERT_NE(parks.lookup(pk), 0);
+    ASSERT_EQ(parks.runLen(parks.lookup(pk)), 2);
+    ASSERT_EQ(mailCount(), static_cast<std::size_t>(0));
+
+    // Adding an open-goal rule demand wakes both parked free disjunctions and
+    // builds the matching deferred `OrHead` instances (`directSig` deduplicates
+    // with the re-deposited row at level 0, leaving 3 distinct mail rows).
+    m.intToBeProved.assignSet(gl::packStatementKey(
+        m.nameMap.encode("(goal94[a,b])"), gl::NameMap::MAIN_ID), nullptr, 0);
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, pk,
+        m.ruleInterner.encode("(>[](preorder[u_1,u_4,u_a,u_b])(goal94[u_a,u_b]))"),
+        lv, 1, m.ruleInterner, tArena);
+    analyzer.rejectedSourceReplay.revisitRejectedOrdis2(leaf, m, main);
+    ASSERT_EQ(parks.lookup(pk), 0);
+    const auto wokenRows = gl::decodeInternalMailStatements(m.sameIterationInternalMail, m.nameMap);
+    ASSERT_EQ(wokenRows.size(), static_cast<std::size_t>(3));
+    const std::string reversedSig = orCore + "[1,4,b,a])";
+    bool sawDirect = false, sawDisguised = false, sawReversed = false;
+    for (const auto& row : wokenRows) {
+        sawDirect = sawDirect || row.first.original == directSig;
+        sawDisguised = sawDisguised || row.first.original == disguisedSig;
+        sawReversed = sawReversed || row.first.original == reversedSig;
+    }
+    ASSERT_TRUE(sawDirect && sawDisguised && sawReversed);
+}
+
+TEST(or_mail, markers_lost_skips_ordis2_parking_and_fastpath_c_matches_disintegration) {
+    InheritedOrFixture f;
+    f.goal();
+    f.analyzer.parameters.trackHistory = false;
+    f.analyzer.parameters.incubator_mode = true;
+    f.analyzer.parameters.ban_disintegration = true;
+    f.receive();
+    ASSERT_EQ(f.memory.orDisjunctCount.count(), 0);
+    ASSERT_EQ(f.memory.overallHashMemory.rejectedMapOrdis2.count(), 0);
+    ASSERT_EQ(f.memory.orImplications.sources.count(), 1);
+    ASSERT_TRUE(f.known(f.expression, gl::NameMap::MAIN_ID));
+
+    // Differential check: Fast Path C matches full disintegrateExpr2 on a fresh flat OR.
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(
+        gl::genScratchArenas().slotCount() - 1);
+    const std::string flatOr = "flat_c_or";
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)[flatOr] =
+        gl::LogicalEntity("or", {"(in[u_1,u_2])", "(in[u_3,u_4])"}, "(" + flatOr + "[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+    const std::string flatExpr = "(" + flatOr + "[1,2,4,5])";
+    gl::DisintProducts fastOut(&arena);
+    ASSERT_TRUE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, false));
+    gl::DisintProducts fullOut(&arena);
+    ASSERT_TRUE(f.analyzer.disintegrationProcessor.disintegrateExpr2(
+        gl::StrSpan(flatExpr), f.memory, 0, false, gl::StrSpan("main", 4), fullOut,
+        true, false, nullptr, 0, true, 0, false, -1, false, false, false));
+    ASSERT_EQ(fastOut.statements.count(), fullOut.statements.count());
+    ASSERT_EQ(fastOut.orSources.count(), fullOut.orSources.count());
+    ASSERT_EQ(fastOut.statements.count(), 1);
+    ASSERT_EQ(fastOut.orSources.count(), 1);
+
+    // Existential-disjunct non-opening OR also takes Fast Path C without burning startIntPi.
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["ex_child"] =
+        gl::LogicalEntity("existence", {"(in[w,u_1])"}, "(ex_child[u_1])", 1);
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["or_with_ex"] =
+        gl::LogicalEntity("or", {"(in[u_1,u_2])", "(ex_child[u_1])"}, "(or_with_ex[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+    gl::DisintProducts exOut(&arena);
+    ASSERT_TRUE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan("(or_with_ex[1,2])"), f.memory, false, gl::StrSpan("main", 4), exOut,
+        false, true, 0, -1, false, false));
+    ASSERT_EQ(exOut.statements.count(), 1);
+    ASSERT_EQ(exOut.orSources.count(), 1);
+    gl::DisintProducts exFullOut(&arena);
+    const int beforePi = f.memory.startIntPi;
+    ASSERT_TRUE(f.analyzer.disintegrationProcessor.disintegrateExpr2(
+        gl::StrSpan("(or_with_ex[1,2])"), f.memory, 0, false, gl::StrSpan("main", 4), exFullOut,
+        true, false, nullptr, 0, true, 0, false, -1, false, false, false));
+    ASSERT_EQ(f.memory.startIntPi, beforePi);
+    ASSERT_EQ(exFullOut.statements.count(), 1);
+    ASSERT_EQ(exFullOut.orSources.count(), 1);
+
+    // Fallback checks: flags, modes, syntax, non-empty admissionMapOrdis2
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        true, true, 0, -1, false, false));
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, true, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, false));
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, true, false));
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, true));
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 2, 0, false, false));
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan("(" + flatOr + "[u_1,2,4,5])"), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, false));
+    f.analyzer.parameters.trackHistory = true;
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, false));
+    f.analyzer.parameters.trackHistory = false;
+    f.analyzer.parameters.ban_disintegration = false;
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, false));
+    f.analyzer.parameters.ban_disintegration = true;
+    // Symmetric OR representative suppression in Fast Path C matches full path
+    // while admissionMapOrdis2 is still empty (before demand() populates it).
+    const std::string symExpr = "(or78[4,5])";
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["or78"] =
+        gl::LogicalEntity("or", {"(in[u_1,u_2])", "(in[u_2,u_1])"}, "(or78[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["or78"].symmetricDigitSlots = {1, 2};
+    gl::CompiledDefinitionFixture::sync(f.analyzer.definitions);
+    gl::DisintProducts symFirst(&arena);
+    ASSERT_TRUE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(symExpr), f.memory, false, gl::StrSpan("main", 4), symFirst,
+        false, true, 0, -1, false, false));
+    ASSERT_EQ(symFirst.orSources.count(), 1);
+    gl::DisintProducts symDup(&arena);
+    ASSERT_TRUE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan("(or78[5,4])"), f.memory, false, gl::StrSpan("main", 4), symDup,
+        false, true, 0, -1, false, false));
+    ASSERT_EQ(symDup.statements.count(), 1);
+    ASSERT_EQ(symDup.orSources.count(), 0);
+
+    f.demand();
+    ASSERT_FALSE(f.analyzer.disintegrationProcessor.tryFastPathNonOpeningOr(
+        gl::StrSpan(flatExpr), f.memory, false, gl::StrSpan("main", 4), fastOut,
+        false, true, 0, -1, false, false));
+}
+
+TEST(or_mail, recanonicalize_processed_or_members_fast_exit_and_linear_merge) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+
+    const gl::NameId idA = memory.nameMap.encode("(or98[b,7])");
+    const gl::NameId idB = memory.nameMap.encode("(or98[c,8])");
+    const gl::NameId idC = memory.nameMap.encode("(or98[a,9])");
+    analyzer.caseLedger.recordProcessedOr(memory, idA, gl::NameMap::MAIN_ID, true);
+    analyzer.caseLedger.recordProcessedOr(memory, idB, gl::NameMap::MAIN_ID, true);
+    analyzer.caseLedger.recordProcessedOr(memory, idC, gl::NameMap::MAIN_ID, true);
+
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(0);
+    gl::PagedVector<gl::NameId> unrelated(&gArena, &dirty);
+    unrelated.push_back(memory.nameMap.encode("unused_tok"));
+    analyzer.caseLedger.recanonicalizeProcessedOrLedger(memory, gl::NameMap::MAIN_ID, &unrelated);
+    ASSERT_EQ(memory.processedOrLedger.runLen(memory.processedOrLedger.lookup(gl::NameMap::MAIN_ID)), 3);
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(memory);
+
+    gl::PagedVector<gl::NameId> changed(&gArena, &dirty);
+    changed.push_back(memory.nameMap.encode("b"));
+    analyzer.caseLedger.recanonicalizeProcessedOrLedger(memory, gl::NameMap::MAIN_ID, &changed);
+
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(memory, orSpan("(or98[a,7])"), orSpan("main")));
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(memory, orSpan("(or98[b,7])"), orSpan("main")));
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(memory, orSpan("(or98[c,8])"), orSpan("main")));
+    ASSERT_TRUE(analyzer.caseLedger.orEquiRepresentativeRecorded(memory, orSpan("(or98[a,9])"), orSpan("main")));
+
+    const int32_t row = memory.processedOrLedger.lookup(gl::NameMap::MAIN_ID);
+    ASSERT_EQ(memory.processedOrLedger.runLen(row), 3);
+    const int64_t r0 = memory.processedOrLedger.valueAt(row, 0);
+    const int64_t r1 = memory.processedOrLedger.valueAt(row, 1);
+    const int64_t r2 = memory.processedOrLedger.valueAt(row, 2);
+    ASSERT_TRUE(r0 < r1 && r1 < r2);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idA),
+              memory.nameMap.lookup(orSpan("(or98[a,7])")));
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idB), idB);
+    ASSERT_EQ(memory.lbMemory.processedOrLookup.canonOfOriginal(gl::NameMap::MAIN_ID, idC), idC);
+}
+
+TEST(or_mail, add_statement_special_token_filter_via_canonical_representatives) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = false;
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+
+    const std::string sp0 = "int_0_lev_1_0";
+    const std::string sp1 = "int_0_lev_1_1";
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ sp0, sp1 }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(memory);
+
+    const gl::NameId id0 = memory.nameMap.lookup(sp0);
+    const gl::NameId id1 = memory.nameMap.lookup(sp1);
+    const int64_t* rec0 = memory.lbMemory.canonicalMemberRepresentatives.find(
+        gl::packInt32Pair(id0, gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(rec0 != nullptr);
+    const gl::NameId specialCanon = gl::canonicalRecordSpecial(*rec0);
+    ASSERT_TRUE(specialCanon == id0 || specialCanon == id1);
+    const std::string keepTok = (specialCanon == id0) ? sp0 : sp1;
+    const std::string dropTok = (specialCanon == id0) ? sp1 : sp0;
+
+    gl::DirtyState outDirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &outDirty);
+    const gl::TransientOrigin noOrigin{};
+    const int lv[1] = { -1 };
+
+    const std::string droppedStmt = "(in[" + dropTok + ",1])";
+    const std::string keptStmt = "(in[" + keepTok + ",1])";
+    const std::string plainStmt = "(in[1,2])";
+    analyzer.statementMemory.addStatement(gl::StrSpan(droppedStmt), memory, true, lv, 1, noOrigin,
+        gl::StrSpan("main", 4), out, false, nullptr, nullptr, nullptr, true, true, false);
+    ASSERT_EQ(out.size(), 0);
+    ASSERT_TRUE(gl::lookupStatementLevels(memory.intStatementLevelsMap, memory.nameMap,
+        gl::StrSpan(droppedStmt), gl::StrSpan("main", 4)) == 0);
+
+    analyzer.statementMemory.addStatement(gl::StrSpan(keptStmt), memory, true, lv, 1, noOrigin,
+        gl::StrSpan("main", 4), out, false, nullptr, nullptr, nullptr, true, true, false);
+    ASSERT_EQ(out.size(), 1);
+    ASSERT_TRUE(gl::lookupStatementLevels(memory.intStatementLevelsMap, memory.nameMap,
+        gl::StrSpan(keptStmt), gl::StrSpan("main", 4)) != 0);
+
+    analyzer.statementMemory.addStatement(gl::StrSpan(plainStmt), memory, true, lv, 1, noOrigin,
+        gl::StrSpan("main", 4), out, false, nullptr, nullptr, nullptr, true, true, false);
+    ASSERT_EQ(out.size(), 2);
+
+    const std::string it0 = "it_0_lev_1_0";
+    const std::string it1 = "it_0_lev_1_1";
+    gl::EquivalenceClass itCls;
+    itCls.setMembersFromNames({ it0, it1 }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls, itCls });
+    seedFixtureCanonicalClasses(memory);
+    const gl::NameId itId0 = memory.nameMap.lookup(it0);
+    const gl::NameId itId1 = memory.nameMap.lookup(it1);
+    const int64_t* itRec = memory.lbMemory.canonicalMemberRepresentatives.find(
+        gl::packInt32Pair(itId0, gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(itRec != nullptr);
+    const gl::NameId itCanon = gl::canonicalRecordSpecial(*itRec);
+    ASSERT_TRUE(itCanon == itId0 || itCanon == itId1);
+    const std::string keepIt = (itCanon == itId0) ? it0 : it1;
+    const std::string dropIt = (itCanon == itId0) ? it1 : it0;
+    const std::string droppedItStmt = "(in[" + dropIt + ",2])";
+    const std::string keptItStmt = "(in[" + keepIt + ",2])";
+    analyzer.statementMemory.addStatement(gl::StrSpan(droppedItStmt), memory, true, lv, 1, noOrigin,
+        gl::StrSpan("main", 4), out, false, nullptr, nullptr, nullptr, true, true, false);
+    ASSERT_EQ(out.size(), 2);
+    analyzer.statementMemory.addStatement(gl::StrSpan(keptItStmt), memory, true, lv, 1, noOrigin,
+        gl::StrSpan("main", 4), out, false, nullptr, nullptr, nullptr, true, true, false);
+    ASSERT_EQ(out.size(), 3);
+}
+
+TEST(or_mail, canonical_admission_text_and_relevance_handles_shapes) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, memory.nameMap);
+    memory.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(memory);
+
+    gl::ScratchArena& arena = gl::scratchArenas().forSlot(0);
+    gl::ScratchScope frame(arena);
+    bool rel = false;
+    bool chg = false;
+
+    const std::string anchorSrc = "(Anchor[b,1])";
+    const gl::StrSpan anchorText = analyzer.canonicalTemplates.canonicalAdmissionTextAndRelevance(
+        memory, gl::StrSpan(anchorSrc), gl::NameMap::MAIN_ID, arena, false, gl::StrSpan(), rel, chg);
+    ASSERT_FALSE(rel);
+    ASSERT_FALSE(chg);
+    ASSERT_TRUE(gl::equalSpans(anchorText, gl::StrSpan(anchorSrc)));
+
+    const std::string prefixedSrc = "(in[u_b,1])";
+    const gl::StrSpan prefixedText = analyzer.canonicalTemplates.canonicalAdmissionTextAndRelevance(
+        memory, gl::StrSpan(prefixedSrc), gl::NameMap::MAIN_ID, arena, true, gl::StrSpan(), rel, chg);
+    ASSERT_TRUE(rel);
+    ASSERT_TRUE(chg);
+    ASSERT_TRUE(gl::equalSpans(prefixedText, gl::StrSpan("(in[u_a,1])", 11)));
+
+    const std::string canonSrc = "(in[a,1])";
+    const gl::StrSpan canonText = analyzer.canonicalTemplates.canonicalAdmissionTextAndRelevance(
+        memory, gl::StrSpan(canonSrc), gl::NameMap::MAIN_ID, arena, false, gl::StrSpan(), rel, chg);
+    ASSERT_TRUE(rel);
+    ASSERT_FALSE(chg);
+    ASSERT_TRUE(gl::equalSpans(canonText, gl::StrSpan(canonSrc)));
+
+    const std::string bareSrc = "b";
+    const gl::StrSpan bareText = analyzer.canonicalTemplates.canonicalAdmissionTextAndRelevance(
+        memory, gl::StrSpan(bareSrc), gl::NameMap::MAIN_ID, arena, false, gl::StrSpan(), rel, chg);
+    ASSERT_TRUE(rel);
+    ASSERT_TRUE(chg);
+    ASSERT_TRUE(gl::equalSpans(bareText, gl::StrSpan("a", 1)));
+
+    const std::string nestedSrc = "(goal1)_subproof_(goal2)_subproof_(in[u_b,1])";
+    const gl::StrSpan nestedRel = analyzer.canonicalTemplates.canonicalAdmissionTextAndRelevance(
+        memory, gl::StrSpan(nestedSrc), gl::NameMap::MAIN_ID, arena, true, gl::StrSpan(), rel, chg);
+    ASSERT_TRUE(rel);
+    ASSERT_TRUE(chg);
+    ASSERT_TRUE(gl::equalSpans(nestedRel, gl::StrSpan("(goal1)_subproof_(goal2)_subproof_(in[u_a,1])", 45)));
+
+    const gl::StrSpan nestedPrep = analyzer.canonicalTemplates.canonicalAdmissionTextPrepared(
+        memory, gl::StrSpan(nestedSrc), gl::NameMap::MAIN_ID, arena, true, gl::StrSpan(), chg);
+    ASSERT_TRUE(chg);
+    ASSERT_TRUE(gl::equalSpans(nestedPrep, gl::StrSpan("(goal1)_subproof_(goal2)_subproof_(in[u_a,1])", 45)));
+
+    const std::string nestedUnchanged = "(goal1)_subproof_(goal2)_subproof_(in[u_a,1])";
+    const gl::StrSpan nestedSame = analyzer.canonicalTemplates.canonicalAdmissionTextPrepared(
+        memory, gl::StrSpan(nestedUnchanged), gl::NameMap::MAIN_ID, arena, true, gl::StrSpan(), chg);
+    ASSERT_FALSE(chg);
+    ASSERT_TRUE(gl::equalSpans(nestedSame, gl::StrSpan(nestedUnchanged)));
+}
+
+TEST(or_mail, statement_known_at_or_above_prepared_matches_and_misses) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+    const gl::NameId childId = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, "child");
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, memory.nameMap);
+    memory.assignClassesById(childId, { cls });
+    seedFixtureCanonicalClasses(memory);
+
+    const gl::NameId rowMainId = memory.nameMap.encode("(in[b,1])");
+    gl::upsertStatementKey(memory.intKnownStatements,
+        gl::packStatementKey(rowMainId, gl::NameMap::MAIN_ID), true, false);
+    const gl::NameId rowLitChildId = memory.nameMap.encode("(in[c,2])");
+    gl::upsertStatementKey(memory.intKnownStatements,
+        gl::packStatementKey(rowLitChildId, childId), true, false);
+
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbovePrepared(
+        gl::StrSpan("(in[c,2])"), childId, memory, true));
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbovePrepared(
+        gl::StrSpan("(in[a,1])"), childId, memory, true));
+    ASSERT_FALSE(analyzer.equivalenceQueries.statementKnownAtOrAbovePrepared(
+        gl::StrSpan("(in[a,9])"), childId, memory, true));
+    ASSERT_FALSE(analyzer.equivalenceQueries.statementKnownAtOrAbovePrepared(
+        gl::StrSpan("(in[a,1])"), gl::NameMap::MAIN_ID, memory, false));
+}
+
+TEST(case_cluster2b, scope_formatting_cohort_and_level_helpers) {
+    using gl::tests::CaseProcessorFixture;
+    gl::tests::ProverFixture analyzer("Peano");
+    auto& body = analyzer.body;
+    const gl::NameId mainId = body.nameMap.encode("main");
+    ASSERT_EQ(mainId, gl::NameMap::MAIN_ID);
+
+    // unwrapOrDisjunctSpan
+    const std::string wrappedSimple = "(in[a,1])";
+    const std::string wrappedDouble = "((=[alpha_long_token,beta_long_token]))";
+    ASSERT_TRUE(gl::equalSpans(
+        CaseProcessorFixture::unwrapOrDisjunctSpan(gl::StrSpan(wrappedSimple)),
+        gl::StrSpan("in[a,1]", 7)));
+    ASSERT_TRUE(gl::equalSpans(
+        CaseProcessorFixture::unwrapOrDisjunctSpan(gl::StrSpan(wrappedDouble)),
+        gl::StrSpan("(=[alpha_long_token,beta_long_token])", 37)));
+
+    // isScopeFilteredOrPendingWipeAncestor vs gl::scopeClosedOrQueued
+    const gl::NameId parentId = body.nameMap.encodePush(mainId, "case_parent");
+    const gl::NameId childId = body.nameMap.encodePush(parentId, "case_child");
+    ASSERT_FALSE(CaseProcessorFixture::isScopeFilteredOrPendingWipeAncestor(body, childId));
+    body.intValidityNamesToFilter.mint(parentId);
+    ASSERT_TRUE(gl::scopeClosedOrQueued(body, childId));
+    ASSERT_FALSE(CaseProcessorFixture::isScopeFilteredOrPendingWipeAncestor(body, childId));
+    ASSERT_TRUE(CaseProcessorFixture::isScopeFilteredOrPendingWipeAncestor(body, parentId));
+    body.intValidityNamesToFilter.resetToFresh();
+    body.pendingWipeScopes.mint(parentId);
+    ASSERT_TRUE(CaseProcessorFixture::isScopeFilteredOrPendingWipeAncestor(body, childId));
+    ASSERT_TRUE(CaseProcessorFixture::isScopeFilteredOrPendingWipeAncestor(body, parentId));
+    body.pendingWipeScopes.resetToFresh();
+
+    // isExperimentOrTwinCohort
+    ASSERT_FALSE(CaseProcessorFixture::isExperimentOrTwinCohort(body, 0));
+    ASSERT_FALSE(CaseProcessorFixture::isExperimentOrTwinCohort(body, 7));
+    body.lbMemory.experimentOrCohorts.mint(7);
+    ASSERT_TRUE(CaseProcessorFixture::isExperimentOrTwinCohort(body, 7));
+    body.twinCohortId = 13;
+    ASSERT_TRUE(CaseProcessorFixture::isExperimentOrTwinCohort(body, 13));
+    ASSERT_FALSE(CaseProcessorFixture::isExperimentOrTwinCohort(body, 19));
+
+    // isBareOrIntegrationScope
+    const gl::NameId bareOrInt = body.nameMap.encodePush(mainId, "orint_(or1[a,b])_((in[a,1]))");
+    const gl::NameId goalOrInt = body.nameMap.encodePush(mainId, "(goal1)_subproof_orint_(or1[a,b])_((in[a,1]))");
+    const gl::NameId orDis = body.nameMap.encodePush(mainId, "ordis_(or1[a,b])_((in[a,1]))");
+    gl::StrSpan sigOut;
+    gl::StrSpan wrappedOut;
+    ASSERT_FALSE(CaseProcessorFixture::isBareOrIntegrationScope(body.nameMap, mainId, sigOut, wrappedOut));
+    ASSERT_FALSE(CaseProcessorFixture::isBareOrIntegrationScope(body.nameMap, orDis, sigOut, wrappedOut));
+    ASSERT_FALSE(CaseProcessorFixture::isBareOrIntegrationScope(body.nameMap, goalOrInt, sigOut, wrappedOut));
+    ASSERT_TRUE(CaseProcessorFixture::isBareOrIntegrationScope(body.nameMap, bareOrInt, sigOut, wrappedOut));
+    ASSERT_TRUE(gl::equalSpans(sigOut, gl::StrSpan("(or1[a,b])", 10)));
+    ASSERT_TRUE(gl::equalSpans(wrappedOut, gl::StrSpan("((in[a,1]))", 11)));
+
+    // Formatting helpers with operands exceeding MSVC 15-byte SSO.
+    gl::ScratchArena& strings = gl::workerStringScratch();
+    gl::ScratchScope stringScope(strings);
+    const std::string parentText = "main_boundary_long_parent";
+    const std::string sigText = "(or1[alpha_value,beta_value])";
+    const std::string disjText = "((=[alpha_value,beta_value]))";
+    const gl::StrSpan prefix = CaseProcessorFixture::formatOrdisBranchPrefixScratch(
+        strings, gl::StrSpan(parentText), gl::StrSpan(sigText));
+    const std::string expectedPrefix = parentText + "_boundary_ordis_" + sigText + "_";
+    ASSERT_TRUE(gl::equalSpans(prefix, gl::StrSpan(expectedPrefix)));
+    const gl::StrSpan joined = CaseProcessorFixture::formatOrdisBranchValidityScratch(
+        strings, prefix, gl::StrSpan(disjText));
+    const gl::StrSpan full = CaseProcessorFixture::formatFullOrdisBranchValidityScratch(
+        strings, gl::StrSpan(parentText), gl::StrSpan(sigText), gl::StrSpan(disjText));
+    const std::string expectedFull = expectedPrefix + disjText;
+    ASSERT_TRUE(gl::equalSpans(joined, gl::StrSpan(expectedFull)));
+    ASSERT_TRUE(gl::equalSpans(full, gl::StrSpan(expectedFull)));
+
+    const std::string leftOp = "operand_alpha_long";
+    const std::string rightOp = "operand_beta_long";
+    const gl::StrSpan posEq = CaseProcessorFixture::formatBinaryEqualityScratch(
+        strings, gl::StrSpan(leftOp), gl::StrSpan(rightOp), false);
+    const gl::StrSpan negEq = CaseProcessorFixture::formatBinaryEqualityScratch(
+        strings, gl::StrSpan(leftOp), gl::StrSpan(rightOp), true);
+    const std::string expectedPosEq = "(=[" + leftOp + "," + rightOp + "])";
+    const std::string expectedNegEq = "!(=[" + leftOp + "," + rightOp + "])";
+    ASSERT_TRUE(gl::equalSpans(posEq, gl::StrSpan(expectedPosEq)));
+    ASSERT_TRUE(gl::equalSpans(negEq, gl::StrSpan(expectedNegEq)));
+
+    // stripNegativeLevelsInPlace
+    int levelsEmpty[4] = {};
+    ASSERT_EQ(CaseProcessorFixture::stripNegativeLevelsInPlace(levelsEmpty, 0, false), 0);
+    ASSERT_EQ(CaseProcessorFixture::stripNegativeLevelsInPlace(levelsEmpty, 0, true), 1);
+    ASSERT_EQ(levelsEmpty[0], -1);
+    int levelsAllNeg[4] = { -3, -1 };
+    ASSERT_EQ(CaseProcessorFixture::stripNegativeLevelsInPlace(levelsAllNeg, 2, false), 0);
+    int levelsAllNegFallback[4] = { -3, -1 };
+    ASSERT_EQ(CaseProcessorFixture::stripNegativeLevelsInPlace(levelsAllNegFallback, 2, true), 1);
+    ASSERT_EQ(levelsAllNegFallback[0], -1);
+    int levelsMixed[4] = { -1, 2, 5 };
+    ASSERT_EQ(CaseProcessorFixture::stripNegativeLevelsInPlace(levelsMixed, 3, false), 2);
+    ASSERT_EQ(levelsMixed[0], 2);
+    ASSERT_EQ(levelsMixed[1], 5);
+    int levelsPos[4] = { 0, 3 };
+    ASSERT_EQ(CaseProcessorFixture::stripNegativeLevelsInPlace(levelsPos, 2, true), 2);
+    ASSERT_EQ(levelsPos[0], 0);
+    ASSERT_EQ(levelsPos[1], 3);
+
+    // mergePairClassLevels
+    const gl::NameId tokA = body.nameMap.encode("eq_tok_a");
+    const gl::NameId tokB = body.nameMap.encode("eq_tok_b");
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "eq_tok_a", "eq_tok_b" }, body.nameMap);
+    cls.intEqualityLevelsMap[gl::packEqPairKey(tokA, tokB)] = { -1, 4, 7 };
+    body.assignClassesById(mainId, { cls });
+    seedFixtureCanonicalClasses(body);
+    const int32_t bucketId = body.canonicalEquivalenceClassesMap.lookup(mainId);
+    ASSERT_TRUE(bucketId != 0);
+    int mergedLevels[16] = { 2, 4 };
+    int32_t mergedCount = 2;
+    gl::ScratchArena& general = gl::workerGenScratch();
+    CaseProcessorFixture::mergePairClassLevels(
+        body, bucketId, tokA, tokB, general, mergedLevels, mergedCount);
+    ASSERT_EQ(mergedCount, 3);
+    ASSERT_EQ(mergedLevels[0], 2);
+    ASSERT_EQ(mergedLevels[1], 4);
+    ASSERT_EQ(mergedLevels[2], 7);
+
+    // ranksBeforeOrCohort
+    const std::string sigA = "(or1[a,b])";
+    const std::string sigB = "(or1[a,c])";
+    ASSERT_TRUE(CaseProcessorFixture::ranksBeforeOrCohort(5, gl::StrSpan(sigB), 3, gl::StrSpan(sigA)));
+    ASSERT_FALSE(CaseProcessorFixture::ranksBeforeOrCohort(3, gl::StrSpan(sigA), 5, gl::StrSpan(sigB)));
+    ASSERT_TRUE(CaseProcessorFixture::ranksBeforeOrCohort(4, gl::StrSpan(sigA), 4, gl::StrSpan(sigB)));
+    ASSERT_FALSE(CaseProcessorFixture::ranksBeforeOrCohort(4, gl::StrSpan(sigB), 4, gl::StrSpan(sigA)));
+    ASSERT_FALSE(CaseProcessorFixture::ranksBeforeOrCohort(4, gl::StrSpan(sigA), 4, gl::StrSpan(sigA)));
+
+    // maxOriginsCap
+    analyzer.parameters.compressor_mode = false;
+    analyzer.parameters.max_origin_per_expr = 9;
+    analyzer.parameters.compressor_max_origins_per_expr = 3;
+    ASSERT_EQ(CaseProcessorFixture::maxOriginsCap(analyzer.caseProcessor), 9);
+    analyzer.parameters.compressor_mode = true;
+    ASSERT_EQ(CaseProcessorFixture::maxOriginsCap(analyzer.caseProcessor), 3);
+    analyzer.parameters.compressor_mode = false;
+
+    // probeCohortGoalRelease
+    const gl::NameId goalExpr = body.nameMap.encode("(in[goal_var,1])");
+    const gl::NameId otherExpr = body.nameMap.encode("(in[other_var,1])");
+    const int32_t cohortId = 42;
+    body.intToBeProved.assignSet(gl::packStatementKey(goalExpr, mainId), nullptr, 0);
+    CaseProcessorFixture::probeCohortGoalRelease(body, cohortId, goalExpr, mainId);
+    ASSERT_EQ(body.pendingOrReleases.lookup(cohortId), 0);
+    body.orPendingBranches.insertSorted(cohortId, 1, [](int32_t l, int32_t r) { return l < r; });
+    CaseProcessorFixture::probeCohortGoalRelease(body, cohortId, 0, mainId);
+    ASSERT_EQ(body.pendingOrReleases.lookup(cohortId), 0);
+    CaseProcessorFixture::probeCohortGoalRelease(body, cohortId, otherExpr, mainId);
+    ASSERT_EQ(body.pendingOrReleases.lookup(cohortId), 0);
+    CaseProcessorFixture::probeCohortGoalRelease(body, cohortId, goalExpr, mainId);
+    ASSERT_TRUE(body.pendingOrReleases.lookup(cohortId) != 0);
+    CaseProcessorFixture::probeCohortGoalRelease(body, cohortId, goalExpr, mainId);
+    ASSERT_EQ(body.pendingOrReleases.count(), 1);
+}
+
+TEST(case_cluster2b, conjunction_tree_walker_and_or_disjunct_helpers) {
+    using gl::tests::CaseProcessorFixture;
+    gl::tests::ProverFixture analyzer("Peano");
+    auto& body = analyzer.body;
+    const gl::NameId mainId = body.nameMap.encode("main");
+    const std::string innerAnd = analyzer.structuralCompiler.compileExpression("(&(=[a,b])(=[c,d]))");
+    const std::string outerAnd = analyzer.structuralCompiler.compileExpression(
+        "(&" + innerAnd + "(=[e,f]))");
+    const std::string nonEqAnd = analyzer.structuralCompiler.compileExpression(
+        "(&(in[a,1])(=[c,d]))");
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
+
+    // Direct walkAndConjunctionTree tests (Done, Abort, Descend).
+    ASSERT_TRUE(CaseProcessorFixture::walkAndConjunctionTree(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), 0,
+        [](gl::StrSpan, const gl::StaticLogicalEntity*&) {
+            return CaseProcessorFixture::ConjunctionNodeAction::Done;
+        }));
+    ASSERT_FALSE(CaseProcessorFixture::walkAndConjunctionTree(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), 0,
+        [](gl::StrSpan, const gl::StaticLogicalEntity*&) {
+            return CaseProcessorFixture::ConjunctionNodeAction::Abort;
+        }));
+    int32_t visitedLeaves = 0;
+    ASSERT_TRUE(CaseProcessorFixture::walkAndConjunctionTree(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), 0,
+        [&](gl::StrSpan nodeExpression, const gl::StaticLogicalEntity*& conjunctionOut) {
+            const gl::StaticLogicalEntity* entity = analyzer.definitions.staticImage().compiledEntity(
+                gl::extractExpressionUniversalSpan(nodeExpression));
+            if (entity != nullptr && entity->category == gl::EntityCategory::And) {
+                conjunctionOut = entity;
+                return CaseProcessorFixture::ConjunctionNodeAction::Descend;
+            }
+            ++visitedLeaves;
+            return CaseProcessorFixture::ConjunctionNodeAction::Done;
+        }));
+    ASSERT_EQ(visitedLeaves, 3);
+
+    // orDisjunctTrueAt across nested And: false until every equality leaf holds.
+    ASSERT_FALSE(CaseProcessorFixture::orDisjunctTrueAt(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), mainId, body, 0));
+    gl::upsertStatementKey(body.intKnownStatements, gl::packStatementKey(body.nameMap.encode("(=[a,b])"), mainId), true, false);
+    gl::upsertStatementKey(body.intKnownStatements, gl::packStatementKey(body.nameMap.encode("(=[c,d])"), mainId), true, false);
+    ASSERT_FALSE(CaseProcessorFixture::orDisjunctTrueAt(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), mainId, body, 0));
+    gl::upsertStatementKey(body.intKnownStatements, gl::packStatementKey(body.nameMap.encode("(=[e,f])"), mainId), true, false);
+    ASSERT_TRUE(CaseProcessorFixture::orDisjunctTrueAt(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), mainId, body, 0));
+
+    // orDisjunctTier across non-equality, tier-1 equality And, and tier-2 anchor equality And.
+    const std::string anchorToken = "c";
+    const gl::StrSpan anchorArgs[1] = { gl::StrSpan(anchorToken) };
+    ASSERT_EQ(CaseProcessorFixture::orDisjunctTier(
+        analyzer.caseProcessor, gl::StrSpan(nonEqAnd), anchorArgs, 1, 0), 0);
+    ASSERT_EQ(CaseProcessorFixture::orDisjunctTier(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), nullptr, 0, 0), 1);
+    ASSERT_EQ(CaseProcessorFixture::orDisjunctTier(
+        analyzer.caseProcessor, gl::StrSpan(outerAnd), anchorArgs, 1, 0), 2);
 }

@@ -340,18 +340,17 @@ def _compile_literal_substrings(lst: List[str]) -> List[re.Pattern]:
 
 def _parse_prohibited_combinations(block: Any) -> List[Set[str]]:
     """
-    Accepts a list of 2-element arrays/tuples like:
-        [["in3","preorder"], ["foo","bar"]]
-    Returns a List[Set[str]], one 2-element set per pair. Invalid entries ignored.
+    Accepts a list of 2-or-more-element arrays/tuples like:
+        [["in3","preorder"], ["foo","bar","baz"]]
+    Returns a List[Set[str]], one distinct-member set per entry. Invalid entries ignored.
     """
     res: List[Set[str]] = []
     if isinstance(block, list):
         for item in block:
-            if isinstance(item, (list, tuple)) and len(item) == 2:
-                a = str(item[0]).strip()
-                b = str(item[1]).strip()
-                if a and b:
-                    res.append({a, b})
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                members = [str(elem).strip() for elem in item]
+                if all(members) and len(set(members)) == len(members):
+                    res.append(set(members))
     return res
 
 
@@ -363,6 +362,7 @@ class ConfigurationParameters:
     max_size_mapping_def_set: int = 0
     max_number_args_expr: int = 0
     operator_threshold: int = 0
+    max_operator_output_uses: int = 1
     max_values_for_def_sets: Dict[str, int] = field(default_factory=dict)
     max_values_for_uncomb_def_sets: Dict[str, int] = field(default_factory=dict)
     max_values_for_def_sets_prior_connection: Dict[str, int] = field(default_factory=dict)
@@ -387,12 +387,19 @@ class ConfigurationParameters:
         equivalence_round = d.get("equivalence_round", False)
         assert isinstance(equivalence_round, bool), \
             f"equivalence_round must be true or false, found {equivalence_round!r}"
+        max_operator_output_uses = d.get("max_operator_output_uses", 1)
+        assert (
+            isinstance(max_operator_output_uses, int)
+            and not isinstance(max_operator_output_uses, bool)
+            and max_operator_output_uses >= 1
+        ), f"max_operator_output_uses must be an integer >= 1, found {max_operator_output_uses!r}"
         return ConfigurationParameters(
             min_number_simple_expressions=int(d.get("min_number_simple_expressions", 2)),
             max_number_simple_expressions=int(d.get("max_number_simple_expressions", 0)),
             max_size_mapping_def_set=int(d.get("max_size_mapping_def_set", 0)),
             max_number_args_expr=int(d.get("max_number_args_expr", 0)),
             operator_threshold=int(d.get("operator_threshold", 0)),
+            max_operator_output_uses=max_operator_output_uses,
             max_values_for_def_sets=dict(d.get("max_values_for_def_sets", {})),
             max_values_for_uncomb_def_sets=dict(d.get("max_values_for_uncomb_def_sets", {})),
             max_values_for_def_sets_prior_connection=dict(d.get("max_values_for_def_sets_prior_connection", {})),
@@ -423,10 +430,18 @@ class ExpressionDescription:
     max_count_per_conjecture: int = 0
     max_size_expression: int = 0
     min_size_expression: int = 1
+    allow_special_shapes: bool = False
+    allow_as_domain: bool = False
+    incubator_equality_head: bool = True
+    incubator_back_reformulation: bool = True
+    incubator_broadcast: bool = True
+    incubator_negated_head_contradiction: bool = False
     input_args: List[str] = field(default_factory=list)
     output_args: List[str] = field(default_factory=list)
+    uniquely_definable: List[str] = field(default_factory=list)
     indices_input_args: List[int] = field(default_factory=list)   # 0-based positions
     indices_output_args: List[int] = field(default_factory=list)  # 0-based positions
+    indices_uniquely_definable: List[int] = field(default_factory=list)  # 0-based positions
     # The common-notation template of the MPL (ConfigVisu.json only; `notation_template`);
     # empty in batch configs and for the atomic MPLs, whose notations are fixed.
     notation: Dict[str, object] = field(default_factory=dict)
@@ -459,7 +474,13 @@ class configuration_reader(MappingABC):
         self.only_in_head_raw: List[str] = []
         self.only_in_head_patterns: List[re.Pattern] = []
         self.prohibited_combinations: List[Set[str]] = []
+        self.prohibited_premise_combinations: List[Set[str]] = []
         self.prohibited_heads: List[str] = []
+        self.slot_tuples: Dict[str, Any] = {}
+        self.allowed_producer_pairs: Dict[str, Any] = {}
+        self.producer_contains_slot: Dict[str, Any] = {}
+        self.disjoint_slot_groups: List[Any] = []
+        self.required_premises: List[Any] = []
         self.external_anchors: List[str] = []
         self.theorems_folder: Optional[str] = None
         self.background_theorems_folder: Optional[str] = None
@@ -498,6 +519,12 @@ class configuration_reader(MappingABC):
             self.only_in_head_raw = []
             self.only_in_head_patterns = []
             self.prohibited_combinations = []
+            self.prohibited_premise_combinations = []
+            self.slot_tuples = {}
+            self.allowed_producer_pairs = {}
+            self.producer_contains_slot = {}
+            self.disjoint_slot_groups = []
+            self.required_premises = []
             return
 
         obj: Dict[str, Any] = json.loads(self.config_path.read_text(encoding="utf-8"))
@@ -526,15 +553,29 @@ class configuration_reader(MappingABC):
             self.only_in_head_raw = []
         self.only_in_head_patterns = _compile_literal_substrings(self.only_in_head_raw)
 
-        # --- slot_values / uniform_slots (top-level): the slot rules in the form the native
-        # conjecturer's anchor step reads; the Python side checks them through the patterns above.
+        # --- slot_values / uniform_slots / slot_tuples / allowed_producer_pairs (top-level) ---
+        # Parsed here so compiler/prover keys do not leak into self.data expression lookup.
         self.slot_values = obj.pop("slot_values", {})
         self.uniform_slots = obj.pop("uniform_slots", {})
         assert isinstance(self.slot_values, dict) and isinstance(self.uniform_slots, dict), \
             f"{self.config_path}: slot_values and uniform_slots are objects"
+        self.slot_tuples = obj.pop("slot_tuples", {})
+        self.allowed_producer_pairs = obj.pop("allowed_producer_pairs", {})
+        assert isinstance(self.slot_tuples, dict) and isinstance(self.allowed_producer_pairs, dict), \
+            f"{self.config_path}: slot_tuples and allowed_producer_pairs are objects"
+        self.producer_contains_slot = obj.pop("producer_contains_slot", {})
+        assert isinstance(self.producer_contains_slot, dict), \
+            f"{self.config_path}: producer_contains_slot is an object"
+        self.disjoint_slot_groups = obj.pop("disjoint_slot_groups", [])
+        assert isinstance(self.disjoint_slot_groups, list), f"{self.config_path}: disjoint_slot_groups is an array"
+        self.required_premises = obj.pop("required_premises", [])
+        assert isinstance(self.required_premises, list), f"{self.config_path}: required_premises is an array"
 
-        # --- prohibited_combinations (top-level, list of 2-elem arrays) ---
+        # --- prohibited_combinations / prohibited_premise_combinations ---
         self.prohibited_combinations = _parse_prohibited_combinations(obj.pop("prohibited_combinations", []))
+        self.prohibited_premise_combinations = _parse_prohibited_combinations(
+            obj.pop("prohibited_premise_combinations", [])
+        )
 
         # Reuse _parse_args_list helper which handles ["a", "b"] or "a,b"
         self.prohibited_heads = _parse_args_list(obj, "prohibited_heads")
@@ -606,8 +647,25 @@ class configuration_reader(MappingABC):
             max_count_per_conjecture = int(spec.get("max_count_per_conjecture", 0))
             max_size_expression = int(spec.get("max_size_expression", 0))
             min_size_expression = int(spec.get("min_size_expression", 1))
+            allow_special_shapes = spec.get("allow_special_shapes", False)
+            allow_as_domain = spec.get("allow_as_domain", False)
+            incubator_equality_head = spec.get("incubator_equality_head", True)
+            incubator_back_reformulation = spec.get("incubator_back_reformulation", True)
+            incubator_broadcast = spec.get("incubator_broadcast", True)
+            incubator_negated_head_contradiction = spec.get("incubator_negated_head_contradiction", False)
+            assert isinstance(allow_special_shapes, bool), f"{name}: allow_special_shapes must be boolean"
+            assert isinstance(allow_as_domain, bool), f"{name}: allow_as_domain must be boolean"
+            assert isinstance(incubator_equality_head, bool), f"{name}: incubator_equality_head must be boolean"
+            assert isinstance(incubator_back_reformulation, bool), (
+                f"{name}: incubator_back_reformulation must be boolean"
+            )
+            assert isinstance(incubator_broadcast, bool), f"{name}: incubator_broadcast must be boolean"
+            assert isinstance(incubator_negated_head_contradiction, bool), (
+                f"{name}: incubator_negated_head_contradiction must be boolean"
+            )
             input_args: List[str] = _parse_args_list(spec, "input_args")
             output_args: List[str] = _parse_args_list(spec, "output_args")
+            uniquely_definable: List[str] = _parse_args_list(spec, "uniquely_definable")
 
             # Build index lists based on the RAW short_mpl argument order (0-based)
             ordered_args = _extract_arg_list(short_mpl_raw)
@@ -615,6 +673,9 @@ class configuration_reader(MappingABC):
             # Keep args & indices aligned + ascending by signature position
             input_args, indices_input_args = _align_and_sort_args(input_args, ordered_args)
             output_args, indices_output_args = _align_and_sort_args(output_args, ordered_args)
+            uniquely_definable, indices_uniquely_definable = _align_and_sort_args(
+                uniquely_definable, ordered_args
+            )
 
             anchor_chapter_title = spec.get("anchor_chapter_title", "")
             assert isinstance(anchor_chapter_title, str), "Anchor chapter title must be text"
@@ -630,10 +691,18 @@ class configuration_reader(MappingABC):
                 max_count_per_conjecture=max_count_per_conjecture,
                 max_size_expression=max_size_expression,
                 min_size_expression=min_size_expression,
+                allow_special_shapes=allow_special_shapes,
+                allow_as_domain=allow_as_domain,
+                incubator_equality_head=incubator_equality_head,
+                incubator_back_reformulation=incubator_back_reformulation,
+                incubator_broadcast=incubator_broadcast,
+                incubator_negated_head_contradiction=incubator_negated_head_contradiction,
                 input_args=input_args,
                 output_args=output_args,
+                uniquely_definable=uniquely_definable,
                 indices_input_args=indices_input_args,
                 indices_output_args=indices_output_args,
+                indices_uniquely_definable=indices_uniquely_definable,
                 notation=dict(spec.get("notation", {})),
                 anchor_chapter_title=anchor_chapter_title.strip(),
                 preferred_names={slot: tuple(letters) for slot, letters in spec.get("preferred_names", {}).items()},

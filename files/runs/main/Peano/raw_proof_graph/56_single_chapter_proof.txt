@@ -1,0 +1,12 @@
+(in2[8,11,3])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10,11](in3[10,11,9,4])(>[](in2[11,7,3])(in2[8,10,3])))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in2[10,7,3])	main	(in3[11,10,9,4])	main	(in3[7,8,9,4])	main
+(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10,11](in3[10,11,9,4])(>[](in2[11,7,3])(in2[8,10,3])))))	main	theorem
+(AnchorPeano[1,2,3,4,5,6])	main	task formulation
+(in2[10,7,3])	main	task formulation
+(in3[11,10,9,4])	main	equality1	(in3[11,10,9_copy,4])	main	(=[9_copy,9])	main
+(in3[11,10,9_copy,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[10,11,9_copy,4])	main
+(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	theorem
+(in3[10,11,9_copy,4])	main	equality1	(in3[10,11,9,4])	main	(=[9,9_copy])	main
+(in3[10,11,9,4])	main	task formulation
+(=[9,9_copy])	main	variable copy
+(=[9_copy,9])	main	symmetry of equality	(=[9,9_copy])	main
+(in3[7,8,9,4])	main	task formulation

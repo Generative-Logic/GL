@@ -67,6 +67,7 @@ void addWitnessPair(gl::tests::ProverFixture& ea) {
     flat.arity = 3;
     flat.elements = { "(preorder[u_2,u_3,2,u_1])", "(in[2,u_2])", "(witnessPair[u_2,u_3,u_1])" };
     compiled["implication9902"] = flat;
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
 }
 
 /// The texts of @p variants' atoms, one string per variant, `;`-joined.
@@ -307,7 +308,6 @@ TEST(marked_premise_groups, a_group_matches_a_defined_witness_rule_head) {
 
 TEST(marked_premise_groups, the_head_chain_walk_visits_visible_chains_of_the_head) {
     gl::tests::ProverFixture ea("FTA");
-    ea.parameters.allow_multiplication = false;
     installRule(ea, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[10,9,11,5])"
         "(in3[9,10,11,5])))");
     ea.integrationProcessor.ensureOriginalsHeadIndexBuilt(ea.body);
@@ -328,7 +328,6 @@ TEST(marked_premise_groups, the_head_chain_walk_visits_visible_chains_of_the_hea
 
 TEST(marked_premise_groups, a_trigger_key_files_the_group_of_each_rule_once) {
     gl::tests::ProverFixture ea("FTA");
-    ea.parameters.allow_multiplication = false;
     gl::Memory& mb = ea.body;
     mb.setExprKey("(AnchorFTA[1,2,3,4,5,6,7,8])");
     installRule(ea, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[10,9,11,5])"

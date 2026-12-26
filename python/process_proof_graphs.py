@@ -27,12 +27,21 @@ from visu_helpers import read_shared_definition_registry
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+_ALL_ARGS_RE = re.compile(r'(?<=[\[,])([^,\[\]]+)(?=[\],])')
+_REC_DIGITS_RE = re.compile(r"rec\d+")
+_DIGITS_RE = re.compile(r'\d+')
+_ANCHOR_EXPR_RE = re.compile(r'\(Anchor([A-Za-z0-9_]+)\[(.*?)\]\)')
+_ANCHOR_HEAD_RE = re.compile(r'\(Anchor([A-Za-z0-9_]+)\[')
+_V_LOWER_RE = re.compile(r"v\d+")
+_V_UPPER_RE = re.compile(r"V\d+")
+_I_DIGIT_RE = re.compile(r'^i(\d+)$')
+
+
 def get_all_args(expr: str) -> list[str]:
     """Extracts all arguments from an expression."""
-    if not expr:
+    if not expr or "[" not in expr:
         return []
-    pattern = r'(?<=[\[,])([^,\[\]]+)(?=[\],])'
-    return list(dict.fromkeys(re.findall(pattern, expr)))
+    return list(dict.fromkeys(_ALL_ARGS_RE.findall(expr)))
 
 
 # Matches a single non-meta sub-expression of the form (opname[a1,a2,...]).
@@ -105,7 +114,7 @@ def _mint_typed_var(arg: str, arg_type: dict[str, str], counters: dict[str, int]
     is the induction-step hypothesis. Counters are not bumped for
     preserved names.
     """
-    if arg == "rec" or re.fullmatch(r"rec\d+", arg):
+    if arg == "rec" or _REC_DIGITS_RE.fullmatch(arg):
         return arg
     tag = arg_type.get(arg, "unknown")
     if tag == "set":
@@ -150,7 +159,7 @@ def w_rename_impl_local(raw_cell: str, current_cell: str, config) -> str:
         if len(raw_bvars) != len(cur_bvars):
             continue
         for rb, cb_name in zip(raw_bvars, cur_bvars):
-            if not re.fullmatch(r'\d+', rb):
+            if not _DIGITS_RE.fullmatch(rb):
                 continue
             if cb_name in rmap:
                 continue
@@ -224,7 +233,7 @@ def get_anchor_mapping_from_expr(expr_str: str, config: configuration_reader) ->
     if not expr_str:
         return repl_map
 
-    for match in re.finditer(r'\(Anchor([A-Za-z0-9_]+)\[(.*?)\]\)', expr_str):
+    for match in _ANCHOR_EXPR_RE.finditer(expr_str):
         anchor_name = "Anchor" + match.group(1)
         stack_args = get_all_args(match.group(0))
 
@@ -287,12 +296,19 @@ def is_theorem_anchor_implication(expr: str) -> bool:
     """True only for theorem implications whose first premise is an Anchor expression."""
     if not expr or not expr.startswith("(>["):
         return False
-
-    premises, _ = disintegrate_implication_full(expr)
-    if not premises:
+    bracket_close = expr.find("]", 3)
+    if bracket_close < 0:
         return False
-
-    return premises[0].startswith("(Anchor")
+    premise_start = bracket_close + 1
+    if not expr.startswith("(Anchor", premise_start):
+        return False
+    premise_end = _find_matching_paren(expr, premise_start)
+    if premise_end < 0:
+        return False
+    body_start = premise_end + 1
+    if body_start >= len(expr) or expr[body_start] != "(":
+        return False
+    return _find_matching_paren(expr, body_start) >= 0
 
 
 def rename_external_theorem(raw_expr: str, config) -> str:
@@ -333,7 +349,7 @@ def rename_external_theorem(raw_expr: str, config) -> str:
     if not premises:
         return raw_expr
 
-    anchor_match = re.match(r'\(Anchor([A-Za-z0-9_]+)\[', premises[0])
+    anchor_match = _ANCHOR_HEAD_RE.match(premises[0])
     if not anchor_match:
         return raw_expr
     anchor_name = "Anchor" + anchor_match.group(1)
@@ -820,6 +836,56 @@ def _reachable_rows(rows, keys):
     return reached
 
 
+def _postorder_citation_ranks(rows, keys):
+    """
+    @brief Compute bottom-up postorder citation ranks for chapter rows.
+
+    @details Walks the chapter's dependency graph iteratively from each
+    canonical row in file order, visiting cited dependencies left to right,
+    and assigns strictly increasing integer ranks as rows finish. In an
+    acyclic chapter, every cited dependency finishes before the row that
+    cites it (`ranks[dep] < ranks[row]`). Uses an explicit frame stack so
+    long chapters require no recursion.
+
+    @param rows Chapter rows; empty rows are skipped.
+    @param keys Parallel sequence of `(statement, scope)` keys or `None`.
+    @return Dict mapping each canonical row index in `keys` to its
+            non-negative integer postorder rank.
+    @invariant Every canonical row index receives a unique rank in
+               `0 .. len(by_key) - 1`; if the graph is acyclic, every
+               citation edge `(u -> v)` satisfies `ranks[v] < ranks[u]`.
+    @see strip_induction_scopes, _has_citation_cycle.
+    """
+    by_key = {}
+    for i, key in enumerate(keys):
+        if key is not None:
+            by_key.setdefault(key, i)
+    state = {}
+    ranks = {}
+    next_rank = 0
+    for root in by_key.values():
+        if root in state:
+            continue
+        state[root] = 1
+        frames = [(root, 3)]
+        while frames:
+            i, j = frames[-1]
+            row = rows[i]
+            if j >= len(row) - 1:
+                state[i] = 2
+                ranks[i] = next_rank
+                next_rank += 1
+                frames.pop()
+                continue
+            frames[-1] = (i, j + 2)
+            target = by_key.get((row[j], row[j + 1]))
+            if target is None or state.get(target, 0) != 0:
+                continue
+            state[target] = 1
+            frames.append((target, 3))
+    return ranks
+
+
 def strip_induction_scopes(stack):
     """
     @brief Remove the induction scopes, int scopes and `_if_` scopes from one
@@ -837,9 +903,13 @@ def strip_induction_scopes(stack):
     of a finished int scope
     to its parent — is an identity: its place is taken by the row it cites
     (following identities to the first real derivation), which leaves its own
-    place, so the goal row stays first. Of rows with one key after the merge
-    the first stays, and rows that only the dropped rows reached are dropped
-    with them. A chapter without such scopes is returned unchanged.
+    place, so the goal row stays first. Of rows with one key after the merge,
+    the one whose resolved raw source finishes earliest in bottom-up citation
+    postorder (`_postorder_citation_ranks`) stays — preferring an unstripped row
+    (originally at that scope) on ties and guaranteeing acyclicity for any
+    closed acyclic raw chapter while keeping the goal row first — and rows
+    that only the dropped rows reached are dropped with them. A chapter
+    without such scopes is returned unchanged.
 
     @param stack Raw chapter rows, each a list of cells; empty rows allowed.
     @return The chapter rows without induction scopes, int scopes and `_if_`
@@ -863,6 +933,7 @@ def strip_induction_scopes(stack):
     for index, key in enumerate(raw_keys):
         if key is not None:
             raw_index.setdefault(key, index)
+    postorder_ranks = _postorder_citation_ranks(stack, raw_keys)
 
     def is_identity(index):
         row = rows[index]
@@ -872,34 +943,57 @@ def strip_induction_scopes(stack):
     for index, row in enumerate(rows):
         if len(row) > 2 and row[2] in SCOPE_EXIT_TAGS:
             assert is_identity(index), "an induction scope or int scope row cites its statement at the leaf"
-    keys = [(row[0], row[1]) if len(row) >= 2 else None for row in rows]
+    raw_is_identity = [is_identity(i) for i in range(len(rows))]
+    keys = [
+        (row[0], row[1]) if len(row) >= 2 and raw_index[raw_keys[i]] == i else None
+        for i, row in enumerate(rows)
+    ]
+    source_index = list(range(len(rows)))
     removed = set()
     for index in range(len(rows)):
-        if index in removed or keys[index] is None or not is_identity(index):
+        if index in removed or keys[index] is None or not raw_is_identity[index]:
             continue
         source = index
         visited = {index}
-        while is_identity(source):
+        while raw_is_identity[source]:
             raw_dependency = (stack[source][3], stack[source][4])
             assert raw_dependency in raw_index, "an identity row's source is in its chapter"
             source = raw_index[raw_dependency]
             assert source not in visited, "identity rows form no cycle"
             visited.add(source)
+        if source in removed or any(visited_idx < index for visited_idx in visited):
+            removed.add(index)
+            continue
         for dropped in visited:
             if dropped != index:
                 removed.add(dropped)
         rows[index] = list(rows[source])
         keys[index] = keys[source]
+        source_index[index] = source
     for index in removed:
         keys[index] = None
-    seen = set()
+    best_by_key = {}
     for index, key in enumerate(keys):
         if key is None:
             continue
-        if key in seen:
-            keys[index] = None
+        rank = postorder_ranks[source_index[index]]
+        unstripped = raw_keys[source_index[index]][1] == key[1]
+        prev = best_by_key.get(key)
+        if prev is None or (rank, not unstripped) < (prev[0], not prev[1]):
+            best_by_key[key] = (rank, unstripped, index)
+    goal_index = next((i for i, key in enumerate(keys) if key is not None), None)
+    for index, key in enumerate(keys):
+        if key is None:
             continue
-        seen.add(key)
+        _, _, winner = best_by_key[key]
+        if index == winner:
+            continue
+        if index == goal_index:
+            rows[index] = list(rows[winner])
+            keys[winner] = None
+            best_by_key[key] = (best_by_key[key][0], best_by_key[key][1], index)
+        else:
+            keys[index] = None
     reachable_after = _reachable_rows(rows, keys)
     for index in reachable_before:
         if keys[index] is not None and index not in reachable_after:
@@ -915,22 +1009,32 @@ def strip_induction_scopes(stack):
     assert len({(row[0], row[1]) for row in result if len(row) >= 2}) \
         == sum(1 for row in result if len(row) >= 2), \
         "each key names one row after induction-scope and int-scope removal"
-    assert _has_citation_cycle(stack) or not _has_citation_cycle(result), \
-        "induction-scope and int-scope removal creates no citation cycle"
+    if not _has_citation_cycle(stack):
+        cycle = _find_citation_cycle(result)
+        if cycle is not None:
+            goal = (stack[0][0], stack[0][1]) if stack and len(stack[0]) >= 2 else ("?", "?")
+            detail = " -> ".join(f"[{idx}]{result[idx][0]}@{result[idx][1]}({result[idx][2] if len(result[idx]) > 2 else ''})"
+                                 for idx in cycle)
+            assert False, (
+                f"induction-scope and int-scope removal creates no citation cycle "
+                f"(goal={goal[0]}@{goal[1]} cycle={detail})"
+            )
     return result
 
 
-def _has_citation_cycle(rows):
+def _find_citation_cycle(rows):
     """
-    @brief Whether a chapter's citations form a cycle.
+    @brief Return one citation cycle inside a chapter, or `None` if acyclic.
 
-    @details Each row cites the rows keyed by its dependency cells; a cycle
-    is a row reaching itself. Depth first with an explicit frame stack, so
-    long chapters need no recursion.
+    @details Each row cites the rows keyed by its dependency cells; walks
+    depth first with an explicit frame stack so long chapters need no
+    recursion. When a back-edge reaches an active frame, slices the active
+    stack from that target to the current row and closes it with the target.
 
     @param rows Chapter rows; empty rows are skipped, the first row of a key
                 stands for it.
-    @return True iff some row reaches itself through citations.
+    @return A list of row indices starting and ending at the repeated node,
+            or `None` when the citations are acyclic.
     """
     by_key = {}
     for i, row in enumerate(rows):
@@ -954,10 +1058,26 @@ def _has_citation_cycle(rows):
             if target is None or state.get(target) == 2:
                 continue
             if state.get(target) == 1:
-                return True
+                path = [frame[0] for frame in frames]
+                start = path.index(target)
+                return path[start:] + [target]
             state[target] = 1
             frames.append((target, 3))
-    return False
+    return None
+
+
+def _has_citation_cycle(rows):
+    """
+    @brief Whether a chapter's citations form a cycle.
+
+    @details Delegates to `_find_citation_cycle` so cycle detection and
+    diagnostic reporting share one traversal.
+
+    @param rows Chapter rows; empty rows are skipped, the first row of a key
+                stands for it.
+    @return True iff some row reaches itself through citations.
+    """
+    return _find_citation_cycle(rows) is not None
 
 
 _ANCHOR_ATOM = re.compile(r"\(Anchor[A-Za-z0-9]*\[([^\]]*)\]\)")
@@ -1268,24 +1388,24 @@ def _prepare_processed_graph(config: configuration_reader, raw_dir, proc_dir, th
                     # implication scopes within the same chapter; visual
                     # rendering picks one and lives with the imperfection).
 
-        counters = {"digit": 1 + sum(1 for name in repl_map.values() if re.fullmatch(r"v\d+", name)),
-                    "set": 1 + sum(1 for name in repl_map.values() if re.fullmatch(r"V\d+", name))}
+        counters = {"digit": 1 + sum(1 for name in repl_map.values() if _V_LOWER_RE.fullmatch(name)),
+                    "set": 1 + sum(1 for name in repl_map.values() if _V_UPPER_RE.fullmatch(name))}
 
         # Priority 2.5: Anchor handling — assign N_copy names to x-prefixed vars
         for row in raw_stack:
             if len(row) >= 3 and row[2] == "anchor handling":
                 target_expr = row[0]
-                anc_match = re.match(r'\(Anchor([A-Za-z0-9_]+)\[', target_expr)
+                anc_match = _ANCHOR_HEAD_RE.match(target_expr)
                 if anc_match:
                     anchor_name = "Anchor" + anc_match.group(1)
                     if anchor_name in config:
                         short_mpl_raw = config[anchor_name].short_mpl_raw
                         # Raw findall preserves positional ordering (no dedup)
-                        target_args = re.findall(r'(?<=[\[,])([^,\[\]]+)(?=[\],])', target_expr)
-                        config_args = re.findall(r'(?<=[\[,])([^,\[\]]+)(?=[\],])', short_mpl_raw)
+                        target_args = _ALL_ARGS_RE.findall(target_expr)
+                        config_args = _ALL_ARGS_RE.findall(short_mpl_raw)
                         for t_arg, c_arg in zip(target_args, config_args):
                             if t_arg.startswith("x") and t_arg not in repl_map:
-                                m = re.match(r'^i(\d+)$', c_arg)
+                                m = _I_DIGIT_RE.match(c_arg)
                                 if m:
                                     repl_map[t_arg] = f"{m.group(1)}_copy"
 
@@ -1310,12 +1430,18 @@ def _prepare_processed_graph(config: configuration_reader, raw_dir, proc_dir, th
                     if a not in repl_map:
                         repl_map[a] = _mint_typed_var(a, chapter_arg_type, counters)
 
-        # Priority 4: Derive _copy variable names from their base variable
-        for a in list(repl_map.keys()):
+        # Priority 4: Derive _copy variable names from their base variable.
+        # Process shortest names first so chained copies (`x_copy` -> `x_copy_copy`)
+        # always read their derived parent regardless of first-appearance order.
+        for a in sorted(repl_map.keys(), key=len):
             if a.endswith("_copy"):
                 base = a[:-5]
+                copies = "_copy"
+                while base not in repl_map and base.endswith("_copy"):
+                    base = base[:-5]
+                    copies += "_copy"
                 if base in repl_map:
-                    repl_map[a] = repl_map[base] + "_copy"
+                    repl_map[a] = repl_map[base] + copies
 
         stack_repl_maps[fname] = repl_map
 
@@ -1538,7 +1664,7 @@ def _name_chapter(namer, theorem_names, theorem_form, is_theorem, theorem, stack
     taken = set(namer.constants) | set(names.values())
     for row in stack:
         for column, cell in enumerate(row):
-            if column == 2 or is_theorem(cell):
+            if column == 2 or "[" not in cell or is_theorem(cell):
                 continue
             new = [variable for variable in preferred_names.processing_names(cell, "vV") if variable not in names]
             if new:
@@ -1551,12 +1677,16 @@ def _name_chapter(namer, theorem_names, theorem_form, is_theorem, theorem, stack
         if cell not in forms:
             if is_theorem(cell):
                 forms[cell] = theorem_form(cell)
+            elif "[" not in cell:
+                forms[cell] = cell
             else:
-                cell_names = dict(names)
                 bound = preferred_names.processing_names(cell, "wW")
                 if bound:
+                    cell_names = dict(names)
                     cell_names.update(namer.name(cell, bound, (), bound=True))
-                forms[cell] = preferred_names.rename(cell, cell_names)
+                    forms[cell] = preferred_names.rename(cell, cell_names)
+                else:
+                    forms[cell] = preferred_names.rename(cell, names)
         return forms[cell]
 
     return [[cell if column == 2 else form(cell) for column, cell in enumerate(row)] for row in stack]
@@ -1616,13 +1746,35 @@ def name_book(namer, theorems, stacks, external_theorems):
     named_stacks = {chapter: _name_chapter(namer, theorem_names, theorem_form, is_theorem, chapter_theorem[chapter], stack)
                     for chapter, stack in stacks.items()}
     named_externals = sorted({theorem_form(text) for text in external_theorems})
-    cells = [cell for row in named_theorems for cell in row]
-    cells += [cell for stack in named_stacks.values() for row in stack for cell in row]
-    left = [cell for cell in cells + named_externals if preferred_names.PROCESSING_NAME_IN_TEXT.search(cell)]
-    unnamed = sorted({f"{variable} in {', '.join(namer.slots_of(cell, variable)) or 'no slot'}"
-                      for cell in left[:20] for variable in preferred_names.processing_names(cell)})
-    assert not left, (f"{len(left)} cells keep processing names: no slot names their variables; give one of "
-                      f"these slots letters in the MPL editor: {unnamed[:12]}; first cells: {left[:3]}")
+    bad_cells = set()
+    seen_cells = set()
+    search_proc = preferred_names.PROCESSING_NAME_IN_TEXT.search
+    for row in named_theorems:
+        for cell in row:
+            if cell not in seen_cells:
+                seen_cells.add(cell)
+                if search_proc(cell):
+                    bad_cells.add(cell)
+    for stack in named_stacks.values():
+        for row in stack:
+            for cell in row:
+                if cell not in seen_cells:
+                    seen_cells.add(cell)
+                    if search_proc(cell):
+                        bad_cells.add(cell)
+    for cell in named_externals:
+        if cell not in seen_cells:
+            seen_cells.add(cell)
+            if search_proc(cell):
+                bad_cells.add(cell)
+    if bad_cells:
+        cells = [cell for row in named_theorems for cell in row]
+        cells += [cell for stack in named_stacks.values() for row in stack for cell in row]
+        left = [cell for cell in cells + named_externals if cell in bad_cells]
+        unnamed = sorted({f"{variable} in {', '.join(namer.slots_of(cell, variable)) or 'no slot'}"
+                          for cell in left[:20] for variable in preferred_names.processing_names(cell)})
+        assert not left, (f"{len(left)} cells keep processing names: no slot names their variables; give one of "
+                          f"these slots letters in the MPL editor: {unnamed[:12]}; first cells: {left[:3]}")
     return named_theorems, named_stacks, named_externals
 
 

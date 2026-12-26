@@ -6,6 +6,7 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "block_mail_processor.hpp"
 #include "theorem_store.hpp"
+#include <unordered_set>
 namespace gl {
 /// @brief Bind inputs for block mail processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -99,49 +100,58 @@ bool BlockMailProcessor::allowedForMail(StrSpan expression, const Memory& body) 
 std::vector<std::string> BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& provedTheorems,
                                            const std::string& originTag,
                                            Memory& store,
-                                           Memory* nestedStore) {
+                                           Memory* nestedStore,
+                                           bool collectInstalledSpellings) {
     std::vector<std::string> installedSpellings;
     if (provedTheorems.empty()) return installedSpellings;
-    installedSpellings.reserve(provedTheorems.size());
+    if (collectInstalledSpellings) installedSpellings.reserve(provedTheorems.size());
 
     // One batch per store; the compile order stays the list order (the
     // implication<N> numbering is observable), only the destination differs.
+    // Pass 1 compiles every theorem head and compact in input order, then
+    // syncs StaticDefinitionImage once (O(N) rather than O(N^2)) before Pass 2
+    // installs rules into theoremStore and populates outgoing mail.
+    struct PreparedBroadcast {
+        std::string finalTheorem;
+        std::string compactImpl;
+        bool toNested = false;
+    };
+    std::vector<PreparedBroadcast> prepared;
+    prepared.reserve(provedTheorems.size());
+    {
+        CompiledDefinitionRegistry::StaticImageSyncDeferGuard deferSync(this->definitions);
+        for (const std::string& thOriginal : provedTheorems) {
+            // 1. Disintegrate the theorem once to inspect its chain and head
+            std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> tempChain;
+            const std::string head = ce::disintegrateImplication(thOriginal, tempChain, this->definitions.configurations());
+            const bool toNested = nestedStore != nullptr
+                && !this->anchorOnlyRuleFromChain(tempChain, head);
+
+            // 2. Rebuild the theorem via reconstructImplication when the head
+            //    changes under compileTheoremHead so its bound-variable lists stay
+            //    in first-occurrence order (I-4).
+            const std::string compiledHead = structuralCompiler.compileTheoremHead(head);
+            std::string rebuiltTheorem;
+            if (compiledHead != head) {
+                std::vector<std::string> finalChain;
+                finalChain.reserve(tempChain.size());
+                for (const auto& t : tempChain) finalChain.push_back(std::get<0>(t));
+                rebuiltTheorem = gl::ImplicationBuilder::reconstructImplication(finalChain, compiledHead);
+            }
+            std::string finalTheorem = (compiledHead == head) ? thOriginal : std::move(rebuiltTheorem);
+            std::string compactImpl = structuralCompiler.compileImplicationToCompact(finalTheorem);
+            prepared.push_back(PreparedBroadcast{ std::move(finalTheorem), std::move(compactImpl), toNested });
+        }
+    }
+
     Mail storeBatch;
     Mail nestedBatch;
     theoremStore.beginInstallWindow();
-    for (const std::string& thOriginal : provedTheorems) {
-        const bool toNested = nestedStore != nullptr
-            && !this->anchorOnlyRule(thOriginal);
+    for (const PreparedBroadcast& item : prepared) {
+        const std::string& finalTheorem = item.finalTheorem;
+        const std::string& compactImpl = item.compactImpl;
+        const bool toNested = item.toNested;
         Mail& broadcastMail = toNested ? nestedBatch : storeBatch;
-
-        // 1. Disintegrate the theorem to inspect its head
-        std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> tempChain;
-        std::string head = ce::disintegrateImplication(thOriginal, tempChain, this->definitions.configurations());
-
-        std::string finalTheorem = thOriginal;
-        std::string finalHead = head;
-        std::vector<std::string> finalChain;
-        finalChain.reserve(tempChain.size());
-        for (const auto& t : tempChain) finalChain.push_back(std::get<0>(t));
-
-        // 2. Rebuild the theorem via reconstructImplicationFullBind so its
-        //    bound-variable lists are ALWAYS in first-occurrence order (the
-        //    single binder rule, I-4); a binder out of that order would reach
-        //    the `compilation` row's rest[0], which the verifier's
-        //    check_compilation rejects. The head is compiled first
-        //    (compileTheoremHead): an uncompiled existence ("!(>") to
-        //    existence<N>, an AND conclusion to the and<N> compact the proving
-        //    batch installed (D-905); any other
-        //    head stays as it is.
-        const std::string compiledHead = structuralCompiler.compileTheoremHead(head);
-
-        finalTheorem = gl::ImplicationBuilder::reconstructImplication(finalChain, compiledHead);
-
-        // Re-disintegrate so finalChain / finalHead reflect the rebuilt theorem.
-        tempChain.clear();
-        finalChain.clear();
-        finalHead = ce::disintegrateImplication(finalTheorem, tempChain, this->definitions.configurations());
-        for (const auto& t : tempChain) finalChain.push_back(std::get<0>(t));
 
         // 3. Queue the (potentially modified) theorem for broadcast.
         // ASIC 0.1 reshuffle: the legacy Mail::implications tuple is
@@ -172,7 +182,6 @@ std::vector<std::string> BlockMailProcessor::broadcastTheorems(const std::vector
         // deferred drain (compact statement at "main" + EMPTY compactLevels
         // + paired `compilation` origin).
         {
-            const std::string compactImpl = structuralCompiler.compileImplicationToCompact(finalTheorem);
             // The stream's theorem store holds the compact's rules once
             // (D-663), installed at this seam before the
             // commit below, in the compile order.
@@ -201,24 +210,26 @@ std::vector<std::string> BlockMailProcessor::broadcastTheorems(const std::vector
             // elements even for a single source. The rule the compact
             // installs, and with it every citation of the fired rule, is
             // this reconstruction.
-            const std::string compactCore = extractExpressionUniversalSpan(StrSpan(compactImpl)).toStdString();
-            auto cit = this->definitions.entries().find(compactCore);
-            assert(cit != this->definitions.entries().end()
-                && "broadcastTheorems: compact form must resolve to a compiledExpressions entry");
-            const std::vector<std::string>& elems = cit->second.elements;
-            assert(!elems.empty()
-                && "broadcastTheorems: implication entry must have at least one element (head)");
-            std::vector<std::string> canonicalKey(elems.begin(), elems.end() - 1);
-            const std::string& canonicalHead = elems.back();
-            const std::string canonicalOriginal = gl::ImplicationBuilder::reconstructImplicationFullBind(canonicalKey, canonicalHead);
-            installedSpellings.push_back(canonicalOriginal);
-            if (parameters.trackHistory) {
-                // I-52: the compilation row cites the same reconstruction:
-                // the verifier's check_compilation rebuilds from the binary.
-                // Mirror of the deferred-compaction drain in proveKernel.
-                proofHistory.addOrigin(broadcastMail.exprOriginMap, compactEv,
-                    std::make_pair("compilation", std::vector<ExpressionWithValidity>{ ExpressionWithValidity(canonicalOriginal, "main") }),
-                    (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+            if (collectInstalledSpellings || parameters.trackHistory) {
+                const std::string compactCore = extractExpressionUniversalSpan(StrSpan(compactImpl)).toStdString();
+                auto cit = this->definitions.entries().find(compactCore);
+                assert(cit != this->definitions.entries().end()
+                    && "broadcastTheorems: compact form must resolve to a compiledExpressions entry");
+                const std::vector<std::string>& elems = cit->second.elements;
+                assert(!elems.empty()
+                    && "broadcastTheorems: implication entry must have at least one element (head)");
+                std::vector<std::string> canonicalKey(elems.begin(), elems.end() - 1);
+                const std::string& canonicalHead = elems.back();
+                const std::string canonicalOriginal = gl::ImplicationBuilder::reconstructImplicationFullBind(canonicalKey, canonicalHead);
+                if (collectInstalledSpellings) installedSpellings.push_back(canonicalOriginal);
+                if (parameters.trackHistory) {
+                    // I-52: the compilation row cites the same reconstruction:
+                    // the verifier's check_compilation rebuilds from the binary.
+                    // Mirror of the deferred-compaction drain in proveKernel.
+                    proofHistory.addOrigin(broadcastMail.exprOriginMap, compactEv,
+                        std::make_pair("compilation", std::vector<ExpressionWithValidity>{ ExpressionWithValidity(canonicalOriginal, "main") }),
+                        (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+                }
             }
         }
     }
@@ -266,7 +277,8 @@ std::vector<std::string> BlockMailProcessor::broadcastTheorems(const std::vector
     }
 
     std::cout << "Distributed knowledge to " << permanentBodies.size() << " memory blocks." << std::endl;
-    assert(installedSpellings.size() == provedTheorems.size()
+    assert(((!collectInstalledSpellings && installedSpellings.empty())
+            || installedSpellings.size() == provedTheorems.size())
         && "broadcastTheorems: one installed spelling per theorem");
     return installedSpellings;
 }
@@ -381,6 +393,17 @@ Memory* BlockMailProcessor::incubatorAnchorLb() const {
 bool BlockMailProcessor::anchorOnlyRule(const std::string& theorem) const {
     std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> chain;
     const std::string head = ce::disintegrateImplication(theorem, chain, this->definitions.configurations());
+    return anchorOnlyRuleFromChain(chain, head);
+}
+
+/// @brief Decide anchor-only eligibility from a pre-disintegrated implication chain.
+/// @details Asserts that @p chain starts with an `(Anchor...)` premise and checks the second premise if present.
+/// @param chain Disintegrated premise chain.
+/// @param head  Implication head text.
+/// @return True iff the rule is anchor-only.
+bool BlockMailProcessor::anchorOnlyRuleFromChain(
+    const std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>& chain,
+    const std::string& head) const {
     assert(!chain.empty() && "anchorOnlyRule: a theorem without premises");
     // The first premise is an anchor: this batch's, or an earlier incubator
     // batch's for a loaded theorem (the cross-anchor bridge conjecture
@@ -417,5 +440,125 @@ bool BlockMailProcessor::anchorOnlyRule(const std::string& theorem) const {
         return operatorOutputs.count(x) != 0 && digits.count(d) != 0;
     };
     return connects(headArgs[0], headArgs[1]) || connects(headArgs[1], headArgs[0]);
+}
+
+std::vector<std::string> BlockMailProcessor::filterReachableIncubatorProvedTheorems(
+    const std::vector<std::string>& provedTheorems,
+    const std::vector<std::string>& conjectures,
+    const std::vector<std::string>& externalTheorems,
+    const std::string& batchAnchorName) {
+    if (batchAnchorName.empty() || provedTheorems.empty()) return provedTheorems;
+
+    const auto parseLeadingAnchorAndBridge = [](const std::string& th,
+                                                std::string& leadingAnchor,
+                                                std::string& bridgeTarget) {
+        leadingAnchor.clear();
+        bridgeTarget.clear();
+        if (th.size() < 6 || th.rfind("(>[", 0) != 0 || th.back() != ')') return;
+        const std::size_t rb = th.find(']', 3);
+        if (rb == std::string::npos || rb + 1 >= th.size() || th[rb + 1] != '(') return;
+        int depth = 0;
+        std::size_t end = std::string::npos;
+        for (std::size_t i = rb + 1; i < th.size(); ++i) {
+            if (th[i] == '(') ++depth;
+            else if (th[i] == ')' && --depth == 0) {
+                end = i;
+                break;
+            }
+        }
+        if (end == std::string::npos || end + 1 >= th.size()) return;
+        const std::string p1 = th.substr(rb + 1, end - rb);
+        if (p1.rfind("(Anchor", 0) != 0) return;
+        const std::size_t lb = p1.find('[');
+        if (lb == std::string::npos || lb <= 1) return;
+        leadingAnchor = p1.substr(1, lb - 1);
+
+        const std::string body = th.substr(end + 1, th.size() - end - 2);
+        if (body.size() < 4 || body.rfind("(Anchor", 0) != 0 || body.back() != ')') return;
+        int bodyDepth = 0;
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            if (body[i] == '(') ++bodyDepth;
+            else if (body[i] == ')' && --bodyDepth == 0) {
+                if (i + 1 != body.size()) return;
+                break;
+            }
+        }
+        if (bodyDepth != 0) return;
+        const std::size_t lb2 = body.find('[');
+        if (lb2 == std::string::npos || lb2 <= 1) return;
+        bridgeTarget = body.substr(1, lb2 - 1);
+    };
+
+    std::vector<std::pair<std::string, std::string>> bridges;
+    const auto collectBridges = [&](const std::vector<std::string>& items) {
+        std::string src, dst;
+        for (const std::string& item : items) {
+            parseLeadingAnchorAndBridge(item, src, dst);
+            if (!src.empty() && !dst.empty()) bridges.emplace_back(src, dst);
+        }
+    };
+    collectBridges(provedTheorems);
+    collectBridges(conjectures);
+    collectBridges(externalTheorems);
+
+    std::unordered_set<std::string> reachable;
+    reachable.insert(batchAnchorName);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const auto& edge : bridges) {
+            if (reachable.count(edge.first) != 0 && reachable.count(edge.second) == 0) {
+                reachable.insert(edge.second);
+                changed = true;
+            }
+        }
+    }
+
+    std::vector<std::string> kept;
+    kept.reserve(provedTheorems.size());
+    std::string leadingAnchor, bridgeTarget;
+    for (const std::string& th : provedTheorems) {
+        parseLeadingAnchorAndBridge(th, leadingAnchor, bridgeTarget);
+        if (leadingAnchor.empty() || reachable.count(leadingAnchor) != 0)
+            kept.push_back(th);
+    }
+    return kept;
+}
+
+/// @brief Filter compiled incubator proved theorems to those whose head (or
+///        equality-head operator) has `incubatorBroadcast == true`.
+///
+/// @details
+/// Disintegrates each compiled implication in @p compiledProved under
+/// `definitions.configurations()` and checks
+/// `definitions.allowsIncubatorBroadcast(chain, head)`. Theorems targeting an
+/// MPL marked `incubator_broadcast = false` are excluded from the load-time
+/// incubator broadcast while preserving input order for all remaining theorems.
+///
+/// @param compiledProved Compiled proved theorems loaded from earlier incubator batches.
+/// @param definitions    Compiled definition registry for the current batch.
+/// @return Filtered copy of @p compiledProved preserving relative order.
+/// @invariant Pure read of @p definitions; no runtime state is mutated.
+/// @see CompiledDefinitionRegistry::allowsIncubatorBroadcast,
+///      Prover::analyzeExpressions, broadcastTheorems.
+std::vector<std::string> BlockMailProcessor::filterBroadcastableIncubatorProvedTheorems(
+    const std::vector<std::string>& compiledProved,
+    const CompiledDefinitionRegistry& definitions) {
+    if (compiledProved.empty()) return compiledProved;
+    std::vector<std::string> kept;
+    kept.reserve(compiledProved.size());
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> chain;
+    std::vector<std::string> ky;
+    for (const std::string& th : compiledProved) {
+        chain.clear();
+        const std::string head = ce::disintegrateImplication(th, chain, definitions.configurations());
+        ky.clear();
+        ky.reserve(chain.size());
+        for (const auto& link : chain) ky.push_back(std::get<0>(link));
+        if (definitions.allowsIncubatorBroadcast(ky, head)) {
+            kept.push_back(th);
+        }
+    }
+    return kept;
 }
 }

@@ -31,6 +31,9 @@ def shorten_equality_paths(rows, definitions):
     """
     assert rows and all(len(row) >= 3 and (len(row) - 3) % 2 == 0 for row in rows)
     result = [list(row) for row in rows]
+    if not any(r[2] == "equality1" for r in result):
+        assert len({(r[0], r[1]) for r in result}) == len(result), "ambiguous exact scoped row identity"
+        return result
     while True:
         by_key = {(row[0], row[1]): index for index, row in enumerate(result)}
         assert len(by_key) == len(result), "ambiguous exact scoped row identity"
@@ -114,7 +117,15 @@ def shorten_equality_paths(rows, definitions):
             return result
 
 
-def shortcut_main_equalities(theorems, stacks, filename_groups, binary_dir, anchor_batches=None):
+def shortcut_main_equalities(
+    theorems,
+    stacks,
+    filename_groups,
+    binary_dir,
+    anchor_batches=None,
+    registries=None,
+    active_files=None,
+):
     """
     @brief Shorten equality support paths only in the main book.
 
@@ -126,11 +137,14 @@ def shortcut_main_equalities(theorems, stacks, filename_groups, binary_dir, anch
     @param filename_groups Chapter bundles parallel to the registry.
     @param binary_dir Current run's compiled registry directory.
     @param anchor_batches Exact last batch per anchor, or canonical names when None.
+    @param registries Optional mutable cache mapping anchor name to loaded JSON registry.
+    @param active_files Optional set of chapter filenames requiring transformation.
     @return Mapping with checked equality-support shortcuts applied.
     """
     assert len(theorems) == len(filename_groups)
     result = dict(stacks)
-    registries = {}
+    if registries is None:
+        registries = {}
     for theorem, names in zip(theorems, filename_groups):
         expression = parse_mpl(theorem[0])
         assert isinstance(expression, Implication) and isinstance(
@@ -139,11 +153,15 @@ def shortcut_main_equalities(theorems, stacks, filename_groups, binary_dir, anch
         anchor = expression.premise.head
         if anchor not in MAIN_ANCHORS:
             continue
+        if active_files is not None and not any(name in active_files for name in names):
+            continue
         if anchor not in registries:
             tag = anchor.removeprefix('Anchor') if anchor_batches is None else anchor_batches[anchor]
             path = Path(binary_dir) / f"GL_binary_{tag}.json"
             assert path.is_file(), f"missing exact main registry: {path}"
             registries[anchor] = json.loads(path.read_text(encoding="utf-8"))
         for name in names:
+            if active_files is not None and name not in active_files:
+                continue
             result[name] = shorten_equality_paths(stacks[name], registries[anchor])
     return result

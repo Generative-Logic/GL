@@ -5,6 +5,7 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include "../memory_infra/static_stage_vector.hpp"
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory.hpp"
@@ -15,8 +16,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -32,7 +31,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -41,8 +39,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -101,13 +97,13 @@ public:
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
-/// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
+/// @param inductionMemoryBlocks Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param inductionMemoryBlocksMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param updateGlobalMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param updateGlobalSingleChapterMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param updateGlobalSingleChapterPages Borrowed std::vector interface or state; must outlive this component.
-/// @param updateGlobalTuples Borrowed std::vector interface or state; must outlive this component.
+/// @param updateGlobalTuples Borrowed StaticStageVector interface or state; must outlive this component.
 /// @param blockKeyReader Borrowed BlockKeyReader interface or state; must outlive this component.
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param implicationSubproofs Borrowed ImplicationSubproofs interface or state; must outlive this component.
@@ -115,19 +111,24 @@ public:
 /// @param scopeLifecycle Borrowed ScopeLifecycle interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, std::vector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory);
+GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, StaticStageVector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, StaticStageVector<UpdateGlobalTuple>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory);
 
 private:
 /// @brief Parse a `contradiction_`-marked scope payload into its
-        ///        product — the negated compact the scope proves.
+        ///        product — the expression the scope proves.
         ///
         /// @details
-        /// A contradiction-integration scope's payload is
-        /// `contradiction_!(X[args])` (see
-        /// `prepareNegatedCompoundContradiction`). This parser returns the
-        /// product `!(X[args])` as a zero-copy slice of @p payload, or the
-        /// empty span when the payload is not contradiction-marked (wrong
-        /// prefix, or the tail is not a negated form) — the empty span is a
+        /// A contradiction scope's payload is `contradiction_P` with P a
+        /// negated form `!(X[args])` (`prepareNegatedCompoundContradiction`)
+        /// or a positive form `(X[args])`, produced by
+        /// `preparePositiveCompoundContradiction` and by the step-head
+        /// reductio `prepareStepHeadContradiction`
+        /// (D-1014); the scope assumes the negation of
+        /// P. This parser delegates validation to
+        /// `gl::ScopeSyntax::isContradictionScopePayload` and returns the
+        /// product P as a zero-copy slice of @p payload, or the empty span
+        /// when the payload is not contradiction-marked (wrong prefix, or the
+        /// tail starts with neither `!(` nor `(`) — the empty span is a
         /// defined "not this scope kind" verdict, mirroring
         /// `splitSubproofPayload`'s false verdict, not a failure fallback.
         ///
@@ -136,7 +137,9 @@ private:
         /// @return The product slice, or the empty span when unmarked.
         /// @invariant Pure; allocates nothing; the result aliases @p payload.
         /// @see prepareNegatedCompoundContradiction,
-        ///      dischargeContradictionScopes.
+        ///      preparePositiveCompoundContradiction,
+        ///      prepareStepHeadContradiction, dischargeContradictionScopes,
+        ///      ScopeSyntax::isContradictionScopePayload.
 static StrSpan contradictionScopeProductView(StrSpan payload);
 
 public:
@@ -158,14 +161,24 @@ public:
         ///
         /// For the first contradicting statement found — a positive `expr`
         /// at exact `main` whose negation is also proved at `main` —
-        /// exactly one of three mutually-exclusive LB roles reacts, the LB
+        /// exactly one of four mutually-exclusive LB roles reacts, the LB
         /// is deactivated, and the sweep returns (fire-once):
-        ///   1. `primedForContradiction` (incubator) — record a
-        ///      `contradiction` origin for `!`+cleanOp @ "main" (cleanOp is
-        ///      `exprKey` with the `__contradiction__` prefix stripped) and
-        ///      broadcast the contradiction theorem via `updateGlobalSingleChapter`,
-        ///      then clear the theorem. D-51: the record stays local to this
-        ///      LB — no ancestor propagation, no `mailOut`.
+        ///   1a. `primedForContradiction` with `contradictionTheoremId != 0`
+        ///      (incubator) — record a `contradiction` origin for `!`+cleanOp
+        ///      @ "main" (cleanOp is `exprKey` with the `__contradiction__`
+        ///      prefix stripped) and broadcast the contradiction theorem via
+        ///      `updateGlobalSingleChapter`, then clear the theorem. D-51: the
+        ///      record stays local to this LB — no ancestor propagation, no
+        ///      `mailOut`.
+        ///   1b. `primedForContradiction` with `stepReductioAuxyIndex >= 0`
+        ///      (strong-step complement reductio, mutually exclusive with
+        ///      `contradictionTheoremId != 0`) — record a `contradiction` origin
+        ///      for `head` at `main` (skipping self-loop overwrite when `expr`
+        ///      or `negation` directly equals `head` whose derivation origin
+        ///      already exists), build `levelsMask` excluding this child's tier,
+        ///      settle `stepReductioAuxyIndex` via `updateGlobalTuples`, queue
+        ///      `parentMemory` in `inductionMemoryBlocks`, and clear
+        ///      `stepReductioAuxyIndex`.
         ///   2. `isPartOfRecursion` at validity "main" (vacuous truth) —
         ///      record a `vacuous truth` origin for the first main goal of
         ///      `toBeProved` (deps: expr, negation, the recursion hypothesis)
@@ -197,16 +210,21 @@ public:
         ///
         /// @param memoryBlock The LB under inspection. On a hit it is
         ///        deactivated and one of: `exprOriginMap` +
-        ///        `contradictionTheoremId` (incubator); or `exprOriginMap` +
-        ///        the closed goal (vacuous) is mutated.
+        ///        `contradictionTheoremId` (incubator); `exprOriginMap` +
+        ///        `updateGlobalTuples` / `inductionMemoryBlocks` on
+        ///        `parentMemory` (strong-step complement reductio);
+        ///        `exprOriginMap` + closed goal (vacuous); or
+        ///        `mainContradiction` (normal premise LB) is mutated.
         /// @param coreId Worker core id, forwarded to `updateGlobalSingleChapter`
-        ///        and carried by the vacuous closure's induction tuples.
+        ///        and carried by the vacuous/reductio closure's induction tuples.
         /// @invariant Fires at most once per call and is a no-op when
         ///            `!memoryBlock.isActive`. Runs in the serial
         ///            `standardProcessing` phase, so `nameMap.encode` minting
-        ///            is safe. Handles three LB roles: incubator
-        ///            (`primedForContradiction`), vacuous-truth
-        ///            (`isPartOfRecursion`), and the normal-LB
+        ///            is safe. Handles four LB roles: incubator
+        ///            (`primedForContradiction && contradictionTheoremId != 0`),
+        ///            strong-step complement reductio
+        ///            (`primedForContradiction && stepReductioAuxyIndex >= 0`),
+        ///            vacuous-truth (`isPartOfRecursion`), and the normal-LB
         ///            vacuous-premise branch (no role).
         /// @see `closeRecursionGoal` — the induction closure the vacuous-truth
         ///      branch shares with `dischargeToBeProved`.
@@ -222,13 +240,15 @@ public:
         ///
         /// @details
         /// The discharge half of contradiction-based integration
-        /// (`prepareNegatedCompoundContradiction` is the priming half). The
+        /// (`prepareNegatedCompoundContradiction` and
+        /// `prepareStepHeadContradiction` are the priming halves). The
         /// walk mirrors `dischargeToBeProved`'s delta snapshot: for every new
         /// local statement whose scope chain carries a `contradiction_`
         /// payload node, the statement's negation is probed (known-bit) at
         /// every scope on the statement's chain up to and including `"main"`.
         /// A hit refutes the scope's assumption: the product
-        /// (`contradictionScopeProductView` of the marked node's payload) is
+        /// (`contradictionScopeProductView` of the marked node's payload,
+        /// negated or positive — the negation of the scope's assumption) is
         /// emitted as an internal-mail statement at the marked node's PARENT
         /// with a `contradiction` history row citing the two opposing
         /// expressions, and the scope subtree is queued for the end-of-burst
@@ -239,9 +259,19 @@ public:
         /// An `_if_` scope whose parent is the contradiction scope or one of
         /// its ancestors counts as seen by the scope, in both arrival orders:
         /// the negation of a statement at the scope may be known there, and a
-        /// new statement in such an `_if_` scope refutes the scope when the
-        /// scope knows its negation (experiment D-732; an `_if_`
-        /// scope carries no assumption, D-723).
+        /// new statement in such an `_if_` scope refutes the scope
+        /// (experiment D-732; an `_if_` scope carries no assumption, D-723).
+        /// When the `_if_` scope's parent is the contradiction scope itself,
+        /// the new statement holds under the scope's assumption, and its
+        /// negation known at the scope or at any ancestor up to and including
+        /// `"main"` refutes the scope, cited at the scope where it was found.
+        /// When the parent is a strict ancestor of the contradiction scope,
+        /// only the negation known at the contradiction scope itself refutes
+        /// it: a negation above the scope would contradict the ancestors, not
+        /// the scope's assumption (D-1014). In every
+        /// branch the `contradiction` row cites the statement at the
+        /// contradiction scope first and the opposing statement, at that
+        /// scope or an ancestor, second.
         ///
         /// Deliberate scoped relaxation of the main/main contradiction
         /// contract ([I-78](../../docs/agentic_swdd/30_invariants.md#i-78)):
@@ -281,6 +311,68 @@ inline void dischargeVacuousImplicationScopes(Memory& memoryBlock);
 
 public:
 
+/// @brief The scope of the class that holds both sides of an open equality
+///        goal, with the levels of that pair.
+///
+/// @details
+/// A hash batch writes the equality of two names of one class as a spelling
+/// its rules read; a join batch stages no other spelling
+/// (D-863), so there such a goal is true at the scope of the class although
+/// no statement has its text (D-919).
+/// `dischargeToBeProved` writes the equality there. The classes registered at the
+/// scope of the goal and at its ancestors are read, the root first, so that
+/// the shallowest class supplies the source, as for a known fact
+/// (`dischargeToBeProved`). A goal that is no positive equality, or whose
+/// sides are one name (its registration wrote the witness,
+/// D-866), has no such class.
+///
+/// @param memoryBlock The block (name map and classes, read only).
+/// @param goal        The key of the goal: its expression and its scope.
+/// @param arena       Scratch arena for the class peeks; rewound per class.
+/// @param levels      [out] The levels of the pair, ascending as stored; the
+///                    non-derived run {-1} when the pair has none. Room for
+///                    64 values.
+/// @param levelCount  [out] Their number; 0 when the result is 0.
+/// @return The scope of the class, or 0 when no class at the scope of the
+///         goal or at an ancestor holds both sides.
+/// @invariant Reads only; mints nothing.
+/// @see dischargeToBeProved, EquivalenceClassView.
+inline NameId classScopeOfEqualityGoal(const Memory& memoryBlock, StatementKey goal,
+                                       ScratchArena& arena, int* levels, int32_t& levelCount) const;
+
+/// @brief Whether every premise a reductio left unused is the only premise
+///        that names a variable of the refuted conclusion.
+///
+/// @details
+/// A lemma is registered globally only when its proof rests on every premise
+/// (D-278): an unused premise makes the lemma weaker than what was proved. A
+/// premise that is the only one to name a variable of the conclusion is
+/// different: without it the lemma cannot be stated, because its conclusion
+/// would hold a variable that no premise introduces. A reductio leaves such a
+/// premise unused whenever the assumed conclusion is refuted for every value
+/// of that variable (D-914). A variable that a
+/// second premise names does not count: the lemma without the unused premise
+/// can be stated, and stays the conjecturer's to restate (I-192). The theorem
+/// is read as it is written: one layer per premise, level by level, each with
+/// the variables it binds; the conclusion is the text after the last premise;
+/// a text mentions a variable when the name is one of its arguments. An unused
+/// level 0 (the anchor) is accepted, as for the anchor-free reductio of D-278.
+///
+/// @param theorem        The theorem a reductio block proves: its premise chain
+///                       and its conclusion.
+/// @param usedLevels     The premise levels the reductio used, ascending.
+/// @param usedLevelCount Their number.
+/// @param premiseCount   The number of premises of the theorem (the level of
+///                       the reductio block).
+/// @return True when every unused level above 0 introduces a variable that the
+///         conclusion mentions and no other premise does; true also when no
+///         level above 0 is unused.
+/// @invariant Reads only; heap-free (stack arrays; every span aliases
+///            @p theorem).
+/// @see dischargeContradiction.
+static inline bool unusedPremisesIntroduceConclusionVariables(StrSpan theorem,
+    const int* usedLevels, int32_t usedLevelCount, int32_t premiseCount);
+
 inline void dischargeToBeProved(Memory& memoryBlock, int coreId,
                                         ColdMail& internalMailOut);
 
@@ -317,7 +409,7 @@ private:
         ///
         /// @details
         /// `prepareIntegration` keys its `integrationPrepared` /
-        /// `integrationPreparedMarker` / `integrationStartIntMap` rows by the
+        /// `integrationPreparedMarker` rows by the
         /// prepared expression and by its MARKER form (each changeable
         /// argument replaced by the literal `marker`; with zero changeable
         /// arguments the marker form is the expression verbatim). The disproof
@@ -392,8 +484,7 @@ public:
 /// 1. the goal row leaves `intToBeProved`;
 /// 2. every MAIN-level scope whose payload embeds the goal — the
 ///    `<goal>_subproof_<bare>` subproof/orint scopes
-///    (I-170) and the `_var…_hypo_<goal>` working
-///    scope — is queued on `pendingWipeScopes` (+ the synchronous
+///    (I-170) — is queued on `pendingWipeScopes` (+ the synchronous
 ///    `intValidityNamesToFilter` insert, D-73), so the existing
 ///    radical subtree wipe removes the whole nested machinery.
 ///    EXCEPTION: a subproof root whose product (the bare compact /
@@ -404,8 +495,7 @@ public:
 ///    walker reads;
 /// 3. the goal-template gates leave `integrationPrepared` /
 ///    `integrationPreparedMarker` (MAIN rows matching the goal, its
-///    marker forms, or a goal-prefixed template) and
-///    `integrationStartIntMap`;
+///    marker forms, or a goal-prefixed template);
 /// 4. `exprOriginMap` rows keyed in the wiped subtrees, plus MAIN rows
 ///    whose key CONTAINS the goal text — excepting the disproof
 ///    products `negate(goal)` and the anchor-rooted theorem rows —
@@ -439,13 +529,13 @@ private:
 
 Canonicalizer& canonicalizer;
 const CompiledDefinitionRegistry& definitions;
-std::vector<Memory*>& inductionMemoryBlocks;
+StaticStageVector<Memory*>& inductionMemoryBlocks;
 std::mutex& inductionMemoryBlocksMutex;
 const ProverParameters& parameters;
 std::mutex& updateGlobalMutex;
 std::mutex& updateGlobalSingleChapterMutex;
 std::optional<SealedPageSet>& updateGlobalSingleChapterPages;
-std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples;
+StaticStageVector<UpdateGlobalTuple>& updateGlobalTuples;
 BlockKeyReader& blockKeyReader;
 CaseProcessor& caseProcessor;
 ImplicationSubproofs& implicationSubproofs;
@@ -463,15 +553,20 @@ StatementMemory& statementMemory;
 namespace gl {
 
 /// @brief Parse a `contradiction_`-marked scope payload into its
-        ///        product — the negated compact the scope proves.
+        ///        product — the expression the scope proves.
         ///
         /// @details
-        /// A contradiction-integration scope's payload is
-        /// `contradiction_!(X[args])` (see
-        /// `prepareNegatedCompoundContradiction`). This parser returns the
-        /// product `!(X[args])` as a zero-copy slice of @p payload, or the
-        /// empty span when the payload is not contradiction-marked (wrong
-        /// prefix, or the tail is not a negated form) — the empty span is a
+        /// A contradiction scope's payload is `contradiction_P` with P a
+        /// negated form `!(X[args])` (`prepareNegatedCompoundContradiction`)
+        /// or a positive form `(X[args])`, produced by
+        /// `preparePositiveCompoundContradiction` and by the step-head
+        /// reductio `prepareStepHeadContradiction`
+        /// (D-1014); the scope assumes the negation of
+        /// P. This parser delegates validation to
+        /// `gl::ScopeSyntax::isContradictionScopePayload` and returns the
+        /// product P as a zero-copy slice of @p payload, or the empty span
+        /// when the payload is not contradiction-marked (wrong prefix, or the
+        /// tail starts with neither `!(` nor `(`) — the empty span is a
         /// defined "not this scope kind" verdict, mirroring
         /// `splitSubproofPayload`'s false verdict, not a failure fallback.
         ///
@@ -480,18 +575,13 @@ namespace gl {
         /// @return The product slice, or the empty span when unmarked.
         /// @invariant Pure; allocates nothing; the result aliases @p payload.
         /// @see prepareNegatedCompoundContradiction,
-        ///      dischargeContradictionScopes.
+        ///      preparePositiveCompoundContradiction,
+        ///      prepareStepHeadContradiction, dischargeContradictionScopes,
+        ///      ScopeSyntax::isContradictionScopePayload.
 inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
+            if (!gl::ScopeSyntax::isContradictionScopePayload(payload)) return StrSpan();
             const int32_t pfxLen =
                 static_cast<int32_t>(sizeof(gl::ScopeSyntax::kContradictionScopePrefix) - 1);
-            if (payload.len <= pfxLen + 1) return StrSpan();
-            if (std::memcmp(payload.ptr, gl::ScopeSyntax::kContradictionScopePrefix,
-                            static_cast<size_t>(pfxLen)) != 0) {
-                return StrSpan();
-            }
-            if (payload.ptr[pfxLen] != '!' || payload.ptr[pfxLen + 1] != '(') {
-                return StrSpan();
-            }
             return StrSpan(payload.ptr + pfxLen, payload.len - pfxLen);
         }
 
@@ -513,14 +603,24 @@ inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
         ///
         /// For the first contradicting statement found — a positive `expr`
         /// at exact `main` whose negation is also proved at `main` —
-        /// exactly one of three mutually-exclusive LB roles reacts, the LB
+        /// exactly one of four mutually-exclusive LB roles reacts, the LB
         /// is deactivated, and the sweep returns (fire-once):
-        ///   1. `primedForContradiction` (incubator) — record a
-        ///      `contradiction` origin for `!`+cleanOp @ "main" (cleanOp is
-        ///      `exprKey` with the `__contradiction__` prefix stripped) and
-        ///      broadcast the contradiction theorem via `updateGlobalSingleChapter`,
-        ///      then clear the theorem. D-51: the record stays local to this
-        ///      LB — no ancestor propagation, no `mailOut`.
+        ///   1a. `primedForContradiction` with `contradictionTheoremId != 0`
+        ///      (incubator) — record a `contradiction` origin for `!`+cleanOp
+        ///      @ "main" (cleanOp is `exprKey` with the `__contradiction__`
+        ///      prefix stripped) and broadcast the contradiction theorem via
+        ///      `updateGlobalSingleChapter`, then clear the theorem. D-51: the
+        ///      record stays local to this LB — no ancestor propagation, no
+        ///      `mailOut`.
+        ///   1b. `primedForContradiction` with `stepReductioAuxyIndex >= 0`
+        ///      (strong-step complement reductio, mutually exclusive with
+        ///      `contradictionTheoremId != 0`) — record a `contradiction` origin
+        ///      for `head` at `main` (skipping self-loop overwrite when `expr`
+        ///      or `negation` directly equals `head` whose derivation origin
+        ///      already exists), build `levelsMask` excluding this child's tier,
+        ///      settle `stepReductioAuxyIndex` via `updateGlobalTuples`, queue
+        ///      `parentMemory` in `inductionMemoryBlocks`, and clear
+        ///      `stepReductioAuxyIndex`.
         ///   2. `isPartOfRecursion` at validity "main" (vacuous truth) —
         ///      record a `vacuous truth` origin for the first main goal of
         ///      `toBeProved` (deps: expr, negation, the recursion hypothesis)
@@ -552,16 +652,21 @@ inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
         ///
         /// @param memoryBlock The LB under inspection. On a hit it is
         ///        deactivated and one of: `exprOriginMap` +
-        ///        `contradictionTheoremId` (incubator); or `exprOriginMap` +
-        ///        the closed goal (vacuous) is mutated.
+        ///        `contradictionTheoremId` (incubator); `exprOriginMap` +
+        ///        `updateGlobalTuples` / `inductionMemoryBlocks` on
+        ///        `parentMemory` (strong-step complement reductio);
+        ///        `exprOriginMap` + closed goal (vacuous); or
+        ///        `mainContradiction` (normal premise LB) is mutated.
         /// @param coreId Worker core id, forwarded to `updateGlobalSingleChapter`
-        ///        and carried by the vacuous closure's induction tuples.
+        ///        and carried by the vacuous/reductio closure's induction tuples.
         /// @invariant Fires at most once per call and is a no-op when
         ///            `!memoryBlock.isActive`. Runs in the serial
         ///            `standardProcessing` phase, so `nameMap.encode` minting
-        ///            is safe. Handles three LB roles: incubator
-        ///            (`primedForContradiction`), vacuous-truth
-        ///            (`isPartOfRecursion`), and the normal-LB
+        ///            is safe. Handles four LB roles: incubator
+        ///            (`primedForContradiction && contradictionTheoremId != 0`),
+        ///            strong-step complement reductio
+        ///            (`primedForContradiction && stepReductioAuxyIndex >= 0`),
+        ///            vacuous-truth (`isPartOfRecursion`), and the normal-LB
         ///            vacuous-premise branch (no role).
         /// @see `closeRecursionGoal` — the induction closure the vacuous-truth
         ///      branch shares with `dischargeToBeProved`.
@@ -583,32 +688,84 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
             // return: one reaction per call. No reaction deposits a statement
             // (the vacuous-truth reaction closes its goal directly, D-573), so
             // the registry this index loop walks does not grow under it.
-            for (int32_t si = 0; si < memoryBlock.intEncodedStatements.size(); ++si) {
+            //
+            // Fast paths preserve the exact earliest insertion-order pair on
+            // hit: O(1) exit when neither `intEncodedStatements` nor
+            // `intKnownStatements` changed since the last clean sweep, and an
+            // O(delta) pre-check over `[mainContraScanned .. n - 1]` when no
+            // erasure occurred and every new known key matches a newly appended
+            // row; any delta hit falls through to the full `0 .. n - 1` sweep.
+            const int32_t n = memoryBlock.intEncodedStatements.size();
+            const uint32_t eEpoch = memoryBlock.intEncodedStatements.eraseEpoch();
+            const uint32_t kEpoch = memoryBlock.intKnownStatements.inner().insertEpoch();
+            const int32_t knownN = memoryBlock.intKnownStatements.count();
+            const uint64_t knownErase = memoryBlock.intKnownStatements.inner().eraseEpoch();
+            Memory::DischargeSweepCache& cache = memoryBlock.dischargeSweepCache;
+            if (memoryBlock.mainContraScanned == n
+                && memoryBlock.mainContraEraseEpoch == eEpoch
+                && memoryBlock.mainContraKnownEpoch == kEpoch) {
+                return;
+            }
+            const unsigned slot = (coreId >= 0)
+                ? static_cast<unsigned>(coreId)
+                : scratchArenas().slotCount() - 1;
+            ScratchArena& sArena = scratchArenas().forSlot(slot);
+            if (memoryBlock.mainContraScanned >= 0
+                && cache.mainContraKnownCount >= 0
+                && cache.mainContraKnownEraseEpoch == knownErase
+                && cache.mainContraKnownCount <= knownN) {
+                bool deltaHit = false;
+                for (int32_t id = cache.mainContraKnownCount + 1; id <= knownN; ++id) {
+                    const StatementKey sk = memoryBlock.intKnownStatements.decodeKey(id);
+                    if (sk.validity != NameMap::MAIN_ID) continue;
+                    ScratchScope probeScope(sArena);
+                    const StrSpan exprView = memoryBlock.nameMap.decodeView(sk.orig);
+                    const StrSpan negSpan =
+                        gl::DefinitionExpansion::negateScratch(sArena, exprView);
+                    const NameId negOrigId = memoryBlock.nameMap.lookup(negSpan);
+                    if (negOrigId != 0
+                        && memoryBlock.intKnownStatements.find(
+                               StatementKey{ negOrigId, NameMap::MAIN_ID }) != nullptr) {
+                        deltaHit = true;
+                        break;
+                    }
+                }
+                if (!deltaHit
+                    && memoryBlock.mainContraEraseEpoch == eEpoch
+                    && memoryBlock.mainContraScanned <= n) {
+                    for (int32_t si = memoryBlock.mainContraScanned; si < n; ++si) {
+                        const IntEncodedExpr& ie = memoryBlock.intEncodedStatements[si];
+                        if (ie.validityId != NameMap::MAIN_ID) continue;
+                        ScratchScope probeScope(sArena);
+                        const StrSpan exprView = memoryBlock.nameMap.decodeView(ie.originalId);
+                        const StrSpan negSpan =
+                            gl::DefinitionExpansion::negateScratch(sArena, exprView);
+                        const NameId negOrigId = memoryBlock.nameMap.lookup(negSpan);
+                        if (negOrigId != 0
+                            && memoryBlock.intKnownStatements.find(
+                                   StatementKey{ negOrigId, NameMap::MAIN_ID }) != nullptr) {
+                            deltaHit = true;
+                            break;
+                        }
+                    }
+                } else if (!deltaHit
+                           && memoryBlock.mainContraEraseEpoch != eEpoch
+                           && knownN == cache.mainContraKnownCount
+                           && n > memoryBlock.mainContraScanned) {
+                    // Synthetic erase + direct encoded-list push without touching intKnownStatements.
+                    deltaHit = true;
+                }
+                if (!deltaHit) {
+                    memoryBlock.mainContraScanned = n;
+                    memoryBlock.mainContraEraseEpoch = eEpoch;
+                    memoryBlock.mainContraKnownEpoch = kEpoch;
+                    cache.mainContraKnownCount = knownN;
+                    cache.mainContraKnownEraseEpoch = knownErase;
+                    return;
+                }
+            }
+            for (int32_t si = 0; si < n; ++si) {
                 const IntEncodedExpr& ie = memoryBlock.intEncodedStatements[si];
-
-                // Per-iteration string window on the string-scratch tier. Every
-                // decoded / fresh name below rides sArena and dies at this
-                // scope's close, so the sweep visits every statement without
-                // unbounded arena growth (the heap version freed each iteration
-                // via RAII; here both the no-contradiction `continue` and every
-                // discharge `return` rewind iterScope). LOAD-BEARING.
-                const unsigned slot = (coreId >= 0)
-                    ? static_cast<unsigned>(coreId)
-                    : scratchArenas().slotCount() - 1;
-                ScratchArena& sArena = scratchArenas().forSlot(slot);
-                ScratchScope iterScope(sArena);
-
-                // Copies onto the string tier, not decodeView spans: encode(
-                // negation) and addStatement below mint the NameMap and can
-                // reallocate its id-to-name store (I-3); a raw span would
-                // dangle. sArena is a DIFFERENT arena than the NameMap, so the
-                // copies survive the mint.
-                const StrSpan exprView = memoryBlock.nameMap.decodeView(ie.originalId);
-                const ScratchString expr =
-                    ScratchString::copyFrom(sArena, exprView.ptr, exprView.len);
-                const StrSpan validityView = memoryBlock.nameMap.decodeView(ie.validityId);
-                const ScratchString validityName =
-                    ScratchString::copyFrom(sArena, validityView.ptr, validityView.len);
 
                 // D-222: a full LB contradiction
                 // requires BOTH sides at the shallowest scope, `main`. A
@@ -617,93 +774,97 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
                 // main row is encountered separately by this sweep.
                 if (ie.validityId != NameMap::MAIN_ID) continue;
 
-                // negation rides sArena (negateScratch's arena, NOT the
-                // NameMap), so the bare span survives every NameMap mint below;
-                // nothing rewinds sArena between here and its last use (the
-                // vacuous branch's dcRowScope marks ABOVE it). LOAD-BEARING.
-                const StrSpan negation = gl::DefinitionExpansion::negateScratch(sArena, StrSpan(expr));
-                const NameId negOrigId = memoryBlock.nameMap.encode(negation);
+                // Per-iteration string window on the string-scratch tier. Every
+                // decoded / fresh name below rides sArena and dies at this
+                // scope's close, so the sweep visits every statement without
+                // unbounded arena growth (the heap version freed each iteration
+                // via RAII; here both the no-contradiction `continue` and every
+                // discharge `return` rewind iterScope). LOAD-BEARING.
+                ScratchScope iterScope(sArena);
+
+                const StrSpan exprView = memoryBlock.nameMap.decodeView(ie.originalId);
+                const StrSpan probeNeg =
+                    gl::DefinitionExpansion::negateScratch(sArena, exprView);
+                const NameId negOrigId = memoryBlock.nameMap.lookup(probeNeg);
+                if (negOrigId == 0) continue;
                 const StatementFlags* mainNegation =
                     memoryBlock.intKnownStatements.find(
                         StatementKey{ negOrigId, NameMap::MAIN_ID });
                 if (mainNegation == nullptr) continue;
 
-                // ---- Incubator contradiction: record provenance, emit theorem ----
+                // Copies onto the string tier, not decodeView spans: anything
+                // below may mint NameMap and reallocate its id-to-name store
+                // (I-3); a raw span would dangle. sArena is disjoint from
+                // NameMap, so copies survive the mint.
+                const ScratchString expr =
+                    ScratchString::copyFrom(sArena, exprView.ptr, exprView.len);
+                const StrSpan validityView = memoryBlock.nameMap.decodeView(ie.validityId);
+                const ScratchString validityName =
+                    ScratchString::copyFrom(sArena, validityView.ptr, validityView.len);
+                // negation rides sArena (negateScratch over ScratchString `expr`,
+                // NOT the NameMap), so the bare span survives every NameMap mint
+                // below; nothing rewinds sArena between here and its last use
+                // (the vacuous branch's dcRowScope marks ABOVE it). LOAD-BEARING.
+                const StrSpan negation =
+                    gl::DefinitionExpansion::negateScratch(sArena, StrSpan(expr));
+
+                // ---- Incubator contradiction & strong-step complement reductio ----
                 if (memoryBlock.primedForContradiction) {
                     const NameId theoremId = memoryBlock.contradictionTheoremId;
+                    const int stepAuxy = memoryBlock.stepReductioAuxyIndex;
+                    assert(!(theoremId != 0 && stepAuxy >= 0)
+                        && "dischargeContradiction: primed block holds both theoremId and stepReductioAuxyIndex");
                     memoryBlock.contradictionTheoremId = 0;
+                    memoryBlock.stepReductioAuxyIndex = -1;
                     memoryBlock.isActive = false;
-                    // The conjecture is settled by this fire — retire the
-                    // polarity sibling (staged, drained post-join; I-28).
-                    scopeLifecycle.stageContradictionSiblingTwin(memoryBlock, sArena);
+
+                    // Extract `cleanOp` from `exprKey` ("__contradiction__<seed>")
+                    // and `negCleanOp = gl::DefinitionExpansion::negate(cleanOp)`.
+                    // Both decode / slice helper spans safely (no NameMap mints before read).
+                    const auto recordContradictionOriginForClean = [&](bool suppressSelfLoop) {
+                        const StrSpan prefix("__contradiction__", 17);
+                        const StrSpan mbKey = memoryBlock.exprKeyView();
+                        StrSpan cleanOp(mbKey.ptr, 0);
+                        if (mbKey.len >= prefix.len
+                            && equalSpans(StrSpan(mbKey.ptr, prefix.len), prefix)) {
+                            cleanOp = StrSpan(mbKey.ptr + prefix.len,
+                                              mbKey.len - prefix.len);
+                        }
+                        assert(!cleanOp.empty()
+                            && "dischargeContradiction: primed LB exprKey must carry __contradiction__ seed");
+                        const StrSpan negCleanOp = gl::DefinitionExpansion::negateScratch(sArena, cleanOp);
+                        const StrSpan cMain("main", 4);
+                        if (suppressSelfLoop
+                            && (equalSpans(StrSpan(expr), negCleanOp)
+                                || equalSpans(negation, negCleanOp))) {
+                            // `head` itself was derived at `main` and collided with
+                            // the seed `!head`: do NOT overwrite/cycle its origin;
+                            // verify its derivation origin is already present.
+                            int64_t existingPk = 0;
+                            assert(lookupOriginKey(memoryBlock.originInterner, negCleanOp, cMain, existingPk)
+                                && memoryBlock.exprOriginMap.lookup(existingPk) != 0
+                                && "dischargeContradiction: direct step-reductio collision missing derivation origin");
+                            return;
+                        }
+                        const OriginDep cDeps[3] = {
+                            { StrSpan(expr), StrSpan(validityName) },
+                            { StrSpan(negation), StrSpan(validityName) },
+                            { cleanOp, cMain } };
+                        addOriginEncoded(memoryBlock.exprOriginMap,
+                            memoryBlock.originInterner, negCleanOp,
+                            cMain, OriginTag::contradiction, cDeps, 3,
+                            maxOrig);
+                    };
+
                     if (theoremId != 0) {
-                        // decodeView (not copyFrom): between here and the
-                        // SealedString::copyFrom below NO statement mints the
-                        // NameMap — the cleanOp/mbKey work reads the frozen
-                        // skeletonInterner (D-186) + slices spans, negCleanOp
-                        // byte-bumps sArena, and addOriginEncoded mints
-                        // originInterner only. So the span never dangles (I-3).
+                        // The conjecture is settled by this fire — retire the
+                        // polarity sibling (staged, drained post-join; I-28).
+                        scopeLifecycle.stageContradictionSiblingTwin(memoryBlock, sArena);
                         const StrSpan theorem =
                             memoryBlock.nameMap.decodeView(theoremId);
                         if (parameters.trackHistory) {
-                            // Extract cleanOp from exprKey: "__contradiction__(op[...])"
-                            // — a zero-copy sub-span of the frozen exprKeyView.
-                            const StrSpan prefix("__contradiction__", 17);
-                            const StrSpan mbKey = memoryBlock.exprKeyView();
-                            StrSpan cleanOp(mbKey.ptr, 0);
-                            if (mbKey.len >= prefix.len
-                                && equalSpans(StrSpan(mbKey.ptr, prefix.len), prefix)) {
-                                cleanOp = StrSpan(mbKey.ptr + prefix.len,
-                                                  mbKey.len - prefix.len);
-                            }
-                            // negCleanOp = gl::DefinitionExpansion::negate(cleanOp): '!'-prefix for a
-                            // positive seed (byte-identical to the historical
-                            // "!" + cleanOp build) or the leading-'!' slice for
-                            // a negated seed (a complement LB), so the record
-                            // always cites the THEOREM HEAD, never a raw double
-                            // negation (I-165).
-                            // Lifetime: the prefix branch byte-bumps sArena; the
-                            // slice branch aliases the frozen exprKeyView — both
-                            // stable across the originInterner mint below (I-3).
-                            const StrSpan negCleanOp = gl::DefinitionExpansion::negateScratch(sArena, cleanOp);
-                            // L3: the contradiction RECORD antecedents are all
-                            // in-hand spans (expr / negation / validityName on
-                            // sArena; cleanOp on the frozen skeletonInterner;
-                            // "main" a static literal); the door mints
-                            // originInterner, never these arenas, so no span
-                            // dangles across the mint (I-3).
-                            const StrSpan cMain("main", 4);
-                            const OriginDep cDeps[3] = {
-                                { StrSpan(expr), StrSpan(validityName) },
-                                { StrSpan(negation), StrSpan(validityName) },
-                                { cleanOp, cMain } };
-                            // D-51: contradiction record stays IN this
-                            // __contradiction__ LB only — no upward
-                            // propagation to ancestors, no broadcast via
-                            // mailOut. The chapter walker (buildStack) finds
-                            // it by switching INTO this LB via the ancestor's
-                            // SimpleMapStore edge.
-                            addOriginEncoded(memoryBlock.exprOriginMap,
-                                memoryBlock.originInterner, negCleanOp,
-                                cMain, OriginTag::contradiction, cDeps, 3,
-                                maxOrig);
+                            recordContradictionOriginForClean(/*suppressSelfLoop=*/false);
                         }
-                        // Registration verdict
-                        // (D-278): union the
-                        // colliding pair's derivation levels — the levels the
-                        // reductio genuinely consumed — EXCLUDING this twin's
-                        // own level (the assumed seed's tier, deposited at
-                        // {level} on creation). The theorem's premise chain
-                        // occupies levels 0..level-1 in all three twin
-                        // geometries, so the same count-based full-run test as
-                        // dischargeToBeProved applies: {0..level-1}, or
-                        // {1..level-1} for an anchor-free reductio. Computed
-                        // here from the twin's own resident rows — a
-                        // drain-time re-probe could miss (end-of-burst
-                        // sanitize rewrites statement text; the LB may be
-                        // cold post-join). The verdict gates ONLY the global
-                        // registration at the drain; the settled-goal deposit
-                        // and every lifecycle step run regardless.
                         bool twinAllLevels = false;
                         {
                             const int32_t posId =
@@ -739,25 +900,17 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
                                 if (run[j] != memoryBlock.level)
                                     lvN = insertLevelSorted(lvRun, lvN,
                                                             run[j], 256);
-                            // Nothing inside a twin may carry a level above
-                            // its own: compact rules ship empty level sets
-                            // (I-51) and broadcasts never target
-                            // __contradiction__ routing keys.
                             assert(lvN <= memoryBlock.level
                                 && "dischargeContradiction: collision level "
                                    "union wider than the twin's premise chain");
                             const bool has0 = lvN > 0 && lvRun[0] == 0;
                             twinAllLevels = (lvN == memoryBlock.level)
                                 || (lvN == memoryBlock.level - 1 && !has0);
+                            if (!twinAllLevels)
+                                twinAllLevels = unusedPremisesIntroduceConclusionVariables(
+                                    theorem, lvRun, lvN, memoryBlock.level);
+                            if (parameters.incubator_mode) twinAllLevels = true;
                         }
-                        // I-28: updateGlobalSingleChapter performs cross-LB writes (root
-                        // mailOut via mergeBatchInto, tree-wide deactivateUnnecessary)
-                        // that are forbidden on a worker during the parallel phase.
-                        // Defer it to the post-join single-threaded drain, as
-                        // dischargeToBeProved does. The drain index-sorts
-                        // updateGlobalSingleChapterPages (deterministic emission order) and
-                        // runs before the D-76 compaction drain, so the compact-rule
-                        // broadcast timing holds.
                         {
                             std::lock_guard<std::mutex> lock(this->updateGlobalSingleChapterMutex);
                             assert(this->updateGlobalSingleChapterPages
@@ -768,6 +921,59 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
                                     theorem.len),
                                 coreId, &memoryBlock, twinAllLevels });
                         }
+                    } else if (stepAuxy >= 0) {
+                        assert(memoryBlock.parentMemory != nullptr
+                            && memoryBlock.parentMemory->strongStepBlock
+                            && memoryBlock.parentMemory->isPartOfRecursion
+                            && "dischargeContradiction: step reductio child must sit under a strong step block");
+                        assert(!parameters.compressor_mode
+                            && "dischargeContradiction: no step reductio closure in compressor mode");
+                        if (parameters.trackHistory) {
+                            recordContradictionOriginForClean(/*suppressSelfLoop=*/true);
+                        }
+                        uint64_t levelsMask = 0;
+                        {
+                            const int32_t posId =
+                                memoryBlock.intStatementLevelsMap.lookup(
+                                    packStatementKey(ie.originalId, NameMap::MAIN_ID));
+                            const int32_t negId =
+                                memoryBlock.intStatementLevelsMap.lookup(
+                                    packStatementKey(negOrigId, NameMap::MAIN_ID));
+                            assert(posId != 0
+                                && memoryBlock.intStatementLevelsMap.runLen(posId) > 0
+                                && "dischargeContradiction: step reductio colliding statement without levels");
+                            assert(negId != 0
+                                && memoryBlock.intStatementLevelsMap.runLen(negId) > 0
+                                && "dischargeContradiction: step reductio collision partner without levels");
+                            assert(memoryBlock.level >= 1 && memoryBlock.level <= 63
+                                && "dischargeContradiction: step reductio level out of uint64_t bitmask range");
+                            int run[256];
+                            const auto accumMask = [&](int32_t rowId) {
+                                const int32_t n = coldIntRunNonNegAt(
+                                    memoryBlock.intStatementLevelsMap, rowId, run, 256);
+                                for (int32_t j = 0; j < n; ++j) {
+                                    assert(run[j] <= memoryBlock.level
+                                        && "dischargeContradiction: step reductio level exceeds child LB level");
+                                    if (run[j] >= 0 && run[j] < memoryBlock.level) {
+                                        levelsMask |= (uint64_t(1) << run[j]);
+                                    }
+                                }
+                            };
+                            accumMask(posId);
+                            accumMask(negId);
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(this->updateGlobalMutex);
+                            this->updateGlobalTuples.push_back(
+                                UpdateGlobalTuple(stepAuxy, levelsMask, coreId));
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(this->inductionMemoryBlocksMutex);
+                            this->inductionMemoryBlocks.push_back(memoryBlock.parentMemory);
+                        }
+                    } else {
+                        // A retired/cleared primed LB still stages its sibling twin if any.
+                        scopeLifecycle.stageContradictionSiblingTwin(memoryBlock, sArena);
                     }
                     return;
                 }
@@ -902,6 +1108,11 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
                     return;
                 }
             }
+            memoryBlock.mainContraScanned = n;
+            memoryBlock.mainContraEraseEpoch = eEpoch;
+            memoryBlock.mainContraKnownEpoch = kEpoch;
+            cache.mainContraKnownCount = knownN;
+            cache.mainContraKnownEraseEpoch = knownErase;
         }
 
 /// @brief Discharge `contradiction_`-marked scopes: when a per-step
@@ -911,13 +1122,15 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
         ///
         /// @details
         /// The discharge half of contradiction-based integration
-        /// (`prepareNegatedCompoundContradiction` is the priming half). The
+        /// (`prepareNegatedCompoundContradiction` and
+        /// `prepareStepHeadContradiction` are the priming halves). The
         /// walk mirrors `dischargeToBeProved`'s delta snapshot: for every new
         /// local statement whose scope chain carries a `contradiction_`
         /// payload node, the statement's negation is probed (known-bit) at
         /// every scope on the statement's chain up to and including `"main"`.
         /// A hit refutes the scope's assumption: the product
-        /// (`contradictionScopeProductView` of the marked node's payload) is
+        /// (`contradictionScopeProductView` of the marked node's payload,
+        /// negated or positive — the negation of the scope's assumption) is
         /// emitted as an internal-mail statement at the marked node's PARENT
         /// with a `contradiction` history row citing the two opposing
         /// expressions, and the scope subtree is queued for the end-of-burst
@@ -928,9 +1141,19 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
         /// An `_if_` scope whose parent is the contradiction scope or one of
         /// its ancestors counts as seen by the scope, in both arrival orders:
         /// the negation of a statement at the scope may be known there, and a
-        /// new statement in such an `_if_` scope refutes the scope when the
-        /// scope knows its negation (experiment D-732; an `_if_`
-        /// scope carries no assumption, D-723).
+        /// new statement in such an `_if_` scope refutes the scope
+        /// (experiment D-732; an `_if_` scope carries no assumption, D-723).
+        /// When the `_if_` scope's parent is the contradiction scope itself,
+        /// the new statement holds under the scope's assumption, and its
+        /// negation known at the scope or at any ancestor up to and including
+        /// `"main"` refutes the scope, cited at the scope where it was found.
+        /// When the parent is a strict ancestor of the contradiction scope,
+        /// only the negation known at the contradiction scope itself refutes
+        /// it: a negation above the scope would contradict the ancestors, not
+        /// the scope's assumption (D-1014). In every
+        /// branch the `contradiction` row cites the statement at the
+        /// contradiction scope first and the opposing statement, at that
+        /// scope or an ancestor, second.
         ///
         /// Deliberate scoped relaxation of the main/main contradiction
         /// contract ([I-78](../../docs/agentic_swdd/30_invariants.md#i-78)):
@@ -948,18 +1171,32 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
         ///      contradictionScopeProductView.
 inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                                                  ColdMail& internalMailOut) {
+            if (memoryBlock.intLocalEncodedStatementsDelta.empty()) return;
             const unsigned dcsGenSlot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
                 : genScratchArenas().slotCount() - 1;
             ScratchArena& gArena = genScratchArenas().forSlot(dcsGenSlot);
+            ScratchScope gScope(gArena);
             DirtyState snapDirty = DirtyState::Clean;
             PagedVector<IntEncodedExpr> deltaSnapshot(&gArena, &snapDirty);
+            const bool hasContraScopes = !memoryBlock.lbMemory.contradictionScopes.empty();
             for (int32_t di = 0;
                  di < memoryBlock.intLocalEncodedStatementsDelta.size();
                  ++di) {
-                deltaSnapshot.push_back(
-                    memoryBlock.intLocalEncodedStatementsDelta[di]);
+                const IntEncodedExpr& ie = memoryBlock.intLocalEncodedStatementsDelta[di];
+                if (memoryBlock.phase3IgnoresScope(ie.validityId)) continue;
+                if (ie.validityId == NameMap::MAIN_ID) continue;
+                if (gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, ie.validityId)) {
+                    if (!hasContraScopes) continue;
+                } else {
+                    const StrSpan ownPl = memoryBlock.nameMap.decodeSubView(
+                        memoryBlock.nameMap.stackBack(ie.validityId));
+                    if (contradictionScopeProductView(ownPl).empty()) continue;
+                    if (memoryBlock.pendingWipeScopes.contains(ie.validityId)) continue;
+                }
+                deltaSnapshot.push_back(ie);
             }
+            if (deltaSnapshot.empty()) return;
 
             const unsigned dcsStrSlot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
@@ -979,7 +1216,8 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
 
             // One refutation of a contradiction scope: its product (the
             // negated assumption) at the scope's parent on internal mail with a
-            // `contradiction` row citing both opposing statements, and the
+            // `contradiction` row citing both opposing statements in argument
+            // order, and the
             // scope queued for the end-of-burst wipe. Every span argument is
             // an owned copy (I-3).
             const auto refute = [&](NameId contraId, StrSpan stmt, StrSpan stmtScope,
@@ -1048,48 +1286,64 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                 memoryBlock.pendingWipeScopes.mint(contraId);
             };
 
-            // An `_if_` scope carries no assumption: what it holds is true at
-            // its parent (D-723). So an `_if_` scope whose parent
-            // is a contradiction scope or one of its ancestors counts as seen
-            // by that contradiction scope (experiment D-732):
-            // the `_if_` scope holding a known statement `text`, or 0 when
-            // none does.
-            const auto ifScopeHolding = [&](StrSpan text, NameId contraId) -> NameId {
-                const NameId textId = memoryBlock.nameMap.lookup(text);
-                if (textId == 0) return 0;
-                for (int32_t si = 0; si < memoryBlock.intEncodedStatements.size(); ++si) {
-                    const IntEncodedExpr& row = memoryBlock.intEncodedStatements[si];
-                    if (row.originalId != textId) continue;
-                    if (!gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, row.validityId)) continue;
-                    if (memoryBlock.phase3IgnoresScope(row.validityId)) continue;
-                    if (memoryBlock.intKnownStatements.find(
-                            StatementKey{ row.originalId, row.validityId }) == nullptr) continue;
-                    const NameId firing = memoryBlock.nameMap.parentOf(row.validityId);
-                    if (firing == contraId || memoryBlock.nameMap.isStrictAncestor(firing, contraId))
-                        return row.validityId;
+            // Lazy per-call index of known statements in non-ignored `_if_` scopes,
+            // built in reverse row order so head-to-tail traversal visits exact
+            // ascending `intEncodedStatements` order (experiment D-732).
+            struct IfRowNode {
+                NameId scopeId;
+                NameId parentId;
+                int32_t next;
+            };
+            bool ifIndexBuilt = false;
+            ColdHashMap<PodKeyStore<NameId>, int32_t> ifHead(&gArena, &snapDirty);
+            ifHead.resetToFresh();
+            PagedVector<IfRowNode> ifNodes(&gArena, &snapDirty);
+            const auto ifScopeHolding = [&](NameId negOrigId, NameId contraId) -> NameId {
+                if (!ifIndexBuilt) {
+                    ifIndexBuilt = true;
+                    for (int32_t si = memoryBlock.intEncodedStatements.size() - 1; si >= 0; --si) {
+                        const IntEncodedExpr& row = memoryBlock.intEncodedStatements[si];
+                        if (!gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, row.validityId)) continue;
+                        if (memoryBlock.phase3IgnoresScope(row.validityId)) continue;
+                        if (memoryBlock.intKnownStatements.find(
+                                StatementKey{ row.originalId, row.validityId }) == nullptr) continue;
+                        const int32_t slotIdx = ifHead.lookup(row.originalId);
+                        const int32_t prev = (slotIdx != 0) ? ifHead.valueAt(slotIdx) : -1;
+                        const int32_t nodeIdx = ifNodes.size();
+                        ifNodes.push_back(IfRowNode{
+                            row.validityId, memoryBlock.nameMap.parentOf(row.validityId), prev });
+                        if (slotIdx != 0) ifHead.setValueAt(slotIdx, nodeIdx);
+                        else ifHead.insert(row.originalId, nodeIdx);
+                    }
+                }
+                const int32_t* headPtr = ifHead.find(negOrigId);
+                if (headPtr == nullptr) return 0;
+                for (int32_t idx = *headPtr; idx >= 0; idx = ifNodes[idx].next) {
+                    const IfRowNode& node = ifNodes[idx];
+                    if (node.parentId == contraId
+                        || memoryBlock.nameMap.isStrictAncestor(node.parentId, contraId)) {
+                        return node.scopeId;
+                    }
                 }
                 return 0;
             };
 
             for (int32_t di = 0; di < deltaSnapshot.size(); ++di) {
                 const IntEncodedExpr ie = deltaSnapshot[di];
-                if (memoryBlock.phase3IgnoresScope(ie.validityId)) continue;
-                if (ie.validityId == NameMap::MAIN_ID) continue;
 
                 // A new statement in an `_if_` scope holds at the scope's
                 // parent, so it refutes every contradiction scope at or below
-                // that parent whose own statements hold its negation
+                // that parent that sees its negation
                 // (experiment D-732).
                 if (gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, ie.validityId)) {
                     const NameId firing = memoryBlock.nameMap.parentOf(ie.validityId);
-                    ScratchScope ifEntryScope(sArena);
-                    const StrSpan stmtView = memoryBlock.nameMap.decodeView(ie.originalId);
-                    const ScratchString stmt = ScratchString::copyFrom(
-                        sArena, stmtView.ptr, stmtView.len);
-                    const StrSpan stmtScopeView = memoryBlock.nameMap.decodeView(ie.validityId);
-                    const ScratchString stmtScope = ScratchString::copyFrom(
-                        sArena, stmtScopeView.ptr, stmtScopeView.len);
-                    const StrSpan negStmt = negationOf(StrSpan(stmt));
+                    NameId negOrigId = 0;
+                    {
+                        ScratchScope lookupScope(sArena);
+                        const StrSpan stmtView = memoryBlock.nameMap.decodeView(ie.originalId);
+                        negOrigId = memoryBlock.nameMap.lookup(negationOf(stmtView));
+                    }
+                    if (negOrigId == 0) continue;
                     auto& scopes = memoryBlock.lbMemory.contradictionScopes;
                     for (int32_t id = 1; id <= scopes.count(); ++id) {
                         const NameId contraId = static_cast<NameId>(scopes.decodeKey(id));
@@ -1097,41 +1351,55 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                             continue;
                         if (memoryBlock.pendingWipeScopes.contains(contraId)
                             || memoryBlock.phase3IgnoresScope(contraId)) continue;
-                        const StrSpan contraView = memoryBlock.nameMap.decodeView(contraId);
+                        NameId hitScopeId = 0;
+                        for (NameId w = contraId;;) {
+                            if (memoryBlock.intKnownStatements.find(
+                                    StatementKey{ negOrigId, w }) != nullptr) {
+                                hitScopeId = w;
+                                break;
+                            }
+                            if (contraId != firing || w == NameMap::MAIN_ID) break;
+                            w = memoryBlock.nameMap.parentOf(w);
+                            if (w == 0) break;
+                        }
+                        if (hitScopeId == 0) continue;
+                        // Owned copies (I-3): refute mints into NameMap.
+                        ScratchScope hitScopeFrame(sArena);
+                        const StrSpan stmtView = memoryBlock.nameMap.decodeView(ie.originalId);
+                        const ScratchString stmt = ScratchString::copyFrom(
+                            sArena, stmtView.ptr, stmtView.len);
+                        const StrSpan stmtScopeView = memoryBlock.nameMap.decodeView(ie.validityId);
+                        const ScratchString stmtScope = ScratchString::copyFrom(
+                            sArena, stmtScopeView.ptr, stmtScopeView.len);
+                        const StrSpan negView = memoryBlock.nameMap.decodeView(negOrigId);
+                        const ScratchString negStmtCopy = ScratchString::copyFrom(
+                            sArena, negView.ptr, negView.len);
+                        const StrSpan hitView = memoryBlock.nameMap.decodeView(hitScopeId);
                         const ScratchString hitScope = ScratchString::copyFrom(
-                            sArena, contraView.ptr, contraView.len);
-                        if (lookupStatementFlags(memoryBlock.intKnownStatements, memoryBlock.nameMap,
-                                negStmt, StrSpan(hitScope)) == nullptr) continue;
-                        refute(contraId, StrSpan(stmt), StrSpan(stmtScope), negStmt, StrSpan(hitScope));
+                            sArena, hitView.ptr, hitView.len);
+                        if (contraId == firing)
+                            refute(contraId, StrSpan(stmt), StrSpan(stmtScope),
+                                   StrSpan(negStmtCopy), StrSpan(hitScope));
+                        else
+                            refute(contraId, StrSpan(negStmtCopy), StrSpan(hitScope),
+                                   StrSpan(stmt), StrSpan(stmtScope));
                     }
                     continue;
                 }
 
                 // The statement must sit EXACTLY at a contradiction-marked
-                // scope. A statement at a DEEPER node (an `_ordis_`/`orint_`
-                // branch, a nested subproof) is conditional on that node's
-                // own assumption — its contradiction refutes the branch
-                // (D-242's machinery), never the reductio seed; firing on it
-                // would be unsound.
-                const StrSpan ownPl = memoryBlock.nameMap.decodeSubView(
-                    memoryBlock.nameMap.stackBack(ie.validityId));
-                if (contradictionScopeProductView(ownPl).empty()) continue;
+                // scope (pre-filtered above); re-check pendingWipeScopes in case
+                // an earlier row in this delta snapshot already refuted it.
                 const NameId contraId = ie.validityId;
                 if (memoryBlock.pendingWipeScopes.contains(contraId)) continue;
 
-                ScratchScope entryScope(sArena);
-                // Owned copies (I-3): the probes below are non-minting, but
-                // the fire path mints (internal-mail encode), so every span
-                // read from the NameMap is copied before use.
-                const StrSpan stmtView =
-                    memoryBlock.nameMap.decodeView(ie.originalId);
-                const ScratchString stmt = ScratchString::copyFrom(
-                    sArena, stmtView.ptr, stmtView.len);
-                const StrSpan stmtScopeView =
-                    memoryBlock.nameMap.decodeView(ie.validityId);
-                const ScratchString stmtScope = ScratchString::copyFrom(
-                    sArena, stmtScopeView.ptr, stmtScopeView.len);
-                const StrSpan negStmt = negationOf(StrSpan(stmt));
+                NameId negOrigId = 0;
+                {
+                    ScratchScope lookupScope(sArena);
+                    const StrSpan stmtView = memoryBlock.nameMap.decodeView(ie.originalId);
+                    negOrigId = memoryBlock.nameMap.lookup(negationOf(stmtView));
+                }
+                if (negOrigId == 0) continue;
 
                 // Probe the negation (known-bit) at every scope on the chain
                 // from the statement's scope up to and including main, and
@@ -1139,11 +1407,8 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                 // chain (experiment D-732).
                 NameId hitScopeId = 0;
                 for (NameId w = ie.validityId;;) {
-                    const StrSpan wView = memoryBlock.nameMap.decodeView(w);
-                    const StatementFlags* row = lookupStatementFlags(
-                        memoryBlock.intKnownStatements, memoryBlock.nameMap,
-                        negStmt, wView);
-                    if (row != nullptr) {
+                    if (memoryBlock.intKnownStatements.find(
+                            StatementKey{ negOrigId, w }) != nullptr) {
                         hitScopeId = w;
                         break;
                     }
@@ -1151,14 +1416,25 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                     w = memoryBlock.nameMap.parentOf(w);
                     if (w == 0) break;
                 }
-                if (hitScopeId == 0) hitScopeId = ifScopeHolding(negStmt, contraId);
+                if (hitScopeId == 0) hitScopeId = ifScopeHolding(negOrigId, contraId);
                 if (hitScopeId == 0) continue;
 
-                const StrSpan hitScopeView =
-                    memoryBlock.nameMap.decodeView(hitScopeId);
+                // Owned copies (I-3): refute mints into NameMap.
+                ScratchScope entryScope(sArena);
+                const StrSpan stmtView = memoryBlock.nameMap.decodeView(ie.originalId);
+                const ScratchString stmt = ScratchString::copyFrom(
+                    sArena, stmtView.ptr, stmtView.len);
+                const StrSpan stmtScopeView = memoryBlock.nameMap.decodeView(ie.validityId);
+                const ScratchString stmtScope = ScratchString::copyFrom(
+                    sArena, stmtScopeView.ptr, stmtScopeView.len);
+                const StrSpan negView = memoryBlock.nameMap.decodeView(negOrigId);
+                const ScratchString negStmtCopy = ScratchString::copyFrom(
+                    sArena, negView.ptr, negView.len);
+                const StrSpan hitScopeView = memoryBlock.nameMap.decodeView(hitScopeId);
                 const ScratchString hitScope = ScratchString::copyFrom(
                     sArena, hitScopeView.ptr, hitScopeView.len);
-                refute(contraId, StrSpan(stmt), StrSpan(stmtScope), negStmt, StrSpan(hitScope));
+                refute(contraId, StrSpan(stmt), StrSpan(stmtScope),
+                       StrSpan(negStmtCopy), StrSpan(hitScope));
             }
         }
 
@@ -1180,28 +1456,35 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
         /// @see dischargeToBeProved, dischargeContradiction, materializeWatchHits.
 inline void GoalProcessor::dischargeVacuousImplicationScopes(Memory& memoryBlock) {
             if (!memoryBlock.isActive) return;
+            const int32_t tbpN = memoryBlock.intToBeProved.count();
+            if (tbpN == 0) return;
+
             const unsigned slot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
                 : genScratchArenas().slotCount() - 1;
             ScratchArena& gArena = genScratchArenas().forSlot(slot);
             ScratchArena& sArena = scratchArenas().forSlot(slot);
-            ScratchScope goalScope(gArena);
-            int32_t goalCount = 0;
-            const int64_t* goalKeys = sortToBeProvedKeys(
-                memoryBlock.intToBeProved, memoryBlock.nameMap, gArena, goalCount);
-            DirtyState outputDirty = DirtyState::Clean;
-            PagedVector<IntEncodedExpr> output(&gArena, &outputDirty);
-            for (int32_t gi = 0; gi < goalCount; ++gi) {
-                const StatementKey goal = Codec<StatementKey>::decode(goalKeys[gi]);
+            ScratchScope gScope(gArena);
+            DirtyState dirty = DirtyState::Clean;
+
+            struct QualGoal {
+                StatementKey key;
+                int32_t scopeIdx;
+            };
+            PagedVector<QualGoal> qualGoals(&gArena, &dirty);
+            PagedVector<NameId> uniqueScopes(&gArena, &dirty);
+            for (int32_t id = 1; id <= tbpN; ++id) {
+                const StatementKey goal = Codec<StatementKey>::decode(
+                    memoryBlock.intToBeProved.keyAt(id));
                 if (goal.validity == NameMap::MAIN_ID
                     || memoryBlock.phase3IgnoresScope(goal.validity)) continue;
                 const StrSpan compact = gl::ScopeSyntax::stripSubproofPrefixView(
                     memoryBlock.nameMap.decodeSubView(
                         memoryBlock.nameMap.stackBack(goal.validity)));
                 if (compact.empty() || compact.ptr[0] != '(') continue;
-                const LogicalEntity* entity = this->definitions.compiledEntity(
+                const StaticLogicalEntity* entity = this->definitions.staticImage().compiledEntity(
                     extractExpressionUniversalSpan(compact));
-                if (entity == nullptr || entity->category != "implication") continue;
+                if (entity == nullptr || entity->category != EntityCategory::Implication) continue;
                 const int32_t ancestorCount = memoryBlock.nameMap.ancLen(goal.validity);
                 bool alreadyClosing = false;
                 for (int32_t ai = 0; ai < ancestorCount; ++ai) {
@@ -1209,43 +1492,281 @@ inline void GoalProcessor::dischargeVacuousImplicationScopes(Memory& memoryBlock
                     if (memoryBlock.pendingWipeScopes.contains(ancestor)
                         || memoryBlock.intValidityNamesToFilter.contains(ancestor)
                         || memoryBlock.intKnownStatements.find(
-                            StatementKey{goal.orig, ancestor}) != nullptr) {
+                            StatementKey{ goal.orig, ancestor }) != nullptr) {
                         alreadyClosing = true;
                         break;
                     }
                 }
                 if (alreadyClosing) continue;
+                int32_t sIdx = -1;
+                for (int32_t u = 0; u < uniqueScopes.size(); ++u) {
+                    if (uniqueScopes[u] == goal.validity) {
+                        sIdx = u;
+                        break;
+                    }
+                }
+                if (sIdx < 0) {
+                    sIdx = uniqueScopes.size();
+                    uniqueScopes.push_back(goal.validity);
+                }
+                qualGoals.push_back(QualGoal{ goal, sIdx });
+            }
+            if (qualGoals.empty()) return;
+
+            const int32_t scopeN = uniqueScopes.size();
+            const uint64_t tbpWriteEpoch = memoryBlock.intToBeProved.inner().writeEpoch();
+            const uint64_t wipeEpoch = memoryBlock.pendingWipeScopes.writeEpoch();
+            const uint64_t filterEpoch = memoryBlock.intValidityNamesToFilter.writeEpoch();
+            const int32_t knownN = memoryBlock.intKnownStatements.count();
+            const uint64_t knownErase = memoryBlock.intKnownStatements.inner().eraseEpoch();
+            const int32_t encN = memoryBlock.intEncodedStatements.size();
+            const uint32_t encErase = memoryBlock.intEncodedStatements.eraseEpoch();
+            Memory::DischargeSweepCache& cache = memoryBlock.dischargeSweepCache;
+
+            const bool canUseDelta = cache.vacImpCleanAllScopes
+                && cache.vacImpGoalsWriteEpoch == tbpWriteEpoch
+                && cache.vacImpPendingWipeEpoch == wipeEpoch
+                && cache.vacImpFilterEpoch == filterEpoch
+                && cache.vacImpKnownEraseEpoch == knownErase
+                && cache.vacImpKnownCount >= 0
+                && cache.vacImpKnownCount <= knownN
+                && !(cache.vacImpEncodedEraseEpoch != encErase
+                     && knownN == cache.vacImpKnownCount
+                     && encN > cache.vacImpEncodedSize);
+
+            PagedVector<uint8_t> scopeNeedsScan(&gArena, &dirty);
+            for (int32_t u = 0; u < scopeN; ++u) scopeNeedsScan.push_back(canUseDelta ? 0 : 1);
+            if (canUseDelta) {
+                ColdHashSet<PodKeyStore<NameId>> relevantScopes(&gArena, &dirty);
+                relevantScopes.resetToFresh();
+                for (int32_t u = 0; u < scopeN; ++u) {
+                    const int32_t ancN = memoryBlock.nameMap.ancLen(uniqueScopes[u]);
+                    for (int32_t ai = 0; ai < ancN; ++ai) {
+                        relevantScopes.mint(memoryBlock.nameMap.ancAt(uniqueScopes[u], ai));
+                    }
+                }
+                for (int32_t id = cache.vacImpKnownCount + 1; id <= knownN; ++id) {
+                    const StatementKey sk = memoryBlock.intKnownStatements.decodeKey(id);
+                    if (!relevantScopes.contains(sk.validity)) continue;
+                    ScratchScope probeScope(sArena);
+                    const StrSpan opposite = gl::DefinitionExpansion::negateScratch(
+                        sArena, memoryBlock.nameMap.decodeView(sk.orig));
+                    const NameId negOrigId = memoryBlock.nameMap.lookup(opposite);
+                    if (negOrigId == 0) continue;
+                    for (int32_t u = 0; u < scopeN; ++u) {
+                        if (scopeNeedsScan[u] != 0) continue;
+                        const NameId gs = uniqueScopes[u];
+                        if (sk.validity == gs) {
+                            const int32_t ancN = memoryBlock.nameMap.ancLen(gs);
+                            for (int32_t ai = 0; ai < ancN; ++ai) {
+                                if (memoryBlock.intKnownStatements.find(
+                                        StatementKey{ negOrigId, memoryBlock.nameMap.ancAt(gs, ai) }) != nullptr) {
+                                    scopeNeedsScan.setAt(u, 1);
+                                    break;
+                                }
+                            }
+                        } else if (memoryBlock.nameMap.isStrictAncestor(sk.validity, gs)) {
+                            if (memoryBlock.intKnownStatements.find(
+                                    StatementKey{ negOrigId, gs }) != nullptr) {
+                                scopeNeedsScan.setAt(u, 1);
+                            }
+                        }
+                    }
+                }
+                if (cache.vacImpEncodedEraseEpoch == encErase
+                    && cache.vacImpEncodedSize >= 0
+                    && cache.vacImpEncodedSize < encN) {
+                    for (int32_t si = cache.vacImpEncodedSize; si < encN; ++si) {
+                        const IntEncodedExpr& row = memoryBlock.intEncodedStatements[si];
+                        int32_t matchedU = -1;
+                        for (int32_t u = 0; u < scopeN; ++u) {
+                            if (uniqueScopes[u] == row.validityId) {
+                                matchedU = u;
+                                break;
+                            }
+                        }
+                        if (matchedU < 0 || scopeNeedsScan[matchedU] != 0) continue;
+                        if (memoryBlock.intKnownStatements.find(
+                                StatementKey{ row.originalId, row.validityId }) == nullptr) continue;
+                        ScratchScope probeScope(sArena);
+                        const StrSpan opposite = gl::DefinitionExpansion::negateScratch(
+                            sArena, memoryBlock.nameMap.decodeView(row.originalId));
+                        const NameId negOrigId = memoryBlock.nameMap.lookup(opposite);
+                        if (negOrigId == 0) continue;
+                        const int32_t ancN = memoryBlock.nameMap.ancLen(row.validityId);
+                        for (int32_t ai = 0; ai < ancN; ++ai) {
+                            if (memoryBlock.intKnownStatements.find(
+                                    StatementKey{ negOrigId, memoryBlock.nameMap.ancAt(row.validityId, ai) }) != nullptr) {
+                                scopeNeedsScan.setAt(matchedU, 1);
+                                break;
+                            }
+                        }
+                    }
+                }
+                bool anyNeedScan = false;
+                for (int32_t u = 0; u < scopeN; ++u) {
+                    if (scopeNeedsScan[u] != 0) {
+                        anyNeedScan = true;
+                        break;
+                    }
+                }
+                if (!anyNeedScan) {
+                    if (memoryBlock.phase3IgnoredOrRoots == nullptr) {
+                        cache.vacImpKnownCount = knownN;
+                        cache.vacImpEncodedSize = encN;
+                        cache.vacImpEncodedEraseEpoch = encErase;
+                    }
+                    return;
+                }
+            }
+
+            // Single pass over intEncodedStatements for every scope requiring a scan.
+            struct ScopeHit {
                 NameId selectedFact = 0;
                 NameId selectedOpposite = 0;
                 NameId selectedScope = 0;
-                for (int32_t si = 0; si < memoryBlock.intEncodedStatements.size(); ++si) {
-                    const IntEncodedExpr row = memoryBlock.intEncodedStatements[si];
-                    if (row.validityId != goal.validity
-                        || memoryBlock.intKnownStatements.find(
-                            StatementKey{row.originalId, row.validityId}) == nullptr) continue;
-                    const StrSpan fact = memoryBlock.nameMap.decodeView(row.originalId);
-                    if (selectedFact != 0 && compareSpans(fact,
-                            memoryBlock.nameMap.decodeView(selectedFact)) >= 0) continue;
-                    ScratchScope probeScope(sArena);
-                    const StrSpan opposite = gl::DefinitionExpansion::negateScratch(sArena, fact);
-                    const NameId oppositeId = memoryBlock.nameMap.lookup(opposite);
-                    if (oppositeId == 0) continue;
-                    for (int32_t ai = 0; ai < ancestorCount; ++ai) {
-                        const NameId ancestor = memoryBlock.nameMap.ancAt(goal.validity, ai);
-                        if (memoryBlock.intKnownStatements.find(
-                                StatementKey{oppositeId, ancestor}) != nullptr) {
-                            selectedFact = row.originalId;
-                            selectedOpposite = oppositeId;
-                            selectedScope = ancestor;
+            };
+            PagedVector<ScopeHit> scopeHits(&gArena, &dirty);
+            for (int32_t u = 0; u < scopeN; ++u) scopeHits.push_back(ScopeHit{});
+            const bool useScopeMap = (scopeN > 4);
+            ColdHashMap<PodKeyStore<NameId>, int32_t> scopeToIdx(&gArena, &dirty);
+            if (useScopeMap) {
+                scopeToIdx.resetToFresh();
+                for (int32_t u = 0; u < scopeN; ++u) {
+                    if (scopeNeedsScan[u] != 0) scopeToIdx.insert(uniqueScopes[u], u);
+                }
+            }
+            for (int32_t si = 0; si < encN; ++si) {
+                const IntEncodedExpr row = memoryBlock.intEncodedStatements[si];
+                int32_t u = -1;
+                if (useScopeMap) {
+                    const int32_t* found = scopeToIdx.find(row.validityId);
+                    if (found != nullptr) u = *found;
+                } else {
+                    for (int32_t k = 0; k < scopeN; ++k) {
+                        if (scopeNeedsScan[k] != 0 && uniqueScopes[k] == row.validityId) {
+                            u = k;
                             break;
                         }
                     }
                 }
-                if (selectedFact == 0) continue;
+                if (u < 0) continue;
+                if (memoryBlock.intKnownStatements.find(
+                        StatementKey{ row.originalId, row.validityId }) == nullptr) continue;
+                const StrSpan fact = memoryBlock.nameMap.decodeView(row.originalId);
+                ScopeHit cur = scopeHits[u];
+                if (cur.selectedFact != 0
+                    && compareSpans(fact, memoryBlock.nameMap.decodeView(cur.selectedFact)) >= 0) {
+                    continue;
+                }
+                ScratchScope probeScope(sArena);
+                const StrSpan opposite = gl::DefinitionExpansion::negateScratch(sArena, fact);
+                const NameId oppositeId = memoryBlock.nameMap.lookup(opposite);
+                if (oppositeId == 0) continue;
+                const int32_t ancestorCount = memoryBlock.nameMap.ancLen(row.validityId);
+                for (int32_t ai = 0; ai < ancestorCount; ++ai) {
+                    const NameId ancestor = memoryBlock.nameMap.ancAt(row.validityId, ai);
+                    if (memoryBlock.intKnownStatements.find(
+                            StatementKey{ oppositeId, ancestor }) != nullptr) {
+                        scopeHits.setAt(u, ScopeHit{ row.originalId, oppositeId, ancestor });
+                        break;
+                    }
+                }
+            }
+
+            bool anyHit = false;
+            for (int32_t u = 0; u < scopeN; ++u) {
+                if (scopeHits[u].selectedFact != 0) {
+                    anyHit = true;
+                    break;
+                }
+            }
+            if (!anyHit) {
+                if (memoryBlock.phase3IgnoredOrRoots == nullptr) {
+                    cache.vacImpCleanAllScopes = true;
+                    cache.vacImpGoalsWriteEpoch = tbpWriteEpoch;
+                    cache.vacImpPendingWipeEpoch = wipeEpoch;
+                    cache.vacImpFilterEpoch = filterEpoch;
+                    cache.vacImpKnownCount = knownN;
+                    cache.vacImpKnownEraseEpoch = knownErase;
+                    cache.vacImpEncodedSize = encN;
+                    cache.vacImpEncodedEraseEpoch = encErase;
+                }
+                return;
+            }
+            cache.vacImpCleanAllScopes = false;
+
+            const int32_t qn = qualGoals.size();
+            int32_t* order = allocScratchArray<int32_t>(gArena, qn);
+            for (int32_t i = 0; i < qn; ++i) order[i] = i;
+            std::sort(order, order + qn, [&](int32_t a, int32_t b) {
+                const StatementKey ka = qualGoals[a].key;
+                const StatementKey kb = qualGoals[b].key;
+                const int c = compareSpans(memoryBlock.nameMap.decodeView(ka.orig),
+                                           memoryBlock.nameMap.decodeView(kb.orig));
+                if (c != 0) return c < 0;
+                return compareSpans(memoryBlock.nameMap.decodeView(ka.validity),
+                                    memoryBlock.nameMap.decodeView(kb.validity)) < 0;
+            });
+
+            PagedVector<IntEncodedExpr> output(&gArena, &dirty);
+            bool emittedFirst = false;
+            for (int32_t oi = 0; oi < qn; ++oi) {
+                const QualGoal qg = qualGoals[order[oi]];
+                const StatementKey goal = qg.key;
+                NameId selectedFact = 0;
+                NameId selectedOpposite = 0;
+                NameId selectedScope = 0;
+                if (!emittedFirst) {
+                    const ScopeHit h = scopeHits[qg.scopeIdx];
+                    if (h.selectedFact == 0) continue;
+                    selectedFact = h.selectedFact;
+                    selectedOpposite = h.selectedOpposite;
+                    selectedScope = h.selectedScope;
+                } else {
+                    const int32_t ancestorCount = memoryBlock.nameMap.ancLen(goal.validity);
+                    bool alreadyClosing = false;
+                    for (int32_t ai = 0; ai < ancestorCount; ++ai) {
+                        const NameId ancestor = memoryBlock.nameMap.ancAt(goal.validity, ai);
+                        if (memoryBlock.pendingWipeScopes.contains(ancestor)
+                            || memoryBlock.intValidityNamesToFilter.contains(ancestor)
+                            || memoryBlock.intKnownStatements.find(
+                                StatementKey{ goal.orig, ancestor }) != nullptr) {
+                            alreadyClosing = true;
+                            break;
+                        }
+                    }
+                    if (alreadyClosing) continue;
+                    for (int32_t si = 0; si < memoryBlock.intEncodedStatements.size(); ++si) {
+                        const IntEncodedExpr row = memoryBlock.intEncodedStatements[si];
+                        if (row.validityId != goal.validity
+                            || memoryBlock.intKnownStatements.find(
+                                StatementKey{ row.originalId, row.validityId }) == nullptr) continue;
+                        const StrSpan fact = memoryBlock.nameMap.decodeView(row.originalId);
+                        if (selectedFact != 0 && compareSpans(fact,
+                                memoryBlock.nameMap.decodeView(selectedFact)) >= 0) continue;
+                        ScratchScope probeScope(sArena);
+                        const StrSpan opposite = gl::DefinitionExpansion::negateScratch(sArena, fact);
+                        const NameId oppositeId = memoryBlock.nameMap.lookup(opposite);
+                        if (oppositeId == 0) continue;
+                        for (int32_t ai = 0; ai < ancestorCount; ++ai) {
+                            const NameId ancestor = memoryBlock.nameMap.ancAt(goal.validity, ai);
+                            if (memoryBlock.intKnownStatements.find(
+                                    StatementKey{ oppositeId, ancestor }) != nullptr) {
+                                selectedFact = row.originalId;
+                                selectedOpposite = oppositeId;
+                                selectedScope = ancestor;
+                                break;
+                            }
+                        }
+                    }
+                    if (selectedFact == 0) continue;
+                }
+                emittedFirst = true;
                 int levels[256];
                 int32_t levelCount = 0;
                 const StatementKey sources[2] = {
-                    {selectedFact, goal.validity}, {selectedOpposite, selectedScope}};
+                    { selectedFact, goal.validity }, { selectedOpposite, selectedScope } };
                 for (const StatementKey& source : sources) {
                     const int32_t levelRow = memoryBlock.intStatementLevelsMap.lookup(
                         packStatementKey(source.orig, source.validity));
@@ -1269,9 +1790,9 @@ inline void GoalProcessor::dischargeVacuousImplicationScopes(Memory& memoryBlock
                 const ScratchString opposite = copyName(selectedOpposite);
                 const ScratchString oppositeScope = copyName(selectedScope);
                 const OriginDep dependencies[2] = {
-                    {StrSpan(fact), StrSpan(scope)},
-                    {StrSpan(opposite), StrSpan(oppositeScope)}};
-                const TransientOrigin origin{true, OriginTag::vacuousTruth, dependencies, 2};
+                    { StrSpan(fact), StrSpan(scope) },
+                    { StrSpan(opposite), StrSpan(oppositeScope) } };
+                const TransientOrigin origin{ true, OriginTag::vacuousTruth, dependencies, 2 };
                 statementMemory.addStatement(StrSpan(head), memoryBlock, true, levels, levelCount,
                     origin, StrSpan(scope), output);
             }
@@ -1320,7 +1841,7 @@ inline void GoalProcessor::closeRecursionGoal(Memory& memoryBlock, int64_t goalK
                 std::lock_guard<std::mutex> lock(this->updateGlobalMutex);
                 const int32_t auxN = memoryBlock.intToBeProved.runLen(goalId);
                 for (int32_t aj = 0; aj < auxN; ++aj) {
-                    this->updateGlobalTuples.push_back(std::make_tuple(
+                    this->updateGlobalTuples.push_back(UpdateGlobalTuple(
                         memoryBlock.intToBeProved.valueAt(goalId, aj), levelsMask, coreId));
                 }
             }
@@ -1330,6 +1851,163 @@ inline void GoalProcessor::closeRecursionGoal(Memory& memoryBlock, int64_t goalK
                 std::lock_guard<std::mutex> lock(this->inductionMemoryBlocksMutex);
                 this->inductionMemoryBlocks.push_back(&memoryBlock);
             }
+        }
+
+/// @brief Whether every premise a reductio left unused is the only premise
+///        that names a variable of the refuted conclusion.
+///
+/// @details
+/// A lemma is registered globally only when its proof rests on every premise
+/// (D-278): an unused premise makes the lemma weaker than what was proved. A
+/// premise that is the only one to name a variable of the conclusion is
+/// different: without it the lemma cannot be stated, because its conclusion
+/// would hold a variable that no premise introduces. A reductio leaves such a
+/// premise unused whenever the assumed conclusion is refuted for every value
+/// of that variable (D-914). A variable that a
+/// second premise names does not count: the lemma without the unused premise
+/// can be stated, and stays the conjecturer's to restate (I-192). The theorem
+/// is read as it is written: one layer per premise, level by level, each with
+/// the variables it binds; the conclusion is the text after the last premise;
+/// a text mentions a variable when the name is one of its arguments. An unused
+/// level 0 (the anchor) is accepted, as for the anchor-free reductio of D-278.
+///
+/// @param theorem        The theorem a reductio block proves: its premise chain
+///                       and its conclusion.
+/// @param usedLevels     The premise levels the reductio used, ascending.
+/// @param usedLevelCount Their number.
+/// @param premiseCount   The number of premises of the theorem (the level of
+///                       the reductio block).
+/// @return True when every unused level above 0 introduces a variable that the
+///         conclusion mentions and no other premise does; true also when no
+///         level above 0 is unused.
+/// @invariant Reads only; heap-free (stack arrays; every span aliases
+///            @p theorem).
+/// @see dischargeContradiction.
+inline bool GoalProcessor::unusedPremisesIntroduceConclusionVariables(StrSpan theorem,
+    const int* usedLevels, int32_t usedLevelCount, int32_t premiseCount) {
+    constexpr int32_t kMaxLayers = 64;
+    constexpr int32_t kMaxVariables = 1024;
+    assert(premiseCount >= 0 && premiseCount <= kMaxLayers
+        && "unusedPremisesIntroduceConclusionVariables: more premises than layers");
+    StrSpan variables[kMaxVariables];
+    StrSpan premises[kMaxLayers];
+    int32_t layerEnd[kMaxLayers];
+    int32_t layerN = 0;
+    int32_t variableN = 0;
+    // The conclusion starts behind the last premise; a conclusion that is
+    // itself an implication is peeled further and stays part of it.
+    const char* conclusionStart = theorem.ptr;
+    StrSpan residual;
+    ce::disintegrateImplicationSpans(theorem, residual,
+        [&](StrSpan premise, const StrSpan* bound, int32_t boundN) {
+            if (layerN >= premiseCount) return;
+            for (int32_t i = 0; i < boundN; ++i) {
+                assert(variableN < kMaxVariables
+                    && "unusedPremisesIntroduceConclusionVariables: more bound variables than room");
+                variables[variableN++] = bound[i];
+            }
+            premises[layerN] = premise;
+            layerEnd[layerN++] = variableN;
+            conclusionStart = premise.ptr + premise.len;
+        });
+    assert(layerN == premiseCount
+        && "unusedPremisesIntroduceConclusionVariables: the theorem has one layer per premise level");
+    const StrSpan conclusion(conclusionStart,
+        static_cast<int32_t>(theorem.ptr + theorem.len - conclusionStart));
+    const auto mentions = [](StrSpan text, StrSpan name) {
+        for (int32_t i = 0; i < text.len; ++i) {
+            if (text[i] != '[' && text[i] != ',') continue;
+            int32_t end = i + 1;
+            while (end < text.len && text[end] != ',' && text[end] != ']') ++end;
+            if (equalSpans(StrSpan(text.ptr + i + 1, end - i - 1), name)) return true;
+        }
+        return false;
+    };
+    // A variable is first named by the premise that binds it, so only
+    // the later premises can name it too.
+    const auto onlyPremiseOf = [&](int32_t level, StrSpan name) {
+        for (int32_t other = level + 1; other < premiseCount; ++other)
+            if (mentions(premises[other], name)) return false;
+        return true;
+    };
+    int32_t used = 0;
+    for (int32_t level = 1; level < premiseCount; ++level) {
+        while (used < usedLevelCount && usedLevels[used] < level) ++used;
+        if (used < usedLevelCount && usedLevels[used] == level) continue;
+        bool typing = false;
+        for (int32_t v = layerEnd[level - 1]; v < layerEnd[level] && !typing; ++v)
+            typing = mentions(conclusion, variables[v]) && onlyPremiseOf(level, variables[v]);
+        if (!typing) return false;
+    }
+    return true;
+}
+
+/// @brief The scope of the class that holds both sides of an open equality
+///        goal, with the levels of that pair.
+///
+/// @details
+/// A hash batch writes the equality of two names of one class as a spelling
+/// its rules read; a join batch stages no other spelling
+/// (D-863), so there such a goal is true at the scope of the class although
+/// no statement has its text (D-919).
+/// `dischargeToBeProved` writes the equality there. The classes registered at the
+/// scope of the goal and at its ancestors are read, the root first, so that
+/// the shallowest class supplies the source, as for a known fact
+/// (`dischargeToBeProved`). A goal that is no positive equality, or whose
+/// sides are one name (its registration wrote the witness,
+/// D-866), has no such class.
+///
+/// @param memoryBlock The block (name map and classes, read only).
+/// @param goal        The key of the goal: its expression and its scope.
+/// @param arena       Scratch arena for the class peeks; rewound per class.
+/// @param levels      [out] The levels of the pair, ascending as stored; the
+///                    non-derived run {-1} when the pair has none. Room for
+///                    64 values.
+/// @param levelCount  [out] Their number; 0 when the result is 0.
+/// @return The scope of the class, or 0 when no class at the scope of the
+///         goal or at an ancestor holds both sides.
+/// @invariant Reads only; mints nothing.
+/// @see dischargeToBeProved, EquivalenceClassView.
+inline NameId GoalProcessor::classScopeOfEqualityGoal(const Memory& memoryBlock, StatementKey goal,
+                                                      ScratchArena& arena, int* levels,
+                                                      int32_t& levelCount) const {
+            levelCount = 0;
+            const StrSpan text = memoryBlock.nameMap.decodeView(goal.orig);
+            if (text.len < 4 || text.ptr[0] != '(' || text.ptr[1] != '=' || text.ptr[2] != '[') return 0;
+            StrSpan sides[2];
+            const int32_t sideN = getArgsSpans(text, sides, 2);
+            assert(sideN == 2 && "classScopeOfEqualityGoal: an equality has two sides");
+            (void)sideN;
+            if (equalSpans(sides[0], sides[1])) return 0;
+            const NameId left = memoryBlock.nameMap.lookup(sides[0]);
+            const NameId right = memoryBlock.nameMap.lookup(sides[1]);
+            assert(left != 0 && right != 0
+                && "classScopeOfEqualityGoal: the sides of a registered goal are interned");
+            const int32_t ancestorCount = memoryBlock.nameMap.ancLen(goal.validity);
+            for (int32_t ancestorIndex = 0; ancestorIndex < ancestorCount; ++ancestorIndex) {
+                const NameId scope = memoryBlock.nameMap.ancAt(goal.validity, ancestorIndex);
+                const int32_t bucket = memoryBlock.equivalenceClassesMap.lookup(scope);
+                if (bucket == 0) continue;
+                const int32_t classCount = memoryBlock.equivalenceClassesMap.runLen(bucket);
+                for (int32_t classIndex = 0; classIndex < classCount; ++classIndex) {
+                    ScratchScope peek(arena);
+                    int32_t length = 0;
+                    const char* bytes = memoryBlock.equivalenceClassesMap.inner().peekBlobContiguous(
+                        bucket, classIndex, length, arena);
+                    const EquivalenceClassView view{bytes, length};
+                    if (!classHasMember(view, left) || !classHasMember(view, right)) continue;
+                    view.forEachLevel(packEqPairKey(left, right), [&](int level) {
+                        assert(levelCount < 64 && "classScopeOfEqualityGoal: a pair run exceeds 64");
+                        levels[levelCount++] = level;
+                    });
+                    if (levelCount == 0) {
+                        levels[0] = -1;
+                        levelCount = 1;
+                    }
+                    return scope;
+                }
+            }
+            return 0;
         }
 
 inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
@@ -1447,6 +2125,12 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
                             { StrSpan(expression), StrSpan(sourceValidity) } };
                         addInternalMailOrigin(
                             internalMailOut, memoryBlock.originInterner,
+                            StrSpan(expression), StrSpan(goalValidity),
+                            OriginTag::zoomIn, zoomDeps, 1, maxOrigins);
+                        // Doc-only zoom-in bridge never enters the statement delta `fillMailOut`
+                        // walks, while `orExpr` rides it to descendants that hit the `orint_`
+                        // lift barrier (I-64 exception 7, D-791).
+                        memoryBlock.addMailOutOrigin(
                             StrSpan(expression), StrSpan(goalValidity),
                             OriginTag::zoomIn, zoomDeps, 1, maxOrigins);
                     }
@@ -1575,6 +2259,10 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
                 {
                     allLevelsInvolved = true;
                 }
+                // An incubator batch registers every lemma it settles; the
+                // level verdict is the main batches'
+                // (D-915).
+                if (parameters.incubator_mode) allLevelsInvolved = true;
 
                 if (memoryBlock.isPartOfRecursion) {
                     // An induction closure reports the levels its proof used,
@@ -1763,7 +2451,51 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
                         break;
                     }
                 }
-                if (sourceValidityId == 0) continue;
+                if (sourceValidityId == 0) {
+                    // In a join batch the class application writes no other
+                    // spelling (D-863), so two names of one class have no row
+                    // that states their equality. When an open goal states
+                    // it, the equality is written at the scope of the class,
+                    // with the levels of the pair; its history line is the
+                    // line of the pair, written when the classes merged. The
+                    // goal then closes as from any known fact
+                    // (D-919).
+                    if (parameters.inference_engine != InferenceEngine::join) continue;
+                    int pairLevels[64];
+                    int32_t pairLevelCount = 0;
+                    const NameId classScopeId = classScopeOfEqualityGoal(
+                        memoryBlock, goalKey, gArena, pairLevels, pairLevelCount);
+                    if (classScopeId == 0) continue;
+                    if (parameters.trackHistory) {
+                        int64_t originKey = 0;
+                        const bool cited = lookupOriginKey(memoryBlock.originInterner,
+                                memoryBlock.nameMap.decodeView(goalKey.orig),
+                                memoryBlock.nameMap.decodeView(classScopeId), originKey)
+                            && memoryBlock.exprOriginMap.lookup(originKey) != 0;
+                        assert(cited
+                            && "dischargeToBeProved: the class pair an equality goal states has no history line at the scope of the class");
+                        (void)cited;
+                    }
+                    {
+                        // Copies before the door mints (I-3).
+                        ScratchScope emissionScope(sArena);
+                        const StrSpan goalView = memoryBlock.nameMap.decodeView(goalKey.orig);
+                        const ScratchString equality =
+                            ScratchString::copyFrom(sArena, goalView.ptr, goalView.len);
+                        const StrSpan classScopeView = memoryBlock.nameMap.decodeView(classScopeId);
+                        const ScratchString classScope =
+                            ScratchString::copyFrom(sArena, classScopeView.ptr, classScopeView.len);
+                        DirtyState emittedDirty = DirtyState::Clean;
+                        PagedVector<IntEncodedExpr> emitted(&gArena, &emittedDirty);
+                        statementMemory.addStatement(StrSpan(equality), memoryBlock, /*local=*/true,
+                            pairLevels, pairLevelCount, TransientOrigin{}, StrSpan(classScope), emitted);
+                    }
+                    // The door has its own refusals (an axed name, a scope the
+                    // phase ignores): a row it did not register closes nothing.
+                    if (memoryBlock.intKnownStatements.find(
+                            StatementKey{ goalKey.orig, classScopeId }) == nullptr) continue;
+                    sourceValidityId = classScopeId;
+                }
 
                 const int32_t levelRowId =
                     memoryBlock.intStatementLevelsMap.lookup(
@@ -1787,7 +2519,7 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
         ///
         /// @details
         /// `prepareIntegration` keys its `integrationPrepared` /
-        /// `integrationPreparedMarker` / `integrationStartIntMap` rows by the
+        /// `integrationPreparedMarker` rows by the
         /// prepared expression and by its MARKER form (each changeable
         /// argument replaced by the literal `marker`; with zero changeable
         /// arguments the marker form is the expression verbatim). The disproof

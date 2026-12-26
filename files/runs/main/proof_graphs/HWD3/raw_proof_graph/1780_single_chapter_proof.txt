@@ -1,0 +1,10 @@
+(sumAtOut[1,2,6,9,11,13,15])	main	implication	(>[pi_lev_4_8](in[pi_lev_4_8,u_1])(>[pi_lev_4_9](in2[u_9,pi_lev_4_9,u_11])(>[pi_lev_4_10](in2[u_9,pi_lev_4_10,u_13])(>[pi_lev_4_11](in2[u_9,pi_lev_4_11,u_15])(>[](sumBit[u_2,u_6,pi_lev_4_9,pi_lev_4_10,pi_lev_4_11,pi_lev_4_8])(sumAtOut[u_1,u_2,u_6,u_9,u_11,u_13,u_15]))))))	main	(in2[9,10,11])	main	(in2[9,12,13])	main	(in2[9,14,15])	main	(in[force_lev_4_0,1])	main	(sumBit[2,6,10,12,14,force_lev_4_0])	main
+(>[pi_lev_4_8](in[pi_lev_4_8,u_1])(>[pi_lev_4_9](in2[u_9,pi_lev_4_9,u_11])(>[pi_lev_4_10](in2[u_9,pi_lev_4_10,u_13])(>[pi_lev_4_11](in2[u_9,pi_lev_4_11,u_15])(>[](sumBit[u_2,u_6,pi_lev_4_9,pi_lev_4_10,pi_lev_4_11,pi_lev_4_8])(sumAtOut[u_1,u_2,u_6,u_9,u_11,u_13,u_15]))))))	main	expansion	(implication20198[1,9,11,13,15,2,6])	main
+(implication20198[1,9,11,13,15,2,6])	main	reformulation for integration flattened	(sumAtOut[1,2,6,9,11,13,15])_integration_goal	main
+(in2[9,10,11])	main	task formulation
+(in2[9,12,13])	main	task formulation
+(in2[9,14,15])	main	task formulation
+(in[force_lev_4_0,1])	main	disintegration	!(>[force_lev_4_0](in[force_lev_4_0,1])!(sumBit[2,6,10,12,14,force_lev_4_0]))	main
+!(>[force_lev_4_0](in[force_lev_4_0,1])!(sumBit[2,6,10,12,14,force_lev_4_0]))	main	expansion	(sumBitOut[1,2,6,10,12,14])	main
+(sumBitOut[1,2,6,10,12,14])	main	task formulation
+(sumBit[2,6,10,12,14,force_lev_4_0])	main	disintegration	!(>[force_lev_4_0](in[force_lev_4_0,1])!(sumBit[2,6,10,12,14,force_lev_4_0]))	main

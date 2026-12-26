@@ -15,9 +15,11 @@ namespace gl {
     struct UnaryRuleInfo {
         static constexpr uint32_t kLocal = 1u;
         static constexpr uint32_t kSharedOnly = 2u;
+        static constexpr uint32_t kHasPositiveEqPremise = 4u;
         int32_t premise, head, proof, scope;
-        // Storage flags: local routing and support supplied only by a shared
-        // source. An independent install clears the shared-only bit.
+        // Storage flags: local routing, support supplied only by a shared
+        // source, and presence of a positive equality premise. An independent
+        // install clears the shared-only bit without clearing kHasPositiveEqPremise.
         uint32_t local;
         int32_t premiseCount = 1;
     };
@@ -75,6 +77,22 @@ namespace gl {
         bool transferWalked = false;
         uint32_t transferDemandEpoch = 0;
         uint32_t transferRuleEpoch = 0;
+        /// @brief Latest theorem-store segment whose shared multi-premise producers have been
+        ///        joined against existing unary consumers, the highest local `ruleInfo`
+        ///        ordinal inspected by `transferUnaryIntegrationDemands`, and the latest
+        ///        theorem-store segment inspected for shared multi-premise positive-equality
+        ///        transfer rules under Hash mode. Derived, never deloaded.
+        int32_t walkedStoreSegment = 0;
+        int32_t transferRuleCount = 0;
+        int32_t transferStoreSegment = 0;
+        // Derived epoch stamps avoiding repeated observedDemands/observedGoals
+        // walks when neither map changed since the previous wake pass.
+        bool demandsWoken = false;
+        int32_t wakeDemandCount = -1;
+        uint32_t wakeDemandEpoch = 0;
+        bool goalsWoken = false;
+        int32_t wakeGoalCount = -1;
+        uint32_t wakeGoalEpoch = 0;
 
         /// @brief Bind every column to the same owning arena and dirty state.
         /// @details Construction is lazy and allocates no blocks.
@@ -88,63 +106,84 @@ namespace gl {
               admissionTransfers(arena, dirty), consumerDemands(arena, dirty), observedDemands(arena, dirty),
               consumerGoals(arena, dirty), observedGoals(arena, dirty) {}
 
-        /// @brief Enumerate mutable canonical facets in fixed tag order.
+        /// @brief Reset all derived composition tables, join indexes, and wake stamps while preserving source roots.
+        /// @details Clears derived rules, closure indexes, demand/goal receipts, and derived progress flags; keeps `sources`, `sourceInfo`, and `sourceActive` intact for rebuilds.
+        /// @return Void.
+        void resetDerived() {
+            rules.resetToFresh(); ruleInfo.clear(); pending.clear();
+            heads.resetToFresh(); premises.resetToFresh(); generated.resetToFresh();
+            admissionTransfers.resetToFresh();
+            consumerDemands.resetToFresh(); observedDemands.resetToFresh();
+            consumerGoals.resetToFresh(); observedGoals.resetToFresh();
+            rebuild.clear();
+            rebuilding = transferWalked = demandsWoken = goalsWoken = false;
+            walkedStoreSegment = transferRuleCount = transferStoreSegment = 0;
+            transferDemandEpoch = transferRuleEpoch = wakeDemandEpoch = wakeGoalEpoch = 0;
+            wakeDemandCount = wakeGoalCount = -1;
+        }
+
+        /// @brief Enumerate mutable canonical facets in fixed tag order (`base..base+21`).
         /// @details Every pending event and root-support bit survives deload.
         /// @param base First of twenty-two reserved tags.
         /// @param visit Synchronous container visitor.
         /// @return Void.
-        template<class Visitor> void visitContainers(uint32_t base, Visitor&& visit) {
-            visit(base, sourceLengths); visit(base+1, sourceBytes);
-            visit(base+2, sourceInfo); visit(base+3, sourceActive);
-            visit(base+4, ruleLengths); visit(base+5, ruleBytes);
-            visit(base+6, ruleInfo); visit(base+7, pending); visit(base+8, generatedKeys);
-            visit(base+9, headKeys); visit(base+10, headStarts); visit(base+11, headValues);
-            visit(base+12, premiseKeys); visit(base+13, premiseStarts); visit(base+14, premiseValues);
-            visit(base+15, rebuild);
-            visit(base+16, transferLengths); visit(base+17, transferBytes);
-            visit(base+18, consumerDemandKeys); visit(base+19, consumerDemandStarts);
-            visit(base+20, consumerDemandValues); visit(base+21, observedDemandKeys);
-        }
+        template<class Visitor> void visitContainers(uint32_t base, Visitor&& visit) { visitContainersImpl(*this, base, static_cast<Visitor&&>(visit)); }
 
-        /// @brief Enumerate read-only canonical facets in fixed tag order.
+        /// @brief Enumerate read-only canonical facets in fixed tag order (`base..base+21`).
         /// @details Tags match the mutable visitor exactly.
         /// @param base First of twenty-two reserved tags.
         /// @param visit Synchronous read-only container visitor.
         /// @return Void.
-        template<class Visitor> void visitContainers(uint32_t base, Visitor&& visit) const {
-            visit(base, sourceLengths); visit(base+1, sourceBytes);
-            visit(base+2, sourceInfo); visit(base+3, sourceActive);
-            visit(base+4, ruleLengths); visit(base+5, ruleBytes);
-            visit(base+6, ruleInfo); visit(base+7, pending); visit(base+8, generatedKeys);
-            visit(base+9, headKeys); visit(base+10, headStarts); visit(base+11, headValues);
-            visit(base+12, premiseKeys); visit(base+13, premiseStarts); visit(base+14, premiseValues);
-            visit(base+15, rebuild);
-            visit(base+16, transferLengths); visit(base+17, transferBytes);
-            visit(base+18, consumerDemandKeys); visit(base+19, consumerDemandStarts);
-            visit(base+20, consumerDemandValues); visit(base+21, observedDemandKeys);
-        }
+        template<class Visitor> void visitContainers(uint32_t base, Visitor&& visit) const { visitContainersImpl(*this, base, static_cast<Visitor&&>(visit)); }
 
-        /// @brief Enumerate the mutable goal-enrollment facets in fixed tag order.
-        /// @details The twenty-two tags of `visitContainers` are full, so the
-        /// goal facets own a separate appended tag run (consumer goals, then
-        /// observed goals). Every enrollment and wake receipt survives deload.
+        /// @brief Enumerate mutable goal-enrollment facets in fixed tag order (`base..base+3`).
+        /// @details Every enrollment and wake receipt survives deload.
         /// @param base First of four reserved tags.
         /// @param visit Synchronous container visitor.
         /// @return Void.
-        template<class Visitor> void visitGoalContainers(uint32_t base, Visitor&& visit) {
-            visit(base, consumerGoalKeys); visit(base+1, consumerGoalStarts);
-            visit(base+2, consumerGoalValues); visit(base+3, observedGoalKeys);
-        }
+        template<class Visitor> void visitGoalContainers(uint32_t base, Visitor&& visit) { visitGoalContainersImpl(*this, base, static_cast<Visitor&&>(visit)); }
 
-        /// @brief Enumerate the read-only goal-enrollment facets in fixed tag order.
+        /// @brief Enumerate read-only goal-enrollment facets in fixed tag order (`base..base+3`).
         /// @details Tags match the mutable goal visitor exactly.
         /// @param base First of four reserved tags.
         /// @param visit Synchronous read-only container visitor.
         /// @return Void.
-        template<class Visitor> void visitGoalContainers(uint32_t base, Visitor&& visit) const {
-            visit(base, consumerGoalKeys); visit(base+1, consumerGoalStarts);
-            visit(base+2, consumerGoalValues); visit(base+3, observedGoalKeys);
+        template<class Visitor> void visitGoalContainers(uint32_t base, Visitor&& visit) const { visitGoalContainersImpl(*this, base, static_cast<Visitor&&>(visit)); }
+
+    private:
+        /// @brief Dispatch canonical container facets (`base..base+21`) to @p visit.
+        /// @details Shared implementation behind the mutable and `const` `visitContainers` overloads, preserving exact append-only tag ordinals and visit order.
+        /// @tparam Self    `UnaryCompositionStore` or `const UnaryCompositionStore`.
+        /// @tparam Visitor Callable accepting `(uint32_t tag, Container& container)`.
+        /// @param self  Target store instance.
+        /// @param base  First of twenty-two reserved tags.
+        /// @param visit Synchronous container visitor.
+        /// @return Nothing.
+        template<class Self, class Visitor>
+        static void visitContainersImpl(Self& self, uint32_t base, Visitor&& visit) {
+            visit(base, self.sourceLengths); visit(base+1, self.sourceBytes); visit(base+2, self.sourceInfo); visit(base+3, self.sourceActive);
+            visit(base+4, self.ruleLengths); visit(base+5, self.ruleBytes); visit(base+6, self.ruleInfo); visit(base+7, self.pending);
+            visit(base+8, self.generatedKeys); visit(base+9, self.headKeys); visit(base+10, self.headStarts); visit(base+11, self.headValues);
+            visit(base+12, self.premiseKeys); visit(base+13, self.premiseStarts); visit(base+14, self.premiseValues); visit(base+15, self.rebuild);
+            visit(base+16, self.transferLengths); visit(base+17, self.transferBytes); visit(base+18, self.consumerDemandKeys);
+            visit(base+19, self.consumerDemandStarts); visit(base+20, self.consumerDemandValues); visit(base+21, self.observedDemandKeys);
         }
+
+        /// @brief Dispatch goal-enrollment container facets (`base..base+3`) to @p visit.
+        /// @details Shared implementation behind the mutable and `const` `visitGoalContainers` overloads, preserving exact append-only tag ordinals and visit order.
+        /// @tparam Self    `UnaryCompositionStore` or `const UnaryCompositionStore`.
+        /// @tparam Visitor Callable accepting `(uint32_t tag, Container& container)`.
+        /// @param self  Target store instance.
+        /// @param base  First of four reserved tags.
+        /// @param visit Synchronous container visitor.
+        /// @return Nothing.
+        template<class Self, class Visitor>
+        static void visitGoalContainersImpl(Self& self, uint32_t base, Visitor&& visit) {
+            visit(base, self.consumerGoalKeys); visit(base+1, self.consumerGoalStarts);
+            visit(base+2, self.consumerGoalValues); visit(base+3, self.observedGoalKeys);
+        }
+
+    public:
 
         /// @brief Account for every retained source, rule and index byte.
         /// @details Includes pending events and retired root identities.

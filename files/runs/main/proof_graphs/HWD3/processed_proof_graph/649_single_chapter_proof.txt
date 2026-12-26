@@ -1,0 +1,20 @@
+(agree[N,+,n,P,R])	main	validity name	(in2[x,y,R])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+(in2[x,y,R])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(>[](strictOrder[N,+,x̃,k])(in2[x̃,ỹ,R])))	main	(in2[x,y,P])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	(strictOrder[N,+,x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+(in2[x,y,P])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	premise element	(>[x](preorder[N,+,x,n])(>[y](in2[x,y,P])(in2[x,y,R])))_integration_goal	main
+(strictOrder[N,+,x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	implication	(>[](preorder[N,+,x,k])(>[]!(=[x,k])(strictOrder[N,+,x,k])))	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	!(=[x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	(preorder[N,+,x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+(>[](preorder[N,+,x,k])(>[]!(=[x,k])(strictOrder[N,+,x,k])))	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	expansion	(implication6577[N,+,x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+(implication6577[N,+,x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	reformulation for integration and	(&(preorder[N,+,x,k])!(=[x,k]))_integration_goal	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+(&(preorder[N,+,x,k])!(=[x,k]))_integration_goal	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	expansion for integration	(strictOrder[N,+,x,k])_integration_goal	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+!(=[x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](strictOrder[N,+,m̃,k̃])!(=[ñ,k̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,x,n])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	(strictOrder[N,+,n,k])	main
+(preorder[N,+,x,k])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](preorder[N,+,m̃,k̃])(preorder[N,+,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,n,k])	main	(preorder[N,+,x,n])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])
+(preorder[N,+,x,n])	main_boundary_(agree[N,+,n,P,R])_subproof_(agree[N,+,n,P,R])	premise element	(>[x](preorder[N,+,x,n])(>[y](in2[x,y,P])(in2[x,y,R])))_integration_goal	main
+(>[x](preorder[N,+,x,n])(>[y](in2[x,y,P])(in2[x,y,R])))_integration_goal	main	expansion for integration	(agree[N,+,n,P,R])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(>[](strictOrder[N,+,x̃,k])(in2[x̃,ỹ,R])))	main	expansion	(agreeBelow[N,+,k,P,R])	main
+(agreeBelow[N,+,k,P,R])	main	disintegration	(&(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,R]))(agreeBelow[N,+,k,P,R]))(carryStep[+,*,k,P,Q,R]))	main
+(&(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,R]))(agreeBelow[N,+,k,P,R]))(carryStep[+,*,k,P,Q,R]))	main	expansion	(carrySpan[N,+,*,i0,n,k,P,Q,R])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,n,k])	main	disintegration	(&(preorder[N,+,n,k])!(=[n,k]))	main
+(&(preorder[N,+,n,k])!(=[n,k]))	main	expansion	(strictOrder[N,+,n,k])	main
+(strictOrder[N,+,n,k])	main	task formulation
+(carrySpan[N,+,*,i0,n,k,P,Q,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

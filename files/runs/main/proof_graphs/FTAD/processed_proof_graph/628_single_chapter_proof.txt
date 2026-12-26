@@ -1,0 +1,14 @@
+(strictOrder[N,+,x,z])	main	implication	(>[](preorder[N,+,x,z])(>[]!(=[x,z])(strictOrder[N,+,x,z])))	main	!(=[x,z])	main	(preorder[N,+,x,z])	main
+(>[](preorder[N,+,x,z])(>[]!(=[x,z])(strictOrder[N,+,x,z])))	main	expansion	(implication6552[N,+,x,z])	main
+(implication6552[N,+,x,z])	main	reformulation for integration and	(&(preorder[N,+,x,z])!(=[x,z]))_integration_goal	main
+(&(preorder[N,+,x,z])!(=[x,z]))_integration_goal	main	expansion for integration	(strictOrder[N,+,x,z])_integration_goal	main
+!(=[x,z])	main	symmetry of inequality	!(=[z,x])	main
+!(=[z,x])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[ñ](preorder[N,+,ñ,x̃])!(=[ỹ,ñ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[y,z,s])	main	(preorder[N,+,x,y])	main
+(preorder[N,+,x,z])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[ñ](preorder[N,+,ñ,x̃])(preorder[N,+,ñ,ỹ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[y,z,s])	main	(preorder[N,+,x,y])	main
+(preorder[N,+,x,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(preorder[N,+,x̃,ỹ])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[n](preorder[N,+,n,x])!(=[y,n]))))	main	theorem
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[n](preorder[N,+,n,x])(preorder[N,+,n,y]))))	main	theorem
+(in2[y,z,s])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

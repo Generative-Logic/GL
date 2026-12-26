@@ -28,7 +28,7 @@ CaseLedger::CaseLedger(CanonicalTemplateMatcher& canonicalTemplates, Canonicaliz
 StrSpan CaseLedger::canonicalOrProcessingForm(StrSpan expression,
     ScratchArena& strings) const {
     assert(gl::CompactExpressionSyntax::isOrCompactSpan(expression));
-    const auto* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(expression));
+    const StaticLogicalEntity* entity = this->definitions.staticImage().compiledEntity(extractExpressionUniversalSpan(expression));
     if (entity == nullptr || entity->symmetricDigitSlots[0] == 0) return expression;
     StrSpan arguments[ExecutionParameters::MAX_ARITY];
     const int32_t count = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
@@ -75,10 +75,10 @@ NameId CaseLedger::canonicalOrIdAtScope(Memory& mb, NameId origId,
         : scratchArenas().slotCount() - 1;
     ScratchArena& strArena = scratchArenas().forSlot(slot);
     ScratchScope canonScope(strArena);
-    int lvBuf[256];
     int32_t lvN = 0;
     const CanonicalForm cf = canonicalizer.canonicalFormAtScope(
-        text, validityName, mb, strArena, lvBuf, lvN, 256);
+        text, validityName, mb, strArena, nullptr, lvN, 0,
+        /*rewriteEqualities=*/false, /*collectEvidence=*/false, /*collectLevels=*/false);
     const StrSpan key = canonicalOrProcessingForm(cf.changed ? cf.text : text, strArena);
     return mb.nameMap.encode(key);
 }
@@ -104,21 +104,18 @@ bool CaseLedger::orEquiRepresentativeRecorded(Memory& mb,
     const NameId vid = mb.nameMap.lookup(validityName);
     if (vid == 0) return false;   // fresh scope: nothing recorded there yet
     const int32_t row = mb.processedOrLedger.lookup(vid);
-    if (row == 0) return false;
+    if (row == 0 || mb.processedOrLedger.runLen(row) == 0) return false;
     const NameId exprId = mb.nameMap.lookup(expr);
+    mb.lbMemory.processedOrLookup.ensureBuilt(mb.processedOrLedger);
+    if (exprId != 0 && mb.lbMemory.processedOrLookup.containsOriginal(vid, exprId)) {
+        return true;
+    }
     const unsigned slot = gl::WorkerContext::coreId() >= 0
         ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
     ScratchArena& strings = scratchArenas().forSlot(slot);
     ScratchScope stringScope(strings);
     const NameId processingId = mb.nameMap.lookup(canonicalOrProcessingForm(expr, strings));
-    if (exprId == 0 && processingId == 0) return false;
-    const int32_t n = mb.processedOrLedger.runLen(row);
-    for (int32_t j = 0; j < n; ++j) {
-        const int64_t v = mb.processedOrLedger.valueAt(row, j);
-        if (ledgerCanonicalId(v) == processingId || ledgerOriginalId(v) == exprId)
-            return true;
-    }
-    return false;
+    return processingId != 0 && mb.lbMemory.processedOrLookup.containsCanonical(vid, processingId);
 }
 
 /// @brief Record an or compact as fully processed at a scope — the
@@ -139,19 +136,42 @@ bool CaseLedger::orEquiRepresentativeRecorded(Memory& mb,
         /// @see orEquiRepresentativeRecorded; clearProcessedOr;
         ///      recanonicalizeProcessedOrLedger.
 void CaseLedger::recordProcessedOr(Memory& mb, NameId origId,
-    NameId valId) {
+    NameId valId, bool alreadyEqualityCanonical) {
     assert(origId != 0 && valId != 0
         && "recordProcessedOr: both ids must be minted by the door path");
-    // The scope-name view is read by the canonicalization only, before the
-    // possible mint inside — no span outlives the mint (I-3).
-    const NameId canonId =
-        canonicalOrIdAtScope(mb, origId, mb.nameMap.decodeView(valId));
+    NameId canonId = 0;
+    if (alreadyEqualityCanonical) {
+        const unsigned strSlot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : scratchArenas().slotCount() - 1;
+        ScratchArena& strArena = scratchArenas().forSlot(strSlot);
+        ScratchScope canonScope(strArena);
+        const StrSpan origView = mb.nameMap.decodeView(origId);
+        const StrSpan key = canonicalOrProcessingForm(origView, strArena);
+        canonId = (key.ptr == origView.ptr && key.len == origView.len)
+            ? origId : mb.nameMap.encode(key);
+    } else {
+        // The scope-name view is read by the canonicalization only, before the
+        // possible mint inside — no span outlives the mint (I-3).
+        canonId = canonicalOrIdAtScope(mb, origId, mb.nameMap.decodeView(valId));
+    }
+    const bool lookupBuilt = mb.lbMemory.processedOrLookup.isBuilt();
+    const NameId prevCanon = lookupBuilt
+        ? mb.lbMemory.processedOrLookup.canonOfOriginal(valId, origId) : 0;
+    if (prevCanon == canonId && prevCanon != 0) {
+        return;
+    }
     mb.processedOrLedger.insertSorted(valId, packInt32Pair(canonId, origId),
         [](int64_t a, int64_t b) { return a < b; });
-    const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : genScratchArenas().slotCount() - 1;
-    indexCanonicalOrMarker(mb, origId, canonId, valId, genScratchArenas().forSlot(slot));
-
+    if (mb.lbMemory.canonicalUses.orLedgersBuilt) {
+        const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : genScratchArenas().slotCount() - 1;
+        indexCanonicalOrMarker(mb, origId, canonId, valId,
+            genScratchArenas().forSlot(slot), /*skipErase=*/lookupBuilt && prevCanon == 0);
+    }
+    if (lookupBuilt) {
+        mb.lbMemory.processedOrLookup.record(valId, origId, canonId);
+    }
 }
 
 /// @brief Drop one or statement's row from the processed-or ledger
@@ -180,6 +200,10 @@ void CaseLedger::clearProcessedOr(Memory& mb, NameId origId,
     NameId valId) {
     assert(origId != 0 && valId != 0
         && "clearProcessedOr: both ids must be minted");
+    if (mb.lbMemory.processedOrLookup.isBuilt()
+        && !mb.lbMemory.processedOrLookup.containsOriginal(valId, origId)) {
+        return;
+    }
     const int32_t row = mb.processedOrLedger.lookup(valId);
     if (row == 0) return;   // defined already-cleared state
     const int32_t n = mb.processedOrLedger.runLen(row);
@@ -193,16 +217,25 @@ void CaseLedger::clearProcessedOr(Memory& mb, NameId origId,
         (n > 0 ? n : 1) * static_cast<int32_t>(sizeof(int64_t)),
         static_cast<int32_t>(alignof(int64_t)))));
     int32_t keepN = 0;
+    NameId removedCanon = 0;
     for (int32_t j = 0; j < n; ++j) {
         const int64_t v = mb.processedOrLedger.valueAt(row, j);
-        if (ledgerOriginalId(v) != origId) keep[keepN++] = v;
+        if (ledgerOriginalId(v) != origId) {
+            keep[keepN++] = v;
+        } else {
+            removedCanon = ledgerCanonicalId(v);
+        }
     }
     if (keepN != n) {
         mb.processedOrLedger.assignSet(valId, keep, keepN);
+        if (mb.lbMemory.processedOrLookup.isBuilt() && removedCanon != 0) {
+            mb.lbMemory.processedOrLookup.erase(valId, origId, removedCanon);
+        }
     }
     gArena.popTo(mark);
-    mb.lbMemory.canonicalUses.processedOr.erase(packStatementKey(origId, valId), gArena);
-
+    if (mb.lbMemory.canonicalUses.orLedgersBuilt) {
+        mb.lbMemory.canonicalUses.processedOr.erase(packStatementKey(origId, valId), gArena);
+    }
 }
 
 /// @brief Re-key one scope's processed-or ledger rows to the
@@ -255,12 +288,12 @@ void CaseLedger::recanonicalizeProcessedOrLedger(Memory& mb,
         for (int32_t m = 0; m < members->size(); ++m)
             mb.lbMemory.canonicalUses.processedOr.forEach(valId, mb.nameMap.decodeView((*members)[m]),
                 [&](int64_t key) { selected.mint(Codec<StatementKey>::decode(key).orig); });
-        if (selected.empty()) return;
+        if (selected.empty()) {
+            gArena.popTo(mark);
+            return;
+        }
     }
 
-    int64_t* next = reinterpret_cast<int64_t*>(gArena.resolve(gArena.alloc(
-        n * static_cast<int32_t>(sizeof(int64_t)),
-        static_cast<int32_t>(alignof(int64_t)))));
     const unsigned sSlot = (gl::WorkerContext::coreId() >= 0)
         ? static_cast<unsigned>(gl::WorkerContext::coreId())
         : scratchArenas().slotCount() - 1;
@@ -272,16 +305,69 @@ void CaseLedger::recanonicalizeProcessedOrLedger(Memory& mb,
     const ScratchString vHold =
         ScratchString::copyFrom(strArena, vView.ptr, vView.len);
     const StrSpan vName(vHold);
+    if (members != nullptr) {
+        mb.lbMemory.processedOrLookup.ensureBuilt(mb.processedOrLedger);
+        struct ChangedOrRow { NameId origId, prevCanonId, canonId; };
+        PagedVector<ChangedOrRow> changedRows(&gArena, &selectionDirty);
+        TypedColdSet<NameId> changedOrigSet(&gArena, &selectionDirty);
+        for (int32_t si = 1; si <= selected.count(); ++si) {
+            const NameId origId = selected.keyAt(si);
+            const NameId prevCanonId = mb.lbMemory.processedOrLookup.canonOfOriginal(valId, origId);
+            if (prevCanonId == 0) continue;
+            const NameId canonId = canonicalOrIdAtScope(mb, origId, vName);
+            if (canonId != prevCanonId) {
+                changedRows.push_back(ChangedOrRow{ origId, prevCanonId, canonId });
+                changedOrigSet.mint(origId);
+            }
+        }
+        const int32_t k = changedRows.size();
+        if (k == 0) {
+            gArena.popTo(mark);
+            return;
+        }
+        int64_t* upd = reinterpret_cast<int64_t*>(gArena.resolve(gArena.alloc(
+            k * static_cast<int32_t>(sizeof(int64_t)),
+            static_cast<int32_t>(alignof(int64_t)))));
+        for (int32_t ci = 0; ci < k; ++ci) {
+            const ChangedOrRow& r = changedRows[ci];
+            indexCanonicalOrMarker(mb, r.origId, r.canonId, valId, gArena, /*skipErase=*/false);
+            mb.lbMemory.processedOrLookup.recanonicalize(valId, r.origId, r.prevCanonId, r.canonId);
+            upd[ci] = packInt32Pair(r.canonId, r.origId);
+        }
+        std::sort(upd, upd + k);
+        int64_t* next = reinterpret_cast<int64_t*>(gArena.resolve(gArena.alloc(
+            n * static_cast<int32_t>(sizeof(int64_t)),
+            static_cast<int32_t>(alignof(int64_t)))));
+        int32_t u = 0, outIdx = 0;
+        for (int32_t j = 0; j < n; ++j) {
+            const int64_t v = mb.processedOrLedger.valueAt(row, j);
+            if (changedOrigSet.lookup(ledgerOriginalId(v)) != 0) continue;
+            while (u < k && upd[u] < v) next[outIdx++] = upd[u++];
+            next[outIdx++] = v;
+        }
+        while (u < k) next[outIdx++] = upd[u++];
+        assert(outIdx == n && "recanonicalizeProcessedOrLedger: merged run length mismatch");
+        mb.processedOrLedger.assignSet(valId, next, n);
+        gArena.popTo(mark);
+        return;
+    }
+
+    int64_t* next = reinterpret_cast<int64_t*>(gArena.resolve(gArena.alloc(
+        n * static_cast<int32_t>(sizeof(int64_t)),
+        static_cast<int32_t>(alignof(int64_t)))));
     bool changed = false;
     for (int32_t j = 0; j < n; ++j) {
         const int64_t v = mb.processedOrLedger.valueAt(row, j);
         const NameId origId = ledgerOriginalId(v);
-        if (members != nullptr && selected.lookup(origId) == 0) { next[j] = v; continue; }
+        const NameId prevCanonId = ledgerCanonicalId(v);
         const NameId canonId = canonicalOrIdAtScope(mb, origId, vName);
         next[j] = packInt32Pair(canonId, origId);
-        if (canonId != ledgerCanonicalId(v)) {
+        if (canonId != prevCanonId) {
             changed = true;
             indexCanonicalOrMarker(mb, origId, canonId, valId, gArena);
+            if (mb.lbMemory.processedOrLookup.isBuilt()) {
+                mb.lbMemory.processedOrLookup.recanonicalize(valId, origId, prevCanonId, canonId);
+            }
         }
     }
     if (changed) {

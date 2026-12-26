@@ -41,8 +41,6 @@
 #include "../compiler/compilation_persistence.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../inference/hash_key_builder.hpp"
-#include "../inference/implication_multiplier.hpp"
-#include "../inference/binding_partitions.hpp"
 #include "../inference/hash_rule_index.hpp"
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
@@ -58,7 +56,6 @@
 #include "../logical_block/canonical_form_cache.hpp"
 #include "../logical_block/compact_canon_pair.hpp"
 #include "../logical_block/numeric_less.hpp"
-#include "../logical_block/hypo_scope_parse.hpp"
 #include "../logical_block/implication_subproof_outcome.hpp"
 #include "../logical_block/collected_record.hpp"
 #include "../logical_block/collected_arena.hpp"
@@ -67,8 +64,6 @@
 #include "../logical_block/rejection_record.hpp"
 #include "../logical_block/rejection_store.hpp"
 #include "../logical_block/scanned_token_runs.hpp"
-#include "../logical_block/equivalence_span_pair.hpp"
-#include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
@@ -96,6 +91,7 @@
 #include "../memory_infra/temporary_witness_store.hpp"
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -131,6 +127,8 @@ public:
 /// @param body Borrowed Memory interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param hashRuleInstaller Borrowed HashRuleInstaller interface or state; must outlive this component.
+/// @param implicationSubproofs Borrowed ImplicationSubproofs interface or state (the step-head reductio
+///        of a step block's setup); must outlive this component.
 /// @param inductionUsefulness Borrowed InductionUsefulness interface or state; must outlive this component.
 /// @param integrationProcessor Borrowed IntegrationProcessor interface or state; must outlive this component.
 /// @param lbStore Borrowed LbStore interface or state; must outlive this component.
@@ -143,25 +141,42 @@ public:
 /// @param theoremPublisher Borrowed TheoremPublisher interface or state; must outlive this component.
 /// @param theoremStore The theorem store `destroyGrid` releases with the grid; must outlive this component.
 /// @return None; construction binds the supplied references.
-ProofGridBuilder(AdmissionMemory& admissionMemory, const ce::AnchorInfo& anchorInfo, AnchorScopeQueries& anchorScopeQueries, LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, HashRuleInstaller& hashRuleInstaller, InductionUsefulness& inductionUsefulness, IntegrationProcessor& integrationProcessor, LbStore& lbStore, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, ScopeTypeResolver& scopeTypes, SimpleMapStore& simpleMapStore, StatementMemory& statementMemory, TheoremPublisher& theoremPublisher, TheoremStore& theoremStore);
+ProofGridBuilder(AdmissionMemory& admissionMemory, const ce::AnchorInfo& anchorInfo, AnchorScopeQueries& anchorScopeQueries, LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, HashRuleInstaller& hashRuleInstaller, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, IntegrationProcessor& integrationProcessor, LbStore& lbStore, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, ScopeTypeResolver& scopeTypes, SimpleMapStore& simpleMapStore, StatementMemory& statementMemory, TheoremPublisher& theoremPublisher, TheoremStore& theoremStore);
 
 public:
 // … no other prove() overloads …
 /// @brief The arguments a weak induction hypothesis on @p digit keeps fixed.
 ///
 /// @details
-/// Starts from the conjecture's digit arguments without @p digit and without
-/// @p freeDigits, then closes forward over the premise chain: an operator
-/// premise whose configured inputs are all fixed fixes its configured outputs.
-/// The head takes no part. A twin partner of @p digit is passed in
-/// @p freeDigits, so the hypothesis is universal in it and in every output it
-/// alone would have fixed (D-587).
+/// A value that changes with the induction variable is never fixed
+/// (D-1012). The varying arguments start
+/// as @p digit and @p freeDigits; over the operator premises of the chain
+/// (their configured inputs, combinable free `(1)` parameters via
+/// `ScopeTypeResolver::isFreeNumericParamSlot`, and outputs; the head takes no part)
+/// a premise with a varying driving slot makes its outputs vary, to a fixpoint. The fixed
+/// arguments are the conjecture's digit arguments that do not vary, closed
+/// forward: an operator premise whose driving slots are all fixed fixes
+/// its configured outputs, except an output that varies. A conflict is a
+/// premise whose driving slots are all fixed (in the fixed set or arguments
+/// of the anchor, D-1145) and whose output
+/// varies: it would fix a value that changes, so its non-anchor driving slots
+/// change too. The first conflict in chain order makes its driving slots that
+/// are not arguments of the anchor vary, and the computation repeats until no
+/// conflict is left. A premise whose driving slots are only partly fixed
+/// changes nothing.
+///
+/// Everything not fixed is universal in the hypothesis; that is sound,
+/// because the step block proves its goal for arbitrary values of every
+/// non-anchor argument it leaves universal. A twin partner of @p digit is
+/// passed in @p freeDigits, so the hypothesis is universal in it (D-587).
 ///
 /// @param theorem    The canonical compiled conjecture.
 /// @param digit      The induction variable.
 /// @param freeDigits Digit arguments the hypothesis leaves universal.
 /// @return The fixed arguments, ascending.
 /// @invariant Reads the compiled configuration only; writes nothing.
+/// @invariant No returned argument is @p digit, a member of @p freeDigits or
+///            an argument that varies with them.
 /// @see createAuxyImplication, twinInductionPartners.
 std::set<std::string>
             findImmutableArgs(const std::string& theorem,
@@ -284,8 +299,203 @@ std::vector<std::pair<std::string, std::string>> dropKnownTheorems(
         std::vector<std::string>& compiledConjectures,
         const std::vector<std::string>& provedTheorems) const;
 
+/// @brief Test whether a predicate name is an anonymous compiler-generated
+///        structural entity (`and`, `or`, `existence`, or `implication` followed
+///        by one or more ASCII digits).
+///
+/// @details
+/// Named predicates that merely share a prefix (for example `andGate`,
+/// `orGate`, or `order`) return `false` because at least one character after
+/// the prefix is not an ASCII digit. Used by `computeDefinitionDepth` so
+/// structural wrappers created by compilation do not inflate definition depth.
+///
+/// @param name Predicate name span to classify.
+/// @return `true` iff @p name equals `and`, `or`, `existence`, or `implication`
+///         followed solely by one or more ASCII digits.
+/// @invariant Pure; allocates nothing and mutates no state.
+/// @see computeDefinitionDepth, computeConjectureStratum.
+static bool isAnonymousStructuralEntity(StrSpan name);
+
+/// @brief Compute the named definition-dependency depth of a predicate.
+///
+/// @details
+/// Recursively walks `LogicalEntity::elements` inside @p definitions with
+/// memoization in @p memo and an active-call cycle guard. Primitives, atomic
+/// entities (`category == "atomic"`), and entities with empty `elements` return
+/// `0`. Anonymous structural entities
+/// (`isAnonymousStructuralEntity`) return the maximum depth of their body atoms
+/// (`+0`). Named defined predicates with non-empty `elements` return one plus
+/// the maximum depth of their body atoms (`+1`). Results that hit an active
+/// cycle return `0` on the back-edge and are not stored in @p memo so cyclic
+/// ancestors cannot poison unrelated entries.
+///
+/// @param predName    Predicate name span to measure.
+/// @param definitions Compiled definition registry (read-only).
+/// @param memo        Caller-owned depth cache shared across conjectures.
+/// @return Definition-dependency depth, strictly below `UINT16_MAX`.
+/// @invariant Read-only over @p definitions; asserts no depth overflow below
+///            `UINT16_MAX - 1`.
+/// @see isAnonymousStructuralEntity, computeConjectureStratum.
+static uint16_t computeDefinitionDepth(
+        StrSpan predName,
+        const CompiledDefinitionRegistry& definitions,
+        std::unordered_map<std::string, uint16_t>& memo);
+
+/// @brief Compute the activation stratum of a compiled conjecture.
+///
+/// @details
+/// Disintegrates @p conjecture into its premise chain and head, skips any
+/// premise matching @p anchorName, and returns the maximum
+/// `computeDefinitionDepth` across all remaining premises and the head.
+/// Because a conjecture's premise chain contains its parent blocks' premises,
+/// every premise-chain child has a stratum greater than or equal to its
+/// parent.
+///
+/// @param conjecture  Compiled canonical conjecture string.
+/// @param definitions Compiled definition registry (read-only).
+/// @param memo        Caller-owned depth cache passed to `computeDefinitionDepth`.
+/// @param anchorName  Optional batch anchor predicate name to skip (depth `0`).
+/// @return Maximum definition depth across non-anchor premises and head.
+/// @invariant Read-only over @p definitions.
+/// @see computeDefinitionDepth, prepareBatch.
+static uint16_t computeConjectureStratum(
+        const std::string& conjecture,
+        const CompiledDefinitionRegistry& definitions,
+        std::unordered_map<std::string, uint16_t>& memo,
+        StrSpan anchorName = StrSpan());
+
+/// @brief Minimum remaining proof bursts required per coalesced activation
+///        wave before definition-depth stratification parks any block.
+static constexpr int kMinBurstsPerStratum = 16;
+
+/// @brief Minimum active non-root, non-anchor block count required before
+///        definition-depth stratification activates.
+static constexpr std::size_t kMinStratifiedBlocks = 256;
+
+/// @brief Minimum inverse Herfindahl-Hirschman effective stratum count
+///        (`totalBlocks^2 / sum(waveCount^2)`) across coalesced waves required
+///        before definition-depth stratification activates.
+static constexpr std::size_t kMinEffectiveStrata = 6;
+
+/// @brief Minimum active block count targeted per coalesced activation wave so
+///        undersized strata merge with an adjacent wave instead of starving
+///        parallel workers.
+static constexpr std::size_t kMinStratumBlocks = 16;
+
+/// @brief Structural suitability thresholds for definition-depth
+///        stratification.
+///
+/// @details
+/// Production callers use `productionStratificationPolicy()`
+/// (`kMinStratifiedBlocks`, `kMinEffectiveStrata`, `kMinStratumBlocks`), the
+/// default argument of the functions below; unit tests may supply explicit
+/// thresholds to exercise small synthetic grids. The members have no default
+/// initializers: a default argument inside the enclosing class may not use
+/// them (GCC and Clang reject it).
+struct StratificationPolicy {
+    std::size_t minStratifiedBlocks;
+    std::size_t minEffectiveStrata;
+    std::size_t minStratumBlocks;
+};
+
+/// @brief The thresholds of production batches.
+///
+/// @return `kMinStratifiedBlocks`, `kMinEffectiveStrata` and
+///         `kMinStratumBlocks`.
+/// @see StratificationPolicy, selectStratificationLevels, prepareBatch.
+static constexpr StratificationPolicy productionStratificationPolicy() {
+    return { kMinStratifiedBlocks, kMinEffectiveStrata, kMinStratumBlocks };
+}
+
+/// @brief Classification produced by `selectStratificationLevels`.
+enum class StratificationDecision : uint8_t {
+    Trivial,
+    Selected,
+    SkippedSmallGrid,
+    SkippedLowBalance,
+    SkippedBudget
+};
+
+/// @brief Diagnostic summary returned by `selectStratificationLevels`.
+struct StratificationSummary {
+    StratificationDecision decision = StratificationDecision::Trivial;
+    std::size_t totalBlocks = 0;
+    std::size_t rawStrata = 0;
+    std::size_t coalescedWaves = 0;
+    uint64_t sumSquaredWaveSizes = 0;
+    int64_t requiredBursts = 0;
+};
+
+/// @brief Coalesce undersized strata and decide whether a batch's definition-
+///        depth distribution is suitable for stratified block activation.
+///
+/// @details
+/// Groups @p blockStrata by ascending stratum value. When fewer than two raw
+/// strata exist, clears @p stratumLevelsOut and returns
+/// `StratificationDecision::Trivial`. Otherwise walks the ascending raw strata,
+/// accumulating consecutive counts until a wave holds at least
+/// `policy.minStratumBlocks` blocks and emitting its highest stratum as the
+/// wave upper bound; any trailing remainder below `policy.minStratumBlocks` is
+/// absorbed into the previous wave (updating its upper bound to the maximum
+/// stratum so every parked block wakes by the final wave) or emitted as a sole
+/// wave when no earlier wave exists.
+///
+/// Stratification is accepted (`StratificationDecision::Selected`) iff
+/// `totalBlocks >= policy.minStratifiedBlocks`, at least two coalesced waves
+/// exist, the exact integer effective stratum count satisfies
+/// `(totalBlocks^2) / sum(waveCount^2) >= policy.minEffectiveStrata`, and
+/// `availableProofBursts >= coalescedWaves * kMinBurstsPerStratum`. On any skip
+/// decision, @p stratumLevelsOut is left empty so the batch runs unstratified
+/// and leaves rolling mail-history eligibility (`I-161`) unaffected.
+///
+/// @param blockStrata          Activation strata of active non-root,
+///                             non-anchor, non-successorCase logical blocks.
+/// @param availableProofBursts Nonnegative Phase-2 proof burst budget.
+/// @param stratumLevelsOut     Cleared on entry; populated with sorted unique
+///                             coalesced wave upper bounds iff selected.
+/// @param policy               Structural suitability and coalescing
+///                             thresholds (defaults to production values).
+/// @return Summary recording the decision, raw/coalesced counts, wave-size
+///         sum of squares, and burst requirement.
+/// @invariant Pure and deterministic: performs no I/O and mutates no grid
+///            state. Asserts `availableProofBursts >= 0`,
+///            `policy.minEffectiveStrata >= 2`, `policy.minStratumBlocks >= 1`,
+///            and `blockStrata.size() <= UINT32_MAX`. When returning
+///            `Selected`, `stratumLevelsOut.size() >= 2` and
+///            `stratumLevelsOut.back()` equals the maximum stratum in
+///            @p blockStrata.
+/// @see prepareBatch, parkHigherStrata, Prover::maybeAdvanceStratum.
+static StratificationSummary selectStratificationLevels(
+    const std::vector<uint16_t>& blockStrata,
+    int availableProofBursts,
+    std::vector<uint16_t>& stratumLevelsOut,
+    const StratificationPolicy& policy = productionStratificationPolicy());
+
+/// @brief Park active non-root, non-anchor blocks strictly above the lowest
+///        stratum in @p stratumLevels.
+///
+/// @details
+/// For every live, active block in `permanentBodies` other than the root
+/// sentinel and the batch anchor, asserts `activationStratum != UINT16_MAX`
+/// and, when `activationStratum > stratumLevels[0]`, sets `isActive = false`,
+/// `pendingStratumActivation = true`, and records `stratumActivationBurst =
+/// proofBurstNumber` so `Prover::maybeAdvanceStratum` converts the field to
+/// the exact count of bursts spent parked on wake. Logs `[STRATUM] init` to
+/// `diagnosticsLog()` and `std::cout`.
+///
+/// @param stratumLevels    Sorted unique activation wave upper bounds (must
+///                         contain at least two entries).
+/// @param proofBurstNumber Batch proof-burst counter at the moment of parking
+///                         (`0` at grid build, or `preIterations` after
+///                         warm-up); must be nonnegative.
+/// @return Number of blocks newly parked.
+/// @invariant Runs single-threaded before Phase 2; never touches zero blocks
+///            or already-inactive blocks.
+/// @see prepareBatch, Prover::maybeAdvanceStratum.
+std::size_t parkHigherStrata(const std::vector<uint16_t>& stratumLevels, int proofBurstNumber);
+
 /// @brief Register compiled conjectures and prepare their logical-block grid.
-/// @details Preserves mirror generation, registration, anchor preprocessing and startup mail order. The conjecture vector and raw-to-compiled map remain caller-owned at their original lifetimes. The conjectures arrive compiled (`StructuralCompiler::compileConjecture`, called by `Prover::analyzeExpressions`): every premise and head a simple, possibly negated, atom; `canonicalConjecture` asserts it.
+/// @details Preserves mirror generation, registration, anchor preprocessing and startup mail order. The conjecture vector and raw-to-compiled map remain caller-owned at their original lifetimes. The conjectures arrive compiled (`StructuralCompiler::compileConjecture`, called by `Prover::analyzeExpressions`): every premise and head a simple, possibly negated, atom; `canonicalConjecture` asserts it. When @p enableStratification is true outside compressor and incubator modes, assigns each non-root, non-anchor block the minimum definition-depth stratum of the conjectures sharing it and invokes `selectStratificationLevels` with @p stratificationPolicy to coalesce undersized strata and check grid size, effective-strata balance, and burst budget; when selected, records the coalesced wave upper bounds in @p stratumLevelsOut and forces `rollingMailHistoryEnabled = false` so full mail history is preserved, and otherwise logs `[STRATUM] skipped` (for non-trivial multi-stratum grids) and leaves @p stratumLevelsOut empty. Parks higher-stratum blocks immediately when @p parkImmediately is true; otherwise leaves all blocks active so warm-up bursts run before `parkHigherStrata`.
 /// @param filteredConjectures Surviving conjectures, compiled, extended with distinct mirrors.
 /// @param rawToCompiled Caller-owned mapping from a compiled conjecture to its canonical spelling where the two differ.
 /// @param orTheoremBuilder Mirror construction operation.
@@ -293,8 +503,13 @@ std::vector<std::pair<std::string, std::string>> dropKnownTheorems(
 /// @param blockMailProcessor Ancestor-routing operation.
 /// @param dormantLogicBlocksAtGridBuild Dormant-block observation count.
 /// @param rollingMailHistoryEnabled Existing retention-policy result.
+/// @param stratumLevelsOut Sorted unique coalesced activation wave upper bounds across active non-root, non-anchor blocks (empty when stratification does not apply, is disabled, or is skipped by `selectStratificationLevels`).
+/// @param availableProofBursts Nonnegative Phase-2 proof burst budget for this batch; defaults to `INT_MAX` for callers without a stage limit.
+/// @param enableStratification When `false`, skips definition-depth parking (used by callers running intermittent compression and conjecture filtering over the whole batch). Defaults to `true`.
+/// @param parkImmediately When `true`, parks higher-stratum blocks inside `buildGrid()`; when `false`, records `stratumLevelsOut` and disables rolling mail retirement so the caller can park after warm-up via `parkHigherStrata`. Defaults to `true`.
+/// @param stratificationPolicy Structural suitability and coalescing thresholds forwarded to `selectStratificationLevels`. Defaults to production values.
 /// @return No value.
-void prepareBatch(std::vector<std::string>& filteredConjectures, std::unordered_map<std::string, std::string>& rawToCompiled, OrTheoremBuilder& orTheoremBuilder, Dependencies& globalDependencies, BlockMailProcessor& blockMailProcessor, int& dormantLogicBlocksAtGridBuild, bool& rollingMailHistoryEnabled);
+void prepareBatch(std::vector<std::string>& filteredConjectures, std::unordered_map<std::string, std::string>& rawToCompiled, OrTheoremBuilder& orTheoremBuilder, Dependencies& globalDependencies, BlockMailProcessor& blockMailProcessor, int& dormantLogicBlocksAtGridBuild, bool& rollingMailHistoryEnabled, std::vector<uint16_t>& stratumLevelsOut, int availableProofBursts = INT_MAX, bool enableStratification = true, bool parkImmediately = true, const StratificationPolicy& stratificationPolicy = productionStratificationPolicy());
 
 private:
 
@@ -375,15 +590,17 @@ public:
 /// @details
 /// A digit is a number at a slot whose configured definition set is `(1)`,
 /// an element of N: the conjecture's own element variables and the anchor's
-/// constants. The demand serves only the lemma's input values (maintainer,
-/// 2026-10-08): a digit is allowed when it fills a configured input slot
-/// (`CoreExpressionConfig::inputIndices`) of a non-anchor premise or of the
-/// head; every other digit is refused. `rec` is never a lemma digit and is
-/// refused by `hasOnlyInductionDigits` itself; sets and operators are no
-/// digits and pass. A premise or head without a configuration contributes
-/// nothing. For G3 (`coprime(a,b) -> bez1(a,b)`) the inputs are a and b,
-/// and zero (a parameter of `coprime`), one (a parameter of `bez1`) and two
-/// (in the anchor only) are refused.
+/// constants. The demand serves only the lemma's input values and combinable
+/// free numeric parameter slots: a digit is allowed when it fills a configured
+/// input slot (`CoreExpressionConfig::inputIndices`) or a combinable free `(1)`
+/// parameter slot (`ScopeTypeResolver::isFreeNumericParamSlot`) of a
+/// non-anchor premise or of the head; every other digit is refused. `rec` is
+/// never a lemma digit and is refused by `hasOnlyInductionDigits` itself; sets
+/// and operators are no digits and pass. A premise or head without a
+/// configuration contributes nothing. For G3 (`coprime(a,b) -> bez1(a,b)`) the
+/// inputs are a and b, and zero (a non-combinable parameter of `coprime`), one
+/// (a non-combinable parameter of `bez1`) and two (in the anchor only) are
+/// refused.
 ///
 /// @param premises The conjecture's premise chain, the anchor premise
 ///                 included (compiled form).
@@ -433,6 +650,50 @@ int32_t inductionParameterDigits(const std::vector<std::string>& premises,
 bool strongInductionEligible(const std::vector<std::string>& premises,
             const std::string& head, StrSpan variable,
             const StrSpan* inductionVariables, int32_t inductionVariableCount) const;
+
+/// @brief One predecessor-transfer lookup pattern.
+/// @details Holds the required current and predecessor facts and the target.
+/// A second pattern can reuse a value of an identical known application.
+struct WeakTransferCheck {
+    std::vector<std::string> extraPremises;
+    std::vector<std::string> currentCalculations;
+    std::vector<std::string> reusedPremises;
+    std::string reusedTarget;
+    bool reusesPredecessorRelation = false;
+    std::string target;
+    std::string guard;
+};
+
+/// @brief Form the predecessor-transfer requests for one weak-induction digit.
+///
+/// @details Follow uniquely determined operator outputs from the digit and
+/// select positive named compound properties of those values or the digit.
+/// Each property keeps the independently given parameters of its original
+/// premise. Its transfer starts with a fresh predecessor and reconstructs
+/// the prerequisite calculations, in binding order.
+///
+/// @param premises The compiled premise chain, starting at the batch anchor.
+/// @param variable The otherwise eligible weak-induction digit.
+/// @return The distinct transfer requests in original guard order.
+/// @invariant Each request has a single fresh name per predecessor value.
+/// @see recordTheoremSeeding, strongInductionEligible.
+std::vector<WeakTransferCheck> weakTransferChecks(
+    const std::vector<std::string>& premises, StrSpan variable) const;
+
+/// @brief Check whether an ordinary row supplies the transfer.
+///
+/// @details Match complete atoms in any premise order with one consistent
+/// injective renaming. Unused surrounding context is optional.
+///
+/// @param current The waiting conjecture's premises, starting with the anchor.
+/// @param transfer The property pattern and supporting calculations.
+/// @param premises The existing candidate's premises, starting with the anchor.
+/// @param head The existing candidate's conclusion.
+/// @return Whether the candidate supplies the requested transfer.
+/// @invariant Reads only compiled atoms and the supplied transfer pattern.
+/// @see weakTransferChecks, planWeakTransfers.
+static bool matchesWeakTransfer(const std::vector<std::string>& current, const WeakTransferCheck& transfer,
+    const std::vector<std::string>& premises, StrSpan head);
 
 /// @brief Whether a lemma's premises stay the same when two of its strong
 ///        candidates are exchanged (D-595).
@@ -485,6 +746,56 @@ void addTheoremToMemory(const std::string& expr,
             bool proved,
             Dependencies& dependencyTable);
 
+/// @brief Register and seed a complete ordinary conjecture pool on this thread.
+///
+/// @details Shares the production checker-role prepass. All rows retain their
+/// ordinary seed work and proof routes permitted by that role.
+///
+/// @param conjectures The compiled, canonical ordinary rows.
+/// @param memory The block below which their premise chains begin.
+/// @param iteration The seed iteration.
+/// @param dependencyTable The batch's dependency records.
+/// @return Nothing.
+/// @invariant All rows of this call participate in the checker lookup.
+/// @see addTheoremToMemory, prepareBatch.
+void addTheoremsToMemory(const std::vector<std::string>& conjectures, Memory& memory, int iteration,
+    Dependencies& dependencyTable);
+
+
+/// @brief Record one ordinary conjecture's seed tasks on its own.
+///
+/// @details A one-row pool has the same checker-role lookup as a batch.
+///
+/// @param expr The compiled canonical conjecture.
+/// @param memory The block below which its premise chain begins.
+/// @param iteration The seed iteration.
+/// @param proved Must be false for conjecture registration.
+/// @param dependencyTable The batch's dependency records.
+/// @return Nothing.
+/// @invariant Records tasks without running them.
+/// @see addTheoremsToMemory, runRecordedSeeding.
+void recordTheoremSeeding(const std::string& expr, Memory& memory, int iteration, bool proved,
+    Dependencies& dependencyTable);
+
+private:
+struct WeakTransferRowPlan {
+    bool checker = false;
+    std::map<std::string, std::vector<WeakTransferGuard>> digits;
+};
+
+/// @brief Plan existing checker roles and their matched weak guards.
+///
+/// @details Index positive property heads and gather matching ordinary rows
+/// before either induction kind is registered.
+///
+/// @param conjectures Canonically compiled ordinary batch rows.
+/// @param dependencies Receives batch-local checker identities.
+/// @return One row plan per conjecture, in input order.
+/// @invariant Registers no proof work.
+/// @see matchesWeakTransfer, recordTheoremSeeding.
+std::vector<WeakTransferRowPlan> planWeakTransfers(const std::vector<std::string>& conjectures,
+    Dependencies& dependencies);
+
 /// @brief Create a conjecture's blocks and record their seed work.
 ///
 /// @details
@@ -504,25 +815,49 @@ void addTheoremToMemory(const std::string& expr,
 /// D-795), which gets no triad, weak
 /// or strong, and a `[induction slot]` line in the run diagnostics log.
 ///
-/// @param expr            The conjecture (compiled, canonical).
-/// @param memory          The block the premise chain starts below (the root).
-/// @param iteration       Iteration stamped on the seeded statements.
-/// @param proved          Must be false: registration accepts conjectures only.
-/// @param dependencyTable The batch's dependency table.
+/// @param expr               The conjecture (compiled, canonical).
+/// @param memory             The block the premise chain starts below (the root).
+/// @param iteration          Iteration stamped on the seeded statements.
+/// @param proved             Must be false: registration accepts conjectures only.
+/// @param dependencyTable    The batch's dependency table.
+/// @param transferPlan       Checker role and weak guard matches in this pool.
+/// @param conjectureStratum  Definition-depth stratum minimized onto every non-root,
+///                           non-anchor block created or visited for @p expr.
 /// @return Nothing.
-/// @invariant Writes no block other than by creating it; reads no seeded state.
-/// @see runRecordedSeeding, addTheoremToMemory, prepareBatch.
+/// @invariant Writes no block other than by creating it or minimizing `activationStratum`; reads no seeded state.
+/// @see runRecordedSeeding, addTheoremToMemory, prepareBatch, computeConjectureStratum.
 void recordTheoremSeeding(const std::string& expr,
             Memory& memory,
             int iteration,
             bool proved,
-            Dependencies& dependencyTable);
+            Dependencies& dependencyTable, const WeakTransferRowPlan& transferPlan,
+            uint16_t conjectureStratum = 0);
+
+public:
+/// @brief Whether a premise block has at least one direct-proof child block
+///        (another conjecture extends its premise chain).
+///
+/// @details
+/// Queries `simpleMapStore.anyChild` for a child whose `directProofBlock` flag
+/// is set. The query reads only the frozen routing edges and shell flag after
+/// all conjectures of the batch have been registered, so it is thread-safe,
+/// non-recursive, allocates nothing, and never accesses deloadable per-block
+/// arenas. Used during recorded seeding to keep head-only fixed-constant copy
+/// axioms off shared premise blocks (D-1204).
+///
+/// @param block The premise block to inspect (asserted non-null).
+/// @return True iff at least one child edge reaches a `directProofBlock`.
+/// @invariant Pure read over `simpleMapStore` and child `Memory::directProofBlock`.
+/// @see recordTheoremSeeding, runRecordedSeeding.
+bool premiseBlockIsShared(const Memory* block) const;
 
 /// @brief Run the recorded seed work, then publish the directly proved
 ///        conjectures.
 ///
 /// @details
-/// With @p workerSlots 0 the tasks run on the calling thread in recorded
+/// First caches `Memory::sharedPremiseBlock` single-threaded for every
+/// `directProofBlock` in `permanentBodies` via `premiseBlockIsShared`, before
+/// any seed tasks run. With @p workerSlots 0 the tasks run on the calling thread in recorded
 /// order. Otherwise `runBlockTasksInOrder` runs them on worker slots
 /// `0 .. workerSlots-1`, every block's tasks in recorded order, and releases
 /// the slot's scratch after each task (every staging window closed inside the
@@ -695,16 +1030,24 @@ public:
 ///
 /// @details
 /// For each LB whose ancestor chain reaches the batch anchor LB, the pass
-/// collects every argument cited by the chain's exprKeys (the trace) and
-/// x-copies exactly the anchor's `(1)`-typed slots whose value appears in
-/// that trace: slot value `6` becomes `x6`, minted into the LB's
-/// `intAxedVariables`. The x-copy is the anchor-premise completion for
-/// rules whose element arguments collide with anchor slot values (the
-/// element-vs-anchor-slot collision, I-36 family); the minted axed set
-/// makes the containment checks — the `addExprToMemoryBlock` prologue,
-/// the `addStatement` door, and the orbit-commit refusal — drop every
-/// DERIVED x-citing deposit, so the copies never breed x-facts. The
-/// statement write is direct — deliberately bypassing those doors.
+/// collects two trace sets: `ownTraceVariables` (every argument cited by the
+/// chain's `exprKey`s plus hypothetical assumption arguments from the LB's own
+/// queued goals `intToBeProved` via `collectGoalAssumptionArgs`) and
+/// `doorTraceVariables` (every argument in `ownTraceVariables` plus
+/// hypothetical assumption arguments from ancestor LBs' queued goals).
+/// `ownTraceVariables` determines which `(1)`-typed slots are x-copied in this
+/// LB's own copied-anchor statement (preventing both ancestor-goal leakage and
+/// unnecessary copies on `atomic` or `existence` goals), while
+/// `doorTraceVariables` mints `intAxedVariables` (slot value `6` becomes `x6`)
+/// so every descendant's armed door stays a superset of every ancestor's
+/// copied anchor (D-272, D-788, D-1106).
+/// The x-copy is the anchor-premise completion for rules whose element
+/// arguments collide with anchor slot values (the element-vs-anchor-slot
+/// collision, I-36 family); the minted axed set makes the containment checks —
+/// the `addExprToMemoryBlock` prologue, the `addStatement` door, and the
+/// orbit-commit refusal — drop every DERIVED x-citing deposit, so the copies
+/// never breed x-facts. The statement write is direct — deliberately bypassing
+/// those doors.
 ///
 /// Recursion subtrees (D-272,
 /// I-188): a block-#1 root whose goal (the
@@ -799,8 +1142,9 @@ void registerAxedAnchor(Memory& mb, const std::string& anchorExprKey,
 /// to the value `1` (the element-versus-anchor-slot collision, I-36
 /// family). A compressor node holds no copy, because a later batch must
 /// redo every step a compressor node takes (D-718); dropping a conjecture
-/// is no such step (D-757). The goal does not count,
-/// as in the main prover, where the goal is no key of the trace.
+/// is no such step (D-757). The goal does not count; unlike `prehandleAnchor`
+/// in the main prover (which also traces hypothetical assumptions from queued
+/// goals via `collectGoalAssumptionArgs`), check blocks trace facts only.
 ///
 /// @param block The check block, seeded with its facts and goal; a root
 ///        block.
@@ -840,6 +1184,38 @@ void handleCheckBlockAnchor(Memory& block, const std::vector<std::string>& facts
 bool goalCitesSlotValueAsArgument(const std::string& goal,
     const std::set<std::string>& slotValues) const;
 
+/// @brief Collect anchor-bound argument names appearing inside hypothetical
+///        assumptions opened when proving @p goal, iteratively without
+///        leaking local bound variables.
+///
+/// @details
+/// Uses an iterative worklist over positive simple atoms (`compiledEntity`):
+/// - `"atomic"` and `"existence"` goals open no hypothetical sub-premises and
+///   contribute nothing.
+/// - `"and"` pushes each positive simple conjunct onto the worklist with
+///   substituted parameters.
+/// - `"implication"` inserts substituted formal-parameter arguments of all
+///   premises (`elements[0 .. size - 2]`) into @p out and pushes a positive
+///   simple conclusion (`elements.back()`) onto the worklist.
+/// - `"or"` inserts substituted formal-parameter arguments of every disjunct
+///   into @p out (hypothetical premises assumed negated under OR-integration).
+/// Local bound variables absent from the enclosing `LogicalEntity` signature
+/// map to empty strings so they never alias outer anchor slot indices.
+///
+/// @param goal Queued goal text from `intToBeProved`.
+/// @param out Set receiving every collected outer-bound assumption argument
+///            (cumulative; caller clears if a fresh set is desired).
+/// @return Nothing.
+/// @invariant @p goal is non-empty, every reached positive simple entity
+///            resolves in `definitions.compiledEntity`, `"and"` /
+///            `"implication"` elements are non-empty simple expressions,
+///            expansion is acyclic (asserts per-path depth at most `128`,
+///            with `(name, actualArgs)` state deduplication), and signature
+///            arities match actual argument counts (all asserted).
+/// @see prehandleAnchor, goalCitesSlotValueAsArgument.
+void collectGoalAssumptionArgs(const std::string& goal,
+    std::set<std::string>& out) const;
+
 public:
 /// @brief Tear down the LB grid at batch end — delete every child Memory and
 ///        reset the root's grid links. See the declaration for the full
@@ -862,6 +1238,7 @@ LogicBlockIdentity& blockIdentity;
 Memory& body;
 const CompiledDefinitionRegistry& definitions;
 HashRuleInstaller& hashRuleInstaller;
+ImplicationSubproofs& implicationSubproofs;
 InductionUsefulness& inductionUsefulness;
 IntegrationProcessor& integrationProcessor;
 LbStore& lbStore;
@@ -887,6 +1264,7 @@ struct DirectTheorem {
     bool known = false;
 };
 std::vector<DirectTheorem> directTheorems;
+Dependencies* transferDependencies = nullptr;
 // The test value of `buildEvictionReserveBytes`, or negative for the default.
 int64_t buildEvictionReserveOverride_ = -1;
 // Blocks `evictBuiltBlock` moved to the SSD (seed workers count at once).

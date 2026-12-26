@@ -216,6 +216,7 @@ std::string compileDefinition(gl::tests::ProverFixture& ea, const std::string& n
     config.arity = arity;
     config.definition = body;
     gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions)[name] = config;
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     return ea.structuralCompiler.compileExpression(config.signature);
 }
 
@@ -763,6 +764,7 @@ TEST(or_theorem_construction, premint_nested_or_flattens_and_reuses_child) {
     std::vector<std::string> leaves;
     const auto pit = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).find(parent);
     ASSERT_TRUE(pit != gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).end());
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     ea.orRuleCompiler.flattenRegistryOrLeaves(pit->second, leaves);
     ASSERT_EQ(static_cast<int>(leaves.size()), 3);
     ASSERT_TRUE(leaves[0] == "(zzgamma[u_1])");
@@ -991,4 +993,100 @@ TEST(or_theorem_construction, negated_premise_binding_a_shared_variable_builds_i
         "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
         "(>[7]!(inSequence[1,7,3])(=[2,7])))";
     ASSERT_TRUE(ea.orTheoremBuilder.headSwitchOne(alone).empty());
+}
+
+TEST(or_theorem_construction, in_run_seam_leaves_unrelated_deactivation_sweep_owed_untouched_without_companion_retirement) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string plain =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[9](in[9,1])(preorder[1,4,2,9])))";
+    ASSERT_TRUE(ea.orTheoremBuilder.headSwitchOne(plain).empty());
+
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(plain, "single chapter proof", "-1", "-1"));
+    ea.deactivationSweepOwed = true;
+
+    ea.orTheoremBuilder.constructOrTheoremsInRun();
+    ASSERT_TRUE(ea.deactivationSweepOwed);
+}
+
+// A theorem whose negated premise stands before a plain premise and its
+// straightened head-switched mirror share one canonical pair key, so in-run
+// construction builds only one OR theorem (D-1195).
+// A negated-head theorem whose head switch removes its only negated premise
+// is handled without asserting.
+TEST(or_theorem_construction, construct_or_theorems_in_run_dedups_swapped_disjuncts_with_reordered_premises) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string unstraightened =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7]!(=[6,7])(>[](preorder[1,4,6,7])(preorder[1,4,2,7]))))";
+    const std::string straightenedMirror = ea.orTheoremBuilder.headSwitchOne(unstraightened);
+    ASSERT_TRUE(!straightenedMirror.empty());
+    ASSERT_TRUE(ea.orTheoremBuilder.headSwitchOne(straightenedMirror) != unstraightened);
+
+    const std::string negatedHead =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[9](in[9,1])(>[]!(=[9,2])!(preorder[1,4,2,9]))))";
+    ASSERT_TRUE(!ea.orTheoremBuilder.headSwitchOne(negatedHead).empty());
+
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(unstraightened, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(straightenedMirror, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(negatedHead, "single chapter proof", "-1", "-1"));
+
+    ea.orTheoremBuilder.constructOrTheoremsInRun();
+
+    int orCount = 0;
+    for (const auto& row : ea.globalTheoremList) {
+        if (std::get<1>(row) == "or theorem") ++orCount;
+    }
+    ASSERT_EQ(orCount, 2);
+}
+
+// Regression test for B-1: when a theorem has a negated head and at least two
+// negated premises, `headSwitchOne` moves the un-negated old head to the end,
+// behind the remaining negated premise, so the companion is NOT straightened.
+// `constructOrTheoremsFromPairs` must straighten both sides before forming
+// `pairKey` so `{thm, comp}` and `{comp, thm}` deduplicate to one OR theorem.
+TEST(or_theorem_construction, negated_head_with_two_negated_premises_dedups_both_sides) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string thm =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[9](in[9,1])(>[10](in[10,1])"
+        "(>[]!(preorder[1,4,9,10])(>[]!(=[9,10])!(preorder[1,4,10,9]))))))";
+    const std::string comp = ea.orTheoremBuilder.headSwitchOne(thm);
+    ASSERT_TRUE(!comp.empty());
+    // Confirm `comp` keeps `!preorder[1,4,9,10]` before positive `preorder[1,4,10,9]`.
+    ASSERT_TRUE(comp.find("!(preorder[1,4,9,10])") < comp.find("(preorder[1,4,10,9])"));
+
+    // Post-run `constructOrTheoremsFromPairs` must treat `{thm, comp}` and `{comp, thm}` identically.
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(thm, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(comp, "single chapter proof", "-1", "-1"));
+    ea.orPairsFromHeadSwitch.push_back({thm, comp});
+    ea.orPairsFromHeadSwitch.push_back({comp, thm});
+    std::set<std::string> consumed;
+    const std::vector<std::string> ors = ea.orTheoremBuilder.constructOrTheoremsFromPairs(consumed);
+    ASSERT_EQ(static_cast<int>(ors.size()), 1);
+    ASSERT_EQ(static_cast<int>(consumed.size()), 2);
+}
+
+TEST(or_theorem_construction, filter_unsaved_or_theorems_skips_saved_in_run_and_duplicates) {
+    const std::vector<std::string> orTheorems = {
+        "or_in_run_saved",
+        "or_new_post",
+        "or_new_post",
+        "or_in_external",
+        "or_second_new"
+    };
+    const std::vector<std::string> survivingTheorems = {
+        "plain_thm",
+        "or_in_run_saved",
+        "or_in_external"
+    };
+    const std::unordered_set<std::string> survivingExternals = {
+        "or_in_external"
+    };
+    const std::vector<std::string> unsaved =
+        gl::OrTheoremBuilder::filterUnsavedOrTheorems(
+            orTheorems, survivingTheorems, survivingExternals);
+    ASSERT_EQ(unsaved, (std::vector<std::string>{
+        "or_new_post", "or_in_external", "or_second_new" }));
 }

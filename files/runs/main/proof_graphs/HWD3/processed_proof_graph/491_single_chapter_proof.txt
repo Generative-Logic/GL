@@ -1,0 +1,141 @@
+(fold[N,s,+,+,f,i0,y,c])	main	implication	(>[M](interval[N,+,i0,y,M])(>[g](fXY[g,M,N])(>[](implication58[i0,f,g])(>[](in2[y,c,g])(>[](implication59[M,s,g,f,+])(fold[N,s,+,+,f,i0,y,c]))))))	main	(fXY[h,X,N])	main	(implication58[i0,f,h])	main	(implication59[X,s,h,f,+])	main	(in2[y,c,h])	main	(interval[N,+,i0,y,X])	main
+(implication59[X,s,h,f,+])	main	validity name	(in2[t,u,h])	main_boundary_(implication59[X,s,h,f,+])
+(implication58[i0,f,h])	main	validity name	(in2[i0,y₁,h])	main_boundary_(implication58[i0,f,h])
+(>[M](interval[N,+,i0,y,M])(>[g](fXY[g,M,N])(>[](implication58[i0,f,g])(>[](in2[y,c,g])(>[](implication59[M,s,g,f,+])(fold[N,s,+,+,f,i0,y,c]))))))	main	expansion	(implication67[N,+,i0,y,f,c,s,+])	main
+(implication67[N,+,i0,y,f,c,s,+])	main	reformulation for integration flattened	(fold[N,s,+,+,f,i0,y,c])_integration_goal	main
+(in2[y,c,h])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,ã,f̃,g̃](appendToSequence[ñ,ã,f̃,g̃])(in2[ñ,ã,g̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(appendToSequence[y,c,f₁,h])	main
+(in2[i0,y₁,h])	main_boundary_(implication58[i0,f,h])	implication	(>[x̃,ỹ](or13[x̃,ỹ,f₁,y,c])(in2[x̃,ỹ,h]))	main	(or13[i0,y₁,f₁,y,c])	main_boundary_(implication58[i0,f,h])
+(or13[i0,y₁,f₁,y,c])	main_boundary_(implication58[i0,f,h])	or branch proven	(in2[i0,y₁,f₁])	main_boundary_(implication58[i0,f,h])_boundary_orint_(or13[i0,y₁,f₁,y,c])_((in2[i0,y₁,f₁]))
+(in2[i0,y₁,f₁])	main_boundary_(implication58[i0,f,h])_boundary_orint_(or13[i0,y₁,f₁,y,c])_((in2[i0,y₁,f₁]))	zoom in	(in2[i0,y₁,f₁])	main_boundary_(implication58[i0,f,h])
+(in2[i0,y₁,f₁])	main_boundary_(implication58[i0,f,h])	implication	(>[ỹ](in2[i0,ỹ,f])(in2[i0,ỹ,f₁]))	main	(in2[i0,y₁,f])	main_boundary_(implication58[i0,f,h])
+(in2[i0,y₁,f])	main_boundary_(implication58[i0,f,h])	premise element	(>[y₁](in2[i0,y₁,f])(in2[i0,y₁,h]))_integration_goal	main
+(>[y₁](in2[i0,y₁,f])(in2[i0,y₁,h]))_integration_goal	main	expansion for integration	(implication58[i0,f,h])_integration_goal	main
+(in2[t,u,h])	main_boundary_(implication59[X,s,h,f,+])	equality1	(in2[t,z₁,h])	main_boundary_(implication59[X,s,h,f,+])	(=[z₁,u])	main_boundary_(implication59[X,s,h,f,+])
+(=[z₁,u])	main_boundary_(implication59[X,s,h,f,+])	or convergence	(or13[t,z₁,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])	(=[z₁,u])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(=[z₁,u])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))
+(=[z₁,u])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	implication	(>[ã](in[ã,N])(>[b̃](in[b̃,N])(>[c̃](in3[ã,b̃,c̃,+])(>[d̃](in3[ã,b̃,d̃,+])(=[c̃,d̃])))))	main	(in3[z,b,z₁,+])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(in3[z,b,u,+])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(in[z,N])	main	(in[b,N])	main_boundary_(implication59[X,s,h,f,+])
+(in3[z,b,z₁,+])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	equality1	(in3[z,p,c,+])	main	(=[p,b])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(=[c,z₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[p,b])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	implication	(>[x̃](in[x̃,Y])(>[ỹ](in2[x̃,ỹ,f₁])(>[z̃](in2[x̃,z̃,f₁])(=[ỹ,z̃]))))	main	(in2[x₁,p,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(in2[x₁,b,f₁])	main_boundary_(implication59[X,s,h,f,+])	(in[x₁,Y])	main_boundary_(implication59[X,s,h,f,+])
+(in2[x₁,p,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	equality1	(in2[x,p,f₁])	main	(=[x,x₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[x,x₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	implication	(>[ỹ](in[ỹ,N])(>[x̃](in2[x̃,ỹ,s])(>[z̃](in2[z̃,ỹ,s])(=[x̃,z̃]))))	main	(in2[x,t,s])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(in2[x₁,t,s])	main_boundary_(implication59[X,s,h,f,+])	(in[t,N])	main_boundary_(implication59[X,s,h,f,+])
+(in2[x,t,s])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	equality1	(in2[x,y,s])	main	(=[y,t])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(in3[z,b,u,+])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	equality1	(in3[a,b,u,+])	main_boundary_(implication59[X,s,h,f,+])	(=[a,z])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[a,z])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[y,z,f])	main	(in2[y,a,f])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	(sequence[N,+,i0,t,f])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(in2[y,a,f])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	equality1	(in2[t,a,f])	main_boundary_(implication59[X,s,h,f,+])	(=[t,y])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(sequence[N,+,i0,t,f])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	equality1	(sequence[N,+,i0,y,f])	main	(=[y,t])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[y,t])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	symmetry of equality	(=[t,y])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[c,z₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	symmetry of equality	(=[z₁,c])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[t,y])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	disintegration	(&(=[t,y])(=[z₁,c]))	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(=[z₁,c])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	disintegration	(&(=[t,y])(=[z₁,c]))	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(&(=[t,y])(=[z₁,c]))	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	expansion	(and23[t,y,z₁,c])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))
+(and23[t,y,z₁,c])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((and23[t,y,z₁,c]))	or disintegration	(or13[t,z₁,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])
+(=[z₁,u])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))	implication	(>[x̃](in[x̃,Y])(>[ỹ](in2[x̃,ỹ,f₁])(>[z̃](in2[x̃,z̃,f₁])(=[ỹ,z̃]))))	main	(in2[t,z₁,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))	(in2[t,u,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))	(in[t,Y])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))
+(in2[t,u,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))	implication	(>[x̃](in[x̃,Y])(>[ỹ](in2[x̃,ỹ,s])(>[](in[ỹ,Y])(>[z̃](in2[x̃,z̃,f₁])(>[t̃](in2[ỹ,t̃,f])(>[c̃](in3[z̃,t̃,c̃,+])(in2[ỹ,c̃,f₁])))))))	main	(in2[x₁,t,s])	main_boundary_(implication59[X,s,h,f,+])	(in2[x₁,b,f₁])	main_boundary_(implication59[X,s,h,f,+])	(in2[t,a,f])	main_boundary_(implication59[X,s,h,f,+])	(in3[b,a,u,+])	main_boundary_(implication59[X,s,h,f,+])	(in[x₁,Y])	main_boundary_(implication59[X,s,h,f,+])	(in[t,Y])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))
+(in[t,Y])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))	implication	(>[x̃,ỹ](in2[x̃,ỹ,f₁])(in[x̃,Y]))	main	(in2[t,z₁,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))
+(in2[t,z₁,f₁])	main_boundary_(implication59[X,s,h,f,+])_boundary_ordis_(or13[t,z₁,f₁,y,c])_((in2[t,z₁,f₁]))	or disintegration	(or13[t,z₁,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])
+(or13[t,z₁,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[x̃,ỹ](in2[x̃,ỹ,h])(or13[x̃,ỹ,f₁,y,c]))	main	(in2[t,z₁,h])	main_boundary_(implication59[X,s,h,f,+])
+(in[x₁,Y])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[]!(=[x₁,y])(in[x₁,Y]))	main_boundary_(implication59[X,s,h,f,+])	!(=[x₁,y])	main_boundary_(implication59[X,s,h,f,+])
+(>[]!(=[x₁,y])(in[x₁,Y]))	main_boundary_(implication59[X,s,h,f,+])	expansion	(implication6538[x₁,y,Y])	main_boundary_(implication59[X,s,h,f,+])
+(implication6538[x₁,y,Y])	main_boundary_(implication59[X,s,h,f,+])	disintegration	!(&!(in[x₁,Y])!(=[x₁,y]))	main_boundary_(implication59[X,s,h,f,+])
+!(&!(in[x₁,Y])!(=[x₁,y]))	main_boundary_(implication59[X,s,h,f,+])	expansion	(or12[x₁,Y,y])	main_boundary_(implication59[X,s,h,f,+])
+(or12[x₁,Y,y])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[x̃](in[x̃,X])(or12[x̃,Y,y]))	main	(in[x₁,X])	main_boundary_(implication59[X,s,h,f,+])
+(in[x₁,X])	main_boundary_(implication59[X,s,h,f,+])	premise element	(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main
+(in2[t,z₁,h])	main_boundary_(implication59[X,s,h,f,+])	disintegration	!(>[z₁](in[z₁,N])!(in2[t,z₁,h]))	main_boundary_(implication59[X,s,h,f,+])
+!(>[z₁](in[z₁,N])!(in2[t,z₁,h]))	main_boundary_(implication59[X,s,h,f,+])	expansion	(existence0[N,t,h])	main_boundary_(implication59[X,s,h,f,+])
+(existence0[N,t,h])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,h]))	main	(in[t,X])	main_boundary_(implication59[X,s,h,f,+])
+(in2[x₁,b,f₁])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[]!(and23[x₁,y,b,c])(in2[x₁,b,f₁]))	main_boundary_(implication59[X,s,h,f,+])	!(and23[x₁,y,b,c])	main_boundary_(implication59[X,s,h,f,+])
+!(and23[x₁,y,b,c])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[]!(=[x₁,y])!(and23[x₁,y,b,c]))	main_boundary_(implication59[X,s,h,f,+])	!(=[x₁,y])	main_boundary_(implication59[X,s,h,f,+])
+!(=[x₁,y])	main_boundary_(implication59[X,s,h,f,+])	symmetry of inequality	!(=[y,x₁])	main_boundary_(implication59[X,s,h,f,+])
+!(=[y,x₁])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](strictOrder[N,+,k̃,ñ])!(=[m̃,k̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,t,y])	main_boundary_(implication59[X,s,h,f,+])	(strictOrder[N,+,x₁,t])	main_boundary_(implication59[X,s,h,f,+])
+(preorder[N,+,t,y])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[ñ](in[ñ,X])(preorder[N,+,ñ,y]))	main	(in[t,X])	main_boundary_(implication59[X,s,h,f,+])
+(in[t,X])	main_boundary_(implication59[X,s,h,f,+])	premise element	(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main
+(strictOrder[N,+,x₁,t])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(strictOrder[N,+,x̃,ỹ])))	main	(AnchorFTA[N,0_copy,s,+,*,i1,i2,id])	main	(in2[x₁,t,s])	main_boundary_(implication59[X,s,h,f,+])
+(in[t,N])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[x̃,ỹ](in2[x̃,ỹ,s])(in[ỹ,N]))	main	(in2[x₁,t,s])	main_boundary_(implication59[X,s,h,f,+])
+(in2[x₁,t,s])	main_boundary_(implication59[X,s,h,f,+])	premise element	(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main
+(>[]!(=[x₁,y])!(and23[x₁,y,b,c]))	main_boundary_(implication59[X,s,h,f,+])	expansion	(or13[x₁,b,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])
+(>[]!(and23[x₁,y,b,c])(in2[x₁,b,f₁]))	main_boundary_(implication59[X,s,h,f,+])	expansion	(implication6544[x₁,y,b,c,f₁])	main_boundary_(implication59[X,s,h,f,+])
+(implication6544[x₁,y,b,c,f₁])	main_boundary_(implication59[X,s,h,f,+])	disintegration	!(&!(in2[x₁,b,f₁])!(and23[x₁,y,b,c]))	main_boundary_(implication59[X,s,h,f,+])
+!(&!(in2[x₁,b,f₁])!(and23[x₁,y,b,c]))	main_boundary_(implication59[X,s,h,f,+])	expansion	(or13[x₁,b,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])
+(or13[x₁,b,f₁,y,c])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[x̃,ỹ](in2[x̃,ỹ,h])(or13[x̃,ỹ,f₁,y,c]))	main	(in2[x₁,b,h])	main_boundary_(implication59[X,s,h,f,+])
+(in2[x₁,b,h])	main_boundary_(implication59[X,s,h,f,+])	premise element	(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main
+(in3[a,b,u,+])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[b,a,u,+])	main_boundary_(implication59[X,s,h,f,+])
+(in[b,N])	main_boundary_(implication59[X,s,h,f,+])	implication	(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in[ã,N]))	main	(in3[b,a,u,+])	main_boundary_(implication59[X,s,h,f,+])
+(in3[b,a,u,+])	main_boundary_(implication59[X,s,h,f,+])	premise element	(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main
+(in2[t,a,f])	main_boundary_(implication59[X,s,h,f,+])	premise element	(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main
+(>[x₁](in[x₁,X])(>[t](in2[x₁,t,s])(>[](in[t,X])(>[b](in2[x₁,b,h])(>[a](in2[t,a,f])(>[u](in3[b,a,u,+])(in2[t,u,h])))))))_integration_goal	main	expansion for integration	(implication59[X,s,h,f,+])_integration_goal	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,h]))	main	expansion	(implication6[X,N,h])	main
+(implication6[X,N,h])	main	disintegration	(&(&(&(implication0[h,X])(implication1[h,N]))(implication6[X,N,h]))(implication7[X,h]))	main
+(&(&(&(implication0[h,X])(implication1[h,N]))(implication6[X,N,h]))(implication7[X,h]))	main	expansion	(fXY[h,X,N])	main
+(fXY[h,X,N])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[f̃](sequence[N,+,i0,m̃,f̃])(fXY[f̃,M̃,N]))))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,y,X])	main	(sequence[N,+,i0,y,h])	main
+(>[x̃,ỹ](or13[x̃,ỹ,f₁,y,c])(in2[x̃,ỹ,h]))	main	expansion	(implication6547[f₁,y,c,h])	main
+(implication6547[f₁,y,c,h])	main	disintegration	(&(implication6546[h,f₁,y,c])(implication6547[f₁,y,c,h]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,h])(or13[x̃,ỹ,f₁,y,c]))	main	expansion	(implication6546[h,f₁,y,c])	main
+(implication6546[h,f₁,y,c])	main	disintegration	(&(implication6546[h,f₁,y,c])(implication6547[f₁,y,c,h]))	main
+(&(implication6546[h,f₁,y,c])(implication6547[f₁,y,c,h]))	main	expansion	(appendToSequence[y,c,f₁,h])	main
+(appendToSequence[y,c,f₁,h])	main	disintegration	!(>[h](appendToSequence[y,c,f₁,h])!(sequence[N,+,i0,y,h]))	main
+(sequence[N,+,i0,y,h])	main	disintegration	!(>[h](appendToSequence[y,c,f₁,h])!(sequence[N,+,i0,y,h]))	main
+!(>[h](appendToSequence[y,c,f₁,h])!(sequence[N,+,i0,y,h]))	main	expansion	(existence24[y,c,f₁,N,+,i0])	main
+(existence24[y,c,f₁,N,+,i0])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[ã](in[ã,N])(>[f̃](sequence[N,+,i0,x̃,f̃])(existence24[ỹ,ã,f̃,N,+,i0])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main	(in[c,N])	main	(sequence[N,+,i0,x,f₁])	main
+(sequence[N,+,i0,x,f₁])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[f̃,X̃](fXY[f̃,X̃,N])(>[m̃](interval[N,+,i0,m̃,X̃])(sequence[N,+,i0,m̃,f̃]))))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(fXY[f₁,Y,N])	main	(interval[N,+,i0,x,Y])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[z,p,c,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[p,z,c,+])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(>[x̃](in[x̃,X])(or12[x̃,Y,y]))	main	expansion	(implication6540[X,Y,y])	main
+(implication6540[X,Y,y])	main	equality1	(implication6540[Z,Y,y])	main	(=[Z,X])	main
+(=[Z,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,y,X])	main	(interval[N,+,i0,y,Z])	main
+(implication6540[Z,Y,y])	main	disintegration	(&(implication6540[Z,Y,y])(implication6541[Y,y,Z]))	main
+(&(implication6540[Z,Y,y])(implication6541[Y,y,Z]))	main	expansion	(addToSet[Y,y,Z])	main
+(addToSet[Y,y,Z])	main	disintegration	!(>[Z](addToSet[Y,y,Z])!(interval[N,+,i0,y,Z]))	main
+(interval[N,+,i0,y,Z])	main	disintegration	!(>[Z](addToSet[Y,y,Z])!(interval[N,+,i0,y,Z]))	main
+!(>[Z](addToSet[Y,y,Z])!(interval[N,+,i0,y,Z]))	main	expansion	(existence21[Y,y,N,+,i0])	main
+(existence21[Y,y,N,+,i0])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[M̃](interval[N,+,i0,x̃,M̃])(existence21[M̃,ỹ,N,+,i0]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main	(interval[N,+,i0,x,Y])	main
+(>[ñ](in[ñ,X])(preorder[N,+,ñ,y]))	main	expansion	(implication42[X,N,+,y])	main
+(implication42[X,N,+,y])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,y]))(implication43[N,+,i0,y,X]))(in[i0,N]))(in[y,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,y]))(implication43[N,+,i0,y,X]))(in[i0,N]))(in[y,N]))	main	expansion	(interval[N,+,i0,y,X])	main
+(interval[N,+,i0,y,X])	main	disintegration	!(>[X](interval[N,+,i0,y,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,y,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,y,f])	main
+(interval[N,+,i0,x,Y])	main	disintegration	!(>[Y](interval[N,+,i0,x,Y])!(existence2[Y,N,i0,f,x,p,s,+]))	main
+(>[x̃](in[x̃,Y])(>[ỹ](in2[x̃,ỹ,f₁])(>[z̃](in2[x̃,z̃,f₁])(=[ỹ,z̃]))))	main	expansion	(implication7[Y,f₁])	main
+(implication7[Y,f₁])	main	disintegration	(&(&(&(implication0[f₁,Y])(implication1[f₁,N]))(implication6[Y,N,f₁]))(implication7[Y,f₁]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,f₁])(in[x̃,Y]))	main	expansion	(implication0[f₁,Y])	main
+(implication0[f₁,Y])	main	disintegration	(&(&(&(implication0[f₁,Y])(implication1[f₁,N]))(implication6[Y,N,f₁]))(implication7[Y,f₁]))	main
+(&(&(&(implication0[f₁,Y])(implication1[f₁,N]))(implication6[Y,N,f₁]))(implication7[Y,f₁]))	main	expansion	(fXY[f₁,Y,N])	main
+(fXY[f₁,Y,N])	main	disintegration	!(>[f₁](fXY[f₁,Y,N])!(and0[i0,f,f₁,x,p,Y,s,+]))	main
+(>[ỹ](in2[i0,ỹ,f])(in2[i0,ỹ,f₁]))	main	expansion	(implication58[i0,f,f₁])	main
+(implication58[i0,f,f₁])	main	disintegration	(&(&(implication58[i0,f,f₁])(in2[x,p,f₁]))(implication59[Y,s,f₁,f,+]))	main
+(>[x̃](in[x̃,Y])(>[ỹ](in2[x̃,ỹ,s])(>[](in[ỹ,Y])(>[z̃](in2[x̃,z̃,f₁])(>[t̃](in2[ỹ,t̃,f])(>[c̃](in3[z̃,t̃,c̃,+])(in2[ỹ,c̃,f₁])))))))	main	expansion	(implication59[Y,s,f₁,f,+])	main
+(implication59[Y,s,f₁,f,+])	main	disintegration	(&(&(implication58[i0,f,f₁])(in2[x,p,f₁]))(implication59[Y,s,f₁,f,+]))	main
+(in2[x,p,f₁])	main	disintegration	(&(&(implication58[i0,f,f₁])(in2[x,p,f₁]))(implication59[Y,s,f₁,f,+]))	main
+(&(&(implication58[i0,f,f₁])(in2[x,p,f₁]))(implication59[Y,s,f₁,f,+]))	main	expansion	(and0[i0,f,f₁,x,p,Y,s,+])	main
+(and0[i0,f,f₁,x,p,Y,s,+])	main	disintegration	!(>[f₁](fXY[f₁,Y,N])!(and0[i0,f,f₁,x,p,Y,s,+]))	main
+!(>[f₁](fXY[f₁,Y,N])!(and0[i0,f,f₁,x,p,Y,s,+]))	main	expansion	(existence2[Y,N,i0,f,x,p,s,+])	main
+(existence2[Y,N,i0,f,x,p,s,+])	main	disintegration	!(>[Y](interval[N,+,i0,x,Y])!(existence2[Y,N,i0,f,x,p,s,+]))	main
+!(>[Y](interval[N,+,i0,x,Y])!(existence2[Y,N,i0,f,x,p,s,+]))	main	expansion	(fold[N,s,+,+,f,i0,x,p])	main
+(in[c,N])	main	implication	(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in[c̃,N]))	main	(in3[p,z,c,+])	main
+(in[z,N])	main	implication	(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in[b̃,N]))	main	(in3[p,z,c,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(>[z](in2[x,z,f])(=[y,z])))))	main	theorem
+(AnchorFTA[N,0_copy,s,+,*,i1,i2,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[p,z,c,+])	main	task formulation
+(fold[N,s,+,+,f,i0,x,p])	main	task formulation
+(in2[y,z,f])	main	task formulation
+(sequence[N,+,i0,y,f])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in[c̃,N]))	main	expansion	(implication13[+,N])	main
+(implication13[+,N])	main	disintegration	(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main
+(>[ã](in[ã,N])(>[b̃](in[b̃,N])(>[c̃](in3[ã,b̃,c̃,+])(>[d̃](in3[ã,b̃,d̃,+])(=[c̃,d̃])))))	main	expansion	(implication19[N,N,+])	main
+(implication19[N,N,+])	main	disintegration	(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main
+(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in[b̃,N]))	main	expansion	(implication12[+,N])	main
+(implication12[+,N])	main	disintegration	(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main
+(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in[ã,N]))	main	expansion	(implication11[+,N])	main
+(implication11[+,N])	main	disintegration	(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main
+(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main	expansion	(fXYZ[+,N,N,N])	main
+(fXYZ[+,N,N,N])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(>[ỹ](in[ỹ,N])(>[x̃](in2[x̃,ỹ,s])(>[z̃](in2[z̃,ỹ,s])(=[x̃,z̃]))))	main	expansion	(implication10[N,s])	main
+(implication10[N,s])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,s])(in[ỹ,N]))	main	expansion	(implication1[s,N])	main
+(implication1[s,N])	main	disintegration	(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main
+(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main	expansion	(fXY[s,N,N])	main
+(fXY[s,N,N])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main	expansion	(NaturalNumbers[N,i0,s,+,*])	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

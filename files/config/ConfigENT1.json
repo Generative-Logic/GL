@@ -1777,7 +1777,6 @@
     "max_partition_size": 1,
     "mirror_refutation": true,
     "numberIterationsConjectureFiltering": 1,
-    "sizeAllPermutationsAna": 8,
     "strong_induction": true,
     "try_contradiction_negated_head": true,
     "allow_multiplication": false,

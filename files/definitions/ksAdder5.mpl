@@ -1,0 +1,20 @@
+(ksAdder5[N,s,+,i0,i1,n,A,B,c,H,T,e]) :=
+!(>[m]
+	(in2[n,m,s])
+	(>[U]
+		(generateWord[N,s,+,i0,i1,n,A,B,U])
+		(>[V]
+			(propagateWord[N,s,+,i0,i1,n,A,B,V])
+			(>[Q]
+				(ks5[N,+,i0,i1,m,U,V,H,Q,e])
+				!(&
+					(in2[i0,c,U])
+					(&
+						(in2[i0,i0,V])
+						(sumWord[N,+,i0,i1,n,A,B,H,T])
+					)
+				)
+			)
+		)
+	)
+)

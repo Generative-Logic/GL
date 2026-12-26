@@ -49,10 +49,12 @@ class VerifierExitStatusTests(unittest.TestCase):
                 mock.patch.object(run_modes, "convert_incubator_theorems"), \
                 mock.patch.object(run_modes.run_tree, "replay"), \
                 mock.patch.object(run_modes, "_finish_full_graphs", return_value=(10, 2)) as finish, \
+                mock.patch.object(run_modes, "verify_run_hardware", return_value=0) as hw_check, \
                 redirect_stdout(io.StringIO()):
-            # Run main's tree has two branches; each finished branch adds its failures.
-            self.assertEqual(run_modes.full_run(), 4)
-        self.assertEqual(finish.call_count, 2)
+            # Run main's tree has three branches; each finished branch adds its failures.
+            self.assertEqual(run_modes.full_run(), 6)
+        self.assertEqual(finish.call_count, 3)
+        self.assertEqual(hw_check.call_count, 1)
         with mock.patch.object(run_modes, "RUN_INCUBATOR", False), \
                 mock.patch.object(run_modes, "RUN_MAIN_PATH", False), \
                 mock.patch.object(run_modes, "CLEAN_RUN", False), \
@@ -60,9 +62,35 @@ class VerifierExitStatusTests(unittest.TestCase):
                 mock.patch.object(run_modes, "convert_incubator_theorems"), \
                 mock.patch.object(run_modes.run_tree, "replay"), \
                 mock.patch.object(run_modes, "_finish_full_graphs", return_value=(10, 0)), \
+                mock.patch.object(run_modes, "verify_run_hardware", return_value=0), \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(run_modes.full_run(), 0)
         self.assertIn("airtight", out.getvalue())
+
+    def test_full_run_adds_hardware_roundtrip_failures_on_full_tree_only(self):
+        with mock.patch.object(run_modes, "RUN_INCUBATOR", False), \
+                mock.patch.object(run_modes, "RUN_MAIN_PATH", False), \
+                mock.patch.object(run_modes, "CLEAN_RUN", False), \
+                mock.patch.object(run_modes, "batch_tracks_history", return_value=True), \
+                mock.patch.object(run_modes, "convert_incubator_theorems"), \
+                mock.patch.object(run_modes.run_tree, "replay"), \
+                mock.patch.object(run_modes, "_finish_full_graphs", return_value=(10, 0)), \
+                mock.patch.object(run_modes, "verify_run_hardware", return_value=2) as hw_check, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(run_modes.full_run(), 2)
+        self.assertEqual(hw_check.call_count, 1)
+        tip = run_modes.run_tree.tips(run_modes.default_batches())[0]
+        with mock.patch.object(run_modes, "RUN_INCUBATOR", False), \
+                mock.patch.object(run_modes, "RUN_MAIN_PATH", False), \
+                mock.patch.object(run_modes, "CLEAN_RUN", False), \
+                mock.patch.object(run_modes, "batch_tracks_history", return_value=True), \
+                mock.patch.object(run_modes, "convert_incubator_theorems"), \
+                mock.patch.object(run_modes.run_tree, "replay"), \
+                mock.patch.object(run_modes, "_finish_full_graphs", return_value=(10, 0)), \
+                mock.patch.object(run_modes, "verify_run_hardware", return_value=2) as hw_check, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(run_modes.full_run(branch=tip), 0)
+        self.assertEqual(hw_check.call_count, 0)
 
 
 if __name__ == "__main__":

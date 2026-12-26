@@ -1,0 +1,7 @@
+(adderFrame[1,3,4,2,6,7,9,12,10,11,13,14])	main	implication	(>[](bitWords[u_1,u_4,u_2,u_7,u_9,u_10,u_11])(>[](in2[u_9,u_12,u_3])(>[](carryRun[u_1,u_3,u_4,u_2,u_6,u_7,u_12,u_10,u_11,u_13,u_14])(adderFrame[u_1,u_3,u_4,u_2,u_6,u_7,u_9,u_12,u_10,u_11,u_13,u_14]))))	main	(bitWords[1,4,2,7,9,10,11])	main	(carryRun[1,3,4,2,6,7,12,10,11,13,14])	main	(in2[9,12,3])	main
+(>[](bitWords[u_1,u_4,u_2,u_7,u_9,u_10,u_11])(>[](in2[u_9,u_12,u_3])(>[](carryRun[u_1,u_3,u_4,u_2,u_6,u_7,u_12,u_10,u_11,u_13,u_14])(adderFrame[u_1,u_3,u_4,u_2,u_6,u_7,u_9,u_12,u_10,u_11,u_13,u_14]))))	main	expansion	(implication19466[1,4,2,7,9,10,11,12,3,6,13,14])	main
+(implication19466[1,4,2,7,9,10,11,12,3,6,13,14])	main	reformulation for integration and	(&(&(bitWords[1,4,2,7,9,10,11])(in2[9,12,3]))(carryRun[1,3,4,2,6,7,12,10,11,13,14]))_integration_goal	main
+(&(&(bitWords[1,4,2,7,9,10,11])(in2[9,12,3]))(carryRun[1,3,4,2,6,7,12,10,11,13,14]))_integration_goal	main	expansion for integration	(adderFrame[1,3,4,2,6,7,9,12,10,11,13,14])_integration_goal	main
+(bitWords[1,4,2,7,9,10,11])	main	task formulation
+(carryRun[1,3,4,2,6,7,12,10,11,13,14])	main	task formulation
+(in2[9,12,3])	main	task formulation

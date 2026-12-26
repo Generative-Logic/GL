@@ -13,6 +13,7 @@ SAFE_TAGS = {
     "equality2",
     "symmetry of equality",
     "symmetry of inequality",
+    "equality contraposition",
     "implication",
     "definition projection",
     "table join",
@@ -34,6 +35,8 @@ def slice_unused_main_rows(rows):
     """
     assert rows and all(len(r) >= 3 and (len(r) - 3) % 2 == 0 for r in rows)
     result = [list(r) for r in rows]
+    if not any(r[1] == "main" and r[2] in SAFE_TAGS for r in result[1:]):
+        return result
     while True:
         used = {
             (citation_key(r[j]), r[j + 1]) for r in result for j in range(3, len(r), 2)
@@ -52,7 +55,7 @@ def slice_unused_main_rows(rows):
         result = keep
 
 
-def apply_main_rows(theorems, stacks, filename_groups):
+def apply_main_rows(theorems, stacks, filename_groups, active_files=None):
     """
     @brief Apply this experiment only to the three certified main-book anchors.
 
@@ -62,6 +65,7 @@ def apply_main_rows(theorems, stacks, filename_groups):
     @param theorems Complete processed theorem registry.
     @param stacks Mapping from physical chapter filenames to rows.
     @param filename_groups Parallel theorem-to-file bundles.
+    @param active_files Optional set of chapter filenames requiring transformation.
     @return Mapping with main-book rows transformed by this experiment.
     """
     from proof_export.mpl import Atom, Implication, parse_mpl
@@ -75,5 +79,7 @@ def apply_main_rows(theorems, stacks, filename_groups):
         )
         if expression.premise.head in MAIN_ANCHORS:
             for name in names:
+                if active_files is not None and name not in active_files:
+                    continue
                 result[name] = slice_unused_main_rows(stacks[name])
     return result

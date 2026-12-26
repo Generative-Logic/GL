@@ -1,0 +1,11 @@
+(=[i0,b])	main	vacuous truth	!(preorder[N,+,i0,b])	main	(preorder[N,+,i0,b])	main	(=[a,i0])	main
+!(preorder[N,+,i0,b])	main	equality1	!(preorder[N,+,a,b])	main	(=[a,i0])	main
+(preorder[N,+,i0,b])	main	equality1	(preorder[N,+,a,b])	main	(=[a,i0])	main
+(preorder[N,+,a,b])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b̃,c̃](in3[i0,b̃,c̃,*])(preorder[N,+,c̃,b̃])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[i0,b,a,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i0,b,c,*])(preorder[N,+,c,b])))	main	theorem
+(in3[i0,b,a,*])	main	equality1	(in3[a,b,i0,*])	main	(=[a,i0])	main	(=[i0,a])	main
+(=[i0,a])	main	symmetry of equality	(=[a,i0])	main
+(=[a,i0])	main	recursion
+!(preorder[N,+,a,b])	main	task formulation
+(in3[a,b,i0,*])	main	task formulation
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

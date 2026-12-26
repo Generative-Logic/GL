@@ -1,0 +1,17 @@
+(bitWord[1,4,2,7,9,13])	main	implication	(>[](sequence[u_1,u_4,u_2,u_9,u_13])(>[](bitSeq[u_1,u_4,u_7,u_13])(bitWord[u_1,u_4,u_2,u_7,u_9,u_13])))	main	(bitSeq[1,4,7,13])	main	(sequence[1,4,2,9,13])	main
+(>[](sequence[u_1,u_4,u_2,u_9,u_13])(>[](bitSeq[u_1,u_4,u_7,u_13])(bitWord[u_1,u_4,u_2,u_7,u_9,u_13])))	main	expansion	(implication7684[1,4,2,9,13,7])	main
+(implication7684[1,4,2,9,13,7])	main	reformulation for integration and	(&(sequence[1,4,2,9,13])(bitSeq[1,4,7,13]))_integration_goal	main
+(&(sequence[1,4,2,9,13])(bitSeq[1,4,7,13]))_integration_goal	main	expansion for integration	(bitWord[1,4,2,7,9,13])_integration_goal	main
+(bitSeq[1,4,7,13])	main	contradiction	(strictOrder[1,4,force_lev_1_4,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])	!(strictOrder[1,4,force_lev_1_4,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])
+(strictOrder[1,4,force_lev_1_4,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](muxCell[2,6,9,10,11,12,13])(strictOrder[1,4,13,7])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(muxCell[2,6,force_lev_1_3,10,11,12,force_lev_1_4])	main_boundary_contradiction_(bitSeq[1,4,7,13])
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](muxCell[2,6,9,10,11,12,13])(strictOrder[1,4,13,7])))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(muxCell[2,6,force_lev_1_3,10,11,12,force_lev_1_4])	main_boundary_contradiction_(bitSeq[1,4,7,13])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](muxWord[1,4,2,6,9,10,11,12,13])(>[14,15](in2[14,15,13])(muxCell[2,6,14,10,11,12,15]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[force_lev_1_3,force_lev_1_4,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])	(muxWord[1,4,2,6,9,10,11,12,13])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](muxWord[1,4,2,6,9,10,11,12,13])(>[14,15](in2[14,15,13])(muxCell[2,6,14,10,11,12,15]))))	main	theorem
+(in2[force_lev_1_3,force_lev_1_4,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])	disintegration	!(>[force_lev_1_3,force_lev_1_4](in2[force_lev_1_3,force_lev_1_4,13])(strictOrder[1,4,force_lev_1_4,7]))	main_boundary_contradiction_(bitSeq[1,4,7,13])
+!(>[force_lev_1_3,force_lev_1_4](in2[force_lev_1_3,force_lev_1_4,13])(strictOrder[1,4,force_lev_1_4,7]))	main_boundary_contradiction_(bitSeq[1,4,7,13])	expansion	!(bitSeq[1,4,7,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])
+!(bitSeq[1,4,7,13])	main_boundary_contradiction_(bitSeq[1,4,7,13])	task formulation
+(muxWord[1,4,2,6,9,10,11,12,13])	main	task formulation
+!(strictOrder[1,4,force_lev_1_4,7])	main_boundary_contradiction_(bitSeq[1,4,7,13])	disintegration	!(>[force_lev_1_3,force_lev_1_4](in2[force_lev_1_3,force_lev_1_4,13])(strictOrder[1,4,force_lev_1_4,7]))	main_boundary_contradiction_(bitSeq[1,4,7,13])
+(sequence[1,4,2,9,13])	main	disintegration	(&(&(&(sequence[1,4,2,9,11])(sequence[1,4,2,9,12]))(sequence[1,4,2,9,13]))(implication7704[11,12,13,2,6,10]))	main
+(&(&(&(sequence[1,4,2,9,11])(sequence[1,4,2,9,12]))(sequence[1,4,2,9,13]))(implication7704[11,12,13,2,6,10]))	main	expansion	(muxWord[1,4,2,6,9,10,11,12,13])	main

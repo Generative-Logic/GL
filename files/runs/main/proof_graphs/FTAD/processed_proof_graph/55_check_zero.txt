@@ -1,0 +1,4 @@
+(preorder[N,+,a,c])	main	vacuous truth	(=[b,i0])	main	!(=[b,i0])	main	(=[b,i0])	main
+!(=[b,i0])	main	symmetry of inequality	!(=[i0,b])	main
+(=[b,i0])	main	recursion
+!(=[i0,b])	main	task formulation

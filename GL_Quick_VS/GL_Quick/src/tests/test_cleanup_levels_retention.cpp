@@ -25,6 +25,7 @@
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "canonical_test_helpers.hpp"
+#include "rejected_source_replay_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -565,4 +566,252 @@ TEST(cleanup_levels_retention, scopes_without_classes_leave_registries_untouched
     ASSERT_EQ(((memory).intLocalEncodedStatements).size(), 3);
     ASSERT_EQ(((memory).intEncodedStatements).size(), 3);
     ASSERT_NE(((memory).intLocalEncodedStatementsSet).lookup(staleKey), 0);
+}
+
+// Direct positive and negative tests for CueCoreSet, CueIdMap, and hasLevSubstring.
+TEST(cleanup_levels_retention, cue_scratch_tables_positive_and_negative) {
+    gl::Memory memory;
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+    gl::ScratchScope frame(arena);
+
+    ASSERT_FALSE(gl::hasLevSubstring(gl::StrSpan("a")));
+    ASSERT_FALSE(gl::hasLevSubstring(gl::StrSpan("int_0_foo_1_2")));
+    ASSERT_TRUE(gl::hasLevSubstring(gl::StrSpan("it_0_lev_1_2")));
+    ASSERT_TRUE(gl::hasLevSubstring(gl::StrSpan("print_0_lev_3_4")));
+
+    gl::CueCoreSet emptyCores;
+    emptyCores.build(arena, memory.lbMemory.usedAsPremiseCorePairs);
+    ASSERT_FALSE(emptyCores.contains(0));
+    ASSERT_FALSE(emptyCores.contains(gl::packInt32Pair(5, 0)));
+
+    gl::CueCoreSet manualCores;
+    manualCores.init(arena, 4);
+    manualCores.insert(101);
+    manualCores.insert(101); // idempotent duplicate
+    manualCores.insert(202);
+    ASSERT_EQ(manualCores.count_, 2);
+    ASSERT_TRUE(manualCores.contains(101));
+    ASSERT_TRUE(manualCores.contains(202));
+    ASSERT_FALSE(manualCores.contains(303));
+    ASSERT_FALSE(manualCores.contains(0));
+
+    memory.lbMemory.usedAsPremiseCorePairs.mint(gl::packInt32Pair(5, 0));
+    memory.lbMemory.usedAsPremiseCorePairs.mint(gl::packInt32Pair(7, 1));
+    gl::CueCoreSet populatedCores;
+    populatedCores.build(arena, memory.lbMemory.usedAsPremiseCorePairs);
+    ASSERT_TRUE(populatedCores.contains(gl::packInt32Pair(5, 0)));
+    ASSERT_TRUE(populatedCores.contains(gl::packInt32Pair(7, 1)));
+    ASSERT_FALSE(populatedCores.contains(gl::packInt32Pair(5, 1)));
+    ASSERT_FALSE(populatedCores.contains(gl::packInt32Pair(9, 0)));
+    ASSERT_FALSE(populatedCores.contains(0));
+
+    gl::CueIdMap emptyIds;
+    emptyIds.init(arena, 0);
+    ASSERT_EQ(emptyIds.find(1), -1);
+    ASSERT_EQ(emptyIds.find(0), -1);
+
+    gl::CueIdMap idMap;
+    idMap.init(arena, 4);
+    idMap.insertMin(10, 3);
+    idMap.insertMin(10, 1);
+    idMap.insertMin(10, 5);
+    idMap.insertMin(22, 0);
+    ASSERT_EQ(idMap.find(10), 1);
+    ASSERT_EQ(idMap.find(22), 0);
+    ASSERT_EQ(idMap.find(99), -1);
+    ASSERT_EQ(idMap.find(0), -1);
+}
+
+// Direct positive and edge-case tests for SharedExpressionStore::slotCount and
+// SharedExpressionList::{store,idAt,eraseSortedPositions}.
+TEST(cleanup_levels_retention, shared_list_erase_sorted_positions_contracts) {
+    gl::Memory memory;
+    ASSERT_EQ(memory.lbMemory.sharedExpressions.slotCount(), 0);
+    ASSERT_TRUE(memory.intEncodedStatements.store() == &memory.lbMemory.sharedExpressions);
+
+    const char* texts[5] = {
+        "(=[a,x0])", "(=[a,x1])", "(=[a,x2])", "(=[a,x3])", "(=[a,x4])"
+    };
+    gl::IntEncodedExpr rows[5];
+    for (int i = 0; i < 5; ++i) {
+        rows[i] = gl::encodeExpression(gl::EncodedExpression(texts[i], "main"), memory.nameMap);
+        memory.intEncodedStatements.push_back(rows[i]);
+    }
+    ASSERT_EQ(memory.lbMemory.sharedExpressions.slotCount(), 5);
+    const gl::NameId id1 = memory.intEncodedStatements.idAt(1);
+    const gl::NameId id3 = memory.intEncodedStatements.idAt(3);
+    ASSERT_NE(id1, id3);
+
+    const uint32_t epoch0 = memory.intEncodedStatements.eraseEpoch();
+    ASSERT_EQ(memory.intEncodedStatements.eraseSortedPositions(0, [](int32_t) { return 0; }), 0);
+    ASSERT_EQ(memory.intEncodedStatements.eraseEpoch(), epoch0);
+
+    // Erase first, middle, and last (0, 2, 4); survivors are rows 1 and 3 in order.
+    const int32_t drop3[3] = { 0, 2, 4 };
+    ASSERT_EQ(memory.intEncodedStatements.eraseSortedPositions(
+        3, [&](int32_t idx) { return drop3[idx]; }), 3);
+    ASSERT_EQ(memory.intEncodedStatements.eraseEpoch(), epoch0 + 1);
+    ASSERT_EQ(memory.intEncodedStatements.size(), 2);
+    ASSERT_EQ(memory.intEncodedStatements.idAt(0), id1);
+    ASSERT_EQ(memory.intEncodedStatements.idAt(1), id3);
+    ASSERT_EQ(memory.intEncodedStatements[0].originalId, rows[1].originalId);
+    ASSERT_EQ(memory.intEncodedStatements[1].originalId, rows[3].originalId);
+
+    // Erase single remaining item at index 1, then drop the last survivor.
+    ASSERT_EQ(memory.intEncodedStatements.eraseSortedPositions(
+        1, [](int32_t) { return 1; }), 1);
+    ASSERT_EQ(memory.intEncodedStatements.size(), 1);
+    ASSERT_EQ(memory.intEncodedStatements.idAt(0), id1);
+    ASSERT_EQ(memory.intEncodedStatements.eraseSortedPositions(
+        1, [](int32_t) { return 0; }), 1);
+    ASSERT_TRUE(memory.intEncodedStatements.empty());
+    ASSERT_EQ(memory.lbMemory.sharedExpressions.count(), 0);
+}
+
+// Zero-drop cleanup preserves intLocalEncodedStatementsSet when clean, and
+// external erasers of intLocalEncodedStatements mark localEncodedSetStale so
+// the next zero-drop pass purges stale keys even if the set count matched.
+TEST(cleanup_levels_retention, external_erasers_mark_local_set_stale_while_zero_drop_skips) {
+    gl::tests::ProverFixture analyzer(std::string("Peano"));
+    gl::Memory memory;
+    const gl::NameId mainId = memory.nameMap.encode("main");
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "int_0_lev_1_1", "int_0_lev_1_2" }, memory.nameMap);
+    const std::vector<char> blob = gl::serializeEquivalenceClass(cls);
+    const int32_t lens[1] = { static_cast<int32_t>(blob.size()) };
+    memory.equivalenceClassesMap.inner().assignRun(mainId, blob.data(), lens, 1);
+    seedFixtureCanonicalClasses(memory);
+
+    const auto addLocal = [&](const char* text) {
+        const gl::IntEncodedExpr row = gl::encodeExpression(
+            gl::EncodedExpression(text, "main"), memory.nameMap);
+        const int64_t pk = gl::packStatementKey(row.originalId, row.validityId);
+        memory.intEncodedStatements.push_back(row);
+        memory.intLocalEncodedStatements.push_back(row);
+        memory.intLocalEncodedStatementsSet.mint(pk);
+        memory.intStatementLevelsMap.insertSorted(pk, 1);
+        return std::make_pair(row, pk);
+    };
+    const auto a = addLocal("(=[a,int_0_lev_1_1])");
+    const auto b = addLocal("(=[b,int_0_lev_1_1])");
+    const auto c = addLocal("(=[c,int_0_lev_1_1])");
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+
+    // Zero-drop clean pass keeps set intact and leaves localEncodedSetStale false.
+    cleanUpScopes(analyzer, memory, { mainId });
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.count(), 3);
+
+    // 1. removeExpressionFromMemoryBlock sets localEncodedSetStale, next zero-drop purges key.
+    gl::StatementRegistryOperations::removeExpressionFromMemoryBlock(
+        gl::StrSpan("(=[a,int_0_lev_1_1])"), gl::StrSpan("main"), memory, 0);
+    ASSERT_TRUE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(a.second), 0);
+    cleanUpScopes(analyzer, memory, { mainId });
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.lookup(a.second), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.count(), 2);
+
+    // 2. RowRemovalBatch::apply sets localEncodedSetStale, next zero-drop purges key.
+    {
+        gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+        gl::StatementRegistryOperations::RowRemovalBatch batch(arena);
+        batch.stage(gl::StrSpan("(=[b,int_0_lev_1_1])"), gl::StrSpan("main"), memory);
+        batch.apply(memory);
+    }
+    ASSERT_TRUE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(b.second), 0);
+    cleanUpScopes(analyzer, memory, { mainId });
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.lookup(b.second), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.count(), 1);
+
+    // 3. resetParkedOrStatementRegistries sets localEncodedSetStale, next zero-drop purges key.
+    gl::tests::RejectedSourceReplayFixture::resetParkedOrStatementRegistries(
+        analyzer.rejectedSourceReplay, memory, gl::StrSpan("(=[c,int_0_lev_1_1])"), gl::StrSpan("main"));
+    ASSERT_TRUE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(c.second), 0);
+    cleanUpScopes(analyzer, memory, { mainId });
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.lookup(c.second), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.count(), 0);
+}
+
+// Verify flat-argument fast path, normal-token `_lev_` substring fallback,
+// anchor-name `_lev_` fallback, incremental single/multi local-set erase, and
+// per-slot memo parity across local, delta, and main statement lists.
+TEST(cleanup_levels_retention, fast_path_substring_fallback_slot_memo_and_incremental_set_erase) {
+    gl::tests::ProverFixture analyzer(std::string("Peano"));
+    gl::Memory memory;
+    const gl::NameId mainId = memory.nameMap.encode("main");
+
+    // Classes:
+    //  - {int_0_lev_1_1, int_0_lev_1_2}: int_0_lev_1_2 forbidden (flat arg)
+    //  - {int_0_lev_3_1, int_0_lev_3_4}: int_0_lev_3_4 forbidden (embedded inside print_0_lev_3_4)
+    //  - {it_0_lev_1_1, it_0_lev_1_2}: it_0_lev_1_2 forbidden (embedded in Anchor_it_0_lev_1_2)
+    auto addClass = [&](std::initializer_list<const char*> names) {
+        gl::EquivalenceClass cls;
+        cls.setMembersFromNames(std::set<std::string>(names.begin(), names.end()), memory.nameMap);
+        return gl::serializeEquivalenceClass(cls);
+    };
+    const std::vector<char> b1 = addClass({ "int_0_lev_1_1", "int_0_lev_1_2" });
+    const std::vector<char> b2 = addClass({ "int_0_lev_3_1", "int_0_lev_3_4" });
+    const std::vector<char> b3 = addClass({ "it_0_lev_1_1", "it_0_lev_1_2" });
+    std::vector<char> concat;
+    concat.insert(concat.end(), b1.begin(), b1.end());
+    concat.insert(concat.end(), b2.begin(), b2.end());
+    concat.insert(concat.end(), b3.begin(), b3.end());
+    const int32_t lens[3] = {
+        static_cast<int32_t>(b1.size()),
+        static_cast<int32_t>(b2.size()),
+        static_cast<int32_t>(b3.size())
+    };
+    memory.equivalenceClassesMap.inner().assignRun(mainId, concat.data(), lens, 3);
+    seedFixtureCanonicalClasses(memory);
+
+    auto pushStmt = [&](const char* text, bool inLocal, bool inDelta) {
+        const gl::IntEncodedExpr row = gl::encodeExpression(
+            gl::EncodedExpression(text, "main"), memory.nameMap);
+        const int64_t pk = gl::packStatementKey(row.originalId, row.validityId);
+        memory.intEncodedStatements.push_back(row);
+        if (inLocal) {
+            memory.intLocalEncodedStatements.push_back(row);
+            memory.intLocalEncodedStatementsSet.mint(pk);
+        }
+        if (inDelta) memory.intLocalEncodedStatementsDelta.push_back(row);
+        memory.intStatementLevelsMap.insertSorted(pk, 1);
+        return pk;
+    };
+
+    const int64_t pkKeepEq = pushStmt("(=[int_0_lev_1_1,a])", true, false);
+    const int64_t pkDropEmbed = pushStmt("(=[print_0_lev_3_4,a])", true, true);
+    const int64_t pkKeepAnchor = pushStmt("(Anchor_ok[int_0_lev_1_1])", true, false);
+    const int64_t pkDropAnchorArg = pushStmt("(Anchor_ok[int_0_lev_1_2])", true, false);
+    const int64_t pkDropAnchorName = pushStmt("(Anchor_it_0_lev_1_2[a])", false, false);
+    const int64_t pkKeepNegEq = pushStmt("!(=[it_0_lev_1_1,a])", false, true);
+    (void)pkKeepNegEq;
+
+    // Multi-drop (2 local rows: print_0_lev_3_4 and Anchor_ok[int_0_lev_1_2]) exercises
+    // incremental CueCoreSet multi-key eraseIf on intLocalEncodedStatementsSet.
+    cleanUpScopes(analyzer, memory, { mainId });
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_EQ(memory.intLocalEncodedStatements.size(), 2);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.count(), 2);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(pkKeepEq), 0);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(pkKeepAnchor), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.lookup(pkDropEmbed), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.lookup(pkDropAnchorArg), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsDelta.size(), 1); // only !(=[it_0_lev_1_1,a])
+    ASSERT_EQ(memory.intEncodedStatements.size(), 3); // KeepEq, KeepAnchor, KeepNegEq
+    (void)pkDropAnchorName;
+
+    // Single-drop (1 local row) exercises incremental singleKey eraseIf on the local set.
+    const int64_t pkDropSingle = pushStmt("(=[int_0_lev_1_2,b])", true, false);
+    cleanUpScopes(analyzer, memory, { mainId });
+    ASSERT_FALSE(memory.lbMemory.localEncodedSetStale);
+    ASSERT_EQ(memory.intLocalEncodedStatements.size(), 2);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.count(), 2);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(pkKeepEq), 0);
+    ASSERT_NE(memory.intLocalEncodedStatementsSet.lookup(pkKeepAnchor), 0);
+    ASSERT_EQ(memory.intLocalEncodedStatementsSet.lookup(pkDropSingle), 0);
 }

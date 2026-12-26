@@ -6,12 +6,13 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
-#include "../proof/worker_context.hpp"
+#include "canonical_template_matcher.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <set>
 #include <string>
+#include <string_view>
 
 namespace gl {
 
@@ -42,27 +43,38 @@ namespace gl {
 /// uses each statement once. The construction uses that one premise for
 /// both leaves; the verifier (`_flat_unfold_variants`) and the Lean export
 /// (`build_flat_integration_plan`) collapse the same leaves.
-/// A premise list whose sorted multiset equals the root's own element list
-/// (the one-level rule) or an already visited list is skipped (dedup over
-/// the sorted `\x01`-joined premises in a `ColdHashSet` on the gen-scratch
-/// page tier). The sink runs synchronously once per new list, with spans
+/// A premise list whose multiset equals the root's own element list (the
+/// one-level rule) or an already visited list is skipped. The dedup key is
+/// the list's premise identities sorted ascending, four bytes each (the
+/// identity of a premise is the first position of its text in @p table,
+/// entity by entity in element order, so equal texts share it), in a
+/// `ColdHashSet` on the gen-scratch page tier; a list of
+/// `MAX_ADMISSION_KEY_ELEMENTS` premises gives a 256-byte key, whatever the
+/// premise texts. The sink runs synchronously once per new list, with spans
 /// into @p table that stay valid for the call.
-/// A list never holds more than `ExecutionParameters::MAX_EXPRESSIONS`
-/// premises (D-805): a rule with more premises
-/// gets no head record in any batch (`HashRuleInstaller::addToHashMemory`,
-/// the permutation table) and never fires. Along one path of the walk the
-/// list only grows (a premise already on it is skipped, never removed), so a
-/// path that would add one premise more ends there; its extended choices,
-/// whose elements may all be on the list already, are still walked.
+///
+/// A path is *extended* from the moment it replaces a configured compound by
+/// its definition until the walk backs out of that choice; the one path that
+/// never does is the definition's own flat rule (D-805, amended by
+/// D-1107). On that path every premise is added,
+/// up to the storage cap of a rule (`MAX_ADMISSION_KEY_ELEMENTS`, asserted).
+/// An extended path holds at most `ExecutionParameters::MAX_EXPRESSIONS`
+/// premises, the bound that keeps the family of extended variants small:
+/// along one path the list only grows (a premise already on it is skipped,
+/// never removed), so an extended path that would add one premise more ends
+/// there, its extended choices, whose elements may all be on the list
+/// already, still walked; and a list that already holds more than the bound
+/// (only the own rule's path reaches that) replaces no compound. A supplied
+/// or proved theorem is not limited by the bound.
 ///
 /// Caller: the compile-time integration set
 /// (`IntegrationRuleCompiler::compileIntegrationImplications`), whose flat
 /// compacts the run time installs (D-503).
 ///
-/// 0% heap: stack `StrSpan` runs (caps `MAX_ADMISSION_KEY_ELEMENTS` /
-/// `MAX_INSTRUCTION_ELEMENTS`, asserted), the dedup set and its key bytes on
-/// the per-slot gen-scratch arena (byte-bump rewound and pages released at
-/// exit).
+/// 0% heap: stack `StrSpan` and identity runs (caps
+/// `MAX_ADMISSION_KEY_ELEMENTS` / `MAX_INSTRUCTION_ELEMENTS`, asserted), the
+/// dedup set and its key bytes on the per-slot gen-scratch arena (byte-bump
+/// rewound and pages released at exit).
 ///
 /// @tparam Sink Callable `void(const StrSpan* premises, int32_t premiseCount)`.
 /// @param table      The read-only entity table holding the root and every
@@ -87,37 +99,36 @@ inline void forEachFlatIntegrationVariant(const WorkInstruction& table, int32_t 
             && "forEachFlatIntegrationVariant: root must be existence or and");
     }
 
-    const unsigned genSlot = (gl::WorkerContext::coreId() >= 0)
-        ? static_cast<unsigned>(gl::WorkerContext::coreId())
-        : genScratchArenas().slotCount() - 1;
-    ScratchArena& genArena = genScratchArenas().forSlot(genSlot);
+    ScratchArena& genArena = workerGenScratch();
     ScratchScope genScope(genArena);
     DirtyState seenDirty = DirtyState::Clean;
     ColdHashSet<BytesKeyStore> seen(&genArena, &seenDirty);
 
-    // Dedup key of a premise list: the premises sorted by compareSpans,
-    // each followed by '\x01' (never an MPL byte), on the gen byte-bump
-    // tier — order-free identity, so two variants with the same premise
-    // multiset collapse.
-    const auto premiseKey = [&](const StrSpan* prem, int32_t n) -> StrSpan {
-        assert(n > 0 && "forEachFlatIntegrationVariant: empty premise list");
-        StrSpan sorted[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-        for (int32_t i = 0; i < n; ++i) sorted[i] = prem[i];
-        std::sort(sorted, sorted + n, [](const StrSpan& a, const StrSpan& b) {
-            return compareSpans(a, b) < 0;
-        });
-        int32_t total = 0;
-        for (int32_t i = 0; i < n; ++i) total += sorted[i].len + 1;
-        char* buf = reinterpret_cast<char*>(genArena.resolve(genArena.alloc(total, 1)));
-        int32_t at = 0;
-        for (int32_t i = 0; i < n; ++i) {
-            if (sorted[i].len > 0) {
-                std::memcpy(buf + at, sorted[i].ptr, static_cast<std::size_t>(sorted[i].len));
-                at += sorted[i].len;
-            }
-            buf[at++] = '\x01';
+    // Identity of a premise: the first position of its text in the table,
+    // entity by entity in element order. Every premise is an element of the
+    // table, so the scan ends inside it.
+    const auto premiseIdentity = [&](StrSpan premise) -> int32_t {
+        int32_t position = 0;
+        for (int32_t e = 0; ; ++e) {
+            assert(e < table.entityCount() && "forEachFlatIntegrationVariant: a premise is an element of the table");
+            const int32_t elemN = table.elemCount(e);
+            for (int32_t j = 0; j < elemN; ++j, ++position)
+                if (equalSpans(table.elemAt(e, j), premise)) return position;
         }
-        assert(at == total);
+    };
+    // Dedup key of a premise list: its premise identities sorted ascending,
+    // four bytes each, on the gen byte-bump tier — order-free, so two
+    // variants with the same premise multiset collapse, and at most 256
+    // bytes long.
+    const auto premiseKey = [&](const StrSpan* prem, int32_t n) -> StrSpan {
+        assert(n > 0 && n <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+            && "forEachFlatIntegrationVariant: a premise list holds one to MAX_ADMISSION_KEY_ELEMENTS premises");
+        int32_t identities[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+        for (int32_t i = 0; i < n; ++i) identities[i] = premiseIdentity(prem[i]);
+        std::sort(identities, identities + n);
+        const int32_t total = n * static_cast<int32_t>(sizeof(int32_t));
+        char* buf = reinterpret_cast<char*>(genArena.resolve(genArena.alloc(total, 1)));
+        std::memcpy(buf, identities, static_cast<std::size_t>(total));
         return StrSpan(buf, total);
     };
 
@@ -157,59 +168,137 @@ inline void forEachFlatIntegrationVariant(const WorkInstruction& table, int32_t 
     };
 
     static_assert(ExecutionParameters::MAX_EXPRESSIONS <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS,
-        "a flat variant's premise list fits the stack run");
+        "an extended variant's premise list fits the stack run");
     StrSpan prem[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
     int32_t premN = 0;
-    struct Frame { int32_t entity; int32_t next; const Frame* parent; };
-
+    // Configured compounds the current path has replaced by their
+    // definitions; zero on the definition's own flat rule.
+    int32_t extendedN = 0;
     const auto emitVariant = [&]() {
+        assert((extendedN == 0 || premN <= ExecutionParameters::MAX_EXPRESSIONS)
+            && "forEachFlatIntegrationVariant: an extended variant holds at most MAX_EXPRESSIONS premises");
         const StrSpan key = premiseKey(prem, premN);
         if (seen.lookup(key) != 0) return;
         seen.mint(key);
         sink(static_cast<const StrSpan*>(prem), premN);
     };
 
-    const auto walk = [&](int32_t entity, int32_t k, int32_t depth, const Frame* parent,
-                          const auto& self) -> void {
-        if (k == table.elemCount(entity)) {
-            if (depth == 0) { emitVariant(); return; }
-            assert(parent != nullptr);
-            self(parent->entity, parent->next, depth - 1, parent->parent, self);
-            return;
-        }
-        const StrSpan elem = table.elemAt(entity, k);
-        int32_t child = -1;
-        const Kind kind = classify(elem, child);
-        if (kind == Kind::Leaf || kind == Kind::Choice) {
-            bool onList = false;
-            for (int32_t i = 0; i < premN && !onList; ++i) onList = equalSpans(prem[i], elem);
-            if (onList) {
-                self(entity, k + 1, depth, parent, self);
-            } else if (premN < ExecutionParameters::MAX_EXPRESSIONS) {
-                prem[premN++] = elem;
-                self(entity, k + 1, depth, parent, self);
-                --premN;
-            }
-            // Else one premise more: every completion of this path is longer
-            // than any rule that fires, so the path ends here.
-        }
-        if (kind == Kind::Dissolve || kind == Kind::Choice) {
-            assert(depth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
-                && "forEachFlatIntegrationVariant: nesting depth exceeds cap");
-            assert(child != entity && "forEachFlatIntegrationVariant: cyclic instruction");
-            for (const Frame* ancestor = parent; ancestor; ancestor = ancestor->parent) {
-                assert(ancestor->entity != child
-                    && "forEachFlatIntegrationVariant: cyclic instruction");
-            }
-            // A resumed sibling may explore at the same depth while this
-            // invocation still owns alternative child choices. Its
-            // continuation must not overwrite this path's frame.
-            const Frame continuation{ entity, k + 1, parent };
-            self(child, 0, depth + 1, &continuation, self);
-        }
+    struct ContNode {
+        int32_t entity;
+        int32_t next;
+        int32_t parentIdx;
     };
-    walk(rootEntity, 0, 0, nullptr, walk);
-    assert(premN == 0);
+    struct WalkFrame {
+        int32_t entity;
+        int32_t k;
+        int32_t depth;
+        int32_t contIdx;
+        int32_t savedContSize;
+        int32_t child;
+        Kind kind;
+        int32_t phase;
+        bool pushedPrem;
+    };
+
+    DirtyState walkDirty = DirtyState::Clean;
+    PagedVector<ContNode> contPool(&genArena, &walkDirty);
+    PagedVector<WalkFrame> stack(&genArena, &walkDirty);
+    stack.push_back(WalkFrame{ rootEntity, 0, 0, -1, 0, -1, Kind::Leaf, 0, false });
+
+    while (!stack.empty()) {
+        const int32_t top = stack.size() - 1;
+        WalkFrame f = stack[top];
+        if (f.phase == 0) {
+            if (f.k == table.elemCount(f.entity)) {
+                if (f.depth == 0) {
+                    emitVariant();
+                    contPool.truncate(f.savedContSize);
+                    stack.truncate(top);
+                } else {
+                    assert(f.contIdx >= 0);
+                    const ContNode c = contPool[f.contIdx];
+                    stack.setAt(top, WalkFrame{
+                        c.entity, c.next, f.depth - 1, c.parentIdx, f.savedContSize, -1, Kind::Leaf, 0, false
+                    });
+                }
+                continue;
+            }
+            const StrSpan elem = table.elemAt(f.entity, f.k);
+            int32_t child = -1;
+            const Kind kind = classify(elem, child);
+            f.child = child;
+            f.kind = kind;
+            f.phase = 1;
+            f.pushedPrem = false;
+            if (kind == Kind::Leaf || kind == Kind::Choice) {
+                bool onList = false;
+                for (int32_t i = 0; i < premN && !onList; ++i) onList = equalSpans(prem[i], elem);
+                if (onList) {
+                    stack.setAt(top, f);
+                    stack.push_back(WalkFrame{
+                        f.entity, f.k + 1, f.depth, f.contIdx, contPool.size(), -1, Kind::Leaf, 0, false
+                    });
+                } else if (extendedN == 0 || premN < ExecutionParameters::MAX_EXPRESSIONS) {
+                    assert(premN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                        && "forEachFlatIntegrationVariant: a definition's own flat rule exceeds the storage cap of a rule");
+                    prem[premN++] = elem;
+                    f.pushedPrem = true;
+                    stack.setAt(top, f);
+                    stack.push_back(WalkFrame{
+                        f.entity, f.k + 1, f.depth, f.contIdx, contPool.size(), -1, Kind::Leaf, 0, false
+                    });
+                } else {
+                    // One premise more on an extended path: every completion
+                    // of this path is longer than an extended variant may be,
+                    // so the path ends here.
+                    stack.setAt(top, f);
+                }
+            } else {
+                stack.setAt(top, f);
+            }
+        } else if (f.phase == 1) {
+            if (f.pushedPrem) {
+                --premN;
+                f.pushedPrem = false;
+            }
+            if (f.kind == Kind::Choice && premN > ExecutionParameters::MAX_EXPRESSIONS) {
+                // Only the own flat rule's path holds more premises than the
+                // bound; replacing the compound would start an extended path
+                // already longer than an extended variant may be.
+                contPool.truncate(f.savedContSize);
+                stack.truncate(top);
+            } else if (f.kind == Kind::Dissolve || f.kind == Kind::Choice) {
+                assert(f.depth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                    && "forEachFlatIntegrationVariant: nesting depth exceeds cap");
+                assert(f.child != f.entity && "forEachFlatIntegrationVariant: cyclic instruction");
+                for (int32_t a = f.contIdx; a >= 0; a = contPool[a].parentIdx) {
+                    assert(contPool[a].entity != f.child
+                        && "forEachFlatIntegrationVariant: cyclic instruction");
+                }
+                const int32_t newContIdx = contPool.size();
+                contPool.push_back(ContNode{ f.entity, f.k + 1, f.contIdx });
+                if (f.kind == Kind::Choice) ++extendedN;
+                f.phase = 2;
+                stack.setAt(top, f);
+                stack.push_back(WalkFrame{
+                    f.child, 0, f.depth + 1, newContIdx, contPool.size(), -1, Kind::Leaf, 0, false
+                });
+            } else {
+                contPool.truncate(f.savedContSize);
+                stack.truncate(top);
+            }
+        } else {
+            // The walk backs out of an extended choice: the path is no longer
+            // extended by it.
+            if (f.kind == Kind::Choice) --extendedN;
+            contPool.truncate(f.savedContSize);
+            stack.truncate(top);
+        }
+    }
+
+    assert(premN == 0 && extendedN == 0);
+    stack.clear();
+    contPool.clear();
     seen.release();
 }
 

@@ -17,6 +17,7 @@
 #include "../inference/join_firing.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
 #include "hash_rule_index_fixture.hpp"
 #include "premise_pattern_fixture.hpp"
 
@@ -27,6 +28,22 @@
 #include <string>
 #include <vector>
 
+namespace gl {
+namespace tests {
+
+struct StatementMemoryFixture {
+    static bool tryApplyPrecompiledStoreArrival(StatementMemory& sm, StrSpan expr, NameId origId,
+        Memory& memoryBlock, int status, const int* involvedLevels, int32_t involvedLevelCount,
+        const TransientOrigin& origin, bool doNotDisintegrate, int32_t replayKinds,
+        IntEncodedExpr* registeredOut) {
+        return sm.tryApplyPrecompiledStoreArrival(expr, origId, memoryBlock, status,
+            involvedLevels, involvedLevelCount, origin, doNotDisintegrate, replayKinds,
+            registeredOut);
+    }
+};
+
+} // namespace tests
+} // namespace gl
 
 namespace {
 
@@ -44,7 +61,9 @@ namespace {
     /// @return The compact `(implication<N>[])`.
     std::string compactOf(gl::tests::ProverFixture& ea, std::string theorem) {
         ea.structuralCompiler.precompileStructuralOperators(theorem);
-        return ea.structuralCompiler.compileImplicationToCompact(theorem);
+        const std::string compact = ea.structuralCompiler.compileImplicationToCompact(theorem);
+        ea.definitions.syncStaticImage();
+        return compact;
     }
 
     /// @brief Offer a compact to a block as the store offers it: status 3,
@@ -511,6 +530,7 @@ TEST(theorem_store, window_and_cumulative_sides) {
     StoreModeGuard guard(1);
     const std::string a = compactOf(ea, kAddCommutes);
     const std::string c = compactOf(ea, kAddZero);
+    const std::string m = compactOf(ea, kMulCommutes);
     int burst = 0;
     gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
     gl::Memory* block = makeTestBlock(ea, "WindowBlock");
@@ -535,6 +555,13 @@ TEST(theorem_store, window_and_cumulative_sides) {
     ASSERT_TRUE(store.windowSide(*block).pool == gl::JoinRuleStore::kPoolAll);
     readStore(*block, store, ea.body, 2, 2);
     ASSERT_FALSE(store.windowSide(*block).active());
+    burst = 2;
+    store.install(ea.body, gl::StrSpan(m));
+    // Waking after being parked across multiple segments (0 < before < cursor - 1).
+    readStore(*block, store, ea.body, 1, 3);
+    ASSERT_TRUE(store.windowSide(*block).pool == gl::JoinRuleStore::kPoolAll);
+    readStore(*block, store, ea.body, 2, 3);
+    ASSERT_TRUE(store.windowSide(*block).pool == gl::JoinRuleStore::kPoolMailed);
 
     // The gate combination: a union in mode 1, the block's answer in shadow.
     gl::StoreSide side = store.cumulativeSide(*block);
@@ -972,7 +999,6 @@ TEST(theorem_store, publication_window_preserves_stream_indexes_and_segments) {
 TEST(theorem_store, compressor_exclusion_follows_record_and_copy_owners) {
     StoreModeGuard guard(1);
     gl::tests::ProverFixture ea(std::string("FTA"));
-    ea.parameters.allow_multiplication = true;
     const auto invalid = gl::tests::testEnvironment("GL_TEST_THEOREM_EXCLUSION");
     if (invalid && *invalid == "inactive") {
         (void)ea.createCompressionTheoremStore();
@@ -1023,7 +1049,7 @@ TEST(theorem_store, compressor_exclusion_follows_record_and_copy_owners) {
             ASSERT_EQ(sole.value, 0);
         } else ASSERT_TRUE(sole.value > 0);
     }
-    ASSERT_TRUE(multipleOwners > 0);
+    ASSERT_EQ(multipleOwners, 0);
 
     const int levels[1]{0};
     const auto arrive = [&](gl::Memory& block, const std::string& rule) {
@@ -1074,95 +1100,13 @@ TEST(theorem_store, compressor_exclusion_follows_record_and_copy_owners) {
     ea.setCompressionMode(false);
 }
 
-// A copy with more premises than an install key holds keeps its owners on
-// owner-only records in the compressor source. With the key bound at 0 no
-// copy and no marker variant of the source gets a record with premises, yet
-// every copy is cataloged and owned in the pool of all rules, a copy two
-// originals share has no sole original, a reader keeps exactly the copies
-// whose sole original is not its own theorem, and the source records no
-// premise core.
-TEST(theorem_store, compressor_exclusion_reads_owner_only_records) {
-    StoreModeGuard guard(1);
-    gl::tests::ProverFixture ea(std::string("FTA"));
-    ea.parameters.allow_multiplication = true;
-    ea.parameters.sizeAllPermutationsAna = 0;
-    ea.setCompressionMode(true);
-    const std::vector<std::string> rules{
-        // Two rules whose multiplication shares the copy that identifies 1
-        // and 3 (as in compressor_exclusion_follows_record_and_copy_owners).
-        "(>[1,2,3,4,5](=[1,2])(>[](=[2,3])(>[](in3[3,2,5,4])(in3[1,3,5,4]))))",
-        "(>[1,2,3,4,5](=[1,2])(>[](=[2,3])(>[](in3[3,2,5,4])(in3[3,1,5,4]))))",
-        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(in3[10,9,11,4])))"
-    };
-    auto store = ea.createCompressionTheoremStore();
-    store->installCompressionPool(rules, ea.hashRuleInstaller);
-    const gl::Memory& shared = store->blockAt(0);
-    // Every record of the source is an owner-only record of the pool of all
-    // rules: no atom, no pool.
-    const gl::JoinRuleStore& records = shared.joinRules;
-    ASSERT_TRUE(records.rules.size() > 0);
-    ASSERT_EQ(records.atoms.size(), 0);
-    for (int32_t i = 0; i < records.rules.size(); ++i) {
-        const gl::JoinRuleRecord r = records.rules[i];
-        ASSERT_EQ(r.premiseCount, 0);
-        ASSERT_FALSE(records.alive(r));
-        ASSERT_EQ(r.ownerPools, gl::JoinRuleStore::kPoolAll);
-    }
-    int32_t cores = 0;
-    store->forEachCoreUpTo(shared, 1, [&](gl::NameId, int32_t) { ++cores; });
-    ASSERT_EQ(cores, 0);
-
-    // Every copy is held and active; a shared copy has no sole original.
-    const std::vector<int64_t> copies = ownedCopiesOf(shared);
-    ASSERT_FALSE(copies.empty());
-    const auto copyOf = [](int64_t packed) {
-        ASSERT_EQ(static_cast<gl::NameId>(static_cast<uint64_t>(packed) & 0xffffffffu), gl::NameMap::MAIN_ID);
-        return gl::StoreRuleId{static_cast<int32_t>(static_cast<uint64_t>(packed) >> 32)};
-    };
-    int multipleOwners = 0;
-    for (const int64_t packed : copies) {
-        const gl::StoreRuleId copy = copyOf(packed);
-        const gl::StrSpan copyText = shared.ruleInterner.decodeView(copy.value);
-        ASSERT_TRUE(store->holdsRule(shared, copyText));
-        ASSERT_TRUE(store->hasActiveRule(shared, copyText));
-        const auto sole = gl::exclusiveTheoremOriginal(shared.joinRules, copy);
-        if (ownerCountOf(shared, packed) > 1) {
-            ++multipleOwners;
-            ASSERT_EQ(sole.value, 0);
-        } else ASSERT_TRUE(sole.value > 0);
-    }
-    ASSERT_TRUE(multipleOwners > 0);
-
-    // A reader that excludes its own theorem keeps exactly the copies whose
-    // sole original is another theorem, and every shared copy; the third
-    // rule's reader loses that rule's own copies.
-    for (size_t excluded = 0; excluded < rules.size(); ++excluded) {
-        gl::Memory* reader = makeTestBlock(ea, "OwnerOnlyCompressorTest");
-        store->bindCompressionReader(*reader, gl::StrSpan(rules[excluded]));
-        const auto side = store->cumulativeSide(*reader);
-        ASSERT_TRUE(side.excludedOriginal.value > 0);
-        size_t kept = 0;
-        for (const int64_t packed : copies) {
-            const gl::StoreRuleId copy = copyOf(packed);
-            const auto sole = gl::exclusiveTheoremOriginal(shared.joinRules, copy);
-            ASSERT_EQ(side.allowsCopy(copy), sole.value != side.excludedOriginal.value);
-            if (ownerCountOf(shared, packed) > 1) ASSERT_TRUE(side.allowsCopy(copy));
-            if (side.allowsCopy(copy)) ++kept;
-        }
-        if (excluded == 2) ASSERT_TRUE(kept < copies.size());
-        releaseTestBlock(ea, reader);
-    }
-    store->clear();
-    ea.setCompressionMode(false);
-}
-
 // A theorem store block holds no equivalence class: after its installs every
 // scope bucket of its classes and of its class view is empty, every deposit
 // is registered with its own text, and the deposit canonicalization returns a
 // store deposit unchanged. Registering an equality or creating a class in a
 // store block asserts; GL_TEST_STORE_BLOCK_CLASS selects the invalid use
 // (`equality`, `classes`), driven by
-// .scripts/tests/test_native_owner_only_records_and_store_classes.py.
+// .scripts/tests/test_native_join_store_and_store_classes.py.
 TEST(theorem_store, store_block_holds_no_equivalence_class) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     const std::vector<std::string> compacts{
@@ -1227,7 +1171,6 @@ TEST(theorem_store, unary_rebuild_preserves_shared_and_independent_ownership) {
     ASSERT_EQ(sizeof(gl::UnaryRuleInfo), size_t(24));
     StoreModeGuard guard(1);
     gl::tests::ProverFixture ea(std::string("Peano"));
-    ea.parameters.allow_multiplication = false;
     ea.setCompressionMode(true);
     const std::string sharedRule = "(>[1,2,3](=[1,2])(>[](=[2,3])(in[1,3])))";
     const std::string ownRule = "(>[1,2,3](=[1,2])(>[](=[2,3])(in[3,1])))";
@@ -1306,7 +1249,8 @@ TEST(theorem_store, withdrawal_preserves_history_and_original_segments) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     StoreModeGuard mode(1);
     const std::string a = compactOf(ea, kAddCommutes), b = compactOf(ea, kMulCommutes),
-        c = compactOf(ea, kAddZero);
+        c = compactOf(ea, kAddZero),
+        d = compactOf(ea, "(>[1,2](in[1,2])(in[2,1]))");
     int burst = 0;
     gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
     ASSERT_FALSE(store.hasWithdrawals());
@@ -1315,6 +1259,8 @@ TEST(theorem_store, withdrawal_preserves_history_and_original_segments) {
     store.notePublicationTag(ea.body, gl::StrSpan(a), gl::OriginTag::broadcast);
     store.install(ea.body, gl::StrSpan(b));
     store.notePublicationTag(ea.body, gl::StrSpan(b), gl::OriginTag::broadcast);
+    store.install(ea.body, gl::StrSpan(d));
+    store.notePublicationTag(ea.body, gl::StrSpan(d), gl::OriginTag::broadcast);
     ++burst;
     store.install(ea.body, gl::StrSpan(c));
     store.notePublicationTag(ea.body, gl::StrSpan(c), gl::OriginTag::broadcast);
@@ -1342,7 +1288,21 @@ TEST(theorem_store, withdrawal_preserves_history_and_original_segments) {
     gl::Memory* early = makeTestBlock(ea, "RefillExistingUnaryReader");
     readStore(*early, store, ea.body, 0, 2);
     absorbAsMail(ea, *early, b);
+    absorbAsMail(ea, *early, d);
     auto& unary = early->lbMemory.unaryComposition;
+    int32_t bStoreRuleId = 0;
+    for (int32_t id = 1; id <= source.lbMemory.unaryComposition.ruleInfo.size(); ++id) {
+        if (source.lbMemory.unaryComposition.ruleInfo[id - 1].premiseCount > 1) {
+            const std::string proof = source.ruleInterner.decode(
+                source.lbMemory.unaryComposition.ruleInfo[id - 1].proof);
+            if (proof.find("in3[7,8,9,5]") != std::string::npos) {
+                bStoreRuleId = id;
+                break;
+            }
+        }
+    }
+    ASSERT_TRUE(bStoreRuleId > 0);
+    ASSERT_TRUE(store.storeUnaryRuleAvailable(ea.body, bStoreRuleId, 2));
     if (invalid && *invalid == "premise_unbound") early->theoremStore = nullptr;
     if (invalid && *invalid == "premise_window") store.beginInstallWindow();
     store.refreshReaderPremisesAfterRefill(*early);
@@ -1358,7 +1318,8 @@ TEST(theorem_store, withdrawal_preserves_history_and_original_segments) {
     if (invalid && *invalid == "lookup")
         (void)store.isWithdrawn(ea.body, gl::StrSpan("(implication999999[])"));
     if (invalid && *invalid == "window") store.beginInstallWindow();
-    store.withdraw({b}, ea.hashRuleInstaller);
+    store.withdraw({b, d}, ea.hashRuleInstaller);
+    ASSERT_FALSE(store.storeUnaryRuleAvailable(ea.body, bStoreRuleId, 2));
     ASSERT_TRUE(source.seminaiveIdentity != identity);
     assertSameRuleIndex(source, *reference, gl::JoinRuleStore::kPoolAll);
     assertSameRuleIndex(source, *reference, gl::JoinRuleStore::kPoolMailed);
@@ -1391,6 +1352,20 @@ TEST(theorem_store, withdrawal_preserves_history_and_original_segments) {
             ea.parameters.maxIterationNumberVariable, ea.parameters.standardMaxSecondaryNumber,
             false, ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
             false, gl::StrSpan(independent), gl::StrSpan("main", 4));
+    }
+    // An independent non-store install of kMulCommutes restores early's local in3 premise core.
+    {
+        gl::ScratchScope frame(strings);
+        gl::StrSpan chain[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS],
+            remaining[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS], head;
+        int32_t count = 0, remainingCount = 0;
+        ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(kMulCommutes), strings,
+            chain, count, head, remaining, remainingCount);
+        ea.hashRuleInstaller.addToHashMemory(chain, count, head, remaining, remainingCount,
+            *early, gl::JoinRuleStore::kPoolAll, nullptr, 0, gl::StrSpan(kMulCommutes),
+            ea.parameters.maxIterationNumberVariable, ea.parameters.standardMaxSecondaryNumber,
+            false, ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
+            false, gl::StrSpan(kMulCommutes), gl::StrSpan("main", 4));
     }
     ASSERT_TRUE(ea.unaryMemory.unaryRuleAvailable(*early, 1));
     ASSERT_FALSE(unary.pending.empty());
@@ -1561,15 +1536,1295 @@ TEST(theorem_store, prover_reports_inputs_its_store_retired) {
     StoreModeGuard mode(1);
     const std::string compact = compactOf(ea, kAddCommutes);
     ea.theoremStore.install(ea.body, gl::StrSpan(compact), gl::StrSpan(kAddCommutes));
+    ASSERT_EQ(ea.theoremStore.retiredInputCount(), 0);
     ASSERT_TRUE(ea.theoremStore.holds(ea.body, gl::StrSpan(compact)));
     ASSERT_FALSE(ea.inputWasCompressedOut(kAddCommutes));
     ASSERT_FALSE(ea.theoremStore.isWithdrawn(ea.body, gl::StrSpan(compact)));
     ea.theoremStore.retireInputs({kAddCommutes}, ea.hashRuleInstaller);
+    ASSERT_EQ(ea.theoremStore.retiredInputCount(), 1);
     ASSERT_TRUE(ea.inputWasCompressedOut(kAddCommutes));
     ASSERT_FALSE(ea.inputWasCompressedOut(kMulCommutes));
     ASSERT_TRUE(ea.theoremStore.isWithdrawn(ea.body, gl::StrSpan(compact)));
     ea.theoremStore.clear();
+    ASSERT_EQ(ea.theoremStore.retiredInputCount(), 0);
     ASSERT_FALSE(ea.inputWasCompressedOut(kAddCommutes));
+}
+
+// Precompiled closed-theorem arrival catalog in StoreMode=1 matches the
+// direct Mode-2 shadow arrival on history, carriers, and statements while keeping
+// join/multi-premise unary tables shared in the store.
+TEST(theorem_store, precompiled_arrival_plan_matches_mode2_shadow) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    const std::string unaryCompact = compactOf(ea, "(>[1,2](in[1,2])(in[2,1]))");
+    const std::string addCompact = compactOf(ea, kAddCommutes);
+    const std::string mulCompact = compactOf(ea, kMulCommutes);
+    const std::string zeroCompact = compactOf(ea, kAddZero);
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    gl::Memory* fastReader = makeTestBlock(ea, "FastArrivalReader");
+    {
+        StoreModeGuard mode1(1);
+        for (const std::string& comp : { unaryCompact, addCompact, mulCompact, zeroCompact }) {
+            store.install(ea.body, gl::StrSpan(comp));
+            store.notePublicationTag(ea.body, gl::StrSpan(comp), gl::OriginTag::broadcast);
+        }
+        const gl::CompactArrivalPlan* addPlan =
+            store.lookupArrivalPlan(ea.body, gl::StrSpan(addCompact)).plan();
+        ASSERT_TRUE(addPlan != nullptr && addPlan->usable != 0);
+        readStore(*fastReader, store, ea.body, 0, 1);
+        for (const std::string& comp : { unaryCompact, addCompact, mulCompact, zeroCompact })
+            absorbAsMail(ea, *fastReader, comp);
+    }
+
+    gl::Memory* shadowReader = makeTestBlock(ea, "Mode2ShadowReader");
+    {
+        StoreModeGuard mode2(2);
+        readStore(*shadowReader, store, ea.body, 0, 1);
+        for (const std::string& comp : { unaryCompact, addCompact, mulCompact, zeroCompact })
+            absorbAsMail(ea, *shadowReader, comp);
+    }
+
+    ASSERT_TRUE(poolRuleData(fastReader->overallHashMemory).empty());
+    ASSERT_TRUE(gl::decodeOriginMapSorted(fastReader->exprOriginMap, fastReader->originInterner)
+        == gl::decodeOriginMapSorted(shadowReader->exprOriginMap, shadowReader->originInterner));
+    ASSERT_EQ(fastReader->compactExpansions.count(), shadowReader->compactExpansions.count());
+    ASSERT_EQ(fastReader->expandedImplications.count(), shadowReader->expandedImplications.count());
+    ASSERT_EQ(fastReader->intEncodedStatements.size(), shadowReader->intEncodedStatements.size());
+    ASSERT_TRUE(coreTexts(*fastReader) == coreTexts(*shadowReader));
+    ASSERT_EQ(fastReader->lbMemory.unaryComposition.sources.count(), 1);
+    ASSERT_EQ(shadowReader->lbMemory.unaryComposition.sources.count(), 4);
+
+    releaseTestBlock(ea, shadowReader);
+    releaseTestBlock(ea, fastReader);
+    store.clear();
+}
+
+// Shared multi-premise unary rules stored in TheoremStore compose both when
+// walked against store rules before new pending work (Case A) and when walked
+// as pending rules consume store rules (Case B), and stop composing after withdrawal.
+TEST(theorem_store, shared_multi_premise_unary_composition_both_orders_and_withdrawal) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    StoreModeGuard mode(1);
+    const std::string first = compactOf(ea,
+        "(>[1,2,3](in2[1,2,3])(>[](in[1,2])(in2[2,1,3])))");
+    const std::string localConsumer = "(>[1,2,3](in2[1,2,3])(in2[3,1,u_15]))";
+    const auto installLocalConsumerAndDemand = [&](gl::Memory& block) {
+        gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+        gl::ScratchScope frame(strings);
+        gl::StrSpan chain[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS],
+            remaining[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS], head;
+        int32_t count = 0, remainingCount = 0;
+        ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(localConsumer), strings,
+            chain, count, head, remaining, remainingCount);
+        ea.hashRuleInstaller.addToHashMemory(chain, count, head, remaining, remainingCount,
+            block, gl::JoinRuleStore::kPoolAll, nullptr, 0, gl::StrSpan(localConsumer),
+            ea.parameters.maxIterationNumberVariable, ea.parameters.standardMaxSecondaryNumber,
+            false, ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
+            false, gl::StrSpan(localConsumer), gl::StrSpan("main", 4));
+        const std::string marked = "(in2[u_14,marker,u_15])";
+        const int64_t key = gl::mintTemplateKey(block.templateInterner, block.nameMap, marked, std::string("main"));
+        gl::Instruction instruction;
+        instruction.data.push_back(gl::LogicalEntity("atomic", {}, marked, 3));
+        instruction.markedGoal = marked;
+        gl::IntegrationEntry entry;
+        entry.instruction = gl::encodeInstruction(instruction, block.valueInterner);
+        block.overallHashMemory.admissionMapIntegration.assignRun(key, { entry });
+    };
+    const auto hasComposedRule = [&](const gl::Memory& block) {
+        for (int32_t id = 1; id <= block.lbMemory.unaryComposition.ruleInfo.size(); ++id) {
+            const auto& info = block.lbMemory.unaryComposition.ruleInfo[id - 1];
+            if (info.premiseCount > 1
+                && block.ruleInterner.decode(info.head).find("u_15") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(first));
+    store.notePublicationTag(ea.body, gl::StrSpan(first), gl::OriginTag::broadcast);
+    const gl::Memory& source = store.blockAt(0);
+    ASSERT_TRUE(source.lbMemory.unaryComposition.ruleInfo.size() >= 1);
+
+    // Case A: local consumer + demand installed first, then store read + drain.
+    gl::Memory* readerA = makeTestBlock(ea, "SharedUnaryReaderA");
+    installLocalConsumerAndDemand(*readerA);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerA, readerA->sameIterationInternalMail);
+    ASSERT_FALSE(hasComposedRule(*readerA));
+    readStore(*readerA, store, ea.body, 0, 1);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerA, readerA->sameIterationInternalMail);
+    ASSERT_EQ(readerA->lbMemory.unaryComposition.walkedStoreSegment, 1);
+    ASSERT_TRUE(hasComposedRule(*readerA));
+
+    // Case B: store read + drain first (0 local rules), then pending local consumer + drain.
+    gl::Memory* readerB = makeTestBlock(ea, "SharedUnaryReaderB");
+    readStore(*readerB, store, ea.body, 0, 1);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerB, readerB->sameIterationInternalMail);
+    ASSERT_EQ(readerB->lbMemory.unaryComposition.walkedStoreSegment, 1);
+    ASSERT_EQ(readerB->lbMemory.unaryComposition.ruleInfo.size(), 0);
+    installLocalConsumerAndDemand(*readerB);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerB, readerB->sameIterationInternalMail);
+    ASSERT_TRUE(hasComposedRule(*readerB));
+
+    // Withdraw store theorem and confirm its shared unary rule is unavailable and never composes.
+    int32_t firstRuleId = 0;
+    for (int32_t id = 1; id <= source.lbMemory.unaryComposition.ruleInfo.size(); ++id) {
+        const auto& info = source.lbMemory.unaryComposition.ruleInfo[id - 1];
+        if (info.premiseCount > 1
+            && source.ruleInterner.decodeView(info.head) == gl::StrSpan("(in2[2,1,3])", 12)) {
+            firstRuleId = id;
+            break;
+        }
+    }
+    ASSERT_TRUE(firstRuleId > 0);
+    ASSERT_TRUE(store.storeUnaryRuleAvailable(ea.body, firstRuleId, 1));
+    store.withdraw({first}, ea.hashRuleInstaller);
+    ASSERT_FALSE(store.storeUnaryRuleAvailable(ea.body, firstRuleId, 1));
+
+    gl::Memory* readerC = makeTestBlock(ea, "SharedUnaryReaderC");
+    readStore(*readerC, store, ea.body, 0, 1);
+    installLocalConsumerAndDemand(*readerC);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerC, readerC->sameIterationInternalMail);
+    ASSERT_FALSE(hasComposedRule(*readerC));
+
+    // Withdraw + republish via alternate segment source: storeUnaryRuleAvailable returns
+    // activeProofOut and storeUnaryRuleActiveInSegmentRange detects the reactivation segment.
+    burst = 1;
+    const gl::LogicalEntity* firstLe = ea.definitions.compiledEntity(
+        gl::extractExpressionSpan(gl::StrSpan(first)));
+    ASSERT_TRUE(firstLe != nullptr);
+    gl::LogicalEntity copy = *firstLe;
+    copy.signature = "(implication999[])";
+    for (std::string& elem : copy.elements) {
+        const auto replaceToken = [&](const char* from, const char* to) {
+            for (std::size_t pos = 0; (pos = elem.find(from, pos)) != std::string::npos;) {
+                elem.replace(pos, std::strlen(from), to);
+                pos += std::strlen(to);
+            }
+        };
+        replaceToken("[1,2,3]", "[4,5,6]");
+        replaceToken("[1,2]", "[4,5]");
+        replaceToken("[2,1,3]", "[5,4,6]");
+    }
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["implication999"] = std::move(copy);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    const std::string second = "(implication999[])";
+    ASSERT_NE(second, first);
+    store.install(ea.body, gl::StrSpan(second));
+    store.notePublicationTag(ea.body, gl::StrSpan(second), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.latestSegment(ea.body), 2);
+    ASSERT_TRUE(store.hasWithdrawals());
+    int32_t activeProof = 0;
+    ASSERT_TRUE(store.storeUnaryRuleAvailable(ea.body, firstRuleId, 2, &activeProof));
+    ASSERT_TRUE(activeProof > 0);
+    ASSERT_NE(activeProof, source.lbMemory.unaryComposition.ruleInfo[firstRuleId - 1].proof);
+    ASSERT_FALSE(store.storeUnaryRuleActiveInSegmentRange(ea.body, firstRuleId, 0, 1));
+    ASSERT_TRUE(store.storeUnaryRuleActiveInSegmentRange(ea.body, firstRuleId, 1, 2));
+    readerC->theoremStoreCursorBefore = 1;
+    readerC->theoremStoreCursor = 2;
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerC, readerC->sameIterationInternalMail);
+    ASSERT_TRUE(hasComposedRule(*readerC));
+
+    releaseTestBlock(ea, readerC);
+    releaseTestBlock(ea, readerB);
+    releaseTestBlock(ea, readerA);
+    store.clear();
+}
+
+TEST(theorem_store, pattern_stamp_version_and_withdraw_updates_readers) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string addCompact = compactOf(ea, kAddCommutes);
+    const std::string mulCompact = compactOf(ea, kMulCommutes);
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    gl::Memory* reader = makeTestBlock(ea, "PatternStampReader");
+
+    StoreModeGuard mode1(1);
+    store.install(ea.body, gl::StrSpan(addCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(addCompact), gl::OriginTag::broadcast);
+
+    // Cursor == 0 always reports version 0.
+    reader->theoremStore = &store;
+    reader->theoremStoreStream = &ea.body;
+    reader->theoremStoreCursor = 0;
+    ASSERT_EQ(gl::storePatternStampVersion(*reader), uint64_t{0});
+
+    reader->theoremStoreCursor = 1;
+    const uint64_t ver1 = gl::storePatternStampVersion(*reader);
+    ASSERT_GE(ver1, uint64_t{1});
+
+    const auto readStamps = [&](gl::Memory& r) {
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> cores(&arena, &dirty);
+        gl::PagedVector<int64_t> sums(&arena, &dirty);
+        uint64_t shared = 0;
+        gl::addStorePatternStamps(r, cores, sums, shared);
+        ASSERT_EQ(sums.size(), cores.count());
+        ASSERT_EQ(shared, uint64_t{0});
+        return std::make_pair(cores.count(), ver1);
+    };
+
+    // Uninterned predicates in reader produce 0 entries even when store holds patterns.
+    const auto beforeIntern = readStamps(*reader);
+    ASSERT_EQ(beforeIntern.first, 0);
+
+    // Interning `in3` in reader translates store stamps into reader's NameMap and accumulates exact sum.
+    const gl::NameId readerIn3 = reader->nameMap.encode("in3");
+    const gl::NameId storeIn3 = store.storeBlock(ea.body)->nameMap.lookup(gl::StrSpan("in3", 3));
+    ASSERT_NE(storeIn3, 0);
+    {
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> rCores(&arena, &dirty);
+        gl::PagedVector<int64_t> rSums(&arena, &dirty);
+        uint64_t rShared = 0;
+        gl::addStorePatternStamps(*reader, rCores, rSums, rShared);
+        ASSERT_EQ(rCores.count(), 1);
+        const int32_t rSlot = rCores.lookup(gl::packInt32Pair(readerIn3, 0));
+        ASSERT_EQ(rSlot, 1);
+        ASSERT_NE(rSums[0], 0);
+
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> sCores(&arena, &dirty);
+        gl::PagedVector<int64_t> sSums(&arena, &dirty);
+        uint64_t sShared = 0;
+        gl::accumulatePremisePatternMapStamps(
+            store.storeBlock(ea.body)->overallHashMemory.premisePatterns,
+            /*storeMode=*/true, sCores, sSums, sShared);
+        const int32_t sSlot = sCores.lookup(gl::packInt32Pair(storeIn3, 0));
+        ASSERT_TRUE(sSlot > 0);
+        ASSERT_EQ(rSums[0], sSums[sSlot - 1]);
+    }
+
+    // Installing a second distinct theorem (mulCompact) in burst 2 updates store stamps if new core/pattern arises.
+    burst = 1;
+    store.install(ea.body, gl::StrSpan(mulCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(mulCompact), gl::OriginTag::broadcast);
+    reader->theoremStoreCursor = 2;
+    const uint64_t ver2 = gl::storePatternStampVersion(*reader);
+    ASSERT_GE(ver2, ver1);
+
+    // Re-installing the exact same compact does not alter any pattern capability -> version must stay identical.
+    burst = 2;
+    store.install(ea.body, gl::StrSpan(mulCompact));
+    ASSERT_EQ(gl::storePatternStampVersion(*reader), ver2);
+
+    // Withdrawing both laws removes all store patterns and unconditionally bumps version.
+    store.withdraw({mulCompact, addCompact}, ea.hashRuleInstaller);
+    const uint64_t verAfterWithdraw = gl::storePatternStampVersion(*reader);
+    ASSERT_TRUE(verAfterWithdraw > ver2);
+    ASSERT_EQ(readStamps(*reader).first, 0);
+
+    // Mode 2 uses high-bit-tagged cursor token and mixes cursor into shared sum.
+    {
+        StoreModeGuard mode2(2);
+        ASSERT_EQ(gl::storePatternStampVersion(*reader), (uint64_t{1} << 63) | uint64_t{2});
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> cores(&arena, &dirty);
+        gl::PagedVector<int64_t> sums(&arena, &dirty);
+        uint64_t shared = 0;
+        gl::addStorePatternStamps(*reader, cores, sums, shared);
+        ASSERT_NE(shared, uint64_t{0});
+    }
+
+    releaseTestBlock(ea, reader);
+    store.clear();
+}
+
+// Auxiliary supporting-implication helpers emitted while installing a circulated
+// compact into TheoremStore stay registered under the owning compact's segment,
+// withdrawal state, and arrival catalog without polluting holds()/compactIds
+// or intKnownStatements, preserve helper provenance on reader absorption, and
+// remain directly installable later.
+TEST(theorem_store, supporting_implication_helpers_stay_under_owner_arrival_and_withdrawal) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    StoreModeGuard mode(1);
+    const std::string owner1 = compactOf(ea, kAddCommutes);
+    const std::string owner2 = compactOf(ea, kMulCommutes);
+    const std::string helper = compactOf(ea, kAddZero);
+    const std::string other = compactOf(ea, "(>[1,2](in[1,2])(in[2,1]))");
+
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions);
+    const std::string helperKey = gl::extractExpressionSpan(gl::StrSpan(helper)).toStdString();
+    const std::string owner1Key = gl::extractExpressionSpan(gl::StrSpan(owner1)).toStdString();
+    const std::string owner2Key = gl::extractExpressionSpan(gl::StrSpan(owner2)).toStdString();
+    compiled.at(helperKey).supportingImplicationAuxiliary = true;
+    for (const std::string& ownerKey : { owner1Key, owner2Key }) {
+        gl::LogicalEntity& ent = compiled.at(ownerKey);
+        ent.supportingImplications = { helper };
+        ent.supportingImplicationsPrepared = true;
+    }
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    gl::Memory* reader = makeTestBlock(ea, "SupportingHelperReader");
+
+    // Segment 1: owner1 installs its own rules and the shared auxiliary helper.
+    store.install(ea.body, gl::StrSpan(owner1));
+    store.notePublicationTag(ea.body, gl::StrSpan(owner1), gl::OriginTag::theorem);
+    ASSERT_TRUE(store.holds(ea.body, gl::StrSpan(owner1)));
+    ASSERT_FALSE(store.holds(ea.body, gl::StrSpan(helper)));
+    ASSERT_TRUE(store.hasExpansionFor(ea.body, gl::StrSpan(owner1), gl::StrSpan(kAddZero)));
+    ASSERT_FALSE(store.hasExpansionFor(ea.body, gl::StrSpan(owner1), gl::StrSpan(kMulCommutes)));
+    ASSERT_FALSE(store.hasExpansionFor(ea.body, gl::StrSpan(helper), gl::StrSpan(kAddZero)));
+    ASSERT_EQ(store.theoremCount(ea.body), 1);
+    ASSERT_EQ(store.storeBlock(ea.body)->intKnownStatements.count(), 1);
+    ASSERT_TRUE(store.hasActiveRule(ea.body, gl::StrSpan(kAddZero)));
+
+    readStore(*reader, store, ea.body, 0, 1);
+    absorbAsMail(ea, *reader, owner1);
+    ASSERT_TRUE(poolRuleData(reader->overallHashMemory).empty());
+    bool helperFormulationFound = false;
+    bool expansionFound = false;
+    bool helperTaggedTheorem = false;
+    for (const auto& [expression, origins] :
+         gl::decodeOriginMapSorted(reader->exprOriginMap, reader->originInterner)) {
+        if (expression.first != kAddZero) continue;
+        for (const auto& row : origins) {
+            if (row.first == "helper formulation") helperFormulationFound = true;
+            if (row.first == "expansion") expansionFound = true;
+            if (row.first == "theorem") helperTaggedTheorem = true;
+        }
+    }
+    ASSERT_TRUE(helperFormulationFound && expansionFound);
+    ASSERT_FALSE(helperTaggedTheorem);
+
+    // Segment 2: owner2 (sharing helper) and unrelated other arrive in burst 1.
+    burst = 1;
+    store.install(ea.body, gl::StrSpan(owner2));
+    store.notePublicationTag(ea.body, gl::StrSpan(owner2), gl::OriginTag::broadcast);
+    store.install(ea.body, gl::StrSpan(other));
+    store.notePublicationTag(ea.body, gl::StrSpan(other), gl::OriginTag::broadcast);
+    readStore(*reader, store, ea.body, 1, 2);
+    absorbAsMail(ea, *reader, owner2);
+    ASSERT_TRUE(store.hasActiveRule(ea.body, gl::StrSpan(kAddZero)));
+
+    // Withdrawal keeps helper active until its last owning compact is withdrawn.
+    store.withdraw({ other }, ea.hashRuleInstaller);
+    ASSERT_TRUE(store.hasActiveRule(ea.body, gl::StrSpan(kAddZero)));
+    store.withdraw({ owner1 }, ea.hashRuleInstaller);
+    ASSERT_TRUE(store.hasActiveRule(ea.body, gl::StrSpan(kAddZero)));
+    store.withdraw({ owner2 }, ea.hashRuleInstaller);
+    ASSERT_FALSE(store.hasActiveRule(ea.body, gl::StrSpan(kAddZero)));
+
+    // Segment 3: direct install of helper later is not blocked by Site F and gets a usable plan.
+    burst = 2;
+    store.install(ea.body, gl::StrSpan(helper));
+    store.notePublicationTag(ea.body, gl::StrSpan(helper), gl::OriginTag::broadcast);
+    ASSERT_TRUE(store.holds(ea.body, gl::StrSpan(helper)));
+    const gl::CompactArrivalPlan* helperPlan =
+        store.lookupArrivalPlan(ea.body, gl::StrSpan(helper)).plan();
+    ASSERT_TRUE(helperPlan != nullptr && helperPlan->usable != 0 && helperPlan->ruleCount > 0);
+
+    // Segment 4: an auxiliary helper attached to an owner AFTER the store already
+    // installed that owner has no expansion in the store and must install locally
+    // in a reader block when that block absorbs the owner.
+    const std::string kLateOwnerRule =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(in3[7,2,7,5])))";
+    const std::string kLateHelperRule =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in[7,1])(in3[7,8,8,5])))";
+    const std::string lateOwner = compactOf(ea, kLateOwnerRule);
+    const std::string lateHelper = compactOf(ea, kLateHelperRule);
+    const std::string lateOwnerKey = gl::extractExpressionSpan(gl::StrSpan(lateOwner)).toStdString();
+    const std::string lateHelperKey = gl::extractExpressionSpan(gl::StrSpan(lateHelper)).toStdString();
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at(lateHelperKey).supportingImplicationAuxiliary = true;
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    burst = 3;
+    store.install(ea.body, gl::StrSpan(lateOwner));
+    store.notePublicationTag(ea.body, gl::StrSpan(lateOwner), gl::OriginTag::broadcast);
+    auto& lateOwnerEnt = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at(lateOwnerKey);
+    lateOwnerEnt.supportingImplications = { lateHelper };
+    lateOwnerEnt.supportingImplicationsPrepared = true;
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    ASSERT_TRUE(store.hasExpansionFor(ea.body, gl::StrSpan(lateOwner), gl::StrSpan(kLateOwnerRule)));
+    ASSERT_FALSE(store.hasExpansionFor(ea.body, gl::StrSpan(lateOwner), gl::StrSpan(kLateHelperRule)));
+    gl::Memory* lateReader = makeTestBlock(ea, "LateHelperReader");
+    readStore(*lateReader, store, ea.body, 0, 4);
+    absorbAsMail(ea, *lateReader, lateOwner);
+    ASSERT_EQ(poolRuleData(lateReader->overallHashMemory).size(), 1u);
+
+    releaseTestBlock(ea, lateReader);
+    releaseTestBlock(ea, reader);
+    store.clear();
+}
+
+TEST(theorem_store, pure_store_arrival_elides_carrier_storage_and_resolves_lazy_marker_source) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    ea.parameters.trackHistory = false;
+    StoreModeGuard guard(1);
+
+    const std::string addCompact = compactOf(ea, kAddCommutes);
+    const std::string unaryCompact = compactOf(ea, "(>[1,2](in[1,2])(in[2,1]))");
+    const std::string addCompactCore =
+        gl::extractExpressionSpan(gl::StrSpan(addCompact)).toStdString();
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory,
+        ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(addCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(addCompact), gl::OriginTag::broadcast);
+    store.install(ea.body, gl::StrSpan(unaryCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(unaryCompact), gl::OriginTag::broadcast);
+    const gl::Memory* sb = store.storeBlock(ea.body);
+    ASSERT_TRUE(sb != nullptr);
+
+    const gl::CompactArrivalPlan* addPlan =
+        store.lookupArrivalPlan(ea.body, gl::StrSpan(addCompact)).plan();
+    const gl::CompactArrivalPlan* unaryPlan =
+        store.lookupArrivalPlan(ea.body, gl::StrSpan(unaryCompact)).plan();
+    ASSERT_TRUE(addPlan != nullptr && addPlan->usable != 0 && addPlan->pureStoreOnly != 0);
+    ASSERT_TRUE(unaryPlan != nullptr && unaryPlan->usable != 0 && unaryPlan->pureStoreOnly == 0);
+
+    // Positive pure store arrival (!trackHistory, Join mode, StoreMode=1):
+    // carrier, ruleInterner, and expandedImplications storage are elided while
+    // premise cores and usedAsPremise match and firing works identically.
+    gl::Memory* pureReader = makeTestBlock(ea, "PureStoreReader");
+    readStore(*pureReader, store, ea.body, 0, 1);
+    absorbAsMail(ea, *pureReader, addCompact);
+    ASSERT_EQ(pureReader->nameMap.lookup(gl::StrSpan(addCompact)), 0);
+    ASSERT_EQ(pureReader->nameMap.lookup(gl::StrSpan(addCompactCore)), 0);
+    ASSERT_EQ(pureReader->compactExpansions.count(), 0);
+    ASSERT_EQ(pureReader->expandedImplications.count(), 0);
+    ASSERT_EQ(pureReader->intEncodedStatements.size(), std::size_t(0));
+    ASSERT_EQ(pureReader->ruleInterner.table->count(), 0);
+    ASSERT_TRUE(pureReader->nameMap.lookup(gl::StrSpan("AnchorPeano", 11)) != 0);
+    ASSERT_TRUE(pureReader->nameMap.lookup(gl::StrSpan("in3", 3)) != 0);
+
+    // Non-pure unary compact still takes the full precompiled path and registers
+    // its unary rule in unaryComposition.sources.
+    absorbAsMail(ea, *pureReader, unaryCompact);
+    ASSERT_EQ(pureReader->lbMemory.unaryComposition.sources.count(), 1);
+    ASSERT_EQ(pureReader->compactExpansions.count(), 1);
+
+    // Store firing still matches a full precompiled reader identically.
+    gl::Memory* fullReader = makeTestBlock(ea, "FullCoreHitReader");
+    readStore(*fullReader, store, ea.body, 0, 1);
+    // Negative case (3): pre-minting compactCore forces fallback to precompiled path.
+    (void)fullReader->nameMap.encode(gl::StrSpan(addCompactCore));
+    absorbAsMail(ea, *fullReader, addCompact);
+    ASSERT_TRUE(fullReader->nameMap.lookup(gl::StrSpan(addCompact)) != 0);
+    ASSERT_EQ(fullReader->compactExpansions.count(), 1);
+    ASSERT_EQ(fullReader->expandedImplications.count(), 1);
+    ASSERT_TRUE(fullReader->ruleInterner.table->count() > 0);
+    absorbAsMail(ea, *fullReader, unaryCompact);
+    ASSERT_TRUE(coreTexts(*pureReader) == coreTexts(*fullReader));
+
+    for (gl::Memory* blk : { pureReader, fullReader }) {
+        depositFact(ea, *blk, "(AnchorPeano[N,z,s,p,m,i])");
+        depositFact(ea, *blk, "(in3[x,y,w,p])");
+    }
+    const std::vector<std::string> pureFirings = firingTexts(ea, *pureReader);
+    const std::vector<std::string> fullFirings = firingTexts(ea, *fullReader);
+    ASSERT_TRUE(!pureFirings.empty());
+    ASSERT_TRUE(pureFirings == fullFirings);
+
+    // Lazy resolution of a negative demandSourceImplId in applyFiringRecords.
+    ASSERT_TRUE(sb->ruleInterner.table->count() > 0);
+    const int32_t storeRuleId = 1;
+    const gl::StrSpan storeRuleText = sb->ruleInterner.decodeView(storeRuleId);
+    ASSERT_EQ(pureReader->ruleInterner.lookup(storeRuleText), 0);
+    {
+        gl::SealedPageSet pages;
+        pages.bind(&gl::staticMemory());
+        gl::FiringRecord rec;
+        rec.isOrdis2Demand = true;
+        rec.isGoalNearMiss = false;
+        rec.isGoalBacktrack = false;
+        rec.rplExpr2 = gl::SealedString::copyFrom(pages, "(in3[x,y,w,p])", 14);
+        rec.validityName = gl::SealedString::copyFrom(pages, "main", 4);
+        rec.demandSourceImplId = -storeRuleId;
+        rec.joinChunk = 0;
+        pages.appendRecord(rec);
+        pages.seal();
+        gl::SealedPageSet* ptr = &pages;
+        ea.ruleEvaluator.applyFiringRecords(*pureReader, &ptr, 1);
+        pages.freePages();
+        ASSERT_EQ(pureReader->admissionKeysOrdis2.size(), 1);
+        const int32_t resolvedId = pureReader->admissionKeysOrdis2[0].sourceImplId;
+        ASSERT_TRUE(resolvedId > 0);
+        ASSERT_TRUE(gl::equalSpans(pureReader->ruleInterner.decodeView(resolvedId), storeRuleText));
+    }
+
+    // Repeat pure store arrival in a later burst (theoremStoreCursorBefore >= plan->segment)
+    // must return cleanly as an already-ingested duplicate without firing triggers or mutating.
+    ++burst;
+    const std::string addZeroCompact = compactOf(ea, kAddZero);
+    store.install(ea.body, gl::StrSpan(addZeroCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(addZeroCompact), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.latestSegment(ea.body), 2);
+    readStore(*pureReader, store, ea.body, 1, 2);
+    const std::size_t keysBeforeDup = pureReader->admissionKeysOrdis2.size();
+    const int32_t compactsBeforeDup = pureReader->compactExpansions.count();
+    absorbAsMail(ea, *pureReader, addCompact);
+    ASSERT_EQ(pureReader->nameMap.lookup(gl::StrSpan(addCompact)), 0);
+    ASSERT_EQ(pureReader->compactExpansions.count(), compactsBeforeDup);
+    ASSERT_EQ(pureReader->admissionKeysOrdis2.size(), keysBeforeDup);
+
+    // Negative case (1): trackHistory enabled falls back to full carrier storage.
+    ea.parameters.trackHistory = true;
+    gl::Memory* histReader = makeTestBlock(ea, "HistoryReader");
+    readStore(*histReader, store, ea.body, 0, 2);
+    absorbAsMail(ea, *histReader, addCompact);
+    ASSERT_TRUE(histReader->nameMap.lookup(gl::StrSpan(addCompact)) != 0);
+    ASSERT_EQ(histReader->compactExpansions.count(), 1);
+    ASSERT_TRUE(histReader->exprOriginMap.count() > 0);
+
+    releaseTestBlock(ea, histReader);
+    releaseTestBlock(ea, fullReader);
+    releaseTestBlock(ea, pureReader);
+    store.clear();
+}
+
+TEST(theorem_store, refresh_used_as_premise_memoization_and_invalidation) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    StoreModeGuard guard(1);
+
+    const std::string addCompact = compactOf(ea, kAddCommutes);
+    const std::string mulCompact = compactOf(ea, kMulCommutes);
+    const std::string succRule =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(in2[8,7,3])))";
+    const std::string succCompact = compactOf(ea, succRule);
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory,
+        ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(addCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(addCompact), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.coreCount(ea.body), 2); // AnchorPeano, in3
+
+    gl::Memory* reader = makeTestBlock(ea, "MemoReader");
+    readStore(*reader, store, ea.body, 0, 1);
+
+    uint64_t identity = 0;
+    int32_t coreCount = -1;
+    int32_t cursor = -1;
+    int mode = -1;
+    ASSERT_TRUE(gl::storeCoresCacheState(*reader, identity, coreCount, cursor, mode));
+    ASSERT_EQ(coreCount, 2);
+    ASSERT_EQ(cursor, 1);
+    ASSERT_EQ(mode, 1);
+
+    // Unchanged state skips rebuild without advancing usedAsPremiseRefreshEpoch.
+    gl::refreshUsedAsPremise(*reader);
+    const uint64_t epoch1 = reader->lbMemory.usedAsPremiseRefreshEpoch;
+    const uint64_t hash1 = reader->lbMemory.usedAsPremiseCoreHash;
+    ASSERT_TRUE(reader->lbMemory.usedAsPremiseCacheValid);
+    gl::refreshUsedAsPremise(*reader);
+    ASSERT_EQ(reader->lbMemory.usedAsPremiseRefreshEpoch, epoch1);
+    ASSERT_EQ(reader->lbMemory.usedAsPremiseCoreHash, hash1);
+
+    // Minting a name matching a store core invalidates cache and recomputes hash.
+    (void)reader->nameMap.encode("in3");
+    gl::refreshUsedAsPremise(*reader);
+    ASSERT_TRUE(reader->lbMemory.usedAsPremiseRefreshEpoch > epoch1);
+    ASSERT_TRUE(gl::usedAsPremiseCore(*reader, reader->nameMap.lookup("in3"), 0));
+    const uint64_t epoch2 = reader->lbMemory.usedAsPremiseRefreshEpoch;
+    const uint64_t hash2 = reader->lbMemory.usedAsPremiseCoreHash;
+    ASSERT_NE(hash2, uint64_t(0));
+    gl::refreshUsedAsPremise(*reader);
+    ASSERT_EQ(reader->lbMemory.usedAsPremiseRefreshEpoch, epoch2);
+    ASSERT_EQ(reader->lbMemory.usedAsPremiseCoreHash, hash2);
+
+    // Installing another theorem in the same segment adds a store core (coreCount grows) and invalidates.
+    store.install(ea.body, gl::StrSpan(succCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(succCompact), gl::OriginTag::broadcast);
+    ASSERT_TRUE(store.coreCount(ea.body) > 2);
+    (void)reader->nameMap.encode("in2");
+    gl::refreshUsedAsPremise(*reader);
+    ASSERT_TRUE(reader->lbMemory.usedAsPremiseRefreshEpoch > epoch2);
+    ASSERT_TRUE(gl::usedAsPremiseCore(*reader, reader->nameMap.lookup("in2"), 0));
+    ASSERT_NE(reader->lbMemory.usedAsPremiseCoreHash, hash2);
+    const uint64_t epoch3 = reader->lbMemory.usedAsPremiseRefreshEpoch;
+
+    // Advancing store cursor across a new segment invalidates even if same core set.
+    burst = 1;
+    store.install(ea.body, gl::StrSpan(mulCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(mulCompact), gl::OriginTag::broadcast);
+    readStore(*reader, store, ea.body, 1, 2);
+    gl::refreshUsedAsPremise(*reader);
+    ASSERT_TRUE(reader->lbMemory.usedAsPremiseRefreshEpoch > epoch3);
+    const uint64_t epoch4 = reader->lbMemory.usedAsPremiseRefreshEpoch;
+
+    // Mode switch invalidates cache.
+    {
+        StoreModeGuard mode0(0);
+        gl::refreshUsedAsPremise(*reader);
+        ASSERT_TRUE(reader->lbMemory.usedAsPremiseRefreshEpoch > epoch4);
+        ASSERT_EQ(reader->lbMemory.usedAsPremiseCorePairs.count(), 0);
+        ASSERT_EQ(reader->lbMemory.usedAsPremiseCoreHash, uint64_t(0));
+    }
+    gl::refreshUsedAsPremise(*reader);
+    const uint64_t epoch5 = reader->lbMemory.usedAsPremiseRefreshEpoch;
+    ASSERT_NE(reader->lbMemory.usedAsPremiseCoreHash, uint64_t(0));
+
+    // Withdrawal disables store memoization (`storeCoresCacheState` returns false).
+    store.withdraw({ addCompact }, ea.hashRuleInstaller);
+    ASSERT_FALSE(gl::storeCoresCacheState(*reader, identity, coreCount, cursor, mode));
+    gl::refreshUsedAsPremise(*reader);
+    ASSERT_TRUE(reader->lbMemory.usedAsPremiseRefreshEpoch > epoch5);
+    ASSERT_FALSE(reader->lbMemory.usedAsPremiseCacheValid);
+
+    // Also clear derived caches resets memoization cleanly.
+    reader->lbMemory.clearDerivedIntakeAndContraCaches();
+    ASSERT_FALSE(reader->lbMemory.usedAsPremiseCacheValid);
+
+    releaseTestBlock(ea, reader);
+    store.clear();
+}
+
+TEST(theorem_store, incremental_anchor_mask_cache_matches_full_scan) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::Memory* blk = makeTestBlock(ea, "AnchorCacheBlk");
+    depositFact(ea, *blk, "(AnchorPeano[N,z,s,p,m,i])");
+    depositFact(ea, *blk, "(=[z,a])");
+
+    const auto expectedStamp = [&]() -> uint64_t {
+        gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+        gl::ScratchScope sc(g);
+        gl::DirtyState d = gl::DirtyState::Clean;
+        gl::PagedVector<gl::NameId> vec(&g, &d);
+        gl::PagedVector<uint32_t> masks(&g, &d);
+        gl::fillBlockAnchorSlotMasks(*blk, masks);
+        return static_cast<uint64_t>(gl::blockAnchorNamesStamp(masks));
+    };
+
+    ea.equivalenceProcessor.applyEquiClasses(*blk);
+    ASSERT_EQ(blk->lbMemory.appliedPatternAnchorStamp, static_cast<int64_t>(expectedStamp()));
+
+    // Second apply reuses incremental anchor masks cleanly.
+    ea.equivalenceProcessor.applyEquiClasses(*blk);
+    ASSERT_EQ(blk->lbMemory.appliedPatternAnchorStamp, static_cast<int64_t>(expectedStamp()));
+
+    // Appending another positive anchor row updates stamp incrementally and matches full scan.
+    depositFact(ea, *blk, "(AnchorPeano[N2,z,s2,p,m2,i])");
+    ea.equivalenceProcessor.applyEquiClasses(*blk);
+    ASSERT_EQ(blk->lbMemory.appliedPatternAnchorStamp, static_cast<int64_t>(expectedStamp()));
+
+    // Clearing derived caches rebuilds identically.
+    blk->lbMemory.clearDerivedIntakeAndContraCaches();
+    ea.equivalenceProcessor.applyEquiClasses(*blk);
+    ASSERT_EQ(blk->lbMemory.appliedPatternAnchorStamp, static_cast<int64_t>(expectedStamp()));
+
+    // Exact cap (64 distinct positive-anchor arg names) followed by > 64 names
+    // must compute identical stamps using the single incremental PagedVector path.
+    const auto expectedStampOf = [&](gl::Memory& m) -> uint64_t {
+        gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+        gl::ScratchScope sc(g);
+        gl::DirtyState d = gl::DirtyState::Clean;
+        gl::PagedVector<uint32_t> masks(&g, &d);
+        gl::fillBlockAnchorSlotMasks(m, masks);
+        return static_cast<uint64_t>(gl::blockAnchorNamesStamp(masks));
+    };
+    gl::Memory* blkOv = makeTestBlock(ea, "AnchorCacheOverflowBlk");
+    for (int k = 0; k < 9; ++k) {
+        const std::string anc = "(AnchorPeano[ovp" + std::to_string(k * 6 + 0)
+            + ",ovp" + std::to_string(k * 6 + 1)
+            + ",ovp" + std::to_string(k * 6 + 2)
+            + ",ovp" + std::to_string(k * 6 + 3)
+            + ",ovp" + std::to_string(k * 6 + 4)
+            + ",ovp" + std::to_string(k * 6 + 5) + "])";
+        depositFact(ea, *blkOv, anc.c_str());
+    }
+    depositFact(ea, *blkOv, "(AnchorPeano[ovq0,ovq1,ovq2,ovq3,ovq4,ovq5])");
+    depositFact(ea, *blkOv, "(AnchorPeano[ovr0,ovr1,ovr2,ovr3,ovq0,ovq1])");
+    depositFact(ea, *blkOv, "(in[ova,ovp0])");
+    depositFact(ea, *blkOv, "(=[ova,ovb])");
+    ea.equivalenceProcessor.applyEquiClasses(*blkOv);
+    ASSERT_TRUE(blkOv->lbMemory.appliedPatternAnchorStamp != 0);
+    ASSERT_EQ(blkOv->lbMemory.appliedPatternAnchorStamp,
+        static_cast<int64_t>(expectedStampOf(*blkOv)));
+
+    depositFact(ea, *blkOv, "(AnchorPeano[ov65,ovq0,ovq1,ovq2,ovq3,ovq4])");
+    depositFact(ea, *blkOv, "(in[eq1,ovp0])");
+    depositFact(ea, *blkOv, "(=[eq1,eq2])");
+    ea.equivalenceProcessor.applyEquiClasses(*blkOv);
+    ASSERT_EQ(blkOv->lbMemory.appliedPatternAnchorStamp,
+        static_cast<int64_t>(expectedStampOf(*blkOv)));
+
+    depositFact(ea, *blkOv, "(AnchorPeano[ov66,ovq0,ovq1,ovq2,ovq3,ovq4])");
+    depositFact(ea, *blkOv, "(in[eq3,ovp0])");
+    depositFact(ea, *blkOv, "(=[eq3,eq4])");
+    ea.equivalenceProcessor.applyEquiClasses(*blkOv);
+    ASSERT_EQ(blkOv->lbMemory.appliedPatternAnchorStamp,
+        static_cast<int64_t>(expectedStampOf(*blkOv)));
+
+    releaseTestBlock(ea, blkOv);
+    releaseTestBlock(ea, blk);
+}
+
+// Precompiled closed-theorem arrival catalog in StoreMode=1 under Hash mode
+// matches direct Mode-2 shadow arrival while keeping join/multi-premise unary
+// tables shared, and falls back when maxNumberSecondaryVariables < 0.
+TEST(theorem_store, hash_precompiled_arrival_matches_mode2_shadow) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::hash;
+    const std::string unaryCompact = compactOf(ea, "(>[1,2](in[1,2])(in[2,1]))");
+    const std::string addCompact = compactOf(ea, kAddCommutes);
+    const std::string mulCompact = compactOf(ea, kMulCommutes);
+    const std::string zeroCompact = compactOf(ea, kAddZero);
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    gl::Memory* fastReader = makeTestBlock(ea, "HashFastArrivalReader");
+    {
+        StoreModeGuard mode1(1);
+        for (const std::string& comp : { unaryCompact, addCompact, mulCompact, zeroCompact }) {
+            store.install(ea.body, gl::StrSpan(comp));
+            store.notePublicationTag(ea.body, gl::StrSpan(comp), gl::OriginTag::broadcast);
+        }
+        const gl::CompactArrivalPlan* addPlan =
+            store.lookupArrivalPlan(ea.body, gl::StrSpan(addCompact)).plan();
+        ASSERT_TRUE(addPlan != nullptr && addPlan->usable != 0);
+        // Flipping compiler-only prepared flags without adding auxiliary rules (as
+        // preMintReducedOrs does after TheoremStore::install) must keep the fast path.
+        const std::string addKey = gl::extractExpressionSpan(gl::StrSpan(addCompact)).toStdString();
+        auto& addEnt = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at(addKey);
+        addEnt.supportingImplicationsPrepared = true;
+        addEnt.contrapositionPrepared = true;
+        gl::CompiledDefinitionFixture::sync(ea.definitions);
+        gl::Memory* directReader = makeTestBlock(ea, "HashPreparedFlagsFastReader");
+        readStore(*directReader, store, ea.body, 0, 1);
+        const gl::NameId addOrigId = directReader->nameMap.encode(gl::StrSpan(addCompact));
+        ASSERT_TRUE(gl::tests::StatementMemoryFixture::tryApplyPrecompiledStoreArrival(
+            ea.statementMemory, gl::StrSpan(addCompact), addOrigId, *directReader, /*status=*/3,
+            nullptr, 0, gl::TransientOrigin{ true, gl::OriginTag::broadcast, nullptr, 0 },
+            false, 0, nullptr));
+        const int32_t addCarrier = directReader->compactExpansions.lookup(
+            gl::packStatementKey(addOrigId, gl::NameMap::MAIN_ID));
+        ASSERT_TRUE(addCarrier != 0);
+        ASSERT_EQ(directReader->compactExpansions.recordAt(addCarrier, 0).kind,
+            gl::RuleInstallKind::StoreArrival);
+        releaseTestBlock(ea, directReader);
+        readStore(*fastReader, store, ea.body, 0, 1);
+        for (const std::string& comp : { unaryCompact, addCompact, mulCompact, zeroCompact })
+            absorbAsMail(ea, *fastReader, comp);
+    }
+
+    gl::Memory* shadowReader = makeTestBlock(ea, "HashMode2ShadowReader");
+    {
+        StoreModeGuard mode2(2);
+        readStore(*shadowReader, store, ea.body, 0, 1);
+        for (const std::string& comp : { unaryCompact, addCompact, mulCompact, zeroCompact })
+            absorbAsMail(ea, *shadowReader, comp);
+    }
+
+    ASSERT_TRUE(poolRuleData(fastReader->overallHashMemory).empty());
+    ASSERT_TRUE(gl::decodeOriginMapSorted(fastReader->exprOriginMap, fastReader->originInterner)
+        == gl::decodeOriginMapSorted(shadowReader->exprOriginMap, shadowReader->originInterner));
+    ASSERT_EQ(fastReader->compactExpansions.count(), shadowReader->compactExpansions.count());
+    ASSERT_EQ(fastReader->expandedImplications.count(), shadowReader->expandedImplications.count());
+    ASSERT_EQ(fastReader->intEncodedStatements.size(), shadowReader->intEncodedStatements.size());
+    ASSERT_TRUE(coreTexts(*fastReader) == coreTexts(*shadowReader));
+    ASSERT_EQ(fastReader->lbMemory.unaryComposition.sources.count(), 1);
+    ASSERT_EQ(shadowReader->lbMemory.unaryComposition.sources.count(), 4);
+
+    // Negative guard: maxNumberSecondaryVariables < 0 must bypass the precompiled
+    // fast path so statement admission enforces the negative cap.
+    const int savedMaxSec = ea.parameters.maxNumberSecondaryVariables;
+    ea.parameters.maxNumberSecondaryVariables = -1;
+    gl::Memory* fallbackReader = makeTestBlock(ea, "HashFallbackNegCapReader");
+    {
+        StoreModeGuard mode1(1);
+        readStore(*fallbackReader, store, ea.body, 0, 1);
+        absorbAsMail(ea, *fallbackReader, addCompact);
+    }
+    ea.parameters.maxNumberSecondaryVariables = savedMaxSec;
+    ASSERT_EQ(fallbackReader->intEncodedStatements.size(), std::size_t(0));
+
+    releaseTestBlock(ea, fallbackReader);
+    releaseTestBlock(ea, shadowReader);
+    releaseTestBlock(ea, fastReader);
+    store.clear();
+}
+
+// Shared multi-premise unary rules stored in TheoremStore compose in both arrival
+// orders (Case A and Case B), stop on withdrawal, and reactivate under Hash mode.
+TEST(theorem_store, hash_shared_multi_premise_unary_composition_and_withdrawal) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::hash;
+    StoreModeGuard mode(1);
+    const std::string first = compactOf(ea,
+        "(>[1,2,3](in2[1,2,3])(>[](in[1,2])(in2[2,1,3])))");
+    const std::string localConsumer = "(>[1,2,3](in2[1,2,3])(in2[3,1,u_15]))";
+    const auto installLocalConsumerAndDemand = [&](gl::Memory& block) {
+        gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+        gl::ScratchScope frame(strings);
+        gl::StrSpan chain[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS],
+            remaining[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS], head;
+        int32_t count = 0, remainingCount = 0;
+        ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(localConsumer), strings,
+            chain, count, head, remaining, remainingCount);
+        ea.hashRuleInstaller.addToHashMemory(chain, count, head, remaining, remainingCount,
+            block, gl::JoinRuleStore::kPoolAll, nullptr, 0, gl::StrSpan(localConsumer),
+            ea.parameters.maxIterationNumberVariable, ea.parameters.standardMaxSecondaryNumber,
+            false, ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
+            false, gl::StrSpan(localConsumer), gl::StrSpan("main", 4));
+        const std::string marked = "(in2[u_14,marker,u_15])";
+        const int64_t key = gl::mintTemplateKey(block.templateInterner, block.nameMap, marked, std::string("main"));
+        gl::Instruction instruction;
+        instruction.data.push_back(gl::LogicalEntity("atomic", {}, marked, 3));
+        instruction.markedGoal = marked;
+        gl::IntegrationEntry entry;
+        entry.instruction = gl::encodeInstruction(instruction, block.valueInterner);
+        block.overallHashMemory.admissionMapIntegration.assignRun(key, { entry });
+    };
+    const auto hasComposedRule = [&](const gl::Memory& block) {
+        for (int32_t id = 1; id <= block.lbMemory.unaryComposition.ruleInfo.size(); ++id) {
+            const auto& info = block.lbMemory.unaryComposition.ruleInfo[id - 1];
+            if (info.premiseCount > 1
+                && block.ruleInterner.decode(info.head).find("u_15") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(first));
+    store.notePublicationTag(ea.body, gl::StrSpan(first), gl::OriginTag::broadcast);
+
+    gl::Memory* readerA = makeTestBlock(ea, "HashSharedUnaryReaderA");
+    installLocalConsumerAndDemand(*readerA);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerA, readerA->sameIterationInternalMail);
+    ASSERT_FALSE(hasComposedRule(*readerA));
+    readStore(*readerA, store, ea.body, 0, 1);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerA, readerA->sameIterationInternalMail);
+    ASSERT_EQ(readerA->lbMemory.unaryComposition.walkedStoreSegment, 1);
+    ASSERT_TRUE(hasComposedRule(*readerA));
+
+    gl::Memory* readerB = makeTestBlock(ea, "HashSharedUnaryReaderB");
+    readStore(*readerB, store, ea.body, 0, 1);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerB, readerB->sameIterationInternalMail);
+    ASSERT_EQ(readerB->lbMemory.unaryComposition.walkedStoreSegment, 1);
+    ASSERT_EQ(readerB->lbMemory.unaryComposition.ruleInfo.size(), 0);
+    installLocalConsumerAndDemand(*readerB);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerB, readerB->sameIterationInternalMail);
+    ASSERT_TRUE(hasComposedRule(*readerB));
+
+    store.withdraw({first}, ea.hashRuleInstaller);
+    gl::Memory* readerC = makeTestBlock(ea, "HashSharedUnaryReaderC");
+    readStore(*readerC, store, ea.body, 0, 1);
+    installLocalConsumerAndDemand(*readerC);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerC, readerC->sameIterationInternalMail);
+    ASSERT_FALSE(hasComposedRule(*readerC));
+
+    burst = 1;
+    const gl::LogicalEntity* firstLe = ea.definitions.compiledEntity(
+        gl::extractExpressionSpan(gl::StrSpan(first)));
+    ASSERT_TRUE(firstLe != nullptr);
+    gl::LogicalEntity copy = *firstLe;
+    copy.signature = "(implication997[])";
+    for (std::string& elem : copy.elements) {
+        const auto replaceToken = [&](const char* from, const char* to) {
+            for (std::size_t pos = 0; (pos = elem.find(from, pos)) != std::string::npos;) {
+                elem.replace(pos, std::strlen(from), to);
+                pos += std::strlen(to);
+            }
+        };
+        replaceToken("[1,2,3]", "[4,5,6]");
+        replaceToken("[1,2]", "[4,5]");
+        replaceToken("[2,1,3]", "[5,4,6]");
+    }
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["implication997"] = std::move(copy);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    const std::string second = "(implication997[])";
+    store.install(ea.body, gl::StrSpan(second));
+    store.notePublicationTag(ea.body, gl::StrSpan(second), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.latestSegment(ea.body), 2);
+    readerC->theoremStoreCursorBefore = 1;
+    readerC->theoremStoreCursor = 2;
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*readerC, readerC->sameIterationInternalMail);
+    ASSERT_TRUE(hasComposedRule(*readerC));
+
+    releaseTestBlock(ea, readerC);
+    releaseTestBlock(ea, readerB);
+    releaseTestBlock(ea, readerA);
+    store.clear();
+}
+
+// Hash-mode transferUnaryIntegrationDemands walks shared multi-premise rules tagged
+// with kHasPositiveEqPremise even when the reader lacks the head core locally,
+// tracks transferStoreSegment, emits variableCopy aliases idempotently, respects
+// withdrawal/reactivation, and stays silent under Join mode.
+TEST(theorem_store, hash_shared_multi_premise_equality_alias_transfer_and_withdrawal) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::hash;
+    StoreModeGuard mode(1);
+
+    const std::string nonEq = compactOf(ea,
+        "(>[1,2,3](in2[1,2,3])(>[](in[1,2])(in2[2,1,3])))");
+    const std::string negEq = compactOf(ea,
+        "(>[1,2,3](in2[1,2,3])(>[]!(=[1,2])(=[2,1])))");
+    const std::string eqCompact = compactOf(ea,
+        "(>[1,2,3](in2[1,2,3])(>[](=[1,2])(=[2,1])))");
+
+    const auto addEqDemand = [&](gl::Memory& target) {
+        const std::string marked = "(=[u_14,marker])";
+        const int64_t key = gl::mintTemplateKey(target.templateInterner, target.nameMap, marked, std::string("main"));
+        gl::Instruction instruction;
+        instruction.data.push_back(gl::LogicalEntity("atomic", {}, marked, 3));
+        instruction.markedGoal = marked;
+        gl::IntegrationEntry entry;
+        entry.instruction = gl::encodeInstruction(instruction, target.valueInterner);
+        target.overallHashMemory.admissionMapIntegration.assignRun(key, { entry });
+    };
+    const auto countCopyMails = [](const gl::Memory& target, const char* expr) {
+        int found = 0;
+        const auto rows = gl::decodeInternalMailStatements(target.sameIterationInternalMail, target.nameMap);
+        for (const auto& row : rows) {
+            if (row.first.original == expr && row.first.validityName == "main") ++found;
+        }
+        return found;
+    };
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(nonEq));
+    store.notePublicationTag(ea.body, gl::StrSpan(nonEq), gl::OriginTag::broadcast);
+    store.install(ea.body, gl::StrSpan(negEq));
+    store.notePublicationTag(ea.body, gl::StrSpan(negEq), gl::OriginTag::broadcast);
+    ASSERT_FALSE(store.hasPositiveEqMultiPremiseAfter(ea.body, 0, 1));
+    {
+        const gl::Memory* sb = store.storeBlock(ea.body);
+        ASSERT_TRUE(sb != nullptr);
+        for (int32_t i = 0; i < sb->lbMemory.unaryComposition.ruleInfo.size(); ++i) {
+            ASSERT_EQ(sb->lbMemory.unaryComposition.ruleInfo[i].local
+                & gl::UnaryRuleInfo::kHasPositiveEqPremise, 0u);
+        }
+    }
+    gl::Memory* negEqReader = makeTestBlock(ea, "HashNegEqTransferReader");
+    readStore(*negEqReader, store, ea.body, 0, 1);
+    addEqDemand(*negEqReader);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*negEqReader);
+    ASSERT_EQ(countCopyMails(*negEqReader, "(=[14,14_copy])"), 0);
+    releaseTestBlock(ea, negEqReader);
+
+    burst = 1;
+    store.install(ea.body, gl::StrSpan(eqCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(eqCompact), gl::OriginTag::broadcast);
+    ASSERT_TRUE(store.hasPositiveEqMultiPremiseAfter(ea.body, 0, 2));
+    ASSERT_TRUE(store.hasPositiveEqMultiPremiseAfter(ea.body, 1, 2));
+    ASSERT_FALSE(store.hasPositiveEqMultiPremiseAfter(ea.body, 2, 2));
+
+    // Reader has zero local rules (head core "=" absent from reader->ruleInterner).
+    gl::Memory* reader = makeTestBlock(ea, "HashEqTransferReader");
+    readStore(*reader, store, ea.body, 0, 2);
+    addEqDemand(*reader);
+    ASSERT_EQ(reader->ruleInterner.lookup(gl::StrSpan("=", 1)), 0);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*reader);
+    ASSERT_EQ(reader->lbMemory.unaryComposition.transferStoreSegment, 2);
+    ASSERT_EQ(countCopyMails(*reader, "(=[14,14_copy])"), 1);
+    int64_t copyOriginKey = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(reader->originInterner,
+        gl::StrSpan("(=[14,14_copy])"), gl::StrSpan("main", 4), copyOriginKey));
+    const int32_t copyOid = reader->sameIterationInternalMail.origins_.lookup(copyOriginKey);
+    ASSERT_TRUE(copyOid != 0);
+    bool sawVarCopy = false;
+    const int32_t copyRunLen = reader->sameIterationInternalMail.origins_.runLen(copyOid);
+    for (int32_t j = 0; j < copyRunLen; ++j) {
+        char blobBuf[gl::ExecutionParameters::kMaxOriginBlobBytes];
+        int32_t blobLen = 0;
+        const char* blobPtr = reader->sameIterationInternalMail.origins_.peekRecordBytes(
+            copyOid, j, blobLen, blobBuf, gl::ExecutionParameters::kMaxOriginBlobBytes);
+        if (gl::viewMailOriginBlob(blobPtr, blobLen).tag
+            == static_cast<uint8_t>(gl::OriginTag::variableCopy)) {
+            sawVarCopy = true;
+        }
+    }
+    ASSERT_TRUE(sawVarCopy);
+    // Repeat call is idempotent (text-keyed receipt prevents duplicate emission).
+    reader->sameIterationInternalMail.clear();
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*reader);
+    ASSERT_EQ(countCopyMails(*reader, "(=[14,14_copy])"), 0);
+    // Clearing derived state clears text-keyed receipts and transferStoreSegment, allowing re-transfer.
+    reader->lbMemory.unaryComposition.resetDerived();
+    ASSERT_EQ(reader->lbMemory.unaryComposition.transferStoreSegment, 0);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*reader);
+    ASSERT_EQ(countCopyMails(*reader, "(=[14,14_copy])"), 1);
+
+    // Join mode emits zero equality alias copies for the same store rule.
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    gl::Memory* joinReader = makeTestBlock(ea, "JoinEqTransferReader");
+    readStore(*joinReader, store, ea.body, 0, 2);
+    addEqDemand(*joinReader);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*joinReader);
+    ASSERT_EQ(countCopyMails(*joinReader, "(=[14,14_copy])"), 0);
+    ea.parameters.inference_engine = gl::InferenceEngine::hash;
+
+    // Withdrawal suppresses new demands; segment-3 equivalent reactivation re-enables them.
+    store.withdraw({eqCompact}, ea.hashRuleInstaller);
+    gl::Memory* withdrawnReader = makeTestBlock(ea, "HashEqWithdrawnReader");
+    readStore(*withdrawnReader, store, ea.body, 0, 2);
+    addEqDemand(*withdrawnReader);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*withdrawnReader);
+    ASSERT_EQ(countCopyMails(*withdrawnReader, "(=[14,14_copy])"), 0);
+
+    burst = 2;
+    const gl::LogicalEntity* eqLe = ea.definitions.compiledEntity(
+        gl::extractExpressionSpan(gl::StrSpan(eqCompact)));
+    ASSERT_TRUE(eqLe != nullptr);
+    gl::LogicalEntity copy = *eqLe;
+    copy.signature = "(implication998[])";
+    for (std::string& elem : copy.elements) {
+        const auto replaceToken = [&](const char* from, const char* to) {
+            for (std::size_t pos = 0; (pos = elem.find(from, pos)) != std::string::npos;) {
+                elem.replace(pos, std::strlen(from), to);
+                pos += std::strlen(to);
+            }
+        };
+        replaceToken("[1,2,3]", "[4,5,6]");
+        replaceToken("[1,2]", "[4,5]");
+        replaceToken("[2,1]", "[5,4]");
+    }
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["implication998"] = std::move(copy);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+    const std::string reactivated = "(implication998[])";
+    store.install(ea.body, gl::StrSpan(reactivated));
+    store.notePublicationTag(ea.body, gl::StrSpan(reactivated), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.latestSegment(ea.body), 3);
+    ASSERT_TRUE(store.hasPositiveEqMultiPremiseAfter(ea.body, 2, 3));
+    withdrawnReader->theoremStoreCursorBefore = 2;
+    withdrawnReader->theoremStoreCursor = 3;
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*withdrawnReader);
+    ASSERT_EQ(withdrawnReader->lbMemory.unaryComposition.transferStoreSegment, 3);
+    ASSERT_EQ(countCopyMails(*withdrawnReader, "(=[14,14_copy])"), 1);
+
+    releaseTestBlock(ea, withdrawnReader);
+    releaseTestBlock(ea, joinReader);
+    releaseTestBlock(ea, reader);
+    store.clear();
+}
+
+// Exact-same-proof reactivation: when an auxiliary multi-premise positive-equality
+// helper installed under owner1 in Segment 1 is withdrawn with owner1 and then
+// directly installed in Segment 2 without growing store ruleInfo or sourceInfo,
+// StoreArrivalCapture::noteUnaryTouch advances latest-touch segments and
+// maxPositiveEqMultiPremiseSegment so Hash-mode readers emit both the equality
+// alias and the composed unary rule when advancing from Segment 1 to Segment 2.
+TEST(theorem_store, hash_exact_same_proof_reactivation_after_withdrawal) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::hash;
+    StoreModeGuard mode(1);
+
+    const std::string owner1 = compactOf(ea, kAddCommutes);
+    const std::string helper = compactOf(ea,
+        "(>[1,2](in[1,2])(>[](=[1,2])(=[2,1])))");
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions);
+    const std::string helperKey = gl::extractExpressionSpan(gl::StrSpan(helper)).toStdString();
+    const std::string owner1Key = gl::extractExpressionSpan(gl::StrSpan(owner1)).toStdString();
+    compiled.at(helperKey).supportingImplicationAuxiliary = true;
+    compiled.at(owner1Key).supportingImplications = { helper };
+    compiled.at(owner1Key).supportingImplicationsPrepared = true;
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
+
+    const std::string localConsumer = "(>[1,2](=[1,2])(in2[1,2,u_15]))";
+    const auto seedConsumerAndDemand = [&](gl::Memory& block) {
+        gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+        gl::ScratchScope frame(strings);
+        gl::StrSpan chain[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS],
+            remaining[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS], head;
+        int32_t count = 0, remainingCount = 0;
+        ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(localConsumer), strings,
+            chain, count, head, remaining, remainingCount);
+        ea.hashRuleInstaller.addToHashMemory(chain, count, head, remaining, remainingCount,
+            block, gl::JoinRuleStore::kPoolAll, nullptr, 0, gl::StrSpan(localConsumer),
+            ea.parameters.maxIterationNumberVariable, ea.parameters.standardMaxSecondaryNumber,
+            false, ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
+            false, gl::StrSpan(localConsumer), gl::StrSpan("main", 4));
+        for (const std::string& marked : { std::string("(=[u_14,marker])"),
+                                           std::string("(in2[u_16,marker,u_15])") }) {
+            const int64_t key = gl::mintTemplateKey(block.templateInterner, block.nameMap, marked, std::string("main"));
+            gl::Instruction instruction;
+            instruction.data.push_back(gl::LogicalEntity("atomic", {}, marked, 3));
+            instruction.markedGoal = marked;
+            gl::IntegrationEntry entry;
+            entry.instruction = gl::encodeInstruction(instruction, block.valueInterner);
+            block.overallHashMemory.admissionMapIntegration.assignRun(key, { entry });
+        }
+    };
+    const auto hasComposedRule = [&](const gl::Memory& block) {
+        for (int32_t id = 1; id <= block.lbMemory.unaryComposition.ruleInfo.size(); ++id) {
+            const auto& info = block.lbMemory.unaryComposition.ruleInfo[id - 1];
+            if (info.premiseCount > 1
+                && block.ruleInterner.decode(info.head).find("u_15") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto countCopyMails = [](const gl::Memory& target, const char* expr) {
+        int found = 0;
+        const auto rows = gl::decodeInternalMailStatements(target.sameIterationInternalMail, target.nameMap);
+        for (const auto& row : rows) {
+            if (row.first.original == expr && row.first.validityName == "main") ++found;
+        }
+        return found;
+    };
+
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory, ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(owner1));
+    store.notePublicationTag(ea.body, gl::StrSpan(owner1), gl::OriginTag::theorem);
+    ASSERT_FALSE(store.holds(ea.body, gl::StrSpan(helper)));
+    const gl::Memory* sb = store.storeBlock(ea.body);
+    ASSERT_TRUE(sb != nullptr);
+    int32_t helperRuleId = 0;
+    for (int32_t id = 1; id <= sb->lbMemory.unaryComposition.ruleInfo.size(); ++id) {
+        const auto& info = sb->lbMemory.unaryComposition.ruleInfo[id - 1];
+        if (info.premiseCount > 1
+            && (info.local & gl::UnaryRuleInfo::kHasPositiveEqPremise) != 0) {
+            helperRuleId = id;
+            break;
+        }
+    }
+    ASSERT_TRUE(helperRuleId > 0);
+    const int32_t rulesBefore = sb->lbMemory.unaryComposition.ruleInfo.size();
+    const int32_t sourcesBefore = sb->lbMemory.unaryComposition.sourceInfo.size();
+
+    store.withdraw({ owner1 }, ea.hashRuleInstaller);
+    gl::Memory* reader = makeTestBlock(ea, "HashExactReactivationReader");
+    seedConsumerAndDemand(*reader);
+    readStore(*reader, store, ea.body, 0, 1);
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*reader, reader->sameIterationInternalMail);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*reader);
+    ASSERT_EQ(reader->lbMemory.unaryComposition.walkedStoreSegment, 1);
+    ASSERT_EQ(reader->lbMemory.unaryComposition.transferStoreSegment, 1);
+    ASSERT_FALSE(hasComposedRule(*reader));
+    ASSERT_EQ(countCopyMails(*reader, "(=[14,14_copy])"), 0);
+
+    burst = 1;
+    store.install(ea.body, gl::StrSpan(helper));
+    store.notePublicationTag(ea.body, gl::StrSpan(helper), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.latestSegment(ea.body), 2);
+    ASSERT_EQ(sb->lbMemory.unaryComposition.ruleInfo.size(), rulesBefore);
+    ASSERT_EQ(sb->lbMemory.unaryComposition.sourceInfo.size(), sourcesBefore);
+    ASSERT_TRUE(store.hasPositiveEqMultiPremiseAfter(ea.body, 1, 2));
+    ASSERT_TRUE(store.storeUnaryRuleActiveInSegmentRange(ea.body, helperRuleId, 1, 2));
+
+    reader->theoremStoreCursorBefore = 1;
+    reader->theoremStoreCursor = 2;
+    ea.unaryIntegrationProcessor.drainUnaryComposition(*reader, reader->sameIterationInternalMail);
+    ea.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*reader);
+    ASSERT_EQ(reader->lbMemory.unaryComposition.walkedStoreSegment, 2);
+    ASSERT_EQ(reader->lbMemory.unaryComposition.transferStoreSegment, 2);
+    ASSERT_TRUE(hasComposedRule(*reader));
+    ASSERT_EQ(countCopyMails(*reader, "(=[14,14_copy])"), 1);
+    releaseTestBlock(ea, reader);
+    store.clear();
+}
+
+TEST(theorem_store, apply_equi_classes_refreshes_store_pattern_stamps_when_namemap_grows) {
+    // Regression test for D-1214:
+    // TheoremStore::addPatternStamps resolves store cores through block.nameMap.lookup.
+    // Phase 1 runs a multi-round applyEquiClasses while store core "in3" is uninterned
+    // (Round 1 negated-equality expansion appends "!(=[b,c])", growing nameMap.nameCount()
+    // and driving Round 2 while e0..e3 remain unchanged). Phase 2 then interns "in3"
+    // without changing e0..e3, verifying both premisePatternStampsCachedInto directly and
+    // a subsequent applyEquiClasses call record the exact store-backed stamp for ("in3", 0)
+    // rather than the stale zero-store stamp.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    StoreModeGuard guard(1);
+    ea.parameters.inference_engine = gl::InferenceEngine::hash;
+    ea.parameters.compressor_mode = false;
+    ea.parameters.trackHistory = false;
+
+    const std::string storeRule =
+        "(>[1,2](in[1,2])(>[3,4](in3[1,3,4,2])(in3[3,1,4,2])))";
+    const std::string storeCompact = compactOf(ea, storeRule);
+    int burst = 0;
+    gl::TheoremStore store(ea.lbStore, ea.statementMemory,
+        ea.integrationProcessor, ea.parameters, burst);
+    store.install(ea.body, gl::StrSpan(storeCompact));
+    store.notePublicationTag(ea.body, gl::StrSpan(storeCompact), gl::OriginTag::broadcast);
+    ASSERT_EQ(store.coreCount(ea.body), 2); // in, in3
+
+    gl::Memory* reader = makeTestBlock(ea, "NameGrowStampReader");
+    reader->level = 2;
+    readStore(*reader, store, ea.body, 0, 1);
+
+    // Phase 1: atomic premise core "in" + equality a=b (rewriting non-canonical
+    // (in[b,N]) -> (in[a,N])), keeping store core "in3" uninterned.
+    depositFact(ea, *reader, "(in[b,N])");
+    depositFact(ea, *reader, "(=[a,b])");
+    ASSERT_EQ(reader->nameMap.lookup(gl::StrSpan("in3", 3)), 0);
+
+    const uint64_t e0Before = reader->overallHashMemory.premisePatterns.inner().writeEpoch();
+    const uint64_t e1Before = reader->lbMemory.localPremisePatterns.inner().writeEpoch();
+    const uint64_t e2Before = reader->lbMemory.localDeltaPremisePatterns.inner().writeEpoch();
+    const uint64_t e3Before = gl::storePatternStampVersion(*reader);
+    const int32_t namesBefore = reader->nameMap.nameCount();
+    const std::size_t stmtsBefore = reader->intEncodedStatements.size();
+
+    ea.equivalenceProcessor.applyEquiClasses(*reader);
+
+    ASSERT_TRUE(reader->intEncodedStatements.size() > stmtsBefore);
+    ASSERT_TRUE(reader->nameMap.nameCount() > namesBefore);
+    ASSERT_TRUE(reader->lbMemory.appliedPatternStampsClean);
+    ASSERT_EQ(reader->nameMap.lookup(gl::StrSpan("in3", 3)), 0);
+    ASSERT_EQ(reader->overallHashMemory.premisePatterns.inner().writeEpoch(), e0Before);
+    ASSERT_EQ(reader->lbMemory.localPremisePatterns.inner().writeEpoch(), e1Before);
+    ASSERT_EQ(reader->lbMemory.localDeltaPremisePatterns.inner().writeEpoch(), e2Before);
+    ASSERT_EQ(gl::storePatternStampVersion(*reader), e3Before);
+
+    // Phase 2: deposit an "in3" fact so "in3" is newly interned in reader->nameMap while
+    // e0..e3 stay identical to Phase 1 and appliedPatternStampsClean is still true.
+    depositFact(ea, *reader, "(in3[b,y,w,p])");
+    const gl::NameId in3Id = reader->nameMap.lookup(gl::StrSpan("in3", 3));
+    ASSERT_NE(in3Id, 0);
+    ASSERT_EQ(reader->overallHashMemory.premisePatterns.inner().writeEpoch(), e0Before);
+    ASSERT_EQ(reader->lbMemory.localPremisePatterns.inner().writeEpoch(), e1Before);
+    ASSERT_EQ(reader->lbMemory.localDeltaPremisePatterns.inner().writeEpoch(), e2Before);
+    ASSERT_EQ(gl::storePatternStampVersion(*reader), e3Before);
+
+    // Direct cached-vs-oracle comparison on premisePatternStampsCachedInto.
+    gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::ScratchScope sc(g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdHashSet<gl::PodKeyStore<int64_t>> oracleCores(&g, &d);
+    gl::PagedVector<int64_t> oracleSums(&g, &d);
+    int64_t oracleAll = 0;
+    gl::premisePatternStampsInto(*reader, oracleCores, oracleSums, oracleAll);
+
+    gl::ColdHashSet<gl::PodKeyStore<int64_t>> cachedCores(&g, &d);
+    gl::PagedVector<int64_t> cachedSums(&g, &d);
+    int64_t cachedAll = 0;
+    gl::premisePatternStampsCachedInto(*reader, cachedCores, cachedSums, cachedAll, g);
+    ASSERT_EQ(cachedAll, oracleAll);
+
+    const int64_t oraclePatternAll = static_cast<int64_t>(
+        static_cast<uint64_t>(oracleAll)
+        + static_cast<uint64_t>(reader->lbMemory.appliedPatternAnchorStamp));
+    const int64_t in3Pair = gl::packInt32Pair(in3Id, 0);
+    const int64_t oracleIn3Stamp = gl::premisePatternStampOf(
+        in3Pair, oracleCores, oracleSums, oraclePatternAll);
+    const int64_t cachedIn3Stamp = gl::premisePatternStampOf(
+        in3Pair, cachedCores, cachedSums, oraclePatternAll);
+    ASSERT_EQ(cachedIn3Stamp, oracleIn3Stamp);
+
+    gl::ColdHashSet<gl::PodKeyStore<int64_t>> emptyCores(&g, &d);
+    gl::PagedVector<int64_t> emptySums(&g, &d);
+    const int64_t staleIn3Stamp = gl::premisePatternStampOf(
+        in3Pair, emptyCores, emptySums, oraclePatternAll);
+    ASSERT_NE(oracleIn3Stamp, staleIn3Stamp);
+
+    // Second applyEquiClasses call must refresh usedAsPremiseCorePairs and
+    // appliedPremiseCorePairs with oracleIn3Stamp (not staleIn3Stamp).
+    ea.equivalenceProcessor.applyEquiClasses(*reader);
+    ASSERT_TRUE(gl::usedAsPremiseCore(*reader, in3Id, 0));
+    ASSERT_NE(reader->lbMemory.appliedPremiseCorePairs.lookup(oracleIn3Stamp), 0);
+    ASSERT_EQ(reader->lbMemory.appliedPremiseCorePairs.lookup(staleIn3Stamp), 0);
+
+    releaseTestBlock(ea, reader);
+    store.clear();
 }
 
 

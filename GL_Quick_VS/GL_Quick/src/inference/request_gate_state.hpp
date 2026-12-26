@@ -21,7 +21,7 @@ namespace gl {
         /// the premises, so each one reduces to a summary a premise can be folded
         /// into one at a time: the hypothesis scope, the distinct scopes of the
         /// premises that a main-scope anchor exemption does not cover, and the
-        /// distinct secondary variables. That makes the gates resumable in the
+        /// distinct secondary values. That makes the gates resumable in the
         /// same way the normalized key is, which is what the request generator's
         /// grow search needs — the prefix is folded once per stack pop and only
         /// the appended premise is folded per position.
@@ -30,8 +30,14 @@ namespace gl {
         /// whether the non-exempt premises share ONE scope, so a third distinct
         /// scope carries no extra information.
         ///
-        /// `seenSecondary` is sized by `(MAX_EXPRESSIONS + 2) * MAX_ARITY` — the
-        /// pairing merge's widest request — and the distinct count is 2-3 in
+        /// `seenSecondary` holds the distinct secondary values seen so far: for
+        /// each counted argument the id `HashRequestGenerator::secondaryValueOf`
+        /// returns, which is the argument's class representative at the
+        /// premise's scope (the name itself when it has none), so several names
+        /// of one value occupy one entry. It is sized by
+        /// `(MAX_ADMISSION_KEY_ELEMENTS + 2) * MAX_ARITY` — the arguments of
+        /// the longest rule the join fires (the storage cap of a rule), an upper
+        /// bound on the values they hold — and the distinct count is 2-3 in
         /// practice, so the linear insert-if-absent beats a hash set's per-node
         /// allocation on the hottest burst path. Overflow is a loud assert, never
         /// a truncation.
@@ -43,7 +49,7 @@ namespace gl {
         /// @see `requestGateStateAccepts` — the verdict over a finished summary.
         struct RequestGateState {
             static constexpr int kMaxSeenSecondary =
-                (ExecutionParameters::MAX_EXPRESSIONS + 2)
+                (ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 2)
                     * ExecutionParameters::MAX_ARITY;
 
             int32_t hypoFound;

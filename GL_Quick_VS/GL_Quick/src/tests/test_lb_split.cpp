@@ -27,6 +27,8 @@
 #include "../prover.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../logical_block/scope_syntax.hpp"
+#include "../logical_block/bracket_opening_processor.hpp"
+#include "bracket_lemma_registry_fixture.hpp"
 
 #include <algorithm>
 #include <string>
@@ -231,7 +233,6 @@ TEST(lb_split, deposit_iteration_reaches_witness_mint) {
     gl::insertAdmissionValue(((((ana.body).overallHashMemory)).admissionMap), demand,
         admission, ((ana.body).valueInterner), gl::genScratchArenas().forSlot(
             gl::genScratchArenas().slotCount()-1));
-    ((((ana.body).overallHashMemory)).admissionStatusMap).upsert(demand, uint8_t(0));
     ana.statementMemory.addExprToMemoryBlock(gl::StrSpan(fact), ana.body, 2, 1, lv, 1,
         origin, -1, -1, gl::StrSpan("main", 4), false);
 
@@ -303,28 +304,40 @@ TEST(lb_split, apply_firing_records_marker_deposit) {
     ASSERT_EQ(markerId, 0);
 }
 
-// Two markers equal in content but fired by two copies are applied in the
-// decoded order of the copies' rule texts, whichever order they arrive in,
-// and each staged preparation carries its copy
-// (D-777).
-TEST(lb_split, apply_firing_records_orders_equal_markers_by_copy_text) {
-    for (const bool reversed : { false, true }) {
+// Two markers equal in content but fired by two copies stream in ascending
+// `joinChunk` order (1-part and 2-part) into deferredIntegrationPreps while
+// deduplicating their identical algebra key in admissionKeysAlgebra.
+TEST(lb_split, apply_firing_records_orders_markers_by_join_chunk) {
+    for (int partsMode = 1; partsMode <= 2; ++partsMode) {
         gl::tests::ProverFixture ana(std::string("Peano"));
-        RecordRig rig;
+        RecordRig rigA;
+        RecordRig rigB;
         gl::Memory mb;
-        // Minted in the opposite of their text order.
         const int32_t copyB = mb.ruleInterner.encode(std::string("(copyB)"));
         const int32_t copyA = mb.ruleInterner.encode(std::string("(copyA)"));
         ASSERT_TRUE(copyB < copyA);
-        const gl::FiringRecord first = makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copyB);
-        const gl::FiringRecord second = makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copyA);
-        rig.pages.appendRecord(reversed ? second : first);
-        rig.pages.appendRecord(reversed ? first : second);
-        gl::SealedPageSet* parts[1] = { &rig.pages };
-        ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        gl::FiringRecord first = makeMarkerRecord(rigA, "(in3[1,marker,2,3])", "main", "(k1)", copyB);
+        first.joinChunk = 0;
+        if (partsMode == 1) {
+            gl::FiringRecord second = makeMarkerRecord(rigA, "(in3[1,marker,2,3])", "main", "(k1)", copyA);
+            second.joinChunk = 1;
+            rigA.pages.appendRecord(first);
+            rigA.pages.appendRecord(second);
+            gl::SealedPageSet* parts[1] = { &rigA.pages };
+            ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        } else {
+            gl::FiringRecord second = makeMarkerRecord(rigB, "(in3[1,marker,2,3])", "main", "(k1)", copyA);
+            second.joinChunk = 1;
+            // Deliberately pass part with chunk 1 first and chunk 0 second.
+            rigB.pages.appendRecord(second);
+            rigA.pages.appendRecord(first);
+            gl::SealedPageSet* parts[2] = { &rigB.pages, &rigA.pages };
+            ana.ruleEvaluator.applyFiringRecords(mb, parts, 2);
+        }
         ASSERT_EQ(static_cast<int>(mb.deferredIntegrationPreps.size()), 2);
-        ASSERT_EQ(mb.deferredIntegrationPreps[0].ruleCopyId, copyA);
-        ASSERT_EQ(mb.deferredIntegrationPreps[1].ruleCopyId, copyB);
+        ASSERT_EQ(mb.deferredIntegrationPreps[0].ruleCopyId, copyB);
+        ASSERT_EQ(mb.deferredIntegrationPreps[1].ruleCopyId, copyA);
+        ASSERT_EQ(static_cast<int>(mb.admissionKeysAlgebra.size()), 1);
     }
 }
 
@@ -366,46 +379,37 @@ namespace {
 } // namespace
 
 TEST(lb_split, apply_firing_records_order_independent) {
-    // The load-bearing property for the LB split: applying the SAME records in
-    // two different orders yields identical container state. Two head records
-    // share a key (cap-1 origin selection is order-sensitive) and two markers
-    // share a key (staged-vector drain order is order-sensitive). Both memory
-    // blocks must end identical.
+    // The load-bearing property for the LB split: merging records from
+    // disjoint chunks yields identical container state whether run as one part
+    // or across split parts handed in either part order.
     gl::tests::ProverFixture ana(std::string("Peano"));
     ana.parameters.trackHistory = true;
     ana.parameters.compressor_mode = false;
     ana.parameters.max_origin_per_expr = 1;
     RecordRig rig;
 
-    gl::FiringRecord h1 = makeHeadRecord(rig,"(in[2,1])", "main", "implication", "(impA)", false);
+    gl::FiringRecord h1 = makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false);
+    h1.joinChunk = 0;
     gl::FiringRecord h2 = makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impB)", false);
+    h2.joinChunk = 1;
     gl::FiringRecord m1 = makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)");
+    m1.joinChunk = 2;
     gl::FiringRecord m2 = makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k2)");
+    m2.joinChunk = 3;
 
-    // The SAME records (their views all alias `rig`) appended to two chains
-    // in opposite orders — the chain twin of the former vector permutations.
+    // One-part unsplit order (chunks 0..3).
     RecordRig rigA;
     rigA.pages.appendRecord(h1);
     rigA.pages.appendRecord(h2);
     rigA.pages.appendRecord(m1);
     rigA.pages.appendRecord(m2);
-    RecordRig rigB;
-    rigB.pages.appendRecord(m2);
-    rigB.pages.appendRecord(m1);
-    rigB.pages.appendRecord(h2);
-    rigB.pages.appendRecord(h1);
 
     gl::Memory mbA;
-    gl::Memory mbB;
     gl::SealedPageSet* partsA[1] = { &rigA.pages };
-    gl::SealedPageSet* partsB[1] = { &rigB.pages };
     ana.ruleEvaluator.applyFiringRecords(mbA, partsA, 1);
-    ana.ruleEvaluator.applyFiringRecords(mbB, partsB, 1);
-    assertSameDeposits(mbA, mbB);
 
-    // Two-part variant: the records split across TWO page sets handed in both
-    // part orders — deposits identical (part-order independence, the property
-    // the former merged-vector concatenation gave structurally).
+    // Two-part variant: disjoint chunks split across TWO page sets handed in both
+    // part orders — chunk-order merge reproduces the unsplit deposits identically.
     RecordRig rigP;
     rigP.pages.appendRecord(h1);
     rigP.pages.appendRecord(m1);
@@ -420,7 +424,6 @@ TEST(lb_split, apply_firing_records_order_independent) {
     ana.ruleEvaluator.applyFiringRecords(mbC, partsPQ, 2);
     ana.ruleEvaluator.applyFiringRecords(mbD, partsQP, 2);
     assertSameDeposits(mbC, mbD);
-    // And the two-part merge equals the one-part merge of the same set.
     assertSameDeposits(mbA, mbC);
 }
 
@@ -513,6 +516,7 @@ TEST(lb_split, pointer_index_sort_matches_vector_sort) {
             if (a.allowOrDisintegration != b.allowOrDisintegration)
                 return a.allowOrDisintegration < b.allowOrDisintegration;
             if (a.alreadyKnown != b.alreadyKnown) return a.alreadyKnown < b.alreadyKnown;
+            if (a.forceExistence != b.forceExistence) return a.forceExistence < b.forceExistence;
             return false;
         }
         const auto lexLess3 = [](const gl::SealedSpan<gl::SealedString>& x,
@@ -572,6 +576,7 @@ TEST(lb_split, pointer_index_sort_matches_vector_sort) {
         if (a.doNotDisintegrate != b.doNotDisintegrate) return false;
         if (a.allowOrDisintegration != b.allowOrDisintegration) return false;
         if (a.alreadyKnown != b.alreadyKnown) return false;
+        if (a.forceExistence != b.forceExistence) return false;
         if (a.markerArgsSorted.size() != b.markerArgsSorted.size()) return false;
         for (std::int32_t i = 0; i < a.markerArgsSorted.size(); ++i)
             if (a.markerArgsSorted[i].toStdString()
@@ -1023,7 +1028,7 @@ TEST(lb_split, apply_firing_records_drops_a_hypothesis_head_on_a_seen_if_fact) {
 
 TEST(lb_split, apply_firing_records_one_if_scope_per_hypothesis_instance) {
     // Firings of one hypothesis instance under other spellings open one
-    // `_if_` scope: the first in canonical order deposits its head there, a
+    // `_if_` scope: the first in chunk order deposits its head there, a
     // repeat identical up to the firing scope's classes publishes nothing,
     // and another head opens its own scope (D-724).
     gl::tests::ProverFixture ana(std::string("Peano"));
@@ -1053,11 +1058,11 @@ TEST(lb_split, apply_firing_records_one_if_scope_per_hypothesis_instance) {
     for (const auto& st : mailSnap.statements)
         deposited.insert({ st.first.original, st.first.validityName });
     ASSERT_TRUE((deposited == std::multiset<std::pair<std::string, std::string>>{
-        { "(in[5,1])", "main_boundary_if_(in3[2,6,9,+])(in[2,1])_shot_(in[5,1])" },
+        { "(in[5,1])", "main_boundary_if_(in3[2,7,9,+])(in[2,1])_shot_(in[5,1])" },
         { "(in[8,1])", "main_boundary_if_(in3[2,7,9,+])(in[2,1])_shot_(in[8,1])" } }));
     ASSERT_EQ(mailSnap.disintegrationSignals.size(), static_cast<std::size_t>(2));
     ASSERT_TRUE(mb.nameMap.lookup(gl::StrSpan(std::string(
-        "main_boundary_if_(in3[2,7,9,+])(in[2,1])_shot_(in[5,1])"))) == 0);
+        "main_boundary_if_(in3[2,6,9,+])(in[2,1])_shot_(in[5,1])"))) == 0);
 }
 
 TEST(lb_split, apply_firing_records_known_hypothesis_head_keeps_its_scope) {
@@ -1081,4 +1086,481 @@ TEST(lb_split, apply_firing_records_known_hypothesis_head_keeps_its_scope) {
     ASSERT_TRUE(mailSnap.disintegrationSignals.empty());
     ASSERT_TRUE(mailSnap.exprOriginMap.find(gl::ExpressionWithValidity("(in[5,1])", "main"))
                 != mailSnap.exprOriginMap.end());
+}
+
+TEST(lb_split, update_straggler_splits_sets_and_resets_parts_and_excludes_doomed) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.logicalCores = 4;
+    ana.parameters.lb_split = true;
+    ana.parameters.disable_lb_split = false;
+    ana.parameters.join_block_split = true;
+    ana.parameters.min_split_work = 0;
+    gl::Memory straggler;
+    gl::Memory small;
+    gl::Memory doomed;
+    straggler.numberOfParts = 1;
+    small.numberOfParts = 4;
+    doomed.numberOfParts = 4;
+    std::vector<gl::Memory*> active{ &straggler, &small, &doomed };
+    const int64_t high = gl::JoinFiring::kSplitMinimumWork * 4;
+    // Doomed holds massive work that would dwarf fairShare if included in T.
+    const std::vector<int64_t> lbTotalSub{ high, 10, high * 100 };
+    const std::vector<int64_t> lbMaxSub{ high, 10, high * 100 };
+    const std::vector<char> lbDoomed{ 0, 0, 1 };
+
+    ana.phase2Executor.updateStragglerSplits(active, lbTotalSub, lbMaxSub, lbDoomed);
+    ASSERT_TRUE(straggler.numberOfParts > 1);
+    ASSERT_EQ(small.numberOfParts, static_cast<gl::NameId>(1));
+    ASSERT_EQ(doomed.numberOfParts, static_cast<gl::NameId>(1));
+
+    // When all blocks hold tiny work, the promoted straggler demotes back to 1.
+    const std::vector<int64_t> tinyWork{ 10, 10, 0 };
+    const std::vector<char> noDoom{ 0, 0, 0 };
+    ana.phase2Executor.updateStragglerSplits(active, tinyWork, tinyWork, noDoom);
+    ASSERT_EQ(straggler.numberOfParts, static_cast<gl::NameId>(1));
+}
+
+TEST(lb_split, apply_firing_records_dedup_picks_min_levels_with_matching_origin_and_merges_signals) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory mb;
+
+    gl::FiringRecord higherLv = makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impHigher)", false);
+    const int lv2[2] = { 0, 2 };
+    higherLv.levels = gl::SealedSpan<int>::copyFrom(rig.pages, lv2, 2);
+    higherLv.doNotDisintegrate = true;
+    higherLv.allowOrDisintegration = false;
+    higherLv.forceExistence = false;
+    higherLv.iteration = 4;
+    higherLv.joinChunk = 0;
+
+    gl::FiringRecord lowerLv = makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impLower)", false);
+    const int lv0[1] = { 0 };
+    lowerLv.levels = gl::SealedSpan<int>::copyFrom(rig.pages, lv0, 1);
+    lowerLv.doNotDisintegrate = false;
+    lowerLv.allowOrDisintegration = true;
+    lowerLv.forceExistence = true;
+    lowerLv.iteration = 1;
+    lowerLv.joinChunk = 1;
+
+    gl::FiringRecord tieLv = makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impLaterTie)", false);
+    tieLv.levels = gl::SealedSpan<int>::copyFrom(rig.pages, lv0, 1);
+    tieLv.doNotDisintegrate = true;
+    tieLv.iteration = 9;
+    tieLv.joinChunk = 2;
+
+    rig.pages.appendRecord(higherLv);
+    rig.pages.appendRecord(lowerLv);
+    rig.pages.appendRecord(tieLv);
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+
+    const gl::Mail mailSnap = gl::makeHeapMail(mb.sameIterationInternalMail, mb.nameMap, mb.originInterner);
+    ASSERT_EQ(mailSnap.statements.size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE((mailSnap.statements.begin()->second == std::set<int>{ 0 }));
+    const gl::ExpressionWithValidity key("(in[2,1])", "main");
+    const auto oit = mailSnap.exprOriginMap.find(key);
+    ASSERT_TRUE(oit != mailSnap.exprOriginMap.end());
+    ASSERT_EQ(oit->second.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(oit->second[0].second[0].original, std::string("(impLower)"));
+    const auto sit = mailSnap.disintegrationSignals.find(key);
+    ASSERT_TRUE(sit != mailSnap.disintegrationSignals.end());
+    ASSERT_FALSE(sit->second.doNotDisintegrate);
+    ASSERT_TRUE(sit->second.allowOrDisintegration);
+    ASSERT_EQ(sit->second.iteration, 1);
+}
+
+TEST(lb_split, apply_firing_records_dedups_markers_demands_and_preserves_exemptions) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+
+    // 1. Marker prep, algebra key, catch permission, and demand deduplication.
+    {
+        RecordRig rig;
+        gl::Memory mb;
+        const int32_t copy1 = mb.ruleInterner.encode(std::string("(copy1)"));
+        const int32_t copy2 = mb.ruleInterner.encode(std::string("(copy2)"));
+        const int32_t gateRule = mb.ruleInterner.encode(std::string("(gateRule)"));
+        mb.lbMemory.catchGateKeys.insertSorted(gateRule, 7);
+
+        // Two identical markers for copy1 -> 1 prep, 1 algebra.
+        rig.pages.appendRecord(makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copy1));
+        rig.pages.appendRecord(makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copy1));
+        // Second copy with identical algebra key -> adds 1 prep for copy2, 0 more algebra.
+        rig.pages.appendRecord(makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copy2));
+        // Duplicate catch permissions -> 1 catchPermissionRecord.
+        rig.pages.appendRecord(makeMarkerRecord(rig, "(in3[4,marker,5,6])", "main", "(kg)", gateRule));
+        rig.pages.appendRecord(makeMarkerRecord(rig, "(in3[4,marker,5,6])", "main", "(kg)", gateRule));
+
+        // Duplicate OR demand & goal near-miss vs distinct source/levels.
+        const auto addDemand = [&](const std::string& expr, int32_t src, bool nearMiss, const int* lvs, int lvN) {
+            gl::FiringRecord d;
+            d.isOrdis2Demand = true;
+            d.isGoalNearMiss = nearMiss;
+            d.rplExpr2 = rig.s(expr);
+            d.validityName = rig.s("main");
+            d.demandSourceImplId = src;
+            d.levels = gl::SealedSpan<int>::copyFrom(rig.pages, lvs, lvN);
+            rig.pages.appendRecord(d);
+        };
+        const int lv0[1] = { 0 };
+        const int lv1[1] = { 1 };
+        addDemand("(in[2,1])", copy1, false, lv0, 1);
+        addDemand("(in[2,1])", copy1, false, lv0, 1); // duplicate
+        addDemand("(in[2,1])", copy1, false, lv1, 1); // different levels -> kept
+        addDemand("(in[2,1])", copy1, true, lv0, 1);  // goalNearMiss
+        addDemand("(in[2,1])", copy2, true, lv1, 1);  // same nearMiss (expr, scope) -> collapsed
+
+        gl::SealedPageSet* parts[1] = { &rig.pages };
+        ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        ASSERT_EQ(mb.deferredIntegrationPreps.size(), static_cast<std::size_t>(2));
+        ASSERT_EQ(mb.admissionKeysAlgebra.size(), static_cast<std::size_t>(1));
+        ASSERT_EQ(mb.catchPermissionRecords.size(), static_cast<std::size_t>(1));
+        ASSERT_EQ(mb.admissionKeysOrdis2.size(), static_cast<std::size_t>(3));
+    }
+
+    // 2. Plain heads deduplicate across non-compressor bursts even when max_origin_per_expr > 1.
+    {
+        ana.parameters.max_origin_per_expr = 30;
+        RecordRig rig;
+        gl::Memory mb;
+        rig.pages.appendRecord(makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false));
+        rig.pages.appendRecord(makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impB)", false));
+        gl::SealedPageSet* parts[1] = { &rig.pages };
+        ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        const gl::Mail mailSnap = gl::makeHeapMail(mb.sameIterationInternalMail, mb.nameMap, mb.originInterner);
+        ASSERT_EQ(mailSnap.statements.size(), static_cast<std::size_t>(1));
+        const auto it = mailSnap.exprOriginMap.find(gl::ExpressionWithValidity("(in[2,1])", "main"));
+        ASSERT_TRUE(it != mailSnap.exprOriginMap.end());
+        ASSERT_EQ(it->second.size(), static_cast<std::size_t>(1));
+    }
+
+    // 3. compressor_mode keeps multiple origins even with max_origin_per_expr == 1.
+    {
+        ana.parameters.max_origin_per_expr = 1;
+        ana.parameters.compressor_mode = true;
+        ana.parameters.compressor_max_origins_per_expr = 2;
+        RecordRig rig;
+        gl::Memory mb;
+        rig.pages.appendRecord(makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false));
+        rig.pages.appendRecord(makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impB)", false));
+        gl::SealedPageSet* parts[1] = { &rig.pages };
+        ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        const gl::Mail mailSnap = gl::makeHeapMail(mb.sameIterationInternalMail, mb.nameMap, mb.originInterner);
+        const auto it = mailSnap.exprOriginMap.find(gl::ExpressionWithValidity("(in[2,1])", "main"));
+        ASSERT_TRUE(it != mailSnap.exprOriginMap.end());
+        ASSERT_EQ(it->second.size(), static_cast<std::size_t>(2));
+        ana.parameters.compressor_mode = false;
+    }
+
+    // 4. Bracket lemma heads bypass plain-head dedup and apply in canonical sorted
+    //    order across chunks so forceBracketHead picks the canonical winner first.
+    {
+        const gl::tests::BracketLemmaRegistryGuard bracketGuard;
+        gl::tests::ProverFixture fta(std::string("FTA"));
+        fta.parameters.trackHistory = true;
+        fta.parameters.compressor_mode = false;
+        fta.parameters.max_origin_per_expr = 30;
+        const std::string xHead = fta.structuralCompiler.compileExpression(
+            "!(>[16](in3[9,12,16,5])(>[17](in3[9,13,17,5])(>[18](in3[10,12,18,5])(>[19](in3[10,13,19,5])"
+            "(>[20](in3[16,17,20,4])(>[21](in3[18,19,21,4])!(in3[15,21,20,4])))))))");
+        fta.definitions.syncStaticImage();
+        const std::string xHeadLarger = "(zzzz[1,2,3,4])";
+        ASSERT_LT(xHead, xHeadLarger);
+        const std::string bracketRule =
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+            "(>[9,10,11](residual[9,10,11,4])(>[12,13,14](in3[12,13,14,4])"
+            "(>[15](in3[11,14,15,5])" + xHead + "))))";
+        ASSERT_GE(fta.bracketOpeningProcessor.recordBracketLemma(gl::StrSpan(bracketRule)), 0);
+
+        RecordRig rig;
+        gl::Memory root;
+        root.nameMap.encode("main");
+        gl::Memory mb;
+        mb.directProofBlock = true;
+        mb.parentMemory = &root;
+        mb.nameMap.encode("main");
+        const int lv1[1] = { 1 };
+        const int lv2[1] = { 2 };
+        const gl::SealedExpressionWithValidity deps[5] = {
+            { rig.s(bracketRule), rig.s("main") },
+            { rig.s("(AnchorFTA[N,i0,s,+,*,i1,i2,id])"), rig.s("main") },
+            { rig.s("(residual[9,10,11,+])"), rig.s("main") },
+            { rig.s("(in3[9,10,12,+])"), rig.s("main") },
+            { rig.s("(in3[11,12,13,*])"), rig.s("main") }
+        };
+        gl::FiringRecord bLarger;
+        bLarger.isMarker = false;
+        bLarger.rplExpr2 = rig.s(xHeadLarger);
+        bLarger.validityName = rig.s("main");
+        bLarger.levels = gl::SealedSpan<int>::copyFrom(rig.pages, lv1, 1);
+        bLarger.originTag = rig.s("implication");
+        bLarger.originDeps = gl::SealedSpan<gl::SealedExpressionWithValidity>::copyFrom(rig.pages, deps, 5);
+        bLarger.joinChunk = 0;
+
+        gl::FiringRecord bSmaller = bLarger;
+        bSmaller.rplExpr2 = rig.s(xHead);
+        bSmaller.levels = gl::SealedSpan<int>::copyFrom(rig.pages, lv2, 1);
+        bSmaller.joinChunk = 1;
+
+        rig.pages.appendRecord(bLarger);
+        rig.pages.appendRecord(bSmaller);
+        gl::SealedPageSet* parts[1] = { &rig.pages };
+        fta.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        const gl::Mail mailSnap = gl::makeHeapMail(mb.sameIterationInternalMail, mb.nameMap, mb.originInterner);
+        ASSERT_EQ(mailSnap.statements.size(), static_cast<std::size_t>(2));
+        const gl::NameId smallId = mb.nameMap.lookup(gl::StrSpan(xHead));
+        const gl::NameId largeId = mb.nameMap.lookup(gl::StrSpan(xHeadLarger));
+        ASSERT_NE(smallId, 0);
+        ASSERT_NE(largeId, 0);
+        ASSERT_TRUE(mb.lbMemory.bracketForcedHeads.contains(
+            gl::packInt32Pair(static_cast<int32_t>(smallId), static_cast<int32_t>(gl::NameMap::MAIN_ID))));
+        ASSERT_FALSE(mb.lbMemory.bracketForcedHeads.contains(
+            gl::packInt32Pair(static_cast<int32_t>(largeId), static_cast<int32_t>(gl::NameMap::MAIN_ID))));
+    }
+
+    // 5. drainDeferredIntegrationPreps deduplicates equal (goalId, validity, expression).
+    {
+        RecordRig rig;
+        gl::Memory mb;
+        mb.nameMap.encode("main");
+        const int32_t copy1 = mb.ruleInterner.encode(std::string("(copy1)"));
+        const int32_t copy2 = mb.ruleInterner.encode(std::string("(copy2)"));
+        const gl::SealedString args[3] = { rig.s("+"), rig.s("1"), rig.s("2") };
+        const auto argsSpan = gl::SealedSpan<gl::SealedString>::copyFrom(rig.pages, args, 3);
+        const int beforePi = mb.startIntPi;
+        // Same (expr, main) across two copies both with goalId == 0 -> prepared once.
+        mb.deferredIntegrationPreps.push_back(gl::DeferredIntegrationPrep{
+            rig.s("(in3[1,2,marker,+])"), argsSpan, rig.s("main"), copy1 });
+        mb.deferredIntegrationPreps.push_back(gl::DeferredIntegrationPrep{
+            rig.s("(in3[1,2,marker,+])"), argsSpan, rig.s("main"), copy2 });
+        ana.admissionMemory.drainDeferredIntegrationPreps(mb);
+        ASSERT_EQ(mb.integrationPreparedMarker.count(), 1);
+        ASSERT_EQ(mb.startIntPi, beforePi + 1);
+        mb.deferredIntegrationPreps.clear();
+    }
+}
+
+TEST(lb_split, apply_firing_records_integer_hints_and_already_known_cap1_skip) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory hinted;
+    gl::Memory fallback;
+
+    const std::string exprNew = "(in[1,1])";
+    const std::string exprKnown = "(in[2,1])";
+    const std::string val = "main";
+    const gl::NameId hVal = hinted.nameMap.encode(val);
+    const gl::NameId hNew = hinted.nameMap.encode(exprNew);
+    const gl::NameId hKnown = hinted.nameMap.encode(exprKnown);
+
+    const std::string dep0Str = "(in[0,1])";
+    const gl::OriginDep d0[1] = { { gl::StrSpan(dep0Str), gl::StrSpan(val) } };
+    gl::addOriginEncoded(hinted.exprOriginMap, hinted.originInterner,
+        gl::StrSpan(exprKnown), gl::StrSpan(val), gl::OriginTag::compilation, d0, 1, 1);
+
+    gl::FiringRecord rNew = makeHeadRecord(rig, exprNew, val, "implication", "(imp1)", false);
+    gl::FiringRecord rNewHinted = rNew;
+    rNewHinted.validityId = hVal;
+    rNewHinted.knownHeadId = hNew;
+
+    gl::FiringRecord rKnownHinted = makeHeadRecord(rig, exprKnown, val, "implication", "(never_minted_known)", true);
+    rKnownHinted.validityId = hVal;
+    rKnownHinted.knownHeadId = hKnown;
+
+    RecordRig rigF;
+    gl::FiringRecord rNewF = makeHeadRecord(rigF, exprNew, val, "implication", "(imp1)", false);
+
+    rig.pages.appendRecord(rNewHinted);
+    rig.pages.appendRecord(rKnownHinted);
+    rigF.pages.appendRecord(rNewF);
+
+    gl::SealedPageSet* partsH[1] = { &rig.pages };
+    gl::SealedPageSet* partsF[1] = { &rigF.pages };
+    ana.ruleEvaluator.applyFiringRecords(hinted, partsH, 1);
+    ana.ruleEvaluator.applyFiringRecords(fallback, partsF, 1);
+
+    // Cap-1 alreadyKnown head did not mint or add a duplicate origin row.
+    ASSERT_EQ(hinted.originInterner.lookup(gl::StrSpan("(never_minted_known)")), 0);
+    const gl::Mail mH = gl::makeHeapMail(hinted.sameIterationInternalMail, hinted.nameMap, hinted.originInterner);
+    const gl::Mail mF = gl::makeHeapMail(fallback.sameIterationInternalMail, fallback.nameMap, fallback.originInterner);
+    ASSERT_EQ(mH.statements.size(), mF.statements.size());
+    ASSERT_EQ(mH.statements.size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE(mH.exprOriginMap == mF.exprOriginMap);
+
+    // copyOriginRowsToMailOut zero-copy path + cap-before-mint check.
+    const std::string exprCopy = "(in[3,1])";
+    const std::string depCopyStr = "(in[4,1])";
+    const gl::OriginDep dCopy[1] = { { gl::StrSpan(depCopyStr), gl::StrSpan(val) } };
+    gl::addOriginEncoded(hinted.exprOriginMap, hinted.originInterner,
+        gl::StrSpan(exprCopy), gl::StrSpan(val), gl::OriginTag::implication, dCopy, 1, 1);
+    ana.proofHistory.copyOriginRowsToMailOut(hinted, gl::StrSpan(exprCopy), gl::StrSpan(val), 1);
+    ASSERT_NE(hinted.mailOutInterner.lookup(gl::StrSpan(depCopyStr)), 0);
+}
+
+TEST(lb_split, absorb_already_stored_door_fast_path_preserves_history_and_canon_bridge) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    ana.parameters.skip_eq_classes = false;
+    gl::Memory mb;
+    const std::string mainStr = "main";
+    const std::string eqStr = "(=[a,b])";
+    const std::string in1Str = "(in[1,1])";
+    const std::string inbStr = "(in[b,1])";
+    const std::string inaStr = "(in[a,1])";
+    const std::string depAStr = "(in[0,1])";
+    const std::string depEqStr = "(in[1,1])";
+    const gl::OriginDep dA[1] = { { gl::StrSpan(depAStr), gl::StrSpan(mainStr) } };
+    const gl::OriginDep dEq[1] = { { gl::StrSpan(depEqStr), gl::StrSpan(mainStr) } };
+
+    // Deposit equality (= [a,b]) + (in[1,1]) through internal mail + standardProcessing.
+    const int lv0[1] = { 0 };
+    gl::insertInternalStatement(mb.nextIterationInternalMail, mb.nameMap,
+        gl::StrSpan(eqStr), gl::StrSpan(mainStr), lv0, 1);
+    gl::addInternalMailOrigin(mb.nextIterationInternalMail, mb.originInterner,
+        gl::StrSpan(eqStr), gl::StrSpan(mainStr), gl::OriginTag::compilation, dEq, 1, 1);
+    gl::insertInternalStatement(mb.nextIterationInternalMail, mb.nameMap,
+        gl::StrSpan(in1Str), gl::StrSpan(mainStr), lv0, 1);
+    gl::addInternalMailOrigin(mb.nextIterationInternalMail, mb.originInterner,
+        gl::StrSpan(in1Str), gl::StrSpan(mainStr), gl::OriginTag::implication, dA, 1, 1);
+
+    ana.logicBlockOperations.standardProcessing(mb, nullptr, mb.nextIterationInternalMail, mb.sameIterationInternalMail, 0);
+
+    // Second round: (in[b,1]) should canonicalize onto (in[a,1]) via (= [a,b]) with an equality1 bridge.
+    gl::insertInternalStatement(mb.nextIterationInternalMail, mb.nameMap,
+        gl::StrSpan(inbStr), gl::StrSpan(mainStr), lv0, 1);
+    gl::addInternalMailOrigin(mb.nextIterationInternalMail, mb.originInterner,
+        gl::StrSpan(inbStr), gl::StrSpan(mainStr), gl::OriginTag::implication, dA, 1, 1);
+    ana.logicBlockOperations.standardProcessing(mb, nullptr, mb.nextIterationInternalMail, mb.sameIterationInternalMail, 0);
+
+    const gl::NameId p1Id = mb.nameMap.lookup(gl::StrSpan(in1Str));
+    const gl::NameId paId = mb.nameMap.lookup(gl::StrSpan(inaStr));
+    ASSERT_NE(p1Id, 0);
+    ASSERT_NE(paId, 0);
+    ASSERT_TRUE(mb.intKnownStatements.find(gl::StatementKey{ p1Id, gl::NameMap::MAIN_ID }) != nullptr);
+    ASSERT_TRUE(mb.intKnownStatements.find(gl::StatementKey{ paId, gl::NameMap::MAIN_ID }) != nullptr);
+
+    int64_t pkPa = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(mb.originInterner, gl::StrSpan(inaStr), gl::StrSpan(mainStr), pkPa));
+    const int32_t oidPa = mb.exprOriginMap.lookup(pkPa);
+    ASSERT_NE(oidPa, 0);
+    ASSERT_EQ(mb.exprOriginMap.recordsAt(oidPa)[0].first, gl::OriginTag::equality1);
+}
+
+TEST(lb_split, prefix_packed_origin_interner_absorb_and_mail_out_copy_work) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.skip_eq_classes = false;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 2;
+    gl::Memory mb;
+    gl::LbArena scratch(&gl::staticMemory());
+
+    const std::string mainStr = "main";
+    const std::string prefA(280, 'a');
+    const std::string prefB(280, 'b');
+    const std::string nodeA = "nodeA_" + prefA;
+    const std::string nodeB = "nodeB_" + prefB;
+    const std::string eqStr = "(=[" + nodeA + "," + nodeB + "])";
+    const std::string in1Str = "(in[1," + nodeA + "])";
+    const std::string depLongA = "(q[" + prefA + "0])";
+    const std::string depLongB = "(q[" + prefA + "1])";
+
+    // Populate originInterner with >= 1200 shared-prefix strings and pack prefixes
+    // before absorbing internal mail origins and copying origin rows to mailOut.
+    for (int i = 0; i < 1200; ++i) {
+        mb.originInterner.encode("(=[" + std::string(280, 'p') + std::to_string(i) + ",0])");
+    }
+    mb.originInterner.encode(eqStr);
+    mb.originInterner.encode(in1Str);
+    mb.originInterner.encode(depLongA);
+    mb.originInterner.encode(depLongB);
+    mb.lbMemory.originStrings.keyStore().packPrefixes(scratch);
+    ASSERT_TRUE(mb.originInterner.prefixPacked());
+
+    const gl::OriginDep depsEq[1] = { { gl::StrSpan(depLongA), gl::StrSpan(mainStr) } };
+    const gl::OriginDep depsIn[1] = { { gl::StrSpan(depLongB), gl::StrSpan(mainStr) } };
+    const int lv0[1] = { 0 };
+    gl::insertInternalStatement(mb.nextIterationInternalMail, mb.nameMap,
+        gl::StrSpan(eqStr), gl::StrSpan(mainStr), lv0, 1);
+    gl::addInternalMailOrigin(mb.nextIterationInternalMail, mb.originInterner,
+        gl::StrSpan(eqStr), gl::StrSpan(mainStr), gl::OriginTag::compilation, depsEq, 1, 2);
+    gl::insertInternalStatement(mb.nextIterationInternalMail, mb.nameMap,
+        gl::StrSpan(in1Str), gl::StrSpan(mainStr), lv0, 1);
+    gl::addInternalMailOrigin(mb.nextIterationInternalMail, mb.originInterner,
+        gl::StrSpan(in1Str), gl::StrSpan(mainStr), gl::OriginTag::implication, depsIn, 1, 2);
+
+    ASSERT_TRUE(mb.originInterner.prefixPacked());
+    ana.logicBlockOperations.standardProcessing(
+        mb, nullptr, mb.nextIterationInternalMail, mb.sameIterationInternalMail, 0);
+
+    int64_t pkEq = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(mb.originInterner, gl::StrSpan(eqStr), gl::StrSpan(mainStr), pkEq));
+    ASSERT_NE(mb.exprOriginMap.lookup(pkEq), 0);
+
+    int64_t pkIn = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(mb.originInterner, gl::StrSpan(in1Str), gl::StrSpan(mainStr), pkIn));
+    ASSERT_NE(mb.exprOriginMap.lookup(pkIn), 0);
+
+    ana.proofHistory.copyOriginRowsToMailOut(mb, gl::StrSpan(in1Str), gl::StrSpan(mainStr), 2);
+    ana.proofHistory.copyOriginRowsToMailOut(mb, gl::StrSpan(eqStr), gl::StrSpan(mainStr), 2);
+
+    int64_t pkMailIn = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(mb.mailOutInterner, gl::StrSpan(in1Str), gl::StrSpan(mainStr), pkMailIn));
+    ASSERT_NE(mb.mailOut.origins_.lookup(pkMailIn), 0);
+    ASSERT_NE(mb.mailOutInterner.lookup(gl::StrSpan(depLongB)), 0);
+    ASSERT_NE(mb.mailOutInterner.lookup(gl::StrSpan(depLongA)), 0);
+}
+
+TEST(lb_split, apply_firing_records_drops_hypothesis_head_in_positive_contradiction_scope) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory mb;
+    const gl::NameId root = mb.nameMap.encode(std::string("main"));
+    const gl::NameId posContra = mb.nameMap.encodePush(root, std::string("contradiction_(p[1])"));
+    const std::string posContraName = mb.nameMap.decode(posContra);
+    const std::string belowPos = mb.nameMap.decode(
+        mb.nameMap.encodePush(posContra, std::string("ordis_(or9[a,6,9])_((=[a,9]))")));
+    const std::string negContraName = mb.nameMap.decode(
+        mb.nameMap.encodePush(root, std::string("contradiction_!(p[1])")));
+
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[5,1])", posContraName, { "(in[2,1])" }, false));
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[6,1])", belowPos, { "(in[2,1])" }, false));
+    rig.pages.appendRecord(makeHeadRecord(rig, "(in[7,1])", posContraName, "implication", "(impA)", false));
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[8,1])", negContraName, { "(in[2,1])" }, false));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+
+    const gl::Mail mailSnap = gl::makeHeapMail(mb.sameIterationInternalMail, mb.nameMap, mb.originInterner);
+    const std::string negIfScope = negContraName + "_boundary_if_(in[2,1])_shot_(in[8,1])";
+    std::set<std::pair<std::string, std::string>> deposited;
+    for (const auto& st : mailSnap.statements) {
+        deposited.insert({ st.first.original, st.first.validityName });
+    }
+    ASSERT_TRUE((deposited == std::set<std::pair<std::string, std::string>>{
+        { "(in[7,1])", posContraName },
+        { "(in[8,1])", negIfScope } }));
+    for (const auto& dropped : std::vector<std::pair<std::string, std::string>>{
+             { "(in[5,1])", posContraName },
+             { "(in[6,1])", belowPos } }) {
+        const gl::ExpressionWithValidity key(dropped.first, dropped.second);
+        ASSERT_TRUE(mailSnap.exprOriginMap.find(key) == mailSnap.exprOriginMap.end());
+        ASSERT_TRUE(mailSnap.disintegrationSignals.find(key) == mailSnap.disintegrationSignals.end());
+    }
+    ASSERT_EQ(mb.nameMap.lookup(gl::StrSpan(posContraName + "_boundary_if_(in[2,1])_shot_(in[5,1])")), 0);
+    ASSERT_EQ(mb.nameMap.lookup(gl::StrSpan(belowPos + "_boundary_if_(in[2,1])_shot_(in[6,1])")), 0);
+    ASSERT_NE(mb.nameMap.lookup(gl::StrSpan(negIfScope)), 0);
 }

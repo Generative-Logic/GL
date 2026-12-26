@@ -508,7 +508,7 @@
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "max_count_per_conjecture": 2,
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": [],
@@ -1010,10 +1010,8 @@
   "prover_parameters": {
     "maxIterationNumberProof": 35,
     "max_origin_per_expr": 30,
-    "max_partition_size": 1,
     "try_contradiction": true,
     "try_contradiction_negated_head": true,
-    "allow_multiplication": false,
     "compressor_max_origins_per_expr": 30,
     "debug": false,
     "inductionMaxAdmissionDepth": 1,
@@ -1028,7 +1026,6 @@
     "minNumOperatorsKey": 2,
     "mirror_refutation": true,
     "sizeAllBinariesAna": 10,
-    "sizeAllPermutationsAna": 7,
     "standardMaxSecondaryNumber": 1,
     "trackHistory": true,
     "redundancy_filter_hash_bursts": 3

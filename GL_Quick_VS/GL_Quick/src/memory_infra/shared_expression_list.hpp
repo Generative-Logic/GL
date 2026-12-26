@@ -190,6 +190,16 @@ namespace gl {
         /// @details Recycled slots are excluded from logical accounting.
         /// @return Live distinct record count.
         int32_t count() const { assert(arena_->resident()); return live_; }
+
+        /// @brief Report the total number of allocated record slots in the store,
+        ///        including recycled holes, so callers can size per-slot scratch.
+        ///
+        /// @details
+        /// Every live record identifier returned by `retain` and exposed via
+        /// `SharedExpressionList::idAt` satisfies `0 <= id < slotCount()`.
+        /// @return Exclusive upper bound on live shared record identifiers.
+        /// @invariant Owning arena must be resident (asserted).
+        int32_t slotCount() const { assert(arena_->resident()); return meta_.size(); }
         /// @brief Account physical record and lookup pages exactly once.
         ///
         /// @details Includes reusable holes and directory pages retained by the store.
@@ -221,6 +231,7 @@ namespace gl {
         LbArena* arena_;
         SharedExpressionStore* store_;
         PagedVector<int32_t> ids_;
+        uint32_t eraseEpoch_ = 0;
     public:
         using value_type = IntEncodedExpr;
         /// @brief Construct an empty list bound to its block's shared store.
@@ -244,11 +255,35 @@ namespace gl {
         /// @details Residency is checked by the reference vector.
         /// @return Number of records, including repeated positions.
         int32_t size() const { return ids_.size(); }
+
+        /// @brief Return the underlying shared record store backing this list.
+        ///
+        /// @details Allows callers holding multiple sibling lists on the same
+        ///          store to verify shared-store identity and index slot verdicts.
+        /// @return Non-null pointer to the owning `SharedExpressionStore`.
+        /// @invariant Non-null for the lifetime of the list.
+        const SharedExpressionStore* store() const { return store_; }
+
+        /// @brief Read the shared record identifier stored at logical position @p index.
+        ///
+        /// @details Avoids dereferencing the 308-byte `IntEncodedExpr` payload
+        ///          when callers already hold a per-slot cached verdict or only
+        ///          need slot identity.
+        /// @param index Existing logical position (`0 <= index < size()`).
+        /// @return Non-negative shared record identifier in `store()`.
+        /// @invariant `0 <= result < store()->slotCount()`.
+        int32_t idAt(int32_t index) const { return ids_[index]; }
         /// @brief Test whether this list owns no positions.
         ///
         /// @details Other lists may still own shared records.
         /// @return True exactly when size is zero.
         bool empty() const { return ids_.empty(); }
+        /// @brief Monotonic generation bumped when an element is replaced, erased, or truncated.
+        ///
+        /// @details Transient per-process counter (not deloaded or serialized);
+        /// `push_back` leaves it unchanged so readers can maintain append-only watermarks.
+        /// @return Current erase/mutation epoch.
+        uint32_t eraseEpoch() const { return eraseEpoch_; }
         /// @brief Resolve a position to its immutable record.
         ///
         /// @details The list position and shared identifier are private storage details.
@@ -272,22 +307,25 @@ namespace gl {
             const int32_t id = store_->retain(value);
             ids_.setAt(index, id);
             store_->drop(old);
+            ++eraseEpoch_;
         }
         /// @brief Remove one position and preserve survivor order.
         ///
         /// @details Only the last reference recycles a shared record.
         /// @param index Position to remove.
         /// @return Nothing.
-        void erase(int32_t index) { const int32_t id = ids_[index]; ids_.erase(index); store_->drop(id); }
+        void erase(int32_t index) { const int32_t id = ids_[index]; ids_.erase(index); store_->drop(id); ++eraseEpoch_; }
         /// @brief Retain only a prefix of the logical list.
         ///
         /// @details Removed positions release their own references exactly once.
         /// @param count Retained prefix length in the existing size range.
         /// @return Nothing.
         void truncate(int32_t count) {
-            assert(count >= 0 && count <= size());
-            for (int32_t i = count; i < size(); ++i) store_->drop(ids_[i]);
+            const int32_t oldSize = size();
+            assert(count >= 0 && count <= oldSize);
+            for (int32_t i = count; i < oldSize; ++i) store_->drop(ids_[i]);
             ids_.truncate(count);
+            if (count < oldSize) ++eraseEpoch_;
         }
         /// @brief Filter positions while preserving the original survivor order.
         ///
@@ -304,6 +342,7 @@ namespace gl {
                 else { if (write != read) ids_.setAt(write, id); ++write; }
             }
             ids_.truncate(write);
+            if (write < oldSize) ++eraseEpoch_;
             return oldSize - write;
         }
         /// @brief Filter positions when no erased-position callback is needed.
@@ -313,6 +352,54 @@ namespace gl {
         /// @return Number of removed positions.
         template<class Predicate> int32_t eraseIf(Predicate predicate) {
             return eraseIf(predicate, [](int32_t) {});
+        }
+
+        /// @brief Remove a pre-sorted strictly ascending run of positions without
+        ///        reading the shared `IntEncodedExpr` records.
+        ///
+        /// @details
+        /// Compacts `ids_` in place starting directly from the first dropped
+        /// position (`posAt(0)`), keeping `[0 .. posAt(0) - 1]` completely
+        /// untouched, dropping released `store_` references at each removed
+        /// index, and verifying strictly ascending bounds in O(N - firstDrop).
+        /// Preserves exact survivor order and bumps `eraseEpoch_` iff
+        /// `dropCount > 0`.
+        /// @tparam PosAt Callable `int32_t(int32_t idx)` yielding strictly
+        ///               ascending positions in `[0, size())` for `0 <= idx < dropCount`.
+        /// @param dropCount Number of positions to remove (`>= 0`).
+        /// @param posAt     Indexed accessor supplying the sorted drop positions.
+        /// @return Number of removed positions (`dropCount`).
+        /// @invariant @p dropCount >= 0; when `dropCount > 0`, positions must be
+        ///            strictly ascending within `[0, size())` (asserted).
+        template<class PosAt>
+        int32_t eraseSortedPositions(int32_t dropCount, PosAt&& posAt) {
+            assert(dropCount >= 0 && "eraseSortedPositions: expected non-negative dropCount");
+            if (dropCount == 0) return 0;
+            const int32_t oldSize = size();
+            const int32_t firstDrop = posAt(0);
+            assert(firstDrop >= 0 && firstDrop < oldSize
+                && "eraseSortedPositions: first position out of range");
+            int32_t write = firstDrop;
+            int32_t dropCursor = 0;
+            int32_t prevPos = -1;
+            for (int32_t read = firstDrop; read < oldSize; ++read) {
+                const int32_t id = ids_[read];
+                if (dropCursor < dropCount && read == posAt(dropCursor)) {
+                    assert(read > prevPos
+                        && "eraseSortedPositions: positions must be strictly ascending");
+                    prevPos = read;
+                    store_->drop(id);
+                    ++dropCursor;
+                } else {
+                    if (write != read) ids_.setAt(write, id);
+                    ++write;
+                }
+            }
+            assert(dropCursor == dropCount
+                && "eraseSortedPositions: position out of range or unsorted");
+            ids_.truncate(write);
+            ++eraseEpoch_;
+            return dropCount;
         }
         /// @brief Empty this list and release all its reference pages.
         ///

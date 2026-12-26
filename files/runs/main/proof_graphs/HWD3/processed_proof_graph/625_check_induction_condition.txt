@@ -1,0 +1,29 @@
+(valZero[N,s,+,*,i0,m,U,Q])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[Ũ](weights[N,s,+,*,i0,i1,i2,m̃,Ũ])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[](valZero[N,s,+,*,i0,x̃,Ũ,f̃])(>[](in2[ỹ,i0,f̃])(valZero[N,s,+,*,i0,ỹ,Ũ,f̃])))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[m,i0,Q])	main	(in2[rec,m,s])	main	(sequence[N,+,i0,n,Q])	main	(valZero[N,s,+,*,i0,rec,U,Q])	main	(weights[N,s,+,*,i0,i1,i2,n,U])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[U](weights[N,s,+,*,i0,i1,i2,m,U])(>[x,y](in2[x,y,s])(>[](valZero[N,s,+,*,i0,x,U,f])(>[](in2[y,i0,f])(valZero[N,s,+,*,i0,y,U,f])))))))	main	theorem
+(valZero[N,s,+,*,i0,rec,U,Q])	main	implication	(>[ñ,k̃,P̃,Q̃](shiftLeft[N,+,i0,ñ,k̃,P̃,Q̃])(>[Ũ](weights[N,s,+,*,i0,i1,i2,ñ,Ũ])(>[](strictOrder[N,+,rec,k̃])(>[](preorder[N,+,rec,ñ])(valZero[N,s,+,*,i0,rec,Ũ,Q̃])))))	main	(preorder[N,+,rec,n])	main	(shiftLeft[N,+,i0,n,k,P,Q])	main	(strictOrder[N,+,rec,k])	main	(weights[N,s,+,*,i0,i1,i2,n,U])	main
+(preorder[N,+,rec,n])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](preorder[N,+,m̃,k̃])(preorder[N,+,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,m,n])	main	(preorder[N,+,rec,m])	main
+(strictOrder[N,+,rec,k])	main	implication	(>[]!(=[rec,k])(strictOrder[N,+,rec,k]))	main	!(=[rec,k])	main
+(>[]!(=[rec,k])(strictOrder[N,+,rec,k]))	main	expansion	(implication6811[rec,k,N,+])	main
+(implication6811[rec,k,N,+])	main	disintegration	!(&!(=[rec,k])!(strictOrder[N,+,rec,k]))	main
+!(&!(=[rec,k])!(strictOrder[N,+,rec,k]))	main	expansion	(or15[rec,k,N,+])	main
+(or15[rec,k,N,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(or15[ñ,m̃,N,+])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,rec,k])	main
+(preorder[N,+,rec,k])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](preorder[N,+,m̃,k̃])(preorder[N,+,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,m,k])	main	(preorder[N,+,rec,m])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,m,k])	main	disintegration	(&(preorder[N,+,m,k])!(=[m,k]))	main
+(&(preorder[N,+,m,k])!(=[m,k]))	main	expansion	(strictOrder[N,+,m,k])	main
+!(=[rec,k])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](strictOrder[N,+,m̃,k̃])!(=[ñ,k̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,rec,m])	main	(strictOrder[N,+,m,k])	main
+(preorder[N,+,rec,m])	main	disintegration	(&(preorder[N,+,rec,m])!(=[rec,m]))	main
+(&(preorder[N,+,rec,m])!(=[rec,m]))	main	expansion	(strictOrder[N,+,rec,m])	main
+(strictOrder[N,+,rec,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(strictOrder[N,+,x̃,ỹ])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,m,s])	main
+(in2[m,i0,Q])	main	implication	(>[ñ](strictOrder[N,+,ñ,k])(>[](preorder[N,+,ñ,n])(in2[ñ,i0,Q])))	main	(preorder[N,+,m,n])	main	(strictOrder[N,+,m,k])	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7688[N,+,k,n,i0,Q]))(implication7689[P,k,+,N,n,Q]))	main
+(>[ñ](strictOrder[N,+,ñ,k])(>[](preorder[N,+,ñ,n])(in2[ñ,i0,Q])))	main	expansion	(implication7688[N,+,k,n,i0,Q])	main
+(implication7688[N,+,k,n,i0,Q])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7688[N,+,k,n,i0,Q]))(implication7689[P,k,+,N,n,Q]))	main
+(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(implication7688[N,+,k,n,i0,Q]))(implication7689[P,k,+,N,n,Q]))	main	expansion	(shiftLeft[N,+,i0,n,k,P,Q])	main
+(in2[rec,m,s])	main	recursion
+(>[ñ,k̃,P̃,Q̃](shiftLeft[N,+,i0,ñ,k̃,P̃,Q̃])(>[Ũ](weights[N,s,+,*,i0,i1,i2,ñ,Ũ])(>[](strictOrder[N,+,rec,k̃])(>[](preorder[N,+,rec,ñ])(valZero[N,s,+,*,i0,rec,Ũ,Q̃])))))	main	recursion
+(preorder[N,+,m,n])	main	task formulation
+(strictOrder[N,+,m,k])	main	task formulation
+(weights[N,s,+,*,i0,i1,i2,n,U])	main	task formulation
+(shiftLeft[N,+,i0,n,k,P,Q])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

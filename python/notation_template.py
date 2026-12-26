@@ -44,7 +44,7 @@ from dataclasses import dataclass
 # Commands without an argument and the symbol they become.
 SYMBOLS = {
     "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "lt": "<", "gt": ">", "ne": "≠", "neq": "≠",
-    "nleq": "≰", "ngeq": "≱", "nless": "≮", "ngtr": "≯", "mid": "∣", "nmid": "∤",
+    "nleq": "≰", "ngeq": "≱", "nless": "≮", "ngtr": "≯", "ll": "≪", "gg": "≫", "mid": "∣", "nmid": "∤",
     "in": "∈", "notin": "∉", "ni": "∋", "subseteq": "⊆", "nsubseteq": "⊈", "subset": "⊂", "supseteq": "⊇",
     "equiv": "≡", "approx": "≈", "cup": "∪", "cap": "∩", "setminus": "∖", "times": "×", "cdot": "·",
     "pm": "±", "circ": "∘", "to": "→", "mapsto": "↦", "Rightarrow": "⇒", "Leftrightarrow": "⇔",

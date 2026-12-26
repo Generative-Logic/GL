@@ -63,6 +63,9 @@ FOLDER_SETTINGS = ("theorems_folder", "raw_proof_graph_folder", "background_theo
 # The key of a tip in the run file's batches naming how many last batches of its branch the branch's shortcut
 # replays (1 when absent; `run_tree.shortcut_count`).
 SHORTCUT_KEY = "shortcut_batches"
+# The key of a tip in the run file's batches naming its human-configured proof-book title (the tip name when absent;
+# `run_tree.book_title`).
+BOOK_TITLE_KEY = "book_title"
 # The folder below a run's folder that holds its compiled configs.
 CONFIGS_FOLDER = "configs"
 # The run-file keys of the run's two memory limits, in whole GiB: the RAM GL's memory may take and the SSD space its
@@ -719,6 +722,14 @@ RETIRED_PROVER_PARAMETERS = {
     "minNumOperatorsKeyCE": "the counterexample filter installs no rule, D-852",
     "counterExampleBoundary": "no code read it; the filter's numbers come from its fact files, "
                               "D-852",
+    "sizeAllPermutationsAna": "every rule gets its join record; the join installs one premise order, "
+                              "D-1034",
+    "allow_multiplication": "implication multiplication was retired, D-1267",
+    "max_partition_size": "implication multiplication partitioning was retired, "
+                          "D-1267",
+    "enable_quiesce_skip": "idle-block skipping is always on, D-1267",
+    "enable_extent_deload": "single preallocated page file deload is always on, "
+                            "D-1267",
 }
 
 

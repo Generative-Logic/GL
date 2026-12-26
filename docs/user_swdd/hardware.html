@@ -197,8 +197,10 @@ The compiler is a mode of the native executable,
 It reads the definition <code>&lt;Name&gt;</code>, every definition it applies
 and the folder's <code>interfaces.json</code>, and writes two files: the
 SystemVerilog <code>&lt;Name&gt;.sv</code> and the circuit description
-<code>&lt;Name&gt;.hw.json</code>. It is not a stage of a proof run; the MPL
-editor and the external checks call it when they need it. It reads MPL with the
+<code>&lt;Name&gt;.hw.json</code>. The MPL editor and the external checks call
+it on demand, and every full tree run compiles and reverse-compiles every
+hardware circuit in the run's MPL folder to verify exact identity
+(<a href="#reverse">12.8</a>). It reads MPL with the
 same parser and interface-line reader as the definition compiler.
 </p>
 
@@ -402,7 +404,9 @@ the top last, each introduced by a comment naming its MPL file and its kind.
 modules as data: ports with directions, and either the truth-table rows with
 their input and output values or the wires and instances with their
 connections — a port or wire name, or the constant 0 or 1 — or, for an array,
-its top index, its words and its one cell. Every row, every instance and every
+its top index, its words and its one cell, or, for a structure of arrays, its
+top index, its words, its instances and the statements that fix a word's
+element 0. Every row, every instance and every
 cell carries the MPL text it came from, so the editor's hardware view can
 lead from a case item, an instance or an active row back to the MPL element
 that made it.
@@ -517,7 +521,15 @@ emitted SystemVerilog, and every truth-table output is flipped once, in a copy
 of the design, to see that some theorem catches it. Each theorem is listed in
 common notation with both verdicts and a link to its page in the run's proof
 book; a branch that is out of date is in no book, so its own theorems have no
-link. The theorems are about the definitions as they were when the run ran; MPL
+link. A theorem that states more than facts about single bits of the design, for
+example one about words or about another gate's output, is listed as not checked,
+with the reason, and does not count against the design. Besides the equivalence and
+the reverse compilation, a design passes when every checked theorem passes, at least one of them is about the design itself, and each
+flipped output is caught by one of them. For some gates a run proves too little
+about single bits for that: with the theorems of run <code>main</code> the check of
+the XOR gate, the OR gate and the sum bit ends with "not everything passes", since
+no theorem catches all their flipped outputs, while the reverse compilation catches
+every one. The theorems are about the definitions as they were when the run ran; MPL
 files changed since then are named.
 </p>
 <p>
@@ -602,11 +614,19 @@ a full adder rebuilt with that name is the full adder written with
 definition is.
 </p>
 <p>
-<b>Part of every compile.</b> Reverse compilation runs wherever GL compiles to
-hardware, so the compiler and the reverse compiler test each other every time.
-Compile to hardware reverse-compiles the circuit it has just written and shows
-whether it comes back as these definitions, module by module. Check does the same
-for the design, and for every copy with a flipped truth-table row: that copy must
+<b>Part of every compile and every full tree run.</b> Reverse compilation runs
+wherever GL compiles to hardware AND as a stage of every full tree
+run (<code>python/hardware_roundtrip.py</code>, called at the end of
+<code>run_modes.full_run</code>; a computer without the OSS CAD Suite leaves it
+out with a notice, as it leaves out the Lean check without Lean), so the compiler and the reverse compiler test
+each other on every compile and every full run. Compile to hardware
+reverse-compiles the circuit it has just written and shows whether it comes back
+as these definitions, module by module. Every full tree run discovers every
+circuit in the run's MPL folder, forward-compiles it, elaborates and checks it
+across its width, shift and stride-modulus test grid, reverse-compiles every
+module in shared level-by-level calls through GL's own compiler, and fails the
+run if any circuit does not come back with exact identity. Check does the same
+for a bit design and every copy with a flipped truth-table row: that copy must
 <i>not</i> come back as itself. The names are decided against a batch of the MPL
 folder's own definitions, so no run is needed. On GL's own full adder every
 module comes back as itself; a full adder with one rewired connection comes back
@@ -634,6 +654,15 @@ cell output drives is an output. The carry word is driven from index 1 on, so
 its element 0 is the input bit <code>C_0</code> and its elements 1 to
 <i>n</i>+1 are the output word <code>C</code>; the whole carry word stays
 visible, as the MPL states it.
+</p>
+<p>
+MPL can type such a longer word in two ways: "for the index after <i>n</i>,
+the word runs to it" or "there is an index after <i>n</i> to which the word
+runs" (ladder 2's AND chain). The successor is a function, so both say the same
+word, and both compile to the same module. A one-bit parameter that every cell
+reads — the select <code>q</code> of ladder 2's multiplexer word, which picks
+<code>A(i)</code> or <code>B(i)</code> at every index — is one input bit of the
+module, given to every cell.
 </p>
 
 <figure>
@@ -702,7 +731,9 @@ written: the parameter is still a name, a range still an expression, the loop
 still one loop. From it GL takes the statement "for every index, one full
 adder on these words" with <i>n</i> free, and GL's compiler answers with the
 name it holds for it: <code>rippleCarry</code>. For the circuit the compiler
-wrote, the statement offered is the text of the MPL itself. Because the
+wrote, the statement offered is the text of the MPL itself. The circuit does not
+show which of the two ways the MPL typed a longer word, so GL is offered both
+and the one its definitions hold is kept. Because the
 statement is the loop, it holds for every width, and one cell is no special
 case.
 </p>
@@ -721,10 +752,69 @@ there is a carry word <code>C</code> such that the ripple carry holds on it,
 names the cells' part <code>rippleCarry</code> and the whole a new entity, and
 writes an MPL for it as it does for any new circuit.
 </p>
+<p>
+<b>Structures of arrays.</b> Ladder 2 builds larger word circuits from arrays:
+the subtractor takes the word <code>E</code> = NOT <code>B</code> from the NOT
+word and adds <code>A</code> and <code>E</code> in the ripple carry with the
+carry in fixed to 1, which the MPL states as "element 0 of <code>C</code> is
+1". Such a definition becomes a module that instantiates the arrays and passes
+its top index on to each; the hidden word <code>E</code> is an inner word, and
+the fixed carry in is the constant 1 at the ripple carry's carry-in bit, so the
+subtractor has no carry-in port. The incrementer (the half adder chain with the
+carry in 1) and the equality comparator (the XNOR word, then the AND chain from
+1) are built the same way. The reverse compiler reads such a module from its
+instances and offers GL the MPL's own body, which comes back as the definition
+of its own name.
+</p>
+<p>
+<b>Wiring arrays.</b> A shift moves a word's elements: the left shift
+<code>S</code> of <code>A</code> by <code>k</code> sets <code>S[i + k]</code>
+to <code>A[i]</code> where <code>i + k</code> is within the word, and the
+elements below <code>k</code> to 0. It has no gate: its MPL is two clauses,
+each saying which elements it sets under which conditions. Each clause becomes
+one loop over the indices with its conditions as an <code>if</code>, and the
+shift amount <code>k</code> is the module's second parameter beside the top
+index. The compiler checks, at every width the view can draw and one more (up to
+33 elements per word) and at every shift amount up to two beyond the word, that
+the clauses set every element of the output word exactly once; beyond that bound
+the check proves nothing. The barrel-shifter stage
+chooses between <code>A</code> and its shift with the multiplexer word, a
+structure of arrays that passes both parameters on. The view shows a shift at
+one shift amount, 1, and says so; the round trip checks the shift amounts 0, 1,
+2 and 5 at each of its widths. A definition that states a condition beside its
+circuits (the stage chosen by a number, <code>bsStageBy</code>) is a
+specification, not a circuit, and is answered so. A circuit the reverse compiler
+cannot read, or reads as another statement than the definition (a shift that
+reads its input at the wrong place), fails the round trip.
+</p>
+<p>
+<b>Guarded arrays and fast prefix adders.</b> Ladder 3 extends arrays and
+structures of arrays to parallel-prefix adders (Kogge–Stone
+<code>ks1</code>..<code>ks6</code>, <code>ksAdder3</code>..<code>ksAdder6</code>
+and Brent–Kung <code>bk1</code>..<code>bk6</code>,
+<code>bkAdder3</code>..<code>bkAdder6</code>). A read-only input word over
+0..<i>n</i> may omit its sequence typing (<code>sumWord</code>), letting a
+structure slice an <code>[n+1:0]</code> carry vector to <code>[n:0]</code>.
+Guarded arrays (<code>prefixLevel</code>, <code>classLevel</code>,
+<code>downLevel</code>) run multiple guarded generate loops over
+<code>&lt;</code>, <code>&lt;=</code>, modulo-zero and
+<code>lowerInClass</code> conditions, unfolding single-index cell helpers
+(<code>loCell</code>, <code>loAndCell</code>, <code>hiCell</code>,
+<code>finCell</code>) into bit-module instances while refusing those helpers
+standalone. Structures of arrays support compile-time integer
+<code>localparam</code> arithmetic (<code>m = n + 1</code>, span doubling
+<code>e = d + d</code>), split inner witness words driven at element 0 by a
+bit or constant, multi-output inner word binders and live sibling wires. On the
+reverse path, Yosys elaborations of one parametric module at several parameter
+tuples are grouped and every elaboration is verified against the source, cell
+helpers are recovered automatically through GL's own compiler, and dual-gate
+aliases inside array implications are matched from the batch's definition
+compacts without consulting module names.
+</p>
 <ul class="inv">
 <li><b>Fixed widths are not read yet.</b> An 8-bit adder without a parameter is the same definition at the top index 7; writing that needs concrete numbers, which come with a later ladder.</li>
-<li><b>One loop, one cell, one hidden word.</b> A module that instantiates an array, two loops or two hidden words are answered as not supported, quoting the construct.</li>
-<li><b>No theorem check for words yet.</b> Checking proved theorems against the circuit reads modules of bits; for an array the round trip is the test.</li>
+<li><b>Bounded guard checks.</b> Wiring arrays and guarded arrays verify single-driver and in-bounds coverage up to top index 32 (33 elements per word); beyond that bound the compiler's bounded check proves nothing.</li>
+<li><b>No theorem check for words yet.</b> Checking proved theorems against the circuit reads modules of bits; for word modules the round trip is the test, on every compile and every full tree run of a computer with the OSS CAD Suite.</li>
 </ul>
 
 <div class="pager">

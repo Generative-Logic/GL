@@ -1,0 +1,38 @@
+(mac[+,*,x,z,t,u])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃,x̃,ỹ](fullAdder[i0,i1,ã,b̃,c̃,x̃,ỹ])(>[c̃₁](xorGate[i0,i1,ã,b̃,c̃₁])(>[c̃₂](andGate[i0,i1,ã,b̃,c̃₂])(mac[+,*,c̃₂,c̃₁,c̃,ỹ])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(andGate[i0,i1,a,b,x])	main	(fullAdder[i0,i1,a,b,t,x₁,u])	main	(xorGate[i0,i1,a,b,z])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[c₁](xorGate[i0,i1,a,b,c₁])(>[c₂](andGate[i0,i1,a,b,c₂])(mac[+,*,c₂,c₁,c,y])))))	main	theorem
+(fullAdder[i0,i1,a,b,t,x₁,u])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(>[z̃](in2[x̃,z̃,Q])(>[t̃](in2[x̃,t̃,R])(>[ũ](in2[x̃,ũ,S])(>[ỹ₁](in2[x̃,ỹ₁,s])(>[z̃₁](in2[ỹ₁,z̃₁,R])(fullAdder[i0,i1,ỹ,z̃,t̃,ũ,z̃₁])))))))	main	(in2[i,y,s])	main	(in2[i,t,R])	main	(in2[i,a,P])	main	(in2[i,b,Q])	main	(in2[i,x₁,S])	main	(in2[y,u,R])	main
+(in2[i,x₁,S])	main	disintegration	!(>[x₁](in[x₁,N])!(in2[i,x₁,S]))	main
+!(>[x₁](in[x₁,N])!(in2[i,x₁,S]))	main	expansion	(existence0[N,i,S])	main
+(existence0[N,i,S])	main	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,S]))	main	(in[i,X])	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,S]))	main	expansion	(implication6[X,N,S])	main
+(implication6[X,N,S])	main	disintegration	(&(&(&(implication0[S,X])(implication1[S,N]))(implication6[X,N,S]))(implication7[X,S]))	main
+(&(&(&(implication0[S,X])(implication1[S,N]))(implication6[X,N,S]))(implication7[X,S]))	main	expansion	(fXY[S,X,N])	main
+(fXY[S,X,N])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[f̃](sequence[N,+,i0,m̃,f̃])(fXY[f̃,M̃,N]))))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,n,X])	main	(sequence[N,+,i0,n,S])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in[i,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	(in2[i,a,P])	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(>[z̃](in2[x̃,z̃,Q])(>[t̃](in2[x̃,t̃,R])(>[ũ](in2[x̃,ũ,S])(>[ỹ₁](in2[x̃,ỹ₁,s])(>[z̃₁](in2[ỹ₁,z̃₁,R])(fullAdder[i0,i1,ỹ,z̃,t̃,ũ,z̃₁])))))))	main	expansion	(implication7190[P,Q,R,S,s,i0,i1])	main
+(implication7190[P,Q,R,S,s,i0,i1])	main	disintegration	(&(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,S]))(implication7189[n,s,N,+,i0,R]))(implication7190[P,Q,R,S,s,i0,i1]))	main
+(sequence[N,+,i0,n,S])	main	disintegration	(&(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,S]))(implication7189[n,s,N,+,i0,R]))(implication7190[P,Q,R,S,s,i0,i1]))	main
+(interval[N,+,i0,n,X])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	expansion	(implication0[P,X])	main
+(implication0[P,X])	main	disintegration	(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main
+(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main	expansion	(fXY[P,X,N])	main
+(fXY[P,X,N])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main	expansion	(sequence[N,+,i0,n,P])	main
+(sequence[N,+,i0,n,P])	main	disintegration	(&(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,S]))(implication7189[n,s,N,+,i0,R]))(implication7190[P,Q,R,S,s,i0,i1]))	main
+(&(&(&(&(sequence[N,+,i0,n,P])(sequence[N,+,i0,n,Q]))(sequence[N,+,i0,n,S]))(implication7189[n,s,N,+,i0,R]))(implication7190[P,Q,R,S,s,i0,i1]))	main	expansion	(rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])	main
+(andGate[i0,i1,a,b,x])	main	disintegration	(&(xorGate[i0,i1,a,b,z])(andGate[i0,i1,a,b,x]))	main
+(xorGate[i0,i1,a,b,z])	main	disintegration	(&(xorGate[i0,i1,a,b,z])(andGate[i0,i1,a,b,x]))	main
+(&(xorGate[i0,i1,a,b,z])(andGate[i0,i1,a,b,x]))	main	expansion	(halfAdder[i0,i1,a,b,z,x])	main
+(halfAdder[i0,i1,a,b,z,x])	main	disintegration	!(>[b](in2[i,b,Q])!(halfAdder[i0,i1,a,b,z,x]))	main
+(in2[i,b,Q])	main	disintegration	!(>[b](in2[i,b,Q])!(halfAdder[i0,i1,a,b,z,x]))	main
+!(>[b](in2[i,b,Q])!(halfAdder[i0,i1,a,b,z,x]))	main	expansion	(existence136[i,Q,i0,i1,a,z,x])	main
+(existence136[i,Q,i0,i1,a,z,x])	main	disintegration	!(>[a](in2[i,a,P])!(existence136[i,Q,i0,i1,a,z,x]))	main
+(in2[i,a,P])	main	disintegration	!(>[a](in2[i,a,P])!(existence136[i,Q,i0,i1,a,z,x]))	main
+!(>[a](in2[i,a,P])!(existence136[i,Q,i0,i1,a,z,x]))	main	expansion	(pairAt[i0,i1,i,P,Q,x,z])	main
+(in2[y,u,R])	main	task formulation
+(in2[i,t,R])	main	task formulation
+(in2[i,y,s])	main	task formulation
+(pairAt[i0,i1,i,P,Q,x,z])	main	task formulation
+(rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

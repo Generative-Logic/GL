@@ -8,6 +8,7 @@
 #include "bracket_opening.hpp"
 #include "../compiler.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
+#include "../memory_infra/witness_names.hpp"
 
 namespace gl {
 class Canonicalizer;
@@ -38,7 +39,8 @@ public:
 /// @param canonicalizer Borrowed Canonicalizer (the catcher facts' canonical forms); must outlive this component.
 /// @return None; construction binds the supplied references.
 BracketOpeningProcessor(const CompiledDefinitionRegistry& definitions, const ce::AnchorInfo& anchorInfo,
-    Canonicalizer& canonicalizer);
+    Canonicalizer& canonicalizer)
+    : definitions(definitions), anchorInfo(anchorInfo), canonicalizer(canonicalizer) {}
 
 /// @brief Whether an installed rule is a bracket lemma; registers it the
 ///        first time.
@@ -106,7 +108,11 @@ bool forceBracketHead(Memory& mb, const FiringRecord& rec, StrSpan head);
 ///         results).
 /// @invariant Reads only; mints and allocates nothing.
 /// @see noteBracketWitnesses, forceBracketHead.
-static bool forcedBracketHead(const Memory& mb, NameId rawHeadId, NameId scope, int status);
+static bool forcedBracketHead(const Memory& mb, NameId rawHeadId, NameId scope, int status) {
+    if (status != 0 || scope != NameMap::MAIN_ID || mb.lbMemory.bracketForcedHeads.empty()) return false;
+    return mb.lbMemory.bracketForcedHeads.contains(packInt32Pair(static_cast<int32_t>(rawHeadId),
+        static_cast<int32_t>(NameMap::MAIN_ID)));
+}
 
 /// @brief Record the witnesses a forced bracket head minted in one of its
 ///        disintegration products (D-881).
@@ -123,7 +129,17 @@ static bool forcedBracketHead(const Memory& mb, NameId rawHeadId, NameId scope, 
 /// @return Nothing.
 /// @invariant Mints no NameMap name; idempotent.
 /// @see holdsBracketWitness, forcedBracketHead.
-static void noteBracketWitnesses(Memory& mb, StrSpan head, StrSpan product);
+static void noteBracketWitnesses(Memory& mb, StrSpan head, StrSpan product) {
+    StrSpan arguments[ExecutionParameters::MAX_ARITY];
+    const int32_t argumentN = getArgsSpans(product, arguments, ExecutionParameters::MAX_ARITY);
+    for (int32_t j = 0; j < argumentN; ++j) {
+        if (classifyWitnessName(arguments[j], false).kind != WitnessNameKind::Forced) continue;
+        if (exprHasExactArg(head, arguments[j])) continue;
+        const NameId id = mb.nameMap.lookup(arguments[j]);
+        assert(id != 0 && "noteBracketWitnesses: a registered product's witness is interned");
+        mb.lbMemory.bracketWitnesses.mint(id);
+    }
+}
 
 /// @brief Whether facts hold a witness a forced bracket head minted
 ///        (D-881).
@@ -140,7 +156,19 @@ static void noteBracketWitnesses(Memory& mb, StrSpan head, StrSpan product);
 /// @invariant Mints nothing; allocates nothing; false at once while the block
 ///            records no witness.
 /// @see noteBracketWitnesses, forceBracketHead.
-static bool holdsBracketWitness(Memory& mb, const StrSpan* facts, int32_t factN);
+static bool holdsBracketWitness(Memory& mb, const StrSpan* facts, int32_t factN) {
+    const ColdHashSet<PodKeyStore<int32_t>>& witnesses = mb.lbMemory.bracketWitnesses;
+    if (witnesses.empty()) return false;
+    for (int32_t f = 0; f < factN; ++f) {
+        StrSpan arguments[ExecutionParameters::MAX_ARITY];
+        const int32_t argumentN = getArgsSpans(facts[f], arguments, ExecutionParameters::MAX_ARITY);
+        for (int32_t j = 0; j < argumentN; ++j) {
+            const NameId id = mb.nameMap.lookup(arguments[j]);
+            if (id != 0 && witnesses.contains(id)) return true;
+        }
+    }
+    return false;
+}
 
 /// @brief Whether a block belongs to a conjecture's direct proof, its whole
 ///        chain included: the blocks where a bracket lemma is installed
@@ -166,7 +194,16 @@ static bool holdsBracketWitness(Memory& mb, const StrSpan* facts, int32_t factN)
 ///            allocates nothing; every marked block has a parent (asserted).
 /// @see Memory::directProofBlock, forceBracketHead,
 ///      CompactRuleProcessor::installExpandedImplication.
-static bool directProofChain(const Memory& mb);
+static bool directProofChain(const Memory& mb) {
+    const Memory* block = &mb;
+    if (!block->directProofBlock) return false;
+    while (block->directProofBlock) {
+        assert(block->parentMemory != nullptr && "directProofChain: a direct-proof block lies below the root");
+        block = block->parentMemory;
+    }
+    // The first unmarked block on the way up must be the root.
+    return block->parentMemory == nullptr && block->exprKeyView().len == 0;
+}
 
 private:
 const CompiledDefinitionRegistry& definitions;

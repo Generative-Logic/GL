@@ -212,13 +212,19 @@ compact <code>implication&lt;N&gt;[u_…]</code> atoms) — but only the <i>body
 <code>body → !typing</code> is instantiated: it fires where the body is known and refutes
 the witness's typing; the typing direction <code>typing → !body</code>, which instantiated
 the negated body once per typed term and was never a premise, is skipped at the door —
-and only when both elements are <i>named</i> operators — the Peano predecessor existence over <code>in</code> / <code>in2</code>, say,
-whose negation is refuted through exactly those rules. An existence with a <i>numbered</i>
+and only when both elements are <i>named</i> operators that both hold the witness — the Peano predecessor existence over <code>in</code> / <code>in2</code>, say,
+whose negation is refuted through exactly those rules. An existence with a part that does not hold the witness
+(“there is j with s(j) = k, and Q”, Q without j) compiles, has no implications, and nothing follows from its negation. An existence with a <i>numbered</i>
 element — a nested <code>existence&lt;N&gt;</code>, a generated <code>and&lt;N&gt;</code> —
 has no implications, and its negation is a stored statement only: with them, the
 typing-premise rules instantiated the negated body over every typed term at every
 quantifier level (a negated triple existence became a cube of negated conjunctions on
-typing evidence alone).
+typing evidence alone). A numbered part can get a public name later: when a public
+definition with the same body is compiled after the existence, the compiler replaces the
+numbered part by that name. If both parts are then named and both hold the witness, the
+existence gets its two implications right after that replacement, exactly as if it had
+been written with the public name; only existences whose part was replaced get them this
+way. The shared registry passes the list on, so the next batch reads it as written.
 </p>
 
 <h3 id="disint-b">4.1.2 &nbsp;Temporary expansion and permanent admission</h3>
@@ -254,6 +260,22 @@ the compressor, parks nothing: no parked existence could ever be admitted
 there, so it would only replay again at every demand. The marked expressions
 it would have parked under are still offered to the rules that are built on
 demand.</p>
+<p><b>A delivery that answers a demand of a scope above, whose unfolding is
+complete there, is not unfolded again.</b> A statement at a scope holds in every
+scope below it, for example in each case of an OR split. When an existence
+reaches a case only because a demand of <code>main</code> asks for it, and
+<code>main</code> has already unfolded it for that demand with the facts standing
+at <code>main</code>, the case unfolds nothing: it creates no witness, parks
+nothing and only notes that the construction is done. The case derives what it
+needs from <code>main</code>'s facts, in <code>main</code>'s names. When a demand
+of the case itself asks for the existence (a goal of the case, for example), the
+case still unfolds it with witnesses of its own, because only its own
+construction serves that demand. A completion counts only when its facts stand
+at the upper scope, not when they went to a narrower scope below it. In one pass
+the deliveries of one existence are served in scope order, the upper scope
+first; a case served first keeps its copy. Without this rule every OR case gave
+the same value a name of its own, and every further fact was filed once for
+every combination of those names.</p>
 <figure>
 <svg viewBox="0 0 760 190" role="img" aria-label="Temporary expansion, admission, permanent publication and parked source replay">
 <defs><marker id="mint-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5DCAA5"/></marker></defs>
@@ -323,7 +345,7 @@ survive raw eviction, and clear with scope cleanup or discharge.</figcaption>
 </figure>
 
 <!-- ===================== 4.2 ===================== -->
-<p>A common case is still executed once when it comes from a conjecture premise. Its first execution retains forced witness opening; waiting cohorts reuse the completed result and receive their own case proof. A cohort below an unfired induction scope continues to wait for that scope to settle, unless a missing premise of the induction hypothesis opened it: its cases are released at once, because the hypothesis fires in them.</p>
+<p>A common case is still executed once when it comes from a conjecture premise or a fired induction hypothesis. Its first execution retains forced witness opening; waiting cohorts reuse the completed result and receive their own case proof. A cohort below an unfired induction scope continues to wait for that scope to settle, unless a missing premise of the induction hypothesis opened it (its cases are released at once, because the hypothesis fires in them) or the cohort sits inside a fired hypothesis scope (where the induction hypothesis has already fired along that branch).</p>
 
 <h2 id="admit">4.2 &nbsp;Admission, rejection &amp; equivalence classes</h2>
 <p>
@@ -334,8 +356,8 @@ work into a form that can. The loop they form is why a single prove pass is enou
 
 <p>
 <b>Admission updates are drained once per burst.</b> The admission-map
-writes a hash burst produces — on the algebra side a fresh template, its
-not-yet-fired status, and the revival of any parked rejection the new template now
+writes a hash burst produces — on the algebra side a fresh template and the
+revival of any parked rejection the new template now
 admits; on the integration side the fresh integration template the burst registers —
 are buffered as they are discovered and replayed once, in that order,
 after the burst's evaluation pass, rather than mutating the admission containers
@@ -369,7 +391,25 @@ An integration that would build one value, such as the sequence in
 <code>primeFactorSeq(j, marker, d)</code>, is not prepared when that value is
 marked unique in the configuration and a premise of the block already states the
 same expression with the other arguments equal, equivalence classes included.
-Any value the integration could build would equal the one the premise names.</p>
+Any value the integration could build would equal the one the premise names.
+Likewise, when a rule's premise or an induction step asks for the value of a
+defined operator at known arguments, such as the value of a word up to a
+digit, no construction of it is started if a statement already known at that
+scope or above names that value, or if a known law that contains the value
+waits for exactly this request: the statement answers the demand, and the law
+is woken at once and names the value. Nor is a construction started for an
+object inside the definition of a value a proved rule computes or a statement
+names, when the request asks for the one object that the definition's fixed
+arguments determine: it could only rebuild what the rule or the statement
+already gives. A narrower case is a part of a larger request that names the
+result too, under a name the integration minted for this very construction,
+such as the value of a word: if a known statement names the value at the same
+arguments under another name, the definition is not opened to build the value
+a second time. The part then holds exactly when the two names are equal. A
+second construction of the value would prove that equality, but GL does not
+search for it this way, and a proof that needs this route is lost. The result
+a request is about, and a result written under any other kind of name, still
+open the definition.</p>
 <p><b>Recursive replay preserves sibling instructions.</b> Each loop visits its
 original instruction list. Before recording a consumed value, it reloads the
 current stored map, so instructions added by the preceding replay survive.
@@ -410,16 +450,6 @@ premise-pattern indexes and its join rule store.</p>
 <g fill="#F0E8DC" text-anchor="middle" font-size="14"><text x="140" y="83">AdmissionMarkerBuilder</text><text x="140" y="106">Eligible derivative rules</text><text x="465" y="33">AdmissionPolicy</text><text x="465" y="53">Join rule records</text><text x="465" y="129">HashRuleIndex</text><text x="465" y="149">Ordered writes and flushes</text><text x="730" y="137">Indexes</text></g>
 <path d="M270 77H302V37H335 M270 104H302V132H335 M595 132H655" stroke="#5DCAA5" stroke-width="2" fill="none"/>
 </svg></figure>
-<p><code>ImplicationMultiplier</code> prepares the ordered binding copies of an
-implication before installation. It asks <code>BindingPartitions</code> for the
-permitted variable groupings, retains the existing anchor restrictions and emits
-copy references into the caller's scratch storage. The component reads the current
-settings; it does not own the Prover or change configuration.</p>
-<figure><svg viewBox="0 0 820 85" role="img" aria-label="Rule installation requests binding copies from the implication multiplier, which uses ordered binding partitions">
-<g fill="#262938" stroke="#5DCAA5"><rect x="10" y="10" width="230" height="60" rx="8"/><rect x="290" y="10" width="240" height="60" rx="8"/><rect x="580" y="10" width="230" height="60" rx="8"/></g>
-<g fill="#F0E8DC" text-anchor="middle" font-size="14"><text x="125" y="44">Rule installation</text><text x="410" y="35">ImplicationMultiplier</text><text x="410" y="55">Ordered rule copies</text><text x="695" y="35">BindingPartitions</text><text x="695" y="55">Permitted variable groupings</text></g>
-<path d="M240 40H290 M530 40H580" stroke="#5DCAA5" stroke-width="2" fill="none"/>
-</svg></figure>
 <p><code>HashRuleClassifier</code> identifies OR-introduction and subset-exclusion
 rules and enumerates their instantiated leaves. Its only shared input is the
 compiled-definition registry. Logical negation is a shared expression operation:
@@ -450,8 +480,11 @@ consumers read runs through explicit operations.</p>
 <path d="M240 42H290 M530 42H580" stroke="#5DCAA5" stroke-width="2" fill="none"/>
 </svg></figure>
 <p><code>CanonicalTemplateMatcher</code> answers canonical admission and source
-queries using the complete view of the requested scope. It owns template projection
-and matching, calls <code>Canonicalizer</code> for scope preparation and leaves all
+queries using the complete view of the requested scope. Exact canonical keys are
+resolved directly in O(1) against the authoritative map, while only keys naming at
+least one non-canonical member at the target scope are projected into the derived
+comparison cache (with newly affected source keys promoted on representative change).
+It calls <code>Canonicalizer</code> for scope preparation and leaves all
 source records and comparison indices on the logical block. Shared chain-rendering
 operations retain their ordering and scratch lifetimes.</p>
 <figure><svg viewBox="0 0 820 80" role="img" aria-label="Admission and source operations ask the canonical template matcher, which delegates scope preparation to the canonicalizer">
@@ -557,18 +590,19 @@ it can form <i>q&middot;y + x</i>.</p>
 <text x="645" y="42" text-anchor="middle" fill="#172534">Demand the output value</text>
 <text x="645" y="65" text-anchor="middle" fill="#172534">on the fixed inputs</text>
 </svg></figure>
-<p><b>Four operators, two of them compound, can demand the missing compound value.</b>
-A rule with exactly four operator premises, exactly two of them compound
-definitions with an output (such as appending to a sequence, or folding a
-sequence into its product), and a compound conclusion, installs an
-output-slot demand for a compound premise whose output occurs in no other
-premise but does occur in the conclusion, and whose other arguments the other
-premises fix. That premise must be the only such one in the rule: a rule with
-two missing compound values does not demand either of them. When the other
-premises match, the demand asks for that compound value, for example the
-sequence obtained by appending one entry, which is then admitted like any
-operator value. Appending to a sequence is configured as an operator for this
-in the second FTA batch.</p>
+<p><b>Four operators, one or two of them compound, can demand the missing compound value.</b>
+A rule with exactly four operator premises, one or two of them compound
+definitions with an output (such as appending to a sequence, folding a
+sequence into its product, or taking a greatest common divisor), and a
+compound or positive equality conclusion, installs an output-slot demand for a
+compound premise whose output occurs in no other premise but does occur in the
+conclusion, and whose other arguments the other premises fix. That premise
+must be the only such one in the rule: a rule with two missing compound values
+does not demand either of them. When the other premises match, the demand asks
+for that compound value, for example the sequence obtained by appending one
+entry or the greatest common divisor of two numbers, which is then admitted
+like any operator value. Appending to a sequence is configured as an operator
+for this in the FTA batches.</p>
 <p><b>A theorem that evaluates a compound value demands that value.</b>
 A received theorem whose conclusion is an equality about the value of one of its
 compound operator premises can only ever fire on that value, and GL builds
@@ -615,10 +649,13 @@ a rule that uses it may still demand a new construction, which a rule matched on
 an ordinary algebraic witness may not.</p>
 <p><b>A goal that misses one premise asks the rules that could supply it.</b>
 When a goal's flattened integration rule is installed, each compound premise
-that the other premises fix, with at least four other premises beside it, gets
-a near-miss watch. When the other premises hold somewhere and that one does
+that the other premises and the goal's own fixed parameters bind (with at least
+one substantive premise binding it and at least four other premises beside it)
+gets a near-miss watch. When the other premises hold somewhere and that one does
 not, the missing expression goes to a rule search instead of the case-split
-demands. Every rule that could conclude it is bound to it; for each operator
+demands. (A long flattened rule can ask for a case split on such a premise as
+well: a rule's missing premise is asked for whenever its arguments are fixed
+names of the block or are bound by the rule's other premises.) Every rule that could conclude it is bound to it; for each operator
 premise of that rule whose output the conclusion leaves open, and whose other
 arguments at least four other premises fix, a marked implication is installed
 where the near-miss happened: those premises imply the operator with its output
@@ -629,7 +666,43 @@ second FTA batch this closes the case 2 &le; d of the strong step: the goal
 misses that the appended sequence is ordered; the rule that would give it
 misses the entry <i>y = F(j)</i>; the marked implication demands it, F(j)'s
 parked existence supplies it, and the least-divisor rule, the ordering rule and
-the goal's rule follow.</p>
+the goal's rule follow. When two or more named universal-property premises
+are missing together from a goal's flattened rule, the remaining constructive
+core (with at least three non-anchor premises, at least one compound, binding
+their arguments alongside the goal's fixed parameters) still watches for each
+of them so mutually missing properties do not deadlock. When no rule closes a
+ground positive near-miss whose
+predicate is defined by an implication (such as <code>ordered</code> or
+<code>primeseq</code> on a constructed sequence once a helper moves to the
+third FTA batch), Phase-3 local quiescence opens a symmetric positive-product
+contradiction scope <code>contradiction_(E)</code> assuming <code>!E</code> with
+a fresh disjunction-depth budget, so forced counterexample unfolding closes
+<code>E</code> directly. If that exact-scope contradiction scope stalls
+without proving <code>E</code> while live disjunction branches remain open
+below it under the same goal, a later quiescence pass opens the same
+contradiction assumption inside each active leaf disjunction branch where
+<code>E</code> is still unknown. Universal-property subproofs inside a
+subproof or positive-product contradiction scope never reopen an already-active
+signature, outer-goal preparation shots do not expand inside nested
+positive-product contradiction scopes, and positive-product contradiction scopes
+neither lift the <code>_if_</code> fence against sibling induction-hypothesis shots nor
+open induction scopes, catch strong induction demands, or fire outer induction
+hypotheses inside themselves. The one positive-product contradiction scope exempt
+from these guards is the scope in which an induction step block with an existence
+head assumes that head wrong: the induction hypothesis fires there, and the facts
+its <code>_if_</code> scopes hold are combined with the scope's own, because the
+scope is refuted through them. Companion reductios opened for numbered implication
+subproofs stay contained inside their own subtrees: they remain directly refutable,
+yet do not lift the <code>_if_</code> fence on their own, mint witnesses, open
+induction, participate in demand-driven nested subproofs, or drain outer-goal
+preparations. Inside an induction block with a set- or
+relation-typed equality goal, Phase-3 maintenance also opens subset extensionality
+subproofs directly inside live <code>_if_</code> hypothesis scopes so facts derived
+under the hypothesis can close the equality without lifting the fence. When a visible rule concluding
+an open goal lacks only one ground universal-property premise (or, when a one-step
+search opens nothing new, one intermediate rule premise leading to a missing
+ground universal-property premise), Phase-3 quiescence opens that same
+positive-product contradiction assumption as well.</p>
 <figure><svg viewBox="0 0 760 105" role="img" aria-label="A goal's missing premise leads to a demand for an open operator value of a rule that concludes it">
 <rect x="5" y="15" width="170" height="65" rx="6" fill="#e8eef5"/>
 <text x="90" y="42" text-anchor="middle" fill="#172534">Goal rule misses</text>
@@ -652,20 +725,110 @@ integration rule may miss several premises at once. Among them, each compound
 operator whose only open argument is its unique output (the value of a word up
 to digit k, for example) is shot: where the rule's other premises that do not
 name these outputs hold, at least four of them, the shot becomes an integration
-goal with its output marked. The shot also starts the rule search above for the
+goal with its output marked. Fewer than four suffice when each of them is a
+function value at inputs the goal fixes, one after the other: the complement
+lemma's goal knows only the successor of k and the weight there, and these two
+shoot its two word values. The shot also starts the rule search above for the
 rules that conclude it, with the conclusion's value left open: the premise of
 such a rule that carries that value, if four other premises fix its inputs, is
 demanded in turn. A rule that computes the value outright, as a chain of function
 values at inputs already known, needs no four premises: its last step is demanded
-with fewer. In the base case of the adder lemma the word value up to digit 0 is
+with fewer. Nor does a rule whose premise carrying the value is a plain function
+value (an entry of a word) while every other premise is a fact about the shot's
+own values, never about a constant of the batch alone: the demand then asks one
+entry for each known fact that holds such a value. Both exceptions hold for every
+shot, those of a goal's flattened rule and those of the next paragraph. In the base case of the adder lemma the word value up to digit 0 is
 the digit times its weight, and that product is demanded this way. In the hardware batch the adder's specification misses the
 three word values at k and the adder equation; the words are shot, the rule
 "value at k = value at k &minus; 1 plus digit times weight" is found, and its
 step "p + d&middot;w" is demanded. GL builds it from a product and a sum, the
-word value follows, and the adder equation follows from the three values. Only
-a goal's own flattened rule shoots, and only values that are unique. A shot is
+word value follows, and the adder equation follows from the three values. A
+goal's own flattened rule shoots, and so does every rule that concludes a goal
+(next paragraph); only values that are unique are shot. The goal's own
+flattened rule also shoots in steps: a compound operator whose inputs are not
+fixed by the goal is shot as well when its inputs are values the rule itself
+determines, the outputs of the shots above, of entries and sums read at such
+values, or of other compound operators shot this way one step earlier. The
+signed order of two words (row 2.17a of the second hardware batch) shoots the
+two word values first; the two values "word value plus digit times weight"
+take those values and the digits and weight read at the index, and are shot
+in the next step, keyed by the lookups and the two word values. A premise that
+only says something about an input (its type, an order) determines nothing and
+starts no step, and the first shots keep their keys as they were. A shot is
 remembered: the rule that concludes it may be proved later in the same batch,
-so whenever new rules reach the block, the remembered shots search again.</p>
+so whenever new rules or new goals reach the block, the remembered shots search again.</p>
+<p><b>A goal also asks the rules that conclude it.</b> Every open goal of a
+block, the goals of subproofs and of OR branches included, reads the rules
+that could conclude it: the block's own rules and the proved theorems that have
+reached it. Where such a rule's conclusion matches the goal, the constants of
+the batch are read as the block's own, and one premise is a compound operator
+whose only open argument is its unique output, while every other premise is
+fully named or names nothing open but that output (a condition on the value
+found, such as its type), the goal shoots that premise with its output marked.
+The goal is matched against a rule's conclusion in its own names and, where
+those do not match, in the names its scope's equalities give it, as a base
+case of an induction names its index by the zero. The
+shot is only a question: it asks the rules that conclude that operator for the
+premise that carries the value, and it never starts building the value from
+the operator's definition, because the value is to be found, not constructed.
+The rule asked may have fewer than four other premises under the exceptions of
+the previous paragraph: when the value it carries is a plain function value (an
+entry of a word) and every other premise is a fact about the shot's own values,
+the demand asks one entry for each known fact that holds the asked value; when
+that value is a common constant, every fact with it fires the demand. A block
+that has already finished its proof work asks no rules. In the second hardware batch the bit-word lemma's subproof asks whether
+A(i) is below 2; the proved gate lemma "the input of a NOT gate is below 2"
+concludes it, so the goal shoots "the NOT gate of A(i) and its output"; the
+rule of the complemented word "A(i) = a and B(i) = b give the NOT gate of a and
+b" concludes the gate, and its premise B(i) is demanded. The value of B at i,
+which waited unnamed, is named; the gate fact, the gate lemma and the goal
+follow.
+A goal that states the value of a function at an index, F(i) = b, also asks
+for that value itself, once, where it stands: a function has only one value at
+i, so the value is named first and compared with b afterwards. Only a function
+the block knows as one asks; a relation that is no function, the successor and
+the other functions of the batch's own constants ask nothing this way. In the
+second hardware batch two bit words with equal values are shown equal entry by
+entry; in the subproof "B(i) = b gives A(i) = b" the goal asks for the value
+of A at i, which waited unnamed; once it is named, the other direction gives
+B(i) the same value, B has one value at i, so the goal follows and the words
+are equal.
+Such a goal, the value of a function at an index, also reads the rules that
+conclude a value of that function. When such a rule has no compound premise to
+shoot and has exactly one unnamed plain value (a sum, a product, a successor,
+or the value of a function the block knows), every other name in it being
+already given, the goal asks for that value where it stands, once, and the
+value is computed or named like any other demanded value, even while the
+rule's other premises are still unknown. In the
+second hardware batch a word shifted right by 0 agrees with the original: the
+rule of the shift says "A(j) = a and i + 0 = j give R(i) = a"; the goal
+R(i) = a asks for i + 0, the sum is named, and the goal follows. Other goals
+(a type, an order, a sum) do not ask their rules for such values: there an
+open sum of a proved theorem is one of many ways to go on, and building every
+such sum made the arithmetic batches slower and cost one of their theorems.</p>
+<p><b>A rule concluding an open goal wakes a parked case split whose disjunct is its sole missing premise.</b>
+When a case split waits parked because none of its disjuncts carried a forward demand and the enclosing block reaches local quiescence with open proof obligations still unresolved, an open goal or prepared subgoal in or below the parked scope points backward to the missing case. If a visible theorem or rule concludes that goal and needs only one parked disjunct while its anchor assumptions and all other premises already hold up to known equalities, GL registers an on-demand request for that disjunct at the parked scope and wakes the case split to explore that case first. When the only case splits waiting under that disjunct are instances of a law that holds for any two values, such as the order&rsquo;s totality, a rule concluding an open goal at that same scope wakes and opens the parked split and can also build that law&rsquo;s case split on demand (while non-goal demands leave it parked and unbuilt, and prepared-subgoal demands leave it parked), and a rule that builds its case split on request, from facts the block has, can also answer the registered request. When an open-goal rule needs a missing disjunct that is not yet parked and a held gated disjunction rule can supply an instance from known facts, GL builds that held gated disjunction directly and records the request only when an instance is emitted (while unparked laws that hold for any two values stay unbuilt). Once a case branch later proves the equalities awaited by an equality-introduction disjunction goal at an ancestor scope, GL instantiates that disjunction locally inside the active branch without dropping the parent wait for sibling branches.</p>
+<p><b>A stalling rule whose atomic existence witnesses already hold prepares that existence for integration.</b>
+Sometimes a block stalls at local quiescence while a multi-premise theorem already has all of its supporting facts proved, missing only an existential predicate (such as membership in a sequence) whose atomic witnessing facts are already present in the block. Rather than introducing existential definitions speculatively everywhere, GL checks at quiescence whether a multi-premise rule&rsquo;s other premises and a single existential witness joining atomic body conditions already match known facts (joining compatible branch scopes and reading equalities); when they do, it prepares the demanded existential instance for integration so its introduction rule can fire directly from those witnesses. This holds only for a predicate that hides an object, such as the position of a member in a sequence. A predicate that only names a computed value (a sum of a number and a product, for example) hides nothing, and a stalled block does not compose every instance of it that its facts would allow: its result is found or computed when a rule or a goal asks for it, and one of its inputs is not searched for among the facts.
+The check reads facts, not spellings. A value often has several names in a block (the
+names of zero, say, after many equalities), so one fact can be written many ways;
+before matching, GL writes each known fact with the chosen name of every value in its
+scope and keeps it once, and it writes each instance it proposes the same way. The
+work then follows the number of facts, whatever the number of names of their values.
+A fact is written with the equalities of every scope it is read at: its own scope's,
+or, for a fact of a fenced case whose facts are also read beside it, the equalities of
+the scope above the case. Facts of different scopes stay apart, since a fact seen from
+an outer scope may lack an equality that holds further in. Because the names a check
+counts are those of the chosen spelling, a proposal that passes its limits only in
+another spelling is not made.</p>
+<p><b>A stalling goal rule with an open arithmetic operand demands the decomposed operands, functional steps, and factorings needed along its goal corridor.</b>
+When a block stalls at local quiescence with an active goal rule waiting on a binary operation whose fixed operand is itself built from known parts (for example, shifting operations from parts to a target constant or chaining across a forward or reverse link such as a successor or predecessor step), GL traces those operations along the goal rule&rsquo;s chain and requests the missing intermediate products, forward link steps, and associative or distributive factorings. Each accepted goal-corridor result stays enrolled as a recursion product so downstream arithmetic laws can fire directly to close the goal without speculative algebra expansion elsewhere.</p>
+<p><b>An unsatisfied fixed-endpoint existence target wakes deferred operator witnesses and parked operands required by matching arithmetic rules.</b>
+When an active block or primed contradiction block stalls at local quiescence on an open fixed-endpoint existence goal (such as proving that one number divides a target sum or difference), GL checks whether a visible arithmetic rule (such as distributivity) ties a missing binary product or sum on that goal&rsquo;s endpoints to a known head identity and known supporting premises up to equalities. When every supporting premise holds within the block&rsquo;s witness and depth bounds, GL files the missing operator-marker demand without marking it recursive so deferred totality rules can form the needed witness without widening forward algebra elsewhere. When all other supporting premises hold and the single remaining premise is a binary operation whose sole open input supplies that missing operand and already has a parked existence waiting in rejection memory, quiescence wakes that parked input-slot witness as well; eager theorem-relation input-slot demands themselves require the rule conclusion to tie the witness back to another non-anchor premise variable and require the relation premises either to form a single connected component over non-anchor variables or to bind only variables that already appear in the operator premise itself.</p>
+<p><b>A stalling block supplies missing variable copies only where a blocked equality rule unlocks an open goal or consumer.</b>
+Under distinct-variable binding, a rule whose premises collide on one singleton value cannot fire until that value carries a second name. Rather than multiplying copies eagerly everywhere, strictly after goal backtracking has made no progress and an active block would otherwise sleep unsolved, GL runs a unified two-pass check over each active open goal scope. First, skipping the top-level scope in parent blocks that have child logical blocks, it checks whether a singleton non-anchor base number variable is blocking a <code>main</code>-visible equality-premise rule whose rule head is non-reflexive and not already known (when every name in the head is already present), and deposits the copy locally in that scope without running a symmetry-twin or multi-premise consumer lookahead. Only when that first pass makes no progress does GL run the second pass, checking visible equality-head rules blocked only by a non-anchor collision modulo non-weak equivalence-class members and depositing the needed variable-copy equality directly at the active open goal scope.</p>
+<p><b>A stranded OR equality disjunct or negated-equality goal opens a bounded reductio when assuming that equality triggers a contradiction.</b>
+When an active block stalls at local quiescence with an open goal while a known disjunction has no satisfied disjunct and includes an unresolved equality, or an open goal asks for a negated equality, GL checks whether assuming that equality brings a known relation onto a one- or two-premise equality theorem whose conclusion contradicts a known inequality; when it does, GL opens a contradiction scope assuming the demanded equality at the shallowest qualifying scope so firing the theorem discharges the needed inequality directly.</p>
 <p><b>Material from the hypothesis is caught only in its own role and with its own value.</b>
 In an induction step block the hypothesis is the lemma at the predecessor,
 unfolded with all its internal witnesses, and the goal is the same lemma at k.
@@ -696,12 +859,44 @@ operator's definition: it files no request for the objects inside it (the
 sequence of products, the running sum), so no candidate for them is named and no
 subproof is opened for a candidate. The rule must be a recipe: each premise is a
 plain function value or operation at arguments already known, one after the
-other, ending in the operator's value. A rule that needs anything else (the
-predecessor of an index, a condition that may fail, the value of another defined
-operator, which would itself have to be built) does not count, and then the
-definition is opened as before. In the hardware batch this is the base case of the prefix lemma: its
+other, ending in the operator's value. The value of another defined operator
+counts as such a step only when that operator's own definition is again such a
+recipe (a product added to a running value is one; a value that needs a whole
+sequence of terms is not). In the step of an induction the rule may also start
+from the predecessor of the index and the operator's value there, when a
+statement already names that value at the predecessor: the block names the
+predecessor, and the statement names the value, at this scope, above it, or in a
+fence below it, which assumes nothing. A rule that needs anything else (a condition that may
+fail, a value that would itself have to be built) does not count, and then the
+definition is opened as before. Over an operator whose own definition is such a
+recipe, a rule that reads a function only the rule itself introduces, such as the
+sequence of terms of a law assumed in the block, counts only where a statement
+already names that function's value at the index: otherwise the rule could never
+give the value, and the definition is opened. When a law's premise asks for such
+an operator's value and statements already name every part of its definition,
+the value is built from those statements directly, also from statements derived
+in a block above. In the hardware batch this is the base case of the prefix lemma: its
 first burst ends with one request instead of 1,666, and the block no longer
-aborts.</p>
+aborts. The definition stays closed in the same way when a statement the block
+already knows names the value at the same fixed arguments, or at arguments the
+block knows to be equal: the value offers no choice either, and the known
+statement fills the request. A definition that does not compute the operator's
+value but only describes it (the sequence of terms of a place value is described
+as a sequence whose every entry is a product, and nothing in that description
+yields the sequence) is not opened either while it serves another value that is
+still open, such as a place value the goal asks for: it could only test every
+known sequence as a candidate, so the object has to be named by a statement or
+given by a rule, and its request waits for that. Where the goal fixes the value
+above it, or where the object itself is asked for, the definition is opened as
+before. Requests filed inside the definition before the rule
+or the statement arrived are withdrawn when it arrives. The prover does not record
+which request opened a subproof, so it then looks for the open subproofs that test a
+candidate for one of the withdrawn requests' objects inside the definition: a
+subproof of that shape is wiped, unless a request still filed or waiting in that
+place, above it or below it, could use it. A wiped subproof is not opened again
+there, also not for a request that comes later. In the hardware batch such subproofs
+were half the statements of the two subtractor rows' blocks, and no proof used
+them.</p>
 <p>
 A Pass-B fire that mints a fresh variable is gated by two paths, <b>first-match-wins</b>:
 </p>
@@ -717,15 +912,18 @@ its two open witnesses (besides their typing), the goal files that
 disjunct or condition with both open places marked; a construction whose expression has one open place matches
 it by choosing one more argument as the second marked place, at its scope or any
 enclosing scope. Such a match admits an ordinary <code>int_</code> witness. It is
-also the one route that may build over a single algebra witness. Last come the <b>marked premise groups</b>: a goal that asks for a value its predicate fixes uniquely (gcd(a,b) = marker) looks up the rules that conclude that predicate, and the premises of such a rule that name the value form one group; an existence whose parts hold the whole group gets its witness, once the rule's other premises are known, because the rule then makes that witness the asked value.</li>
+also the one route that may build over a single algebra witness. Last come the <b>marked premise groups</b>: a goal that asks for a value its predicate fixes uniquely (gcd(a,b) = marker) looks up the rules that conclude that predicate, and the premises of such a rule that name the value form one group; an existence whose parts hold the whole group gets its witness, once the rule's other premises are known, because the rule then makes that witness the asked value. Likewise, when an open goal rule leaves parameters open on a compound goal premise outside contradiction scopes and a visible rule matches that premise with all side premises known beside a single uniquely definable non-atomic construction (such as building the base one-element sequence for an enumeration), quiescence wakes any matching parked existence so the missing witness enters the proof. And when an open goal's membership or relation demand can be discharged from a held equality-based disjunction introduction (such as membership in an extended sequence) rather than expanding every equality pair eagerly, quiescence introduces only the missing variable copies along the goal, active integration trial scope, or matching disjunction branch and fires that single introduction instance. Likewise, when an open goal rule matches a visible theorem rule whose other premises already hold modulo equivalence classes and lacks only one ground named implication condition (such as subset containment before applying well-ordering), quiescence opens a positive-product contradiction subproof for that condition.</li>
 <li><b>Single-input-operator standalone.</b> <code>isAllowedAsOperatorInput</code>
 admits iff the core is in <code>operators</code> <i>and</i> the operator has
 <i>exactly one</i> input arg (today <code>in2</code>, <code>fold</code>,
-<code>nontrivialFactor</code>), the var sits in that slot, <i>and</i> every
+<code>nontrivialFactor</code>), the var sits in that slot, every
 parameter of the operator (each argument outside the input and output slots,
 such as the function in <code>in2</code>) is an original variable, never a
-constructed function, witness or copy. A preimage is therefore minted under the
-successor or a premise sequence, but not under a sequence built during the proof. <b>Never widen this</b> (<b>I-6</b>). Widening to multi-input
+constructed function, witness or copy, <i>and</i> every configured output
+argument sits below iteration depth 1 (so standalone preimage chains stop after
+one witness hop unless explicitly demanded). A preimage is therefore minted under the
+successor or a premise sequence, but not under a sequence built during the proof
+nor chained off deep disintegration witnesses. <b>Never widen this</b> (<b>I-6</b>). Widening to multi-input
 operators broke Gauss summation; the standalone never consults the admission map.</li>
 </ul>
 <p>
@@ -742,13 +940,19 @@ what lets an order fact like <i>x &le; y</i> surrender its additive witness
 inside an or-branch &mdash; the C8 difference-closure chain. A second,
 structural producer serves short consumers that the premise-count rule
 excludes: a <i>received theorem</i> whose only operator premise sits next to
-compound relations (an order or divisibility fact) installs an input-slot
+connected compound relations (an order or divisibility fact forming one
+connected component over non-anchor variables, or binding only variables that
+already appear in the operator premise itself) installs an input-slot
 demand key for that premise as long as at least two of its other arguments
-are bound by those relations &mdash; the shape of
-<i>a &lt; b &and; a + k = b &rArr; k &ne; 0</i>, which is how the D2
-uniqueness case split obtains its difference witness. Successor-witness
-shapes (one bound argument) stay excluded so that not every ordered term
-demands a predecessor.
+are bound by those relations and its conclusion ties the candidate witness
+back to at least one non-anchor variable of another premise &mdash; the shape of
+<i>d &mid; b &and; d &mid; c &and; k + b = c &rArr; d &mid; k</i> and
+<i>a &middot; b = c &and; 2 &le; b &and; 1 &le; c &rArr; a &lt; c</i>. Successor-witness
+shapes (one bound argument), disconnected relation pairs that introduce an
+external free variable absent from the operator premise, and unary
+anchor-bound conclusions stay excluded so that blocks do not file quadratic
+undemanded witness chains across all ordered pairs; when a stalling goal
+needs a parked difference witness, quiescence wakes it directly.
 </p>
 <p>An induction hypothesis can also need an <i>object</i> before its later
 premises can bind. Inside a recursion step, a positive premise of the step's
@@ -800,7 +1004,11 @@ opens with the case "2 &le; <i>d</i>", where the hypothesis can fire for
 <i>d</i>. The reason is recorded only after the scope has received the facts its
 opening brought, so a premise those facts already give asks for nothing. These
 cases are released before their induction scope settles, because the
-hypothesis can fire only inside them.
+hypothesis can fire only inside them. Once the induction hypothesis has fired
+along a branch and opened its fired scope, ordinary case splits inside that
+fired scope (and in reductio scopes opened inside it) are also released rather
+than waiting behind an outer induction scope whose hypothesis fired inside an
+ancestor case split.
 </p>
 <figure><svg viewBox="0 0 760 105" role="img" aria-label="An induction scope whose hypothesis misses a fully specified premise opens the OR containing it, starting with that case">
 <rect x="5" y="15" width="225" height="65" rx="6" fill="#e8eef5"/>
@@ -867,7 +1075,11 @@ the two decisions were separate copies, and each gate added to the split alone
 let a refused existence wake itself in every absorb: in rung 1.8 the existence
 "1 divides <i>x</i>", parked in the scope of one hypothesis firing, was split,
 refused, parked and woken again in every burst, and kept two blocks of ENT1 awake
-to the end of the batch.</p>
+to the end of the batch. A nested witness that finds a demand while the witness
+enclosing it is not yet named waits without a park of its own; in an induction
+step every instruction under its demands records the refusal of its existence,
+as above, so an older park of that existence under the same demand is not woken
+again until a new instruction arrives.</p>
 <p><b>Parked only when a demand could ever take it.</b> A witness built over one
 algebra witness may be named only through a double-marker demand, or, in an
 induction step, when it is the value of a function at the step's next index and
@@ -910,8 +1122,14 @@ name the same sum a second time.</p>
 <p>Before a woken existence gets a new name, GL looks for a known value. When the
 existence promises a value in a position the other arguments fix (the result of
 an operator, or an input of an operator the batch declares cancellative, like + in
-FTA) and a known statement already holds a value there that satisfies every part of
-the existence, no name is made: a second name for a known value would only join that
+FTA), or else at any other input or output of an operator (the cofactor w in
+x&middot;w = y, the predecessor w in s(w) = x), and a known statement already holds a
+value there that satisfies every part of the existence, no name is made; where several
+known statements hold a value there, they are tried in turn. The search runs for every
+algebra witness, also for one that needs no demand (the input of a one-input operator).
+One case keeps its new name at those other positions: an existence over anchor objects
+alone, such as &ldquo;1 has a predecessor&rdquo;, because GL fires no rule on the anchor
+fact s(0) = 1 and the block reasons with it through its own name for 0. In short: a second name for a known value would only join that
 value's equivalence class. Skipping is safe for any declaration, since the known value
 can stand in for the new name in every later step, and the existence counts as done at that
 scope, so a later delivery of it is not unfolded again. A fact of the anchor itself, such as
@@ -1058,7 +1276,6 @@ per-<code>validityName</code> (<code>Memory::equivalenceClassesMap</code>).
 <tr><th><code>EquivalenceClass</code></th><th>Holds</th></tr>
 <tr><td><code>memberIds</code></td><td>the known-equal members</td></tr>
 <tr><td><code>intEqualityLevelsMap</code></td><td>per-pair admission levels (for level gating)</td></tr>
-<tr><td><code>equalityOriginMap</code></td><td>provenance — which equalities formed the class (the merge logic's source of truth)</td></tr>
 </table>
 <ul class="inv">
 <li><b>Forming.</b> New pair → new class; one side known → extend; both known → merge.
@@ -1153,9 +1370,10 @@ colour's rank in its class. A variable that the rule equates with another
 through an equality premise keeps every name, because the equality statement
 itself is not rewritten, and a class with fewer names than the rule has
 colours keeps every combination. A spelling that no
-premise can read is not built; when a premise that reads it arrives later, it is built then. Only
-the compressor's blocks still build every spelling, because the compressor
-reads each one's history. An incubator batch, which matches its rules by a join, builds the
+premise can read is not built; when a premise that reads it arrives later, it is built then. The
+compressor's blocks use the same demand-driven spelling pass together with a goal-orbit safeguard
+that also stages non-canonical goal spellings and origin-only history bridges for already-known
+spellings, rather than building every spelling. An incubator batch, which matches its rules by a join, builds the
 canonical form alone, and the old spelling of a used fact leaves the block while
 staying known, because the join reads one spelling of each fact (see
 <a href="substrate.html#hash-join">the join engine</a>).</p>
@@ -1251,7 +1469,7 @@ was used on the way. The goal's integration, prepared at the goal's scope,
 thus reaches the OR case that can build its witness. When a rule queues a
 missing premise whose open argument is uniquely determined and a statement
 already names that object, the premise is not integrated again.
-The two or-head park maps retain their exact-scope rule.
+The or-head park map (<code>rejectedMapOrdis2</code>) retains its exact-scope rule.
 </p>
 
 <figure>
@@ -1335,7 +1553,15 @@ at the installing rule's own scope: a rule that exists only inside a case
 branch demands only inside that branch (and below), never at the block's
 main scope &mdash; otherwise a hypothetical case's negation could open
 case-split cohorts at main, the loop behind a runaway burst on the D2
-induction blocks before this was fixed. Reassembly uses
+induction blocks before this was fixed. A rule whose conclusion is a negation
+files no such demand when it comes from a negated statement the block derived
+rather than was given: the object the demand would construct serves to refute
+a given, and a derived negation is none. The rules of a given negation (a
+premise, the assumption of a contradiction, a case of a premise's OR) keep
+their demand, because refuting the given is the proof; the case of any other
+OR counts as derived. The rule remembers this, so the same rule rebuilt after
+equivalence classes rename its arguments asks for nothing either; a block
+further down, which receives the rule by mail, still asks. Reassembly uses
 <code>expandSignatureForIntegration</code> / <code>buildIntegrationInstruction</code>
 (both via the single binder rule, <b>I-4</b>) and is staged in a scoped child block:
 each step emits a <code>validity name</code> row (the scope it's bound to) and an
@@ -1512,10 +1738,7 @@ cohort with remaining proof work opens when the firing rule carries
 disintegration permission, when it is an integration premise (above), or when
 a registered whole-compound demand names a missing disjunct. The nesting limit
 counts only case scopes, so a case split may open inside an OR-introduction
-branch but not inside another case. Algebraic requests for a disjunct's product alone do not
-open cases. Such requests still participate in ordinary algebra processing
-and can wake a parked OR for another opening check; that check still requires
-disintegration permission or a whole-compound demand. Opening retains that demand
+branch but not inside another case. Algebraic requests for a disjunct's product alone do not open cases and do not wake parked ORs (<code>ordisOnly</code> and <code>rejectedMapOrdis</code> retired). Opening retains that demand
 for every other eligible OR source while the fact is missing. A later check
 removes it when the fact is known at the same scope or an ancestor; a sibling
 case does not satisfy it. Each source still opens at most once at its parent
@@ -1525,7 +1748,16 @@ equalities) is neither split into cases nor parked for a later opening: the
 branch of that disjunct would be the parent scope itself, so the split could
 only conclude what the parent already proves, and a disjunct that holds keeps
 holding. For the same reason an open split is retired as soon as its live or
-queued disjunct comes to hold at the parent scope. A rule-derived OR one of
+queued disjunct comes to hold at the parent scope. Two open splits under the same scope
+whose other cases are the same can also run one case twice in two spellings:
+the cases &ldquo;q = 0&rdquo; and &ldquo;q &le; 0&rdquo; of two ORs &ldquo;0 &lt; q or &hellip;&rdquo;
+become one case once the second derives q = 0. When the open case of one
+split holds the assumption of the other split&rsquo;s open case, the other split is
+retired, since the holding case derives everything it would, and its parked
+copies are removed so that it does not open again. A split that has two cases
+open at once, a split of a twin experiment and a split whose cases are opened by
+force are never retired this way, and the check runs after the finished cases
+are kept, so a case that has just reached its goal keeps its result. A rule-derived OR one of
 whose disjuncts is already a written statement at its scope (or at an
 ancestor, also under the scope's equality classes) is not admitted at all,
 unless a rule of the block reads that OR shape as a premise: it follows from
@@ -1572,7 +1804,7 @@ negations are not seeded in <code>_ordis_</code>; the original source remains av
 bounds branch-scope depth; exclusion matching remains eligible at every depth.</li>
 <li><b>One execution of a common case at a scope.</b> If cohort A is running X and cohort B still contains X, all of B waits, even when B ranks Y above X. Once X finishes, B reuses its goal results and continues its remaining cases. B's own proof of X copies only the steps those results depend on, not everything X derived. Only equalities visible at the common parent can identify cases. Different parent scopes remain independent. Cases opened as distinct assumptions are not combined retroactively if a later equality identifies them. A stalled X can therefore hold back several cohorts.</li>
 <li><b>Each cohort keeps its own proof and premise use.</b> Reusing X creates no second inference subtree. Its derivation is recorded under B's case scope, and its case assumption cites B's OR. When the assumptions differ, the proof cites the directed parent equalities for the changed arguments only. Identical arguments add no equality premise credit. The hypothetical case carries the levels of the ordinary facts it actually uses; each cohort adds its own OR-source levels when its cases converge. Thus sharing does not falsely credit A's OR premise in B's proof.</li>
-<li><b>Wait for an induction application.</b> No OR case opens below an explicit induction subscope before its hypothesis fires. Cases remain queued. When the induction tree settles, the winning scope remains and its cases become eligible on the next burst. Cases at the induction block's main scope remain eligible.</li>
+<li><b>Wait for an induction application.</b> No OR case opens below an explicit induction subscope before its hypothesis fires, except for cohorts opened by a missing premise of the induction hypothesis or cohorts sitting inside a fired hypothesis scope (including reductio scopes below it). Other cases remain queued. When the induction tree settles, the winning scope remains and its cases become eligible on the next burst. Cases at the induction block's main scope remain eligible.</li>
 <li><b>0 · one OR processing representative per scope.</b> Upstream of
 1a and 1b, at the deposit door itself: when an <code>or&lt;N&gt;</code>
 statement arrives whose equivalence class already has a fully-processed
@@ -1654,7 +1886,7 @@ which minted statements and equalities, which minted more spellings.</li>
 <path d="M470 97 L542 97" fill="none" stroke="#5DCAA5" marker-end="url(#shared-case-arrow)"/>
 <rect x="545" y="60" width="200" height="75" rx="8" fill="#1C1F2B" stroke="#B084EB"/>
 <text x="645" y="86" text-anchor="middle" fill="#F0E8DC" font-size="13">A and B book X separately</text><text x="645" y="108" text-anchor="middle" fill="#8B8FA5" font-size="12">own OR source, own proof</text><text x="645" y="126" text-anchor="middle" fill="#8B8FA5" font-size="12">then remaining cases</text>
-<text x="380" y="202" text-anchor="middle" fill="#8B8FA5" font-size="12">An unfired induction ancestor keeps all case releases queued.</text>
+<text x="380" y="202" text-anchor="middle" fill="#8B8FA5" font-size="12">An unfired induction ancestor keeps case releases queued outside fired hypothesis scopes.</text>
 </svg>
 <figcaption>The execution is shared; every cohort still accounts for every alternative. Its own OR-source premise levels enter when that cohort converges.</figcaption>
 </figure>
@@ -1770,6 +2002,10 @@ the group waits until it is known, and the proof line cites it. A joined table
 is used for its cases only: the rules that shrink an OR after a refuted
 alternative are not built for it, since its open cases already cover the
 remaining rows.</p>
+<p>Sometimes the joined table is one of the group's own tables, because the
+other tables add no restriction to it. Then nothing new is stated: that table
+opens its cases as any OR does, and only the other tables of the group open
+none.</p>
 
 <figure>
 <svg viewBox="0 0 760 196" role="img" aria-label="Two gate tables that share their inputs are joined into one table, and only the joined table opens cases">
@@ -1807,7 +2043,7 @@ themselves open no cases.</figcaption>
 <p>Branches recombine in one of two shapes, detected by <code>classifyOrScope</code>:</p>
 <table>
 <tr><th><code>_orint_</code> — one branch proves</th><th><code>_ordis_</code> — all converge</th></tr>
-<tr><td>A single branch proves the goal's head. The proof may already exist at any ancestor of the goal; the shallowest known source supplies levels and provenance without being copied into the branch. The OR is emitted at the exact goal's parent scope — computed by peeling the last <code>_boundary_</code> segment off the goal name (not blindly <code>main</code>). <code>cleanUpOrIntegrationBranches</code> wipes only direct integration children with that exact parent and outer signature; equal signatures under another parent remain live. Two families under one parent whose ORs become equal through an equality that arrives after both opened are one search running twice: at the end of the step the family with more statements keeps searching and the other is wiped; it never reopens. A branch whose own disjunct is already false at the goal's parent (its negation is known there, or one part of a conjunction is) could prove its goal only by reaching a contradiction, and the sibling branch of the disjunct that then holds reaches the goal directly; at the end of the step such a branch is wiped while its siblings keep searching.</td><td>Every branch independently reaches the same <code>C</code>. The cohort is the exact pair <code>(parent, original OR signature)</code>. <code>ordisMerge</code> books each deposit in <code>orBookkeeping[(C, cohort)] → set&lt;branch&gt;</code>; when the count hits <code>orDisjunctCount[cohort]</code>, <code>C</code> is promoted to that parent together with its history through the current output channel during mail absorption; other calls retain <code>sameIterationInternalMail</code>. Only the converged expression is collapsed at this step. Equal signatures under different parents never share branches. Booked contributions and proof history remain available when a resolved branch later joins the ordered subtree wipe. A branch whose asserted disjunct is refuted at an ancestor is a dead branch — everything it derives is ex falso — and is retired at the end of the burst: subtree wiped, its entry dropped from every booked run, the cohort count reduced, and convergence re-checked over the survivors. The equivalence-class machinery consults the same refutation evidence up front: a changed class living at or below a refuted branch is skipped rather than back-applied across the statement registry, since every rewrite it would produce dies with the branch in the same burst. The promoted <code>C</code> carries the levels of every branch that derived it and of every retired branch's refutation, so a theorem closed by a case split is registered with every premise any case used. A convergence of the shrunk cohort still accounts for every branch in the exported proof: each retired branch contributes its refutation as a reductio ingredient instead of a branch derivation, and the verifier checks both forms.</td></tr>
+<tr><td>A single branch proves the goal's head. The proof may already exist at any ancestor of the goal; the shallowest known source supplies levels and provenance without being copied into the branch. The OR is emitted at the exact goal's parent scope — computed by peeling the last <code>_boundary_</code> segment off the goal name (not blindly <code>main</code>). <code>cleanUpOrIntegrationBranches</code> wipes only direct integration children with that exact parent and outer signature; equal signatures under another parent remain live. Two families under one parent whose ORs become equal through an equality that arrives after both opened are one search running twice: at the end of the step the family with more statements keeps searching and the other is wiped; it never reopens. A branch whose own disjunct is already false at the goal's parent (its negation is known there, or one part of a conjunction is) could prove its goal only by reaching a contradiction, and the sibling branch of the disjunct that then holds reaches the goal directly; at the end of the step such a branch is wiped while its siblings keep searching.</td><td>Every branch independently reaches the same <code>C</code>. The cohort is the exact pair <code>(parent, original OR signature)</code>. <code>ordisMerge</code> books each deposit in <code>orBookkeeping[(C, cohort)] → set&lt;branch&gt;</code>; when the count hits <code>orDisjunctCount[cohort]</code>, <code>C</code> is promoted to that parent together with its history through the current output channel during mail absorption; other calls retain <code>sameIterationInternalMail</code>. Only the converged expression is collapsed at this step. Equal signatures under different parents never share branches. Booked contributions and proof history remain available when a resolved branch later joins the ordered subtree wipe. A branch whose asserted disjunct is refuted at an ancestor is a dead branch — everything it derives is ex falso — and is retired at the end of the burst: subtree wiped, its entry dropped from every booked run, the cohort count reduced, and convergence re-checked over the survivors. The equivalence-class machinery consults the same refutation evidence up front: a changed class living at or below a refuted branch is skipped rather than back-applied across the statement registry, since every rewrite it would produce dies with the branch in the same burst. The promoted <code>C</code> carries the levels of every branch that derived it and of every retired branch's refutation, so a theorem closed by a case split is registered with every premise any case used. A convergence of the shrunk cohort still accounts for every branch in the exported proof: each retired branch contributes its refutation as a reductio ingredient instead of a branch derivation, and the verifier checks both forms. A batch run by the join engine keeps one canonical spelling per fact, so a case whose equalities rename a name of the goal still serves the goal in its own names: an equality goal whose two sides become one name holds there by reflexivity, and a compound goal gets the rule that builds it prepared inside the case, in the case's names; the fact that rule yields counts as the case's contribution.</td></tr>
 </table>
 
 <h3 id="branch-contra">4.4.3 &nbsp;Full contradiction discharge</h3>
@@ -1862,7 +2098,8 @@ contradiction scope and waits for a statement there to meet its negation.
 Waiting alone can stall: a rule whose conclusion would be that negation fires
 only when all its premises are known, and nothing asks for a compound premise
 that was never built. Goals ask for their premises through the necessity
-check; a contradiction scope now asks the same way. For every fact the scope
+check (inspecting only rule chains owned in a live scope visible to the goal);
+a contradiction scope now asks the same way. For every fact the scope
 sees, it looks for the rules whose conclusion is the fact's negation. When
 such a rule's premises are fully determined by that conclusion, all known but
 one, and the missing one is a conjunction, the scope integrates that
@@ -1944,7 +2181,7 @@ already proved; the pair is then subsumed.</figcaption>
 <h2 id="induct">4.5 &nbsp;Induction</h2>
 <p>
 Induction is scheduled on a structurally-identified <code>(1)</code>-typed bound
-variable <code>n</code>, once per enabled kind. The candidates are the theorem's
+variable <code>n</code> for each eligible kind enabled in the run. The candidates are the theorem's
 natural-number variables that are always inputs: a variable that sits even once
 at an output slot, or at a slot its predicate lists as neither input nor
 output, is never one, and neither is an anchor argument. A prime factor sequence
@@ -1957,7 +2194,11 @@ under the conjecture's goal block: <b>base</b> (<code>n := 0</code>, parked unti
 the step succeeds) and <b>step</b> (seeds <code>s(rec) = n</code> and installs the
 induction hypothesis as a rule). The kinds differ only in that hypothesis.
 <b>Weak</b> induction assumes the head at <code>rec</code>, with the other digit
-arguments fixed. A weak hypothesis whose premises each leave two arguments open
+arguments fixed, except those that change with the induction variable: a value a
+premise computes from it varies and is never fixed, and when another premise would
+compute that value from fixed inputs (including anchor constants), those non-anchor
+inputs vary too. In "s(b) = a, a<sup>k</sup> = p, s(c) = p &rArr; b divides c"
+on <code>k</code>, b and a stay fixed while p and c hold for every value. A weak hypothesis whose premises each leave two arguments open
 (two prime factor sequences <code>P'</code>, <code>Q'</code> of length <code>rec</code>
 with a common product <code>n'</code>) cannot start using a premise; GL then asks
 for such a premise with both open arguments marked. Each open argument is a path:
@@ -1981,7 +2222,7 @@ a product or an element of a set. A lemma may have one such variable, or two
 whose exchange leaves its premises as they are (coprime(<i>a</i>, <i>b</i>) cannot tell
 <i>a</i> and <i>b</i> apart; <i>a</i> &isin; &#8469; and 1 &le; <i>b</i> can), read through
 a <code>symmetric</code> flag every relation carries in the configuration; with three
-or more, or two the premises tell apart, it gets none. Every other lemma gets weak induction only. A catch, the existence that supplies the smaller value, must compute it from the lemma's induction variables, as the remainder of a divided by b or a cofactor of n; an existence over a constant, such as the remainder of 2 divided by n, is not caught. The strong
+or more, or two the premises tell apart, it gets none. A catch, the existence that supplies the smaller value, must compute it from the lemma's induction variables, as the remainder of a divided by b or a cofactor of n; an existence over a constant, such as the remainder of 2 divided by n, is not caught. The strong
 step also asks for such a value: it files <code>m + x = n</code>, with
 <code>m</code> and <code>x</code> open, as an integration demand, so a value
 below <code>n</code> that an existence offers (a remainder of a division by
@@ -2013,7 +2254,7 @@ reference column); the chapter is the triad <code>induction_typing</code> +
 <figure>
 <svg viewBox="0 0 760 230" role="img" aria-label="The induction triad: base and step blocks, the weak or strong hypothesis, and the typing gate at promotion">
   <defs><marker id="in-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
-  <rect x="280" y="14" width="200" height="40" rx="8" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/><text x="380" y="32" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">induction on n</text><text x="380" y="47" fill="#8B8FA5" font-size="9" text-anchor="middle">one triad per enabled kind</text>
+  <rect x="280" y="14" width="200" height="40" rx="8" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/><text x="380" y="32" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">induction on n</text><text x="380" y="47" fill="#8B8FA5" font-size="9" text-anchor="middle">one triad per eligible kind</text>
   <path d="M330 54 L190 86" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#in-ar)"/>
   <path d="M430 54 L570 86" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#in-ar)"/>
   <rect x="40" y="88" width="300" height="58" rx="9" fill="#262938" stroke="#5DCAA5"/><text x="190" y="111" fill="#5DCAA5" font-size="11.5" font-weight="bold" text-anchor="middle">base</text><text x="190" y="130" fill="#8B8FA5" font-size="9.5" text-anchor="middle">n := 0, prove the head (starts after the step)</text>
@@ -2025,6 +2266,36 @@ reference column); the chapter is the triad <code>induction_typing</code> +
 <figcaption><b>Two blocks and one gate.</b> The step's hypothesis decides the kind;
 the typing gate keeps induction sound over the naturals.</figcaption>
 </figure>
+<h3 id="induct-transfer">When a weak step waits for a transfer lemma</h3>
+<p>Suppose a claim about a number <i>n</i> requires a property of a value calculated from <i>n</i>. The weak step takes <i>n</i> to be the successor of <i>k</i>. Its hypothesis requires the property of the value calculated from <i>k</i>. The property need not carry over. For example, 2<sup>4</sup> + 1 is prime and 2<sup>3</sup> + 1 is composite.</p>
+<figure>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" role="img" aria-label="For a weak step with a property premise, look for a transfer among the current conjectures. Skip if absent, wait for a proof if present and start when all transfers are proved.">
+  <defs><marker id="transfer-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#90A5BA"/></marker></defs>
+  <g stroke="#90A5BA" stroke-width="1.6" marker-end="url(#transfer-tip)" fill="none">
+    <path d="M228 60H267"/><path d="M491 60H530"/><path d="M380 101V144"/><path d="M640 101V144"/>
+  </g>
+  <g fill="#232E41" stroke="#719AC1" stroke-width="1.5">
+    <rect x="10" y="17" width="218" height="84" rx="8"/>
+    <rect x="269" y="17" width="222" height="84" rx="8"/>
+    <rect x="532" y="17" width="218" height="84" rx="8" fill="#3A2E16" stroke="#EF9F27"/>
+    <rect x="269" y="147" width="222" height="76" rx="8" fill="#3B262A" stroke="#C77675"/>
+    <rect x="532" y="147" width="218" height="76" rx="8" fill="#123530" stroke="#5DCAA5"/>
+  </g>
+  <g font-family="sans-serif" font-size="15" text-anchor="middle" fill="#EFF6FF">
+    <text x="119" y="48">Needed at the predecessor</text><text x="119" y="78" font-size="18">P(f(k))</text>
+    <text x="380" y="48">Look for a transfer in</text><text x="380" y="73">the existing conjectures</text>
+    <text x="641" y="48" fill="#FFD47A">A match for each condition</text><text x="641" y="74">Wait for proofs</text>
+    <text x="380" y="176" fill="#FFB2AD">A match is missing</text><text x="380" y="202">Omit this weak step</text>
+    <text x="641" y="176" fill="#A7E8D3">All conditions covered</text><text x="641" y="202">Start the weak step</text>
+    <text x="380" y="257" fill="#93A0B1">If another proof wins first, cancel the waiting step.</text>
+  </g>
+</svg>
+<figcaption>Here <i>f</i> is the calculation and <i>P</i> the property. A transfer lemma must justify the change from the successor to the predecessor. No extra conjecture is generated.</figcaption>
+</figure>
+<p>The grid considers positive named properties with a non-atomic definition, one input and no output. It follows calculations with uniquely determined results and keeps the parameters that are given independently. A condition directly on the index needs no calculation. A premise introducing a fresh object such as a sequence may supply a different object at the shorter length.</p>
+<p>Agreement of two fixed words through a position implies agreement through the preceding position. GL can use a conjecture that states this transfer even when the claim under study has additional premises. Any restriction that the transfer requires must be available. The grid checks the complete argument lists and their shared variables.</p>
+<p>A selected transfer lemma is proved through the ordinary proof routes without induction. For each required property one proved transfer suffices. If GL has proved opposite conclusions from the transfer’s premises, it disregards that transfer. The weak step still has to justify every premise it uses. A missing or unproved transfer can cost a useful induction, for example when the property could be established only in a particular case. Other proof routes stay available.</p>
+
 <h3 id="induct-useful">4.5.1 &nbsp;Steps whose hypothesis can only repeat a premise</h3>
 <p>
 Some weak steps cannot gain anything from their hypothesis. Row 81 of the FTA pool
@@ -2053,7 +2324,7 @@ The key is the conjecture's premise fold(P, 9) = a with its output marked; when 
 matches the head everywhere but that slot, the barrier at the end of the burst
 switches the step block off. Row 81's step is caught in the third burst: the rule needs to know that rec is a
 natural number, which reaches <code>main</code> at the end of the second. A test that
-has not caught its head after the batch's third burst is closed. Either way the scope is wiped. The test only prunes: a wrong hint
+has not caught its head after the step's third burst is closed. Either way the scope is wiped. The test only prunes: a wrong hint
 can cost an induction route, never add a fact.
 </p>
 <figure>
@@ -2070,6 +2341,35 @@ can cost an induction route, never add a fact.
 <figcaption><b>A test on top of main.</b> The hypothesis is planted where main's rules
 can fire on it without anything flowing back; the anchor's own uniqueness rule turns
 s(rec) into n, and the marked premise shows that the head can only repeat it.</figcaption>
+</figure>
+<h3 id="induct-dead">4.5.1a &nbsp;Steps whose hypothesis can never fire</h3>
+<p>
+A hypothesis can also be useless because it can never be applied. Take the statement
+"2 &le; m, 2<sup>m</sup> = p, s(x) = p, x prime, so m is prime" and its induction on x. In the step,
+x = s(rec), and the hypothesis says: if 2<sup>m</sup> = q, s(rec) = q and rec is prime, then m is prime.
+The value of 2<sup>m</sup> is unique and the block already calls it p, so the hypothesis has exactly one
+instance here, and that instance needs s(rec) = p. But s(x) = p as well, so it needs rec = x, and the
+block knows rec &ne; x. Nothing can ever make this hypothesis fire. Meanwhile the block was busy trying
+to prove, and to refute, its other premise, "rec is prime".
+</p>
+<p>
+The same test scope answers this question. When a hypothesis has exactly one instance in its block,
+the premises of that instance are planted in the scope. If the scope then contradicts itself, while
+the block's main scope does not, the hypothesis is dead. This time the step is not switched off: a
+step block is also a case block, with the number before x named, and a goal can be proved there
+without any hypothesis. Only the hypothesis goes: its rule, what was prepared for its premises, and
+any further work on them. The block carries on with everything else.
+</p>
+<figure>
+<svg viewBox="0 0 760 200" role="img" aria-label="A hypothesis with one instance whose premises contradict the block is retired; the step block stays active as a case block">
+<defs><marker id="induct-dead-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+<g fill="#262938" stroke="#5DCAA5"><rect x="10" y="15" width="225" height="66" rx="8"/><rect x="267" y="15" width="225" height="66" rx="8"/><rect x="524" y="15" width="225" height="66" rx="8"/><rect x="524" y="112" width="225" height="60" rx="8"/></g>
+<g fill="#F0E8DC" text-anchor="middle" font-size="14"><text x="122" y="42">Hypothesis with one instance</text><text x="122" y="64">its premises are planted</text><text x="379" y="42">Test scope: a contradiction</text><text x="379" y="64">main scope: none</text><text x="636" y="42">The hypothesis is retired</text><text x="636" y="64">rule, premises, further work</text><text x="636" y="138">The step block stays</text><text x="636" y="159">a case block with its goal</text></g>
+<path d="M235 48 H260 M492 48 H517" fill="none" stroke="#5DCAA5" stroke-width="2" marker-end="url(#induct-dead-arrow)"/>
+<path d="M636 81 V105" fill="none" stroke="#5DCAA5" stroke-width="2" marker-end="url(#induct-dead-arrow)"/>
+<text x="262" y="145" fill="#8B8FA5" text-anchor="middle" font-size="12">Only a head that can merely repeat a premise (4.5.1) switches the whole step off</text>
+</svg>
+<figcaption>A hypothesis that can never fire is retired; its step block keeps working as a case block.</figcaption>
 </figure>
 <h3 id="induct-twins">4.5.2 &nbsp;Twin premises: one induction, a free partner</h3>
 <p>
@@ -2147,7 +2447,11 @@ called <code>rec</code>, and the second goal is the first one with <code>rec2</c
 place of <code>rec</code>. Each runs in its own int scopes, bound to its own premise,
 with <code>rec2</code> playing <code>rec</code>'s part for the second. The two form one
 group: once both are finished, the first one's results reach the block and the second
-one's the case, at the same moment, as for two identical goals.
+one's the case, at the same moment, as for two identical goals, with the expanded
+rules of promoted compact implications installed at each receiving scope before the
+finished int scopes are wiped; when a descendant equivalence class later displaces
+promoted witness or weak names, strict-ancestor compact rules naming them are
+similarly projected to that descendant scope in canonical form.
 </p>
 <figure>
 <svg viewBox="0 0 760 196" role="img" aria-label="The first premise's goal is filed at the hypothesis install; the second premise's goal is filed in the successor case, where the copy q = rec2 names the partner's predecessor; both integrations finish in their own int scopes and are promoted together, into the block and into the case">
@@ -2421,7 +2725,8 @@ neither sees the other's catch.</p>
 <g fill="#172635" font-family="sans-serif" font-size="15" text-anchor="middle"><text x="450" y="40">Scope where the hypothesis fires</text><text x="450" y="64">Premises of two firings known</text><text x="190" y="168">If scope of firing 1</text><text x="190" y="192">Its conclusion and what follows</text><text x="710" y="168">If scope of firing 2</text><text x="710" y="192">Never meets firing 1</text></g>
 <g stroke="#607090" stroke-width="2" fill="none" marker-end="url(#if-arrow)"><path d="M380,80 L240,136"/><path d="M520,80 L660,136"/><path d="M340,175 C420,175 440,130 440,86"/></g>
 <g fill="#607090" font-family="sans-serif" font-size="13"><text x="190" y="236" text-anchor="middle">no further firing, no induction scope here</text><text x="452" y="122" text-anchor="start">goal returns at once</text></g></svg>
-<p>A strong hypothesis fires only at the instances a proof by strong induction uses. It holds the lemma for every smaller value, with the lemma's other variables open, so it could fire for every value the scope knows, and each firing opens an if scope. In the strong step the smaller value must be <code>rec</code>, the step's own predecessor, or a value the strong catch admitted, in the place the catch admitted it. A variable of the hypothesis that only its type constrains, such as the partner <i>a</i> in the B&eacute;zout lemma for <i>a</i> and <i>b</i>, keeps its own value when the smaller value is <code>rec</code>. When the smaller value was caught, the partner is taken at <code>n</code> itself: that is Euclid's step, the lemma for (<i>b</i>, <i>a</i> mod <i>b</i>) used to prove it for (<i>a</i>, <i>b</i>). The hypothesis names <code>n</code> as its bound and cannot bind an open variable to it, so the strong step holds one more form of the hypothesis for each such partner, with the partner written as <code>n</code>; that form fires only at a caught value. A copy of <code>n</code> served this purpose before; every rule of the step could use the copy, and without it the B&eacute;zout rung's strong step holds about 40&nbsp;% fewer facts. Any other variable binds freely, such as an element of a set the lemma speaks about. Every other firing is dropped before it opens a scope or writes a statement. In the B&eacute;zout rung this leaves two if scopes in each strong step instead of eighty-eight and about halves the batch's proving time, and the second form of the hypothesis in place of the copy about halves it again; the rule is widened when a lemma needs another instance.</p>
+<p>A strong hypothesis fires only at the instances a proof by strong induction uses. It holds the lemma for every smaller value, with the lemma's other variables open, so it could fire for every value the scope knows, and each firing opens an if scope. In the strong step the smaller value must be <code>rec</code>, the step's own predecessor, or a value the strong catch admitted, in the place the catch admitted it. It may also be an object a premise of the lemma names above the step, such as the half of <i>m</i> that the premise &ldquo;<i>m</i> is even&rdquo; supplies; there a variable that only its type constrains keeps its own value, as at <code>rec</code>. A variable of the hypothesis that only its type constrains, such as the partner <i>a</i> in the B&eacute;zout lemma for <i>a</i> and <i>b</i>, keeps its own value when the smaller value is <code>rec</code>. When the smaller value was caught, the partner is taken at <code>n</code> itself: that is Euclid's step, the lemma for (<i>b</i>, <i>a</i> mod <i>b</i>) used to prove it for (<i>a</i>, <i>b</i>). The hypothesis names <code>n</code> as its bound and cannot bind an open variable to it, so the strong step holds one more form of the hypothesis for each such partner, with the partner written as <code>n</code>; that form fires only at a caught value. A copy of <code>n</code> served this purpose before; every rule of the step could use the copy, and without it the B&eacute;zout rung's strong step holds about 40&nbsp;% fewer facts. Any other variable binds freely, such as an element of a set the lemma speaks about. Every other firing is dropped before it opens a scope or writes a statement. In the B&eacute;zout rung this leaves two if scopes in each strong step instead of eighty-eight and about halves the batch's proving time, and the second form of the hypothesis in place of the copy about halves it again; the rule is widened when a lemma needs another instance.</p>
+<p>A step whose conclusion is a positive existence, such as &ldquo;n is odd&rdquo;, also tries to prove it by contradiction. Before it installs its hypothesis it opens one contradiction scope below its main scope that assumes the conclusion is false. Under that assumption the step introduces no new objects: no witness is named in the contradiction scope or in any scope below it. Inside that scope the hypothesis is asked for as in the main scope: a negated premise of the hypothesis gets its own proof by contradiction there, and that proof may use the assumption. When the hypothesis fires in the scope, its conclusion lands in an if scope directly below it; a fact there whose negation is known in the contradiction scope or above it refutes the assumption, and the step's conclusion is written in its main scope. For &ldquo;n is not even &rArr; n is odd&rdquo;: assume n is not odd; then rec is not even (an even rec would make n odd), so the hypothesis gives that rec is odd, which makes n even, against the premise.</p>
 </section>
 
 <section id="int-scopes"><h2>One scope for each premise's integration</h2>
@@ -2434,10 +2739,11 @@ neither sees the other's catch.</p>
 <g fill="#607090" font-family="sans-serif" font-size="13"><text x="225" y="118" text-anchor="end">first start</text><text x="675" y="118">first start</text><text x="450" y="185" text-anchor="middle">both finished:</text><text x="450" y="201" text-anchor="middle">promoted together,</text><text x="450" y="217" text-anchor="middle">then wiped</text></g></svg>
 <p>Where an induction step applies its hypothesis, every integration key must be tied to the induction, not only the first keys of the two copies: everywhere in a weak step, whose hypothesis at <code>rec</code> is installed in its main scope, and in a strong step inside the scopes its hypothesis opens for a caught smaller value, while the strong step's own goal files its keys in its main scope as in any block. A key is filed there only when one of its arguments is <code>rec</code>, the induction variable <code>n</code>, the number before <code>rec</code> or the number after <code>n</code> (known as successor facts at the scope), an object a tied key of the step admitted, or, in a strong step, the smaller value its hypothesis caught or that value's distance to <code>n</code>. Such a size no longer counts where the scope knows it is zero: a size of zero admits every one-element object, and the batch has one for every number. Such an object carries its size: an interval admitted with the length <code>rec</code> lets a later key that names the interval be filed, while a key such as "an ordered sequence", which names nothing of the step's size, is never filed, so a one-element sequence cannot start a candidate. The keys of a strong step's own goal stay filed in its main scope, because the scopes its hypothesis opens read them; outside those scopes, though, a key that names nothing of the step's size admits no object. With FTA run as one batch, such a key had admitted a one-element sequence for each of six numbers into the main scope of I4's strong step, and their prime-sequence subproofs held nine tenths of the block.</p>
 <p>Every other block plays the same game on the goal's own variables. The goal's head variables are its arguments that are not constants shared by the whole batch, such as <code>n</code> in “every <code>n</code> from 2 on has a prime factorization”. A key is filed there only when it names a head variable, or an object that such a key admitted in the same block, or repeats a shared constant exactly as often as the goal does, more than once: a goal about the interval from 0 to 0 may look for that interval; a goal whose arguments are all shared constants files every key. In the goal block of that theorem, both first keys, “an ordered sequence” and “a sequence of primes”, name only constants, so neither is filed: no one-element sequence, not even that of <code>n</code>, starts a candidate there, and the theorem is proved through its strong step. With FTA run as one batch, five such sequences had filled 95% of that block.</p>
+<p>One more way out exists. When the goal a scope integrates already has its value in the scope above it, the scope has nothing left to deliver: it is wiped at the end of the burst, and nothing is carried up from it.</p>
 </section>
 
 <section id="scope-type-components"><h2>Reading scopes and resolving types</h2><p>ScopeSyntax reads the existing scope grammar. ScopeTypeResolver resolves variable and equality types through the current scope and its ancestors. Its private VarTypeTable joins variable groups and checks consistent labels; compiled definitions remain the source of type information.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 150" role="img" aria-label="Scope type operations use scope grammar, private variable groups and compiled type definitions"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="35" width="250" height="75" rx="8"/><rect x="325" y="35" width="250" height="75" rx="8"/><rect x="640" y="35" width="250" height="75" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="16"><text x="135" y="68">ScopeTypeResolver</text><text x="135" y="92">Typed goals and variables</text><text x="450" y="68">ScopeSyntax / VarTypeTable</text><text x="450" y="92">Grammar / consistent groups</text><text x="765" y="68">Compiled definitions</text><text x="765" y="92">Configured type labels</text></g><path d="M260 72H325 M575 72H640" stroke="#607090" stroke-width="2"/></svg><p>The same inference order and scope inheritance apply. Fixed arrays and logical-block records keep their existing storage and lifetimes.</p></section>
-<section id="request-execution-components"><h2>From matches to firing records</h2><p>The join matches a block's rules against its fact rows and passes each complete binding to HashRuleEvaluator. The evaluator checks the binding's premises, records the firing on the caller's sealed pages, and the finalize applies the records in their deterministic order at the existing phase boundary.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 145" role="img" aria-label="The join passes complete bindings to rule evaluation, whose firing records the finalize applies"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="270" height="85" rx="8"/><rect x="315" y="30" width="270" height="85" rx="8"/><rect x="620" y="30" width="270" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="16"><text x="145" y="64">JoinFiring</text><text x="145" y="91">Join rules over fact rows</text><text x="450" y="64">HashRuleEvaluator</text><text x="450" y="91">Check premises, record firings</text><text x="755" y="64">Finalize</text><text x="755" y="91">Apply records in sorted order</text></g><path d="M280 72H315 M585 72H620" stroke="#607090" stroke-width="2"/></svg><p>The join calls the evaluator directly and stops a block at the chunk of work in which a fired head ends it. Scratch storage and phase scheduling keep their established behavior.</p></section>
+<section id="request-execution-components"><h2>From matches to firing records</h2><p>The join matches a block's rules against its fact rows and passes each complete binding to HashRuleEvaluator. The evaluator checks the binding's premises, records the firing on the caller's sealed pages, and the finalize applies the records in their deterministic order at the existing phase boundary.</p><p><b>Unit facts alone fire nothing.</b> Some statements hold for every number of a block: x&middot;0 = 0, 0 &le; x, a<sup>0</sup> = 1. GL calls them unit facts and reads them from the block's own rules: a rule that asks only that its objects are numbers is a unit law, and a rule with one further premise carries such a law over (the commutative law gives 0&middot;x = 0). A theorem with two premises that are both unit facts would fire once for every pair of numbers of the block and give one more statement of that kind, so the join does not fire its conclusion. A unit fact together with a fact of the block's own fires as always, and so does a rule or marker about one of the block's own objects. Anchor-only non-goal admission markers on two or more unit facts alone are refused in the same way so unit pairs do not flood a block with unguided demands; goal demands, goal-backtrack catchers, and case-split demands stay exempt and still fire.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 145" role="img" aria-label="The join passes complete bindings to rule evaluation, whose firing records the finalize applies"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="270" height="85" rx="8"/><rect x="315" y="30" width="270" height="85" rx="8"/><rect x="620" y="30" width="270" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="16"><text x="145" y="64">JoinFiring</text><text x="145" y="91">Join rules over fact rows</text><text x="450" y="64">HashRuleEvaluator</text><text x="450" y="91">Check premises, record firings</text><text x="755" y="64">Finalize</text><text x="755" y="91">Apply records in sorted order</text></g><path d="M280 72H315 M585 72H620" stroke="#607090" stroke-width="2"/></svg><p>The join calls the evaluator directly and stops a block at the chunk of work in which a fired head ends it. Scratch storage and phase scheduling keep their established behavior.</p></section>
 <section id="runtime-operation-records"><h2>Local records for each algorithm</h2><p>Disintegration, canonical lookup and integration retirement use small records tied to one call. Collection stores expose insertion and traversal operations, while their scratch columns are private to the owning algorithms. Scope and proof-result records carry the same fields between operations.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 140" role="img" aria-label="Logical-block algorithms use private per-call collection stores backed by the existing scratch arena"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="240" height="80" rx="8"/><rect x="290" y="30" width="240" height="80" rx="8"/><rect x="570" y="30" width="240" height="80" rx="8"/></g><g fill="#172635" font-family="sans-serif" font-size="16" text-anchor="middle"><text x="130" y="62">Block algorithms</text><text x="130" y="90">Collect, inspect, publish</text><text x="410" y="62">Per-call stores</text><text x="410" y="90">Private traversal state</text><text x="690" y="62">Existing scratch arena</text><text x="690" y="90">Same lifetime and order</text></g><path d="M250 70H290 M530 70H570" stroke="#607090" stroke-width="2"/></svg><p>The worker's parallel-phase flag also has a private thread-local owner. Ancestor admission still defers at the same points and drains at the same barrier. Every parallel sweep sets the flag for its workers: phases 1 and 3 and the phase-2 finalize pool, so no worker writes another block's admission while that block may run on another worker.</p></section>
 <section id="logical-block-operation-hierarchy"><h2>Small operation owners beneath the prover</h2><p>The prover asks LogicBlockOperations to process a block. Focused classes handle statements, integration, equivalence, cases, watches, goals and mail. Admission and rule-installation operations call the existing hash indices and rejected-source stores.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 360" role="img" aria-label="Prover delegates to logical-block operations, focused proof algorithms, then hash and rejected-source operations"><g fill="#eef5ff" stroke="#607090"><rect x="330" y="10" width="280" height="52" rx="8"/><rect x="300" y="95" width="340" height="58" rx="8"/><rect x="10" y="194" width="285" height="62" rx="8"/><rect x="325" y="194" width="285" height="62" rx="8"/><rect x="640" y="194" width="285" height="62" rx="8"/><rect x="105" y="298" width="320" height="52" rx="8"/><rect x="515" y="298" width="320" height="52" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="16"><text x="470" y="42">Prover coordination</text><text x="470" y="130">LogicBlockOperations</text><text x="152" y="220">Statements and integration</text><text x="152" y="244">Explicit synchronous peer calls</text><text x="467" y="220">Equivalence, watches and cases</text><text x="467" y="244">Focused algorithm owners</text><text x="782" y="220">Goals, scope lifecycle and mail</text><text x="782" y="244">Existing drains and barriers</text><text x="265" y="330">Admission and rule installation</text><text x="675" y="330">Hash indices and rejected sources</text></g><g fill="none" stroke="#607090" stroke-width="2"><path d="M470 62V95 M470 153V174H152V194 M470 174H782V194 M470 174V194 M152 256V278H265V298 M467 256V278H675V298 M425 324H515"/></g></svg><p>Each owner receives only its required interfaces and state. The existing recursive calls between admission, integration and statement deposits remain synchronous. Logical-block storage, scope lifetimes, proof history and scheduling retain their existing behavior.</p></section>
 <section id="batch-operation-owners"><h2>Building batches and publishing results</h2><p>ProofGridBuilder creates the logical-block grid and prepares anchors. CounterexampleFilter reads the fact tables and writes the surviving candidates; the prover's filter code turns the tables' lines into one sorted table of facts and runs the search itself. TheoremPublisher records results, with separate owners for OR construction and OR elimination. The coordinator retains phase scheduling.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 180" role="img" aria-label="Batch setup leads to existing proof phases and focused theorem publication"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="270" height="105" rx="8"/><rect x="315" y="30" width="270" height="105" rx="8"/><rect x="620" y="30" width="270" height="105" rx="8"/></g><g fill="#172635" font-family="sans-serif" font-size="16" text-anchor="middle"><text x="145" y="62">ProofGridBuilder</text><text x="145" y="90">CounterexampleFilter</text><text x="145" y="116">Set up the same stores</text><text x="450" y="74">Coordinated proof phases</text><text x="450" y="105">Existing order and barriers</text><text x="755" y="62">TheoremPublisher</text><text x="755" y="90">OR construction / elimination</text><text x="755" y="116">Same results and history</text></g><path d="M280 83H315 M585 83H620" stroke="#607090" stroke-width="2"/></svg><p>Each class has private input references and focused operations. Initialization, scans, name allocation and ownership stay at their existing boundaries.</p></section>
@@ -2449,7 +2755,15 @@ neither sees the other's catch.</p>
 <section id="or-lookup-evidence"><h2>Prepare proof evidence when an OR inference fires</h2>
 <p>OR matching keeps one entry per canonical expression and scope; every stored spelling with that form is one of its carriers. Finding a spelling's entry builds only the canonical text, without equality evidence, supporting-level unions or citation scopes. Whether a spelling's rewriting equalities are the block's own is read when an inference considers that spelling. A selected inference still constructs its full checked proof bridge. Equality changes mark stale only the entries whose form or spellings name a changed token.</p>
 </section>
-<section id="demand-built-rules"><h2>Sums, products, remainders, order facts and one-element sequences built on demand</h2><p>The anchor states that every two numbers have a sum, and likewise a product. Each statement is a rule with two typing premises and an existence conclusion. Fired eagerly, it creates a sum and a product for every pair of numbers a block knows, although a proof uses only the few that a goal or an integration step asks for. Such a rule is recognised by its shape when a block installs it: its premises only type distinct variables in anchor sets, and its conclusion is an existence defined by one application of an anchor operator with the witness as the result. The block records that it holds the rule but does not install it.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="The held rule and a demand for one value build that value's existence as the firing would, then admission and parking proceed as before"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">Rule held</text><text x="110" y="91">not installed</text><text x="345" y="64">Demand for a+b</text><text x="345" y="91">a and b typed numbers</text><text x="580" y="64">a+b existence built</text><text x="580" y="91">as the firing would</text><text x="812" y="64">Admission, parking</text><text x="812" y="91">unchanged</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>When a demand for one value appears, the prover builds that one existence exactly as the firing would have produced it: same scope, levels, generation and proof history. A demand that arrived before the rule or before its inputs were typed is served once per burst, as soon as the missing part is there. No other rule may use such an existence as a premise; installation checks this.</p><p>The division theorem works the same way: for a number a and a divisor d with 1 &le; d there is a remainder of a by d. Here the divisor is not typed but bounded by an order fact. Such a bound counts in place of a typing when its relation is not symmetric, holds the variable once as an input and has anchor arguments everywhere else; an equality never counts. The remainder of a by d is built when a demand names a and d and the block knows that a is a number and that 1 &le; d. Proved theorems carry the anchor as their first premise; its variables stand for the block's anchor arguments.</p><p>A strong induction step on n splits a remainder off to use its hypothesis on a smaller value, and no demand names that remainder. In a strong step block the prover therefore writes, in place of the held division rule, copies of it with one variable fixed to n: the remainder of n by every divisor, and the remainder of every number by n. A variable qualifies when it is a number and the theorem's conclusion, unfolded through its definitions, makes it the result of a sum or a product: the dividend is a product plus the remainder, and the divisor is the remainder plus a positive number, because the remainder is smaller. The sum and product rules never qualify: their result is the new witness. Each copy fires for every known value of its other variable, written as it stands without further variants. Its proof history names the division theorem itself, an ordinary use with n in place of the fixed variable. Other blocks are unchanged.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="In a strong step block on n the held division rule is replaced by its installed copies with the divisor or the dividend fixed to n; their firings are recorded as uses of the division theorem"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">Division rule held</text><text x="110" y="91">not installed</text><text x="345" y="64">Strong step on n</text><text x="345" y="91">result variables found</text><text x="580" y="64">Copies installed</text><text x="580" y="91">divisor n, dividend n</text><text x="812" y="64">History names</text><text x="812" y="91">the division theorem</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>The anchor's order theorems work the same way. Any two numbers are comparable (a &le; b or b &le; a), and exactly one of a &lt; b, a = b, b &lt; a holds. Each of these theorems is a rule with two typing premises and an OR conclusion. Fired eagerly, it creates an OR for every pair of numbers, although a proof uses one only to rule out a disjunct once the other is known to fail. Such a rule is recognised by its shape and held without being installed. Its OR is built for one pair when that OR could do something: a fact refutes one of its disjuncts (for a &lt; b this includes a fact that a &le; b fails, or that a = b), the induction hypothesis demands a case split on a disjunct, or the OR itself is a goal. Such an OR holds for every pair of numbers, so it says nothing about the numbers a block works with; a case split on it needs a reason from the goal. Another rule that merely lacks an order fact asks for one for every pair of products it meets, so its demand opens no case split of such an OR, which waits instead. The OR that remains after a fact rules out one disjunct is no longer of this kind and splits on any demand.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="The held OR rule and a fact refuting one disjunct, a case demand of the induction hypothesis or a goal build that OR as the firing would, then exclusion and case splitting proceed as before"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">OR rule held</text><text x="110" y="91">not installed</text><text x="345" y="64">Disjunct refuted,</text><text x="345" y="91">hypothesis case, goal</text><text x="580" y="64">OR for a, b built</text><text x="580" y="91">as the firing would</text><text x="812" y="64">Exclusion, cases</text><text x="812" y="91">unchanged</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>A refuting fact whose numbers are not typed yet waits until the typing arrives. A rule that reaches a block late picks up the refuting facts and goals already there, and a stored case demand is offered again once per burst.</p><p>One more family needs only one typed number. FTA proves that every number n is the product of the one-element sequence W = {(0, n)}. As a rule, a typed n implies that such a W exists; fired eagerly, it builds a W for every number a block knows, and in practice none of them is used. Its conclusion is recognised by its shape: an existence whose witness no operator computes, and in which every statement about the witness names n. A demand for the witness through any of those statements therefore names the number, and the prover builds that one existence as the firing would. The sibling rules that W is ordered and that W is a sequence stay eager: their statements about W do not mention n, and the proofs that use them were reached through exactly such demands.</p><p>Some OR theorems have premises that are facts, not only typings: a prime p that divides a&middot;b divides a or b, and several order theorems that start from a &le; b. Fired eagerly, each creates an OR wherever its premises match; in the slowest block of the first ENT batch nearly half of all statements came from them. Such a rule cannot wait for a demand, because its premises are facts about the block's own values. Instead the prover writes one copy of it per disjunct, with that disjunct's negation as an extra premise. A copy fires only where a fact rules out its disjunct, which is when the OR yields something, and its firing is recorded as a use of the original theorem, without the extra premise. The OR is placed where that use of the original puts it, also when the refuting fact holds only in a deeper case or subproof. When the induction hypothesis, or the rule that would prove a goal of the block, demands a case split on a disjunct, the prover builds the OR as well. Division with remainder needs the second: its induction step knows n &le; m for the successor n of the remainder that the hypothesis gives, and the existence goal's own rule asks for n &lt; m, so the OR n = m or n &lt; m is built and split. OR theorems over typings alone stay as they are.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="An OR theorem with fact premises is written as one copy per disjunct with that disjunct's negation as an extra premise; a copy fires where a fact rules its disjunct out, a case demand of the induction hypothesis or of a goal's rule builds the OR too, and the history names the original theorem"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">OR theorem with</text><text x="110" y="91">fact premises</text><text x="345" y="64">One copy per disjunct,</text><text x="345" y="91">premises + not D</text><text x="580" y="64">Fires on a refuting fact,</text><text x="580" y="91">or a demanded case split</text><text x="812" y="64">History names</text><text x="812" y="91">the original theorem</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>OR introductions whose premises are equalities are built on demand too. A definition such as &ldquo;(x, y) is in t when it is in s or equals (a, b)&rdquo; gives the rule x = a and y = b imply the OR. Fired eagerly, it states that OR for every pair of names that equalities link to a and b; in the hardware-design batch most of these ORs were never used. Such a rule is held without being installed, while the rules that use its OR stay installed. The OR is built for one pair when something asks for it and its equalities are known: the OR is a goal, its negation is known (so it yields a contradiction), or the rule that would prove a goal needs it. The last case proves goals such as (x, y) in t: the prover writes copies x&prime; = x and y&prime; = y of the goal&rsquo;s values, builds the OR for the copies, and the rule that uses the OR concludes the goal. The built OR carries the proof history, levels and case-split permissions of the eager firing.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="An OR introduction over equalities is held without being installed; a goal, a known negation or the goal rule&apos;s need, with the variable copies, builds the OR for one pair as the firing would; the installed rule that uses the OR concludes the goal"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">Introduction held</text><text x="110" y="91">not installed</text><text x="345" y="64">Goal, negation,</text><text x="345" y="91">or a goal rule&apos;s need</text><text x="580" y="64">OR for the copies</text><text x="580" y="91">built as the firing would</text><text x="812" y="64">Rule using the OR</text><text x="812" y="91">concludes the goal</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg></section>
+<section id="demand-built-rules"><h2>Sums, products, remainders, order facts and one-element sequences built on demand</h2><p>The anchor states that every two numbers have a sum, and likewise a product. Each statement is a rule with two typing premises and an existence conclusion. Fired eagerly, it creates a sum and a product for every pair of numbers a block knows, although a proof uses only the few that a goal or an integration step asks for. Such a rule is recognised by its shape when a block installs it: its premises only type distinct variables in anchor sets, and its conclusion is an existence defined by one application of an anchor operator with the witness as the result. The block records that it holds the rule but does not install it.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="The held rule and a demand for one value build that value's existence as the firing would, then admission and parking proceed as before"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">Rule held</text><text x="110" y="91">not installed</text><text x="345" y="64">Demand for a+b</text><text x="345" y="91">a and b typed numbers</text><text x="580" y="64">a+b existence built</text><text x="580" y="91">as the firing would</text><text x="812" y="64">Admission, parking</text><text x="812" y="91">unchanged</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>When a demand for one value appears, the prover builds that one existence exactly as the firing would have produced it: same scope, levels, generation and proof history. A demand that arrived before the rule or before its inputs were typed is served once per burst, as soon as the missing part is there. No other rule may use such an existence as a premise; installation checks this.</p><p>The division theorem works the same way: for a number a and a divisor d with 1 &le; d there is a remainder of a by d. Here the divisor is not typed but bounded by an order fact. Such a bound counts in place of a typing when its relation is not symmetric, holds the variable once as an input and has anchor arguments everywhere else; an equality never counts. The remainder of a by d is built when a demand names a and d and the block knows that a is a number and that 1 &le; d. Proved theorems carry the anchor as their first premise; its variables stand for the block's anchor arguments.</p><p>A strong induction step on n splits a remainder off to use its hypothesis on a smaller value, and no demand names that remainder. In a strong step block the prover therefore writes, in place of the held division rule, copies of it with one variable fixed to n: the remainder of n by every divisor, and the remainder of every number by n. A variable qualifies when it is a number and the theorem's conclusion, unfolded through its definitions, makes it the result of a sum or a product: the dividend is a product plus the remainder, and the divisor is the remainder plus a positive number, because the remainder is smaller. The sum and product rules never qualify: their result is the new witness. Each copy fires for every known value of its other variable, written as it stands without further variants. Its proof history names the division theorem itself, an ordinary use with n in place of the fixed variable. Other blocks are unchanged.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="In a strong step block on n the held division rule is replaced by its installed copies with the divisor or the dividend fixed to n; their firings are recorded as uses of the division theorem"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">Division rule held</text><text x="110" y="91">not installed</text><text x="345" y="64">Strong step on n</text><text x="345" y="91">result variables found</text><text x="580" y="64">Copies installed</text><text x="580" y="91">divisor n, dividend n</text><text x="812" y="64">History names</text><text x="812" y="91">the division theorem</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>The anchor's order theorems work the same way. Any two numbers are comparable (a &le; b or b &le; a), and exactly one of a &lt; b, a = b, b &lt; a holds. Each of these theorems is a rule with two typing premises and an OR conclusion. Fired eagerly, it creates an OR for every pair of numbers, although a proof uses one only to rule out a disjunct once the other is known to fail. Such a rule is recognised by its shape and held without being installed. Its OR is built for one pair when that OR could do something: a fact refutes one of its disjuncts (for a &lt; b this includes a fact that a &le; b fails, or that a = b), the induction hypothesis demands a case split on a disjunct, or the OR itself is a goal. Such an OR holds for every pair of numbers, so it says nothing about the numbers a block works with; a case split on it needs a reason from the goal. Another rule that merely lacks an order fact asks for one for every pair of products it meets, so its demand opens no case split of such an OR, which waits instead. The OR that remains after a fact rules out one disjunct is no longer of this kind and splits on any demand.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="The held OR rule and a fact refuting one disjunct, a case demand of the induction hypothesis or a goal build that OR as the firing would, then exclusion and case splitting proceed as before"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">OR rule held</text><text x="110" y="91">not installed</text><text x="345" y="64">Disjunct refuted,</text><text x="345" y="91">hypothesis case, goal</text><text x="580" y="64">OR for a, b built</text><text x="580" y="91">as the firing would</text><text x="812" y="64">Exclusion, cases</text><text x="812" y="91">unchanged</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>A refuting fact whose numbers are not typed yet waits until the typing arrives. A rule that reaches a block late picks up the refuting facts and goals already there, and a stored case demand is offered again once per burst.</p><p>One more family needs only one typed number. FTA proves that every number n is the product of the one-element sequence W = {(0, n)}. As a rule, a typed n implies that such a W exists; fired eagerly, it builds a W for every number a block knows, and in practice none of them is used. Its conclusion is recognised by its shape: an existence whose witness no operator computes, and in which every statement about the witness names n. A demand for the witness through any of those statements therefore names the number, and the prover builds that one existence as the firing would. The sibling rules that W is ordered and that W is a sequence stay eager: their statements about W do not mention n, and the proofs that use them were reached through exactly such demands.</p><p>Some OR theorems have premises that are facts, not only typings: a prime p that divides a&middot;b divides a or b, and several order theorems that start from a &le; b. Fired eagerly, each creates an OR wherever its premises match; in the slowest block of the first ENT batch nearly half of all statements came from them. Such a rule cannot wait for a demand, because its premises are facts about the block's own values. Instead the prover writes one copy of it per disjunct, with that disjunct's negation as an extra premise. A copy fires only where a fact rules out its disjunct, which is when the OR yields something, and its firing is recorded as a use of the original theorem, without the extra premise. The OR is placed where that use of the original puts it, also when the refuting fact holds only in a deeper case or subproof. When the induction hypothesis, or the rule that would prove a goal of the block, demands a case split on a disjunct, the prover builds the OR as well. Division with remainder needs the second: its induction step knows n &le; m for the successor n of the remainder that the hypothesis gives, and the existence goal's own rule asks for n &lt; m, so the OR n = m or n &lt; m is built and split. OR theorems over typings alone stay as they are.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="An OR theorem with fact premises is written as one copy per disjunct with that disjunct's negation as an extra premise; a copy fires where a fact rules its disjunct out, a case demand of the induction hypothesis or of a goal's rule builds the OR too, and the history names the original theorem"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">OR theorem with</text><text x="110" y="91">fact premises</text><text x="345" y="64">One copy per disjunct,</text><text x="345" y="91">premises + not D</text><text x="580" y="64">Fires on a refuting fact,</text><text x="580" y="91">or a demanded case split</text><text x="812" y="64">History names</text><text x="812" y="91">the original theorem</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>OR introductions whose premises are equalities are built on demand too. A definition such as &ldquo;(x, y) is in t when it is in s or equals (a, b)&rdquo; gives the rule x = a and y = b imply the OR. Fired eagerly, it states that OR for every pair of names that equalities link to a and b; in the hardware-design batch most of these ORs were never used. Such a rule is held without being installed, while the rules that use its OR stay installed. The OR is built for one pair when something asks for it and its equalities are known: the OR is a goal, its negation is known (so it yields a contradiction), or the rule that would prove a goal needs it. The last case proves goals such as (x, y) in t: the prover writes copies x&prime; = x and y&prime; = y of the goal&rsquo;s values, builds the OR for the copies, and the rule that uses the OR concludes the goal. The built OR carries the proof history, levels and case-split permissions of the eager firing. A batch that runs the join writes no copies, so the last case never comes there; instead a block that newly holds such a rule builds its reflexive OR, the one for the pair (a, b) itself, whose equalities a = a and b = b hold by reflexivity. The rule that uses the OR then states that (a, b) is in t, which is how the incubator learns the pairs of a relation it is given by enumeration.</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="An OR introduction over equalities is held without being installed; a goal, a known negation or the goal rule&apos;s need, with the variable copies, builds the OR for one pair as the firing would; the installed rule that uses the OR concludes the goal"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="200" height="85" rx="8"/><rect x="245" y="30" width="200" height="85" rx="8"/><rect x="480" y="30" width="200" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="110" y="64">Introduction held</text><text x="110" y="91">not installed</text><text x="345" y="64">Goal, negation,</text><text x="345" y="91">or a goal rule&apos;s need</text><text x="580" y="64">OR for the copies</text><text x="580" y="91">built as the firing would</text><text x="812" y="64">Rule using the OR</text><text x="812" y="91">concludes the goal</text></g><path d="M210 72H245 M445 72H480 M680 72H715" stroke="#607090" stroke-width="2"/></svg><p>Local multi-variable contrapositive rules with negated atomic conclusions are built on demand in the same way. Definitions such as a function on a domain, an identity relation, or a restricted sequence produce rules of the shape &ldquo;if x is not in the domain and y is a number, then (x, y) is not in the function&rdquo; or &ldquo;if x and y are distinct numbers, then (x, y) is not in the identity&rdquo;. Fired eagerly, these rules generate negated membership statements for every pair of unrelated objects in a block even when nothing mentions those pairs, crowding the statement window and slowing the join. Such a rule is recognised structurally by having two or more bound variables, a negated non-equality atomic head naming all of them alongside at least one fixed object of the block, and only negated flat atoms or fixed-set typings as premises (at least one negated). The block holds the rule and its install levels without installing it in hash memory, and builds an instance only when that block needs it: when the negated statement is a goal, when its positive counterpart is known (yielding a contradiction), when its positive counterpart appears as a disjunct (or conjunction leaf) of an active OR statement so refuting it narrows the disjunction, or when another held contrapositive chains onto it. Missing premises park and wake as soon as they arrive at the scope or an active descendant scope, preserving exact eager proof history and levels.</p></section>
+<section id="goal-bridge-operands"><h2>Waking parked operator operands for an open goal</h2>
+<p>When a proof goal stalls, the rule that could prove it sometimes ties its goal value through one fixed slot of an arithmetic operator whose remaining input or output sits missing in a case branch. Its other premises split between two independent open variables&mdash;for example, <i>e | X</i> on one side and <i>e | D</i> on the other in divisibility elimination (<i>e | X, X + 11 = D, e | D &rArr; e | 11</i>)&mdash;while the operator connects <i>X</i> and <i>D</i> through the goal&rsquo;s fixed value <i>11</i>. Once <i>e | D</i> is derived and the existence of an addend <i>X</i> with <i>11 + X = D</i> sits parked waiting for demand, standard non-goal rules stop at the already derived composite value <i>D</i>, and forward goal demands only ask for an operator&rsquo;s output from two inputs.</p>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="At local quiescence, a goal rule with a two-input bridge operator matches independent premise groups on each side and files an output demand or wakes an already-parked input existence without speculative inverse minting"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="210" height="85" rx="8"/><rect x="245" y="30" width="210" height="85" rx="8"/><rect x="480" y="30" width="210" height="85" rx="8"/><rect x="715" y="30" width="195" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="115" y="64">Open goal &amp; rule</text><text x="115" y="91">One fixed bridge slot</text><text x="350" y="64">Two premise sides</text><text x="350" y="91">Independent bindings</text><text x="585" y="64">Input slot parked?</text><text x="585" y="91">Wake parked existence</text><text x="812" y="64">Bridge triple known</text><text x="812" y="91">Goal rule closes</text></g><path d="M220 72H245 M455 72H480 M690 72H715" stroke="#607090" stroke-width="2"/></svg>
+<p>When a block becomes locally quiescent, the prover checks open goals against rules with a two-input bridge operator that ties one fixed argument slot to the rule while separating the two remaining variables into independent premise groups. Each side's facts are matched independently at a common scope without introducing test witnesses or exceeding generation limits. If the missing bridge slot is the operator's output, the prover files a forward demand for it; if the missing slot is an input, the prover files the demand only when a matching existence is already parked waiting in that scope or an ancestor, waking that parked bridge value while never inventing speculative inverse demands.</p></section>
+<section id="strong-step-complement-reductio"><h2>Proof by contradiction inside a strong induction step</h2>
+<p>When a strong induction step aims to prove a positive existence whose body unfolds into a named property—such as showing that every nonempty set of natural numbers has a minimum—a direct construction may not exist up front. Alongside the step's direct proof block, the prover therefore opens a paired proof by contradiction that assumes no such witness exists and shares the step's strong induction hypothesis. Unfolding that negated existence keeps its membership implication whenever the body is a named conjunction, exposing a counterexample element inside the set whose smaller size qualifies alongside the step's own variable to trigger the strong hypothesis.</p>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 150" role="img" aria-label="A strong induction step pairs an existence goal with a complement contradiction child sharing the strong hypothesis, admits depth-0 counterexample witnesses into the hypothesis demand, and exits any contradiction derived inside hypothesis scopes back to the main scope"><g fill="#eef5ff" stroke="#607090"><rect x="10" y="30" width="205" height="85" rx="8"/><rect x="242" y="30" width="210" height="85" rx="8"/><rect x="479" y="30" width="205" height="85" rx="8"/><rect x="711" y="30" width="199" height="85" rx="8"/></g><g fill="#172635" text-anchor="middle" font-family="sans-serif" font-size="15"><text x="112" y="64">Strong step goal</text><text x="112" y="91">Assume negated existence</text><text x="347" y="64">Named-body unfolding</text><text x="347" y="91">Expose counterexample</text><text x="581" y="64">Strong hypothesis</text><text x="581" y="91">Admit depth-0 witness</text><text x="810" y="64">Contradiction at main</text><text x="810" y="91">Step closes directly</text></g><path d="M215 72H242 M452 72H479 M684 72H711" stroke="#607090" stroke-width="2"/></svg>
+<p>If an inner hypothesis scope derives a fact whose negation is already known at the contradiction block's main level, that fact exits directly to the main scope so the contradiction discharges at once without waiting for an external goal match. When either the direct step block or its paired contradiction block settles the step, all sibling step blocks and paired contradiction children are deactivated together cleanly.</p></section>
 </main>
 </body>
 </html>

@@ -1,0 +1,58 @@
+(
+(data Nat (Z S))
+(:: Z Nat)
+(:: S (-> (Nat) Nat))
+
+(:: add (-> (Nat Nat) Nat))
+(let add (Z ?y) ?y)
+(let add ((S ?x) ?y) (S (add ?x ?y)))
+
+(:: mul (-> (Nat Nat) Nat))
+(let mul (Z ?y) Z)
+(let mul ((S ?x) ?y) (add (mul ?x ?y) ?y))
+
+(=== add_zero_r (x) (Nat)
+  (add x Z)
+  x
+)
+
+(=== add_comm (x y) (Nat Nat)
+  (add x y)
+  (add y x)
+)
+
+(=== add_assoc (x y z) (Nat Nat Nat)
+  (add (add x y) z)
+  (add x (add y z))
+)
+
+(=== mul_zero_r (x) (Nat)
+  (mul x Z)
+  Z
+)
+
+(=== mul_one_l (x) (Nat)
+  (mul (S Z) x)
+  x
+)
+
+(=== mul_one_r (x) (Nat)
+  (mul x (S Z))
+  x
+)
+
+(=== mul_distrib_r (x y z) (Nat Nat Nat)
+  (mul (add x y) z)
+  (add (mul x z) (mul y z))
+)
+
+(=== mul_comm (x y) (Nat Nat)
+  (mul x y)
+  (mul y x)
+)
+
+(=== mul_assoc (x y z) (Nat Nat Nat)
+  (mul (mul x y) z)
+  (mul x (mul y z))
+)
+)

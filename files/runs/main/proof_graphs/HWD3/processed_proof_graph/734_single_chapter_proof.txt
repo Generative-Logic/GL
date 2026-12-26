@@ -1,0 +1,11 @@
+(in3[x,z,i0,*])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](xorGate[i0,i1,ã,b̃,c̃])(>[c̃₁](andGate[i0,i1,ã,b̃,c̃₁])(in3[c̃₁,c̃,i0,*]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(andGate[i0,i1,a,b,x])	main	(xorGate[i0,i1,a,b,z])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(in3[c₁,c,i0,*]))))	main	theorem
+(andGate[i0,i1,a,b,x])	main	disintegration	(&(xorGate[i0,i1,a,b,z])(andGate[i0,i1,a,b,x]))	main
+(xorGate[i0,i1,a,b,z])	main	disintegration	(&(xorGate[i0,i1,a,b,z])(andGate[i0,i1,a,b,x]))	main
+(&(xorGate[i0,i1,a,b,z])(andGate[i0,i1,a,b,x]))	main	expansion	(halfAdder[i0,i1,a,b,z,x])	main
+(halfAdder[i0,i1,a,b,z,x])	main	disintegration	!(>[b](in2[i,b,Q])!(halfAdder[i0,i1,a,b,z,x]))	main
+!(>[b](in2[i,b,Q])!(halfAdder[i0,i1,a,b,z,x]))	main	expansion	(existence136[i,Q,i0,i1,a,z,x])	main
+(existence136[i,Q,i0,i1,a,z,x])	main	disintegration	!(>[a](in2[i,a,P])!(existence136[i,Q,i0,i1,a,z,x]))	main
+!(>[a](in2[i,a,P])!(existence136[i,Q,i0,i1,a,z,x]))	main	expansion	(pairAt[i0,i1,i,P,Q,x,z])	main
+(pairAt[i0,i1,i,P,Q,x,z])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

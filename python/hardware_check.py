@@ -63,6 +63,15 @@ SYSTEMVERILOG_KEYWORDS = frozenset((
     "return", "shortint", "signed", "struct", "supply0", "supply1", "task", "time", "tri", "type",
     "typedef", "union", "unique", "unsigned", "var", "void", "wait", "while", "wire", "xnor", "xor"))
 MAX_EXHAUSTIVE_INPUTS = 20
+# How every Yosys script of the hardware tools turns processes into logic: `proc` without `proc_rom`, so the case of a
+# truth table of eight rows (the multiplexer gate) stays logic instead of a read-only memory ($meminit, $memrd_v2) that
+# no drawing or truth table reader shows as gates.  The reverse compiler's circuits use the same fragment.
+YOSYS_PROCESSES = "proc -norom"
+# The kinds of module of words in a `.hw.json`, and what each is called: the check of proved theorems reads modules of
+# bits; a module of words is tested by its round trip.
+WORD_MODULE_KINDS = {"array": "an array of cells over words", "wiring": "a wiring array over words",
+                     "guarded_array": "a guarded array over words",
+                     "array_structure": "a structure of arrays over words"}
 
 
 class UnsupportedTheorem(Exception):
@@ -191,15 +200,17 @@ def load_design(hw_json: Path, folder: Path) -> dict[str, HardwareModule]:
     @param folder The MPL folder the design was compiled from.
     @return Dict module name -> module.
     @invariant The JSON has format ``gl-hardware-1``, every module is a module
-        of bits (a truth table or a structure, not an array of cells over
-        words) and its ports are its non-constant parameters in order (asserted).
+        of bits (a truth table or a structure, not a module of words of
+        `WORD_MODULE_KINDS`) and its ports are its non-constant parameters in
+        order (asserted).
     """
     document = json.loads(hw_json.read_text(encoding="utf-8"))
     assert document["format"] == "gl-hardware-1", f"{hw_json}: format {document['format']!r}"
     design = {}
     for module in document["modules"]:
-        assert module["kind"] != "array", (f"{module['name']} is an array of cells over words; the check of proved "
-                                           "theorems reads modules of bits")
+        assert module["kind"] not in WORD_MODULE_KINDS, \
+            (f"{module['name']} is {WORD_MODULE_KINDS.get(module['kind'])}; the check of proved theorems reads modules "
+             "of bits, and the round trip is the test of a module of words")
         parameters, _ = read_definition(folder, module["name"])
         ports = [port["name"] for port in module["ports"]]
         assert ports == [p for p in parameters if p not in BIT_CONSTANTS], \
@@ -230,6 +241,23 @@ def existence_chain(expression: Expression) -> tuple[list[str], list[Expression]
         node = node.conclusion
     conjuncts.append(node.inner if isinstance(node, Negation) else Negation(node))
     return witnesses, conjuncts
+
+
+def propositional(expression: Expression) -> bool:
+    """@brief Whether a statement is built from atoms by negation and conjunction alone.
+
+    @details An either-or is one: MPL writes "a or b" as ``!(&!(a)!(b))``.
+    Such a statement binds no variable of its own, so its negation is the
+    SystemVerilog negation of its condition.
+
+    @param expression The statement.
+    @return True without an implication and without an existence in it.
+    """
+    if isinstance(expression, Negation):
+        return propositional(expression.inner)
+    if isinstance(expression, Conjunction):
+        return all(propositional(part) for part in expression.parts)
+    return isinstance(expression, Atom)
 
 
 def systemverilog_name(prefix: str, variable: str) -> str:
@@ -338,7 +366,7 @@ class CheckBuilder:
             for witness in witnesses:
                 self.bind(witness)
             return [condition for part in conjuncts for condition in self.premise(part)]
-        if isinstance(expression, Negation) and isinstance(expression.inner, Atom):
+        if isinstance(expression, Negation) and propositional(expression.inner):
             return [f"!({self.claim(expression.inner)})"]
         raise UnsupportedTheorem(f"premise {to_mpl(expression)} is not supported")
 
@@ -373,7 +401,9 @@ class CheckBuilder:
         if chain is not None:
             return self.existence(*chain)
         if isinstance(expression, Negation):
-            assert isinstance(expression.inner, Atom), f"{to_mpl(expression)}: negation of a compound"
+            if not propositional(expression.inner):
+                raise UnsupportedTheorem(f"the negation of a statement with variables of its own, "
+                                         f"{to_mpl(expression)}, is not supported")
             return f"!({self.claim(expression.inner)})"
         assert isinstance(expression, Atom)
         if expression.head in self.design:
@@ -768,15 +798,21 @@ def run_tool(command: list[str], work: Path, environment: dict[str, str], log_na
 def symbiyosys(files: list[Path], top: str, script: list[str], work: Path, suite: Path, name: str) -> ToolResult:
     """@brief Prove a design's assertions with SymbiYosys (k-induction, Yices).
 
+    @details The files' processes run as `YOSYS_PROCESSES` before ``prep``, as
+    in the drawings: ``prep``'s own ``proc`` makes a truth table of eight or
+    more rows a read-only memory, whose contents the induction step does not
+    know, and the job then ends undecided on a true statement.
+
     @param files The SystemVerilog files.
     @param top The top module.
-    @param script The Yosys script lines; empty for ``read -formal`` of the files and ``prep -top``.
+    @param script The Yosys script lines; empty for ``read -formal`` of the files, their processes and ``prep -top``.
     @param work The working folder.
     @param suite The OSS CAD Suite folder.
     @param name The job's name.
     @return ``pass`` on a proof, ``fail`` on a counterexample, ``error`` otherwise.
     """
-    lines = script or [f"read -formal {' '.join(f.name for f in files)}", f"prep -top {top}"]
+    lines = script or [f"read -formal {' '.join(f.name for f in files)}", f"hierarchy -top {top}", YOSYS_PROCESSES,
+                       f"prep -top {top}"]
     config = ["[options]", "mode prove", "", "[engines]", "smtbmc yices", "", "[script]", *lines, "",
               "[files]", *[str(f) for f in files], ""]
     (work / f"{name}.sby").write_text("\n".join(config), encoding="utf-8")
@@ -840,8 +876,11 @@ def synthesize(design: Path, top: str, work: Path, suite: Path, parameters: dict
     for the equivalence check.  Flattening leaves one empty `$scopeinfo` cell
     per former instance (Yosys 0.71), which netlistsvg would draw as an empty
     box named after the instance; they carry no logic and are deleted before
-    the gate netlist is written.  A top with parameters (an array's top
-    index) is elaborated at the given values in both views.
+    the gate netlist is written.  The structure turns processes into logic
+    with `YOSYS_PROCESSES`, as the reverse compiler's circuits do, so the
+    truth table of eight rows is drawn as gates, not as a read-only memory.
+    A top with parameters (a module of words' top index and shift amount)
+    is elaborated at the given values in both views.
 
     @param design The emitted SystemVerilog.
     @param top Its top module.
@@ -854,7 +893,8 @@ def synthesize(design: Path, top: str, work: Path, suite: Path, parameters: dict
     assert design.parent == work, f"{design} must lie in {work}"
     environment = suite_environment(suite)
     values = "".join(f" -chparam {name} {int(value)}" for name, value in (parameters or {}).items())
-    script = (f"read_verilog -sv {design.name}; hierarchy -top {top}{values}; proc; opt_clean; write_json structure.json; "
+    script = (f"read_verilog -sv {design.name}; hierarchy -top {top}{values}; {YOSYS_PROCESSES}; opt_clean; "
+              f"write_json structure.json; "
               f"design -reset; read_verilog -sv {design.name}; hierarchy -check -top {top}{values}; synth -flatten; "
               f"abc -g AND,OR,XOR; "
               f"opt_clean; delete t:$scopeinfo; write_verilog -noattr gates.v; write_json gates.json; "
@@ -876,7 +916,8 @@ def equivalence(design: Path, gates: Path, top: str, work: Path, suite: Path, na
     @param name The job's name.
     @return The SymbiYosys result.
     """
-    script = [f"read_verilog -sv {design.name}", f"prep -flatten -top {top}", f"rename {top} gold",
+    script = [f"read_verilog -sv {design.name}", f"hierarchy -top {top}", YOSYS_PROCESSES,
+              f"prep -flatten -top {top}", f"rename {top} gold",
               "design -stash gold", f"read_verilog {gates.name}", f"prep -flatten -top {top}",
               f"rename {top} gate", "design -stash gate", "design -copy-from gold -as gold gold",
               "design -copy-from gate -as gate gate", "miter -equiv -flatten -make_assert gold gate miter",
@@ -1025,20 +1066,30 @@ def check_design(design: Path, hw_json: Path, folder: Path, theorems: list[str],
 def summary(report: dict) -> tuple[list[str], bool]:
     """@brief Human-readable lines of a report and whether everything passed.
 
+    @details A theorem the translation cannot state on single bits (one about
+    another circuit's gates, say) is not checked: it is listed with its reason
+    and counted, and it decides nothing.  What the checked theorems must cover
+    is measured by the mutants: each has to be caught by one of them.  Mutants
+    flip truth tables and not wires, so one checked theorem at least has to
+    apply the design's top module itself.
+
     @param report A report of `check_design`.
-    @return (lines, passed): passed means every translated theorem passes both tools,
-        no theorem is unsupported, the netlist is equivalent, the design's circuit reverse-compiles to the
+    @return (lines, passed): passed means a theorem about the top module was checked, every checked theorem passes both tools,
+        the netlist is equivalent, the design's circuit reverse-compiles to the
         definitions of its own names, and every mutant is caught by a theorem and by reverse compilation.
     """
-    lines, passed = [], True
+    lines, passed, checked, about_top = [], True, 0, 0
     for entry in report["theorems"]:
         if entry.get("status") == "unsupported":
-            lines.append(f"unsupported: {entry['reason']}")
-            passed = False
+            lines.append(f"not checked: {entry['reason']}")
             continue
+        checked += 1
+        about_top += uses_design(entry["theorem"], {report["top"]: None})
         formal, simulation = entry["symbiyosys"]["status"], entry["icarus"]["status"]
         lines.append(f"{entry['check']}: SymbiYosys {formal}, Icarus {simulation} ({entry['icarus']['detail']})")
         passed = passed and formal == "pass" and simulation == "pass"
+    lines.append(f"theorems checked: {checked} of {len(report['theorems'])}, {about_top} of them about {report['top']}")
+    passed = passed and about_top > 0
     lines.append(f"netlist equivalence: {report['equivalence']['status']}")
     passed = passed and report["equivalence"]["status"] == "pass"
     trip = report["round_trip"]

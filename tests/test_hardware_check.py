@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -59,8 +60,21 @@ class TranslationTest(unittest.TestCase):
         return hardware_check.CheckBuilder(FIXTURES, self.design, "hwd_check_t").translate(theorem)
 
     def test_a_design_with_an_array_is_refused_by_name(self) -> None:
-        with self.assertRaisesRegex(AssertionError, "rippleCarry is an array of cells over words"):
+        with self.assertRaisesRegex(AssertionError, "rippleCarry is an array of cells over words; the check of proved "
+                                                    "theorems reads modules of bits, and the round trip is the test"):
             hardware_check.load_design(FIXTURES / "rippleCarry.hw.json", FIXTURES)
+
+    def test_a_design_with_a_wiring_array_or_a_structure_of_arrays_is_refused_by_name(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "shiftLeft is a wiring array over words; the check of proved theorems "
+                                                    "reads modules of bits"):
+            hardware_check.load_design(FIXTURES / "bsStage.hw.json", REPO_ROOT / "files" / "definitions")
+        description = Path(tempfile.mkdtemp(prefix="hardware_check_kinds_")) / "subtractor.hw.json"
+        document = json.loads((FIXTURES / "subtractor.hw.json").read_text(encoding="utf-8"))
+        document["modules"] = [module for module in document["modules"] if module["name"] == "subtractor"]
+        description.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "subtractor is a structure of arrays over words; the check of proved "
+                                                    "theorems reads modules of bits"):
+            hardware_check.load_design(description, REPO_ROOT / "files" / "definitions")
 
     def test_design_reads_ports_and_constant_slots(self) -> None:
         self.assertEqual(self.design["xorGate"].parameters, ("i0", "i1", "a", "b", "c"))
@@ -103,6 +117,48 @@ class TranslationTest(unittest.TestCase):
         theorem = ANCHOR + "(>[a,b,c](andGate[i0,i1,a,b,c])!(>[z](in3[a,z,c,+])!(in3[z,z,z,+]))))"
         with self.assertRaisesRegex(UnsupportedTheorem, "no relation determines"):
             self.translate(theorem)
+
+    def test_an_either_or_is_a_condition(self) -> None:
+        either = ANCHOR + "(>[a,b,c](andGate[i0,i1,a,b,c])!(&!(=[c,i0])!(=[c,i1]))))"
+        self.assertIn("ok = !((!((({31'd0, v_c}) == 32'd0))) && (!((({31'd0, v_c}) == 32'd1))));",
+                      self.translate(either).text)
+        premise = ANCHOR + "(>[a,b,c](andGate[i0,i1,a,b,c])(>[]!(&!(=[c,i0])!(=[c,i1]))(in3[a,b,c,*]))))"
+        self.assertIn("!(!((!((({31'd0, v_c}) == 32'd0))) && (!((({31'd0, v_c}) == 32'd1)))))",
+                      self.translate(premise).text)
+
+    def test_an_either_or_with_a_rule_or_an_existence_is_unsupported(self) -> None:
+        for negated in ("!(&(=[c,i0])(>[z](in3[c,c,z,+])(=[z,c])))", "!(&(=[c,i0])!(>[z](in3[c,c,z,+])!(=[z,c])))"):
+            theorem = ANCHOR + f"(>[a,b,c](andGate[i0,i1,a,b,c]){negated}))"
+            with self.assertRaisesRegex(UnsupportedTheorem, "variables of its own"):
+                self.translate(theorem)
+
+    def test_propositional_statements(self) -> None:
+        for text, wanted in (("(=[a,b])", True), ("!(&!(=[a,b])!(=[a,c]))", True), ("(&(=[a,b])!(=[a,c]))", True),
+                             ("(>[](=[a,b])(=[a,c]))", False), ("!(&(=[a,b])!(>[z](=[a,z])!(=[z,b])))", False)):
+            self.assertEqual(hardware_check.propositional(parse_mpl(text)), wanted, text)
+
+    def test_a_theorem_not_checked_is_counted_and_decides_nothing(self) -> None:
+        def report(*entries: dict, caught: str = "hwd_check_1") -> dict:
+            return {"top": "fullAdder", "theorems": list(entries), "equivalence": {"status": "pass"},
+                    "round_trip": {"passed": True, "lines": []},
+                    "mutants": [{"mutant": "row 0", "caught_by": caught, "reverse_caught": True}]}
+
+        def checked(formal: str, module: str = "fullAdder") -> dict:
+            return {"theorem": f"(>[1]({module}[1])(=[1,1]))", "check": "hwd_check_1", "symbiyosys": {"status": formal},
+                    "icarus": {"status": "pass", "detail": "4 rows"}}
+        unread = {"theorem": "(>[1](fullAdder[1])(=[1,1]))", "status": "unsupported",
+                  "reason": "12 is not determined where it is used"}
+        lines, passed = hardware_check.summary(report(checked("pass"), unread))
+        self.assertTrue(passed)
+        self.assertIn("not checked: 12 is not determined where it is used", lines)
+        self.assertIn("theorems checked: 1 of 2, 1 of them about fullAdder", lines)
+        self.assertFalse(hardware_check.summary(report(checked("fail"), unread))[1])
+        self.assertFalse(hardware_check.summary(report(unread))[1], "a design none of whose theorems was checked passed")
+        # Theorems about its gates alone say nothing about the design's wires, whatever they catch.
+        lines, passed = hardware_check.summary(report(checked("pass", "xorGate"), unread))
+        self.assertIn("theorems checked: 1 of 2, 0 of them about fullAdder", lines)
+        self.assertFalse(passed)
+        self.assertFalse(hardware_check.summary(report(checked("pass"), unread, caught=""))[1])
 
     def test_natural_at_a_hardware_input_is_unsupported(self) -> None:
         theorem = ANCHOR + "(>[a,b,c](in3[i1,i1,a,+])(>[d](andGate[i0,i1,a,b,d])(=[d,d]))))"
@@ -210,6 +266,28 @@ class ExternalToolsTest(unittest.TestCase):
         self.assertIn("reverse compilation: every module comes back as itself", lines)
         self.assertTrue((self.work / "out" / "structure.svg").is_file())
         self.assertTrue((self.work / "out" / "gates.svg").is_file())
+
+    def test_the_structure_drawing_keeps_an_eight_row_table_as_logic(self) -> None:
+        shutil.copyfile(FIXTURES / "muxWord.sv", self.work / "muxWord.sv")
+        views = hardware_check.synthesize(self.work / "muxWord.sv", "muxWord", self.work, SUITE, {"n": 1})
+        structure = json.loads(Path(views["structure_json"]).read_text(encoding="utf-8"))
+        kinds = {cell["type"] for cell in structure["modules"]["muxGate"]["cells"].values()}
+        self.assertFalse({kind for kind in kinds if kind.startswith("$mem")}, kinds)
+        self.assertEqual(hardware_check.YOSYS_PROCESSES, "proc -norom")
+
+    def test_the_formal_jobs_prove_an_eight_row_table(self) -> None:
+        """An eight-row table stays logic in the jobs: as a memory its rows were unknown to the induction step."""
+        design = self.work / "muxWord.sv"
+        shutil.copyfile(FIXTURES / "muxWord.sv", design)
+        holds = self.work / "holds.sv"
+        holds.write_text("module holds (input logic q, input logic a, input logic b);\n    logic c;\n"
+                         "    muxGate gate (.q(q), .a(a), .b(b), .c(c));\n"
+                         "    always_comb assert (c == (q ? b : a));\nendmodule\n", encoding="utf-8")
+        proof = hardware_check.symbiyosys([design, holds], "holds", [], self.work, SUITE, "holds")
+        self.assertEqual(proof.status, "pass", proof.detail)
+        gates = hardware_check.synthesize(design, "muxGate", self.work, SUITE)["gates_verilog"]
+        same = hardware_check.equivalence(design, Path(gates), "muxGate", self.work, SUITE)
+        self.assertEqual(same.status, "pass", same.detail)
 
     def test_a_broken_gate_fails_its_theorem(self) -> None:
         source = (FIXTURES / "fullAdder.sv").read_text(encoding="utf-8")

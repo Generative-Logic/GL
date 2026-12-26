@@ -1,0 +1,15 @@
+(tailInv[N,s,+,*,i0,m,d,n,U,f])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[Ũ](weights[N,s,+,*,i0,i1,i2,m̃,Ũ])(>[d̃](zeroAbove[N,+,i0,d̃,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[](tailInv[N,s,+,*,i0,m̃,d̃,x̃,Ũ,f̃])(tailInv[N,s,+,*,i0,m̃,d̃,ỹ,Ũ,f̃])))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,n,s])	main	(sequence[N,+,i0,m,f])	main	(tailInv[N,s,+,*,i0,m,d,rec,U,f])	main	(weights[N,s,+,*,i0,i1,i2,m,U])	main	(zeroAbove[N,+,i0,d,m,f])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[U](weights[N,s,+,*,i0,i1,i2,m,U])(>[d](zeroAbove[N,+,i0,d,m,f])(>[x,y](in2[x,y,s])(>[](tailInv[N,s,+,*,i0,m,d,x,U,f])(tailInv[N,s,+,*,i0,m,d,y,U,f])))))))	main	theorem
+(tailInv[N,s,+,*,i0,m,d,rec,U,f])	main	implication	(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[Ũ](weights[N,s,+,*,i0,i1,i2,m̃,Ũ])(>[d̃](zeroAbove[N,+,i0,d̃,m̃,f̃])(>[](preorder[N,+,rec,m̃])(tailInv[N,s,+,*,i0,m̃,d̃,rec,Ũ,f̃])))))	main	(preorder[N,+,rec,m])	main	(sequence[N,+,i0,m,f])	main	(weights[N,s,+,*,i0,i1,i2,m,U])	main	(zeroAbove[N,+,i0,d,m,f])	main
+(preorder[N,+,rec,m])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](preorder[N,+,m̃,k̃])(preorder[N,+,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,n,m])	main	(preorder[N,+,rec,n])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,rec,n])	main	disintegration	(&(preorder[N,+,rec,n])!(=[rec,n]))	main
+(&(preorder[N,+,rec,n])!(=[rec,n]))	main	expansion	(strictOrder[N,+,rec,n])	main
+(strictOrder[N,+,rec,n])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(strictOrder[N,+,x̃,ỹ])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[rec,n,s])	main
+(in2[rec,n,s])	main	recursion
+(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[Ũ](weights[N,s,+,*,i0,i1,i2,m̃,Ũ])(>[d̃](zeroAbove[N,+,i0,d̃,m̃,f̃])(>[](preorder[N,+,rec,m̃])(tailInv[N,s,+,*,i0,m̃,d̃,rec,Ũ,f̃])))))	main	recursion
+(preorder[N,+,n,m])	main	task formulation
+(zeroAbove[N,+,i0,d,m,f])	main	task formulation
+(weights[N,s,+,*,i0,i1,i2,m,U])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

@@ -545,6 +545,28 @@ def test_task_formulation_negated_premise_mismatched():
     assert_failure(check_task_formulation, line, [line], state)
 
 
+@register
+def test_task_formulation_positive_contradiction_scope_wrong_seed():
+    """Positive-product contradiction scope `contradiction_(in[a,N])` requires
+    `!(in[a,N])` as its seed, rejecting un-negated `(in[a,N])` and non-compound payloads."""
+    state = make_state_with_binaries(("Peano",))
+    set_chapter_context(state,
+                        thm=("(>[v1](in[v1,N])(in[(s[v1]),N]))",
+                             "single chapter proof", "ref"))
+    line_unnegated = make_proof_line(
+        "(in[a,N])",
+        "main_boundary_contradiction_(in[a,N])",
+        "task formulation",
+    )
+    assert_failure(check_task_formulation, line_unnegated, [line_unnegated], state)
+    line_bad_payload = make_proof_line(
+        "!x",
+        "main_boundary_contradiction_x",
+        "task formulation",
+    )
+    assert_failure(check_task_formulation, line_bad_payload, [line_bad_payload], state)
+
+
 if __name__ == "__main__":
     # Standalone-runnable: only this file's @register side-effects have fired,
     # so run_all_tests() runs ONLY this group's tests.

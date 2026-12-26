@@ -142,7 +142,7 @@ A formal parameter in a GL binary definition. `u_`-prefixed variables are the de
 (>[u_0,u_1](in2[u_0,u_1,u_2])...)
 ```
 
-When `reconstructImplicationFullBind` rebuilds an expression, it binds **all** non-`u_` variables universally in the outer `>[…]`. When `reconstructImplication` rebuilds, it binds only variables occurring multiple times. The `u_` prefix is the marker that decides. See [I-4](30_invariants.md#i-4), [I-5](30_invariants.md#i-5).
+When `reconstructImplicationFullBind` rebuilds an expression, it binds **all** non-`u_` variables universally in the outer `>[…]`. `reconstructImplication` forwards to it: there is one binder rule ([I-4](30_invariants.md#i-4)). The `u_` prefix is the marker that decides. See [I-4](30_invariants.md#i-4), [I-5](30_invariants.md#i-5).
 
 *Seen:* `CoreExpressionConfig::definition` in [`compiler.hpp`](../../GL_Quick_VS/GL_Quick/src/compiler.hpp); implementation at `compiler/implication_builder.hpp` (`reconstructImplication`) and `compiler/implication_builder.hpp` (`reconstructImplicationFullBind`).
 
@@ -178,11 +178,11 @@ Raw `X_copy` is renamed in the processed proof graph by attaching the `_copy` su
 
 ### digit args
 
-For an implication chain, the set of non-anchor arguments that flow into it from outside — its induction variables. Computed by `ScopeTypeResolver::findDigitArgs` ([`logical_block/scope_type_resolver.hpp`](../../GL_Quick_VS/GL_Quick/src/logical_block/scope_type_resolver.hpp)): collect all `(1)`-typed `inputIndices`-selected arguments from every expression in the chain, subtract anchor args, subtract every argument that also occupies a non-input slot (an output, or a slot that is neither input nor output) of a configured expression: an induction variable is always an input ([D-580](40_decisions.md#d-580), which retired D-565's property arguments). Used to decide which bound variables are "inputs" versus "outputs" of the implication — this shapes `multiplyImplication`'s partition choices and the admission map.
+For an implication chain, the set of non-anchor arguments that flow into it from outside — its induction variables. Computed by `ScopeTypeResolver::findDigitArgs` ([`logical_block/scope_type_resolver.hpp`](../../GL_Quick_VS/GL_Quick/src/logical_block/scope_type_resolver.hpp)): collect all `(1)`-typed `inputIndices`-selected arguments from every expression in the chain, subtract anchor args, subtract every argument that also occupies a non-input slot (an output, or a slot that is neither input nor output) of a configured expression: an induction variable is always an input ([D-580](40_decisions.md#d-580), which retired D-565's property arguments). Used to decide which bound variables are "inputs" versus "outputs" of the implication (formerly also shaped `multiplyImplication`'s partition choices, retired in `D-1267`).
 
 ### immutable args
 
-The subset of digit args that are provably not modified by the chain — they propagate from premise to head without being in any output position. Computed by `findImmutableArgs` ([`proof/proof_grid_builder.cpp`](../../GL_Quick_VS/GL_Quick/src/proof/proof_grid_builder.cpp)). Seed = digit args minus the induction variable. Extend through outputs where all inputs are already immutable. Used in induction-step reconstruction.
+The arguments a weak induction hypothesis keeps fixed. Computed by `findImmutableArgs` ([`proof/proof_grid_builder.cpp`](../../GL_Quick_VS/GL_Quick/src/proof/proof_grid_builder.cpp)), [D-1012](40_decisions.md#d-1012), [D-1145](40_decisions.md#d-1145): a value that changes with the induction variable is never fixed. Varying arguments: the induction variable and the free digits (a twin partner); a premise with a varying input makes its outputs vary. Fixed arguments: the digit args that do not vary, extended through outputs where all inputs are already fixed, never to a varying argument. A premise whose configured inputs are all fixed (immutable or anchor arguments) and whose output varies is a conflict: its non-anchor inputs vary too, and the computation repeats. Every other argument is universal in the hypothesis. The verifier's `_find_immutable_args` mirrors the rule.
 
 ### twin premises (twin partner)
 
@@ -303,7 +303,7 @@ A witness that a route-3 commit wrote into an integration instruction, recorded 
 
 ### usefulness test (`main_boundary_is_useful`)
 
-The test of a weak induction step block whose hypothesis head is an operator with a `uniquely_definable` output ([D-521](40_decisions.md#d-521)). The grid build plants the hypothesis premises and the head with a test variable in `main_boundary_is_useful`, a child of the block's `main` ([I-322](30_invariants.md#i-322)). `main`'s rules fire on them there (for row 81 the Peano uniqueness of the successor turns the planted s(rec) = m and the seed s(rec) = n into m = n), and after each standard processing the key, the conjecture premise with the head's operator marked at the output slot, is compared with the head through the scope's classes. A caught step block is switched off at the next barrier (`[STEP-USELESS]` in the run diagnostics log); a test uncaught after the batch's third proof burst is closed. The scope is wiped in both cases.
+The test of a weak induction step block whose hypothesis head is an operator with a `uniquely_definable` output ([D-521](40_decisions.md#d-521)). A second kind ([D-1013](40_decisions.md#d-1013)) takes a hypothesis that has one instance in its block, plants that instance's premises in the same scope and, when the scope becomes contradictory while `main` is not, retires the hypothesis and keeps the block. The grid build plants the hypothesis premises and the head with a test variable in `main_boundary_is_useful`, a child of the block's `main` ([I-322](30_invariants.md#i-322)). `main`'s rules fire on them there (for row 81 the Peano uniqueness of the successor turns the planted s(rec) = m and the seed s(rec) = n into m = n), and after each standard processing the key, the conjecture premise with the head's operator marked at the output slot, is compared with the head through the scope's classes. A caught step block is switched off at the next barrier (`[STEP-USELESS]` in the run diagnostics log); a test uncaught after the batch's third proof burst is closed. The scope is wiped in both cases.
 
 ### test variable (`test_level_<level>_<serial>`)
 
@@ -358,7 +358,7 @@ OR-integration premise row. Records that in an `_orint_` subproof targeting disj
 
 ### multiplied from
 
-A theorem produced by `multiplyImplication`: a parent theorem with some of its `(1)`-typed bound variables identified (equalised) according to a Bell partition. Each partition of the bound-variable set becomes one "multiplied" copy; a merged class keeps its outermost binder, so the copy binds each name once along each scope chain. The verifier checker is `check_equalize_variable` at [`verifier.py`](../../python/verifier.py) — the function name reflects the underlying algorithm. Historically a redundant `equalize variable` registry alias also pointed at the same function but was never emitted; it was removed from `TAG_CHECKERS` so the registry now has one entry per unique tag.
+A theorem historically produced by `multiplyImplication` (retired in `D-1267`): a parent theorem with some of its `(1)`-typed bound variables identified (equalised) according to a Bell partition. Each partition of the bound-variable set becomes one "multiplied" copy; a merged class keeps its outermost binder, so the copy binds each name once along each scope chain. The verifier checker is `check_equalize_variable` at [`verifier.py`](../../python/verifier.py) — the function name reflects the underlying algorithm. Historically a redundant `equalize variable` registry alias also pointed at the same function but was never emitted; it was removed from `TAG_CHECKERS` so the registry now has one entry per unique tag.
 
 ### externally provided theorem
 
@@ -396,7 +396,7 @@ Metadata struct for an expression at the definition level. Fields: `category` (`
 
 ### LocalMemoryValue
 
-Removed, with `HashMemory::encodedMap` that held it ([D-904](40_decisions.md#d-904)). Its layout survives as the **rule data blob** of a join rule record (`JoinRuleRecord`, [`memory_infra/join_rule_store.hpp`](../../GL_Quick_VS/GL_Quick/src/memory_infra/join_rule_store.hpp)): written by `serializeLmvIdsBlob` through `appendJoinRule`, read by `LmvBlobView` ([`memory.hpp`](../../GL_Quick_VS/GL_Quick/src/memory.hpp)) in the join firing and the finalize. Fields: `valueId` (normalised conclusion template), `levels` (the rule's installation level set, ascending-unique — see [`levels`](#levels); for rules arriving through mail it MUST be empty per [I-51](30_invariants.md#i-51)), `originalImplicationId`, `justification`, `keyIds`, `remainingArgIds`, `validityId`, and the flags `isMarker`, `productOfDisintegration`, `disintegrationAllowed`, `ordisOnly`, `subsetExclusion`, `ordis2Demand`.
+Removed, with `HashMemory::encodedMap` that held it ([D-904](40_decisions.md#d-904)). Its layout survives as the **rule data blob** of a join rule record (`JoinRuleRecord`, [`memory_infra/join_rule_store.hpp`](../../GL_Quick_VS/GL_Quick/src/memory_infra/join_rule_store.hpp)): written by `serializeLmvIdsBlob` through `appendJoinRule`, read by `LmvBlobView` ([`memory.hpp`](../../GL_Quick_VS/GL_Quick/src/memory.hpp)) in the join firing and the finalize. Fields: `valueId` (normalised conclusion template), `levels` (the rule's installation level set, ascending-unique — see [`levels`](#levels); for rules arriving through mail it MUST be empty per [I-51](30_invariants.md#i-51)), `originalImplicationId`, `justification`, `keyIds`, `remainingArgIds`, `validityId`, and the flags `isMarker`, `productOfDisintegration`, `disintegrationAllowed`, `subsetExclusion`, `ordis2Demand` (`ordisOnly` retired on Exp 1).
 
 ### Mail
 
@@ -414,7 +414,7 @@ The pull-model cross-LB mail carrier — a heap `std::` struct on `Prover` ([`ma
 
 ### InternalMail (retired 2026-05-07 — merged into Mail)
 
-`InternalMail` was a separate struct on `Memory` (alongside `Mail mailIn`/`mailOut`) used as the per-LB integration-side revival inbox. Its `statements` was a `set<tuple<string, levels, validityName>>` carrying scope per element. As of 2026-05-07 ([D-53](40_decisions.md#d-53) unification, renumbered from main's D-46), the channel uses the same `Mail` struct as the routing channels — `Memory::sameIterationInternalMail` is now type `Mail` with `statements` element type `pair<ExpressionWithValidity, levels>`, and `struct InternalMail` has been deleted. The variable name `sameIterationInternalMail` and the function name `emitIntegrationRevivalToInternalMailIn` survive. See [`Mail`](#mail), [D-19](40_decisions.md#d-19), [D-53](40_decisions.md#d-53), [I-21](30_invariants.md#i-21).
+`InternalMail` was a separate struct on `Memory` (alongside `Mail mailIn`/`mailOut`) used as the per-LB integration-side revival inbox. Its `statements` was a `set<tuple<string, levels, validityName>>` carrying scope per element. As of 2026-05-07 ([D-53](40_decisions.md#d-53) unification, renumbered from main's D-46), the channel uses the same `Mail` struct as the routing channels — `Memory::sameIterationInternalMail` is now type `Mail` with `statements` element type `pair<ExpressionWithValidity, levels>`, and `struct InternalMail` has been deleted. The variable name `sameIterationInternalMail` survives (`emitIntegrationRevivalToInternalMailIn` retired with its direct mail emitters on Exp 1). See [`Mail`](#mail), [D-19](40_decisions.md#d-19), [D-53](40_decisions.md#d-53), [I-21](30_invariants.md#i-21).
 
 ### parent / child hierarchy
 
@@ -434,7 +434,7 @@ The hierarchy structure determines what can be escalated where — a conclusion 
 
 The per-LB index of rule chains, premise patterns, owners and admission state; one instance per LB, the overall memory (`overallHashMemory`). The local, local delta and working instances are removed: the block's rule pools are bits of its join rule records (see [Rule pool](#rule-pool)), and the local and the new local pool keep their premise patterns in two `LbMemory` indexes (`localPremisePatterns`, `localDeltaPremisePatterns`). Defined at [`memory_infra/hash_memory.hpp`](../../GL_Quick_VS/GL_Quick/src/memory_infra/hash_memory.hpp). Main parts:
 
-- `originals`, `premisePatterns` — the chains and premise patterns of the installed rules with their owners (the whole-key and subkey indexes and the copy-owner map are removed, [D-904](40_decisions.md#d-904); a copy's owning rule rides its join records, `JoinRuleRecord::ruleOwner`; a copy above the premise bound without a head record keeps it on an owner-only record, `JoinRuleStore::appendOwnerOnly`).
+- `originals`, `premisePatterns` — the chains and premise patterns of the installed rules with their owners (the whole-key and subkey indexes and the copy-owner map are removed, [D-904](40_decisions.md#d-904); a copy's owning rule rides its join records, `JoinRuleRecord::ruleOwner`; every copy has its head record, [D-1034](40_decisions.md#d-1034)).
 - `admissionMap` — bookkeeping for Pass B output-slot admission; populated by [`updateAdmissionMap`](#updateadmissionmap).
 - `rejectedMap` — expressions that have been rejected for admission (pruning lookahead).
 
@@ -539,7 +539,7 @@ An OR statement that is an instance of a typed OR theorem: the head of a registe
 
 ### gated OR copy
 
-A copy of an anchored OR-headed theorem rule that holds a fact premise (`a ≤ b ⇒ orX`, Euclid's lemma `prime(p), a·b = c, p ∣ c ⇒ or33`) and that the demand-built criterion leaves eager: one copy per disjunct, the rule with the disjunct's complement as an extra premise (the gate). The copies are written into hash memory in the rule's place, so the rule's instance is built only where a fact refutes a disjunct; a case demand of the induction hypothesis for a disjunct builds it too. A copy's firing is recorded as the original rule's firing, without the gate. See [D-728](40_decisions.md#d-728), [D-729](40_decisions.md#d-729), [I-382](30_invariants.md#i-382).
+A copy of an anchored OR-headed theorem rule that holds a fact premise (`a ≤ b ⇒ orX`, Euclid's lemma `prime(p), a·b = c, p ∣ c ⇒ or33`) and that the demand-built criterion leaves eager: one copy per disjunct, the rule with the disjunct's complement as an extra premise (the gate). The copies are written into hash memory in the rule's place, so the rule's instance is built only where a fact refutes a disjunct; a case demand of the induction hypothesis for a disjunct builds it too, and `IntegrationProcessor::wakeGoalDemandedParkedOrs` (`D-1268`) also builds held `GatedOrCopyRegistry` instances directly via `RejectedSourceReplay::buildGatedOrCaseInstancesForHeld` when an open-goal rule needs an unparked disjunct (filing `admissionMapOrdis2` only when an instance is emitted). A copy's firing is recorded as the original rule's firing, without the gate. See [D-728](40_decisions.md#d-728), [D-729](40_decisions.md#d-729), [I-382](30_invariants.md#i-382).
 
 ### strong-step copy
 
@@ -563,13 +563,7 @@ A scope `<parent>_boundary_integration_<names>` that holds the witnesses one can
 
 ### `RejectedMapIntegrationValue`
 
-Value struct for `rejectedMapIntegration`. Fields:
-
-- `concreteConstituent` — body element with `u_` stripped, `int_` arg intact (marker position holds the rejected `int_` var).
-- `siblings` — all other body elements of the same compound (including `(in[…])` typing), concrete form.
-- `compoundExpression` — original compound for level derivation and origin provenance.
-
-No `iteration` field — `int_` mint uses `level + startInt` only (`memory.hpp`); iteration is an `it_`-only concept.
+Type alias of `RejectedMapValue` (`memory_infra/hash_memory.hpp`), retired as a distinct struct in `D-1269`. Retains the same cold-blob layout and read/write helpers (`insertRejectedIdsBlobIfNew<true>`, `snapshotRejectedRun`, `rejectedIntegrationRecordsAt`) while preserving compatibility aliases for `infra/hashburst_dump_reader.cpp`.
 
 ### `updateRejectedMap`
 
@@ -581,7 +575,7 @@ Defined at [`logical_block/rejected_source_memory.hpp`](../../GL_Quick_VS/GL_Qui
 
 ### `revisitRejected2`
 
-Defined at [`logical_block/rejected_source_replay.cpp`](../../GL_Quick_VS/GL_Quick/src/logical_block/rejected_source_replay.cpp), `RejectedSourceReplay::revisitRejected2`. Algebra-side revival entry point — called after an admission-map insert to re-process rejected entries at that marker key. Two paths: the exact-scope cohort is snapshotted, erased and mailed on `sameIterationInternalMail` at the key's scope (the `equality1`-door revival; no `addExprToMemoryBlock` call — mail-only since D-19's discipline reached both sides); then every cohort parked at a strict ancestor of the key's scope is released into the key's scope and kept (`releaseAncestorRejected2`, `D-341`). Does not consume the admission key ([I-200](30_invariants.md#i-200)). Cyclic (can re-enter via `updateRejectedMap`).
+Defined at [`logical_block/rejected_source_replay.cpp`](../../GL_Quick_VS/GL_Quick/src/logical_block/rejected_source_replay.cpp), `RejectedSourceReplay::revisitRejected2`. Algebra-side revival entry point — called after an admission-map insert to re-process rejected entries at that marker key, by every writer of an algebra single-marker key ([I-416](30_invariants.md#i-416)). Two paths: the exact-scope cohort is snapshotted, erased and mailed on `sameIterationInternalMail` at the key's scope (the `equality1`-door revival; no `addExprToMemoryBlock` call — mail-only since D-19's discipline reached both sides); then every cohort parked at a strict ancestor of the key's scope is released into the key's scope and kept (`releaseAncestorRejectedImpl<false>`, `D-341`). Does not consume the admission key ([I-200](30_invariants.md#i-200)). Cyclic (can re-enter via `updateRejectedMap`).
 
 ### `revisitRejectedIntegration2`
 
@@ -597,7 +591,7 @@ Removed ([D-904](40_decisions.md#d-904)). It was a monotonically growing set of 
 
 ### `allMappingsAna`
 
-`std::map<std::pair<int,int>, std::vector<std::vector<int>>>` in `Prover`. Precomputed permutation tables keyed by `(numberOfIndicesToSubstitute, sizeOfEqClass)` — for `(k, n)` contains all `k`-length sequences over `{0..n-1}` (with repetition). Used by both `applyEquivalenceClass` and `applyEquivalenceClassToRejectedMapIntegration` to enumerate all ways to substitute class args into the positions they occupy in a target expression. Bounded by `parameters.sizeAllPermutationsAna` (default 7).
+`std::map<int64_t, std::vector<std::vector<int>>>` in `Prover`, the pair key packed by `packInt32Pair`. Precomputed permutation tables keyed by `(numberOfIndicesToSubstitute, sizeOfEqClass)` — for `(k, n)` contains all `k`-length sequences over `{0..n-1}` (with repetition). Used by both `applyEquivalenceClass` and `applyEquivalenceClassToRejectedMapIntegration` to enumerate all ways to substitute class args into the positions they occupy in a target expression. Bounded by `parameters.maxSizeDefSetMapping` and `parameters.maxSizeTargetSetMapping` (`ProverInitialization::generateAllMappings`).
 
 ### `isAdmitted`
 
@@ -609,7 +603,8 @@ Defined at [`logical_block/admission_policy.hpp`](../../GL_Quick_VS/GL_Quick/src
 
 - The expression's head name is in `CompiledDefinitionRegistry::operatorNames`.
 - `cfg.inputIndices.size == 1` — single-input operators only.
-- The lone input-arg position holds the variable.
+- The lone input-argument position holds the variable.
+- Every operator parameter (arguments outside the input and output slots) is a number (`isNumberArgument`, [D-471](40_decisions.md#d-471)), and every configured output argument has `extractMaxIterationNumber < 1` ([D-1146](40_decisions.md#d-1146)).
 - Standard guards (max iteration number, max secondary variables) pass.
 
 **The single-input gate is the guardrail against RT explosion.** Widening to multi-input operators broke Gauss summation. See [I-6](30_invariants.md#i-6).
@@ -620,7 +615,7 @@ Defined at [`logical_block/admission_memory.hpp`](../../GL_Quick_VS/GL_Quick/src
 
 ### `reconstructImplication`
 
-Defined at [`compiler/implication_builder.hpp`](../../GL_Quick_VS/GL_Quick/src/compiler/implication_builder.hpp), `ImplicationBuilder::reconstructImplication`. Rebuilds an implication from a chain + head. Binds **only** variables appearing more than once across chain+head in `>[...]`. Skips `u_`-prefixed variables. Used for theorem-level reconstruction (`addTheoremToMemory`, `updateGlobalSingleChapter`, back-reformulation).
+Defined at [`compiler/implication_builder.hpp`](../../GL_Quick_VS/GL_Quick/src/compiler/implication_builder.hpp), `ImplicationBuilder::reconstructImplication`. Rebuilds an implication from a chain + head. A thin forwarder to `reconstructImplicationFullBind` ([I-4](30_invariants.md#i-4)): it binds **every** variable that is not `u_`-prefixed at the first premise that holds it. Used for theorem-level reconstruction (`addTheoremToMemory`, `updateGlobalSingleChapter`, back-reformulation).
 
 ### `reconstructImplicationFullBind`
 
@@ -758,7 +753,7 @@ Proof by contradiction: under an assumption of the opposite of the conclusion, d
 
 ### contradiction-scope demand
 
-The demand an open negated-compound contradiction scope makes for its own contradiction ([D-560](40_decisions.md#d-560)). For a fact the scope sees, a rule whose head is the fact's negation and whose premises the head match binds completely is a candidate; when its one unknown premise is an and compound whose gate holds at the scope itself, the compound is integrated at the scope, the rule can fire, and the scope closes on the contradiction. Candidates waiting for a premise or a gate element park in `rejectedMapSubproof` (category `contradiction_demand`). Drained once per step by `ContradictionDemand::drainContradictionDemands`; registry `LbMemory::contradictionScopes`, derived fact index `ContradictionFactIndex`, chain floor `HashMemory::contradictionChainMark`. The scope also sees the facts of an `_if_` scope of itself or of an ancestor (experiment [D-732](40_decisions.md#d-732)).
+The demand an open contradiction scope (a negated compound's reductio, or a step block's step-head scope, [D-1014](40_decisions.md#d-1014)) makes for its own contradiction ([D-560](40_decisions.md#d-560)). For a fact the scope sees, a rule whose head is the fact's negation and whose premises the head match binds completely is a candidate; when its one unknown premise is an and compound whose gate holds at the scope itself, the compound is integrated at the scope, the rule can fire, and the scope closes on the contradiction. Candidates waiting for a premise or a gate element park in `rejectedMapSubproof` (category `contradiction_demand`). Drained once per step by `ContradictionDemand::drainContradictionDemands`; registry `LbMemory::contradictionScopes`, derived fact index `ContradictionFactIndex`, chain floor `HashMemory::contradictionChainMark`. The scope also sees the facts of an `_if_` scope of itself or of an ancestor (experiment [D-732](40_decisions.md#d-732)).
 
 ### vacuous truth
 
@@ -766,7 +761,7 @@ The premise chain leading to an implication is shown to be self-contradictory; t
 
 ### `reactToHypo`
 
-Defined at [`logical_block/logic_block_operations.cpp`](../../GL_Quick_VS/GL_Quick/src/logical_block/logic_block_operations.cpp), `LogicBlockOperations::reactToHypo`. Handles hypothetical-disintegration variable copy tag path (scopes marked with `_hypo_` payloads). Subsumed by the `variable copy` tag path in the processed proof graph.
+*(Retired in [`D-1268`](40_decisions.md#d-1268).)* Previously `LogicBlockOperations::reactToHypo` handled the hypothetical-disintegration variable copy tag path (scopes marked with `_hypo_` payloads); deleted together with the dead hypothetical-scope pipeline.
 
 ---
 
@@ -774,7 +769,7 @@ Defined at [`logical_block/logic_block_operations.cpp`](../../GL_Quick_VS/GL_Qui
 
 ### EquivalenceClass
 
-Struct for an equality grouping. Fields: `variables` (set), `equalityLevelsMap` (var-set → levels), `equalityOriginMap`. Defined at [`memory.hpp`](../../GL_Quick_VS/GL_Quick/src/memory.hpp). Stored per-validity in `Memory::equivalenceClassesMap`.
+Struct for an equality grouping. Fields: `memberIds`, `intEqualityLevelsMap` (per-pair admission levels). `equalityOriginMap` was retired in `D-1267`; equality origins live solely in `Memory::exprOriginMap`. Defined at [`memory.hpp`](../../GL_Quick_VS/GL_Quick/src/memory.hpp). Stored per-validity in `Memory::equivalenceClassesMap`.
 
 ### negated equality
 
@@ -864,9 +859,9 @@ Forward reachability from premises + surviving theorems, on a single `Compressor
 
 One per theorem. Fields: `originalTheorem`, `head`, `premises`, `graph`. The `graph` is an adjacency map derived from `exprOriginMap` during Phase 1.
 
-### `multiplyImplication` (partition-based equalization)
+### `multiplyImplication` (retired — partition-based equalization)
 
-Not part of the compressor — but conceptually adjacent because it also produces multiple variant theorems. Defined at [`inference/implication_multiplier.cpp`](../../GL_Quick_VS/GL_Quick/src/inference/implication_multiplier.cpp), `ImplicationMultiplier::multiplyImplication`. Generates Bell partitions of `(1)`-typed bound variables. Each partition = one equalisation copy where groups of variables are set equal simultaneously. Enables cross-expression equalisation (e.g., vars linked transitively through shared expressions). Callers: `addToHashMemory`.
+Retired in `D-1267` (`inference/implication_multiplier.cpp` deleted). Previously generated Bell partitions of `(1)`-typed bound variables during rule installation.
 
 ---
 
@@ -894,7 +889,7 @@ C++ prover parameter that bypasses the CE filter for the incubator run (since th
 
 A **definition projection** is a processed proof step extracting a constituent through positive conjunction definitions from one explicit fact in the same namespace. Its certificate retains the exact projection path; bound names may differ, but free arguments remain exact. See [definition projection](20_core_concepts/08_proof_tags.md#definition-projection).
 
-37 unique tags dispatched by `TAG_CHECKERS` in [`verifier.py`](../../python/verifier.py); registry has one entry per tag (the historical `equalize variable` alias was removed). Full details in [`20_core_concepts/08_proof_tags.md`](20_core_concepts/08_proof_tags.md) and [`10_pipeline/08_verifier.md`](10_pipeline/08_verifier.md).
+40 unique tags dispatched by `TAG_CHECKERS` in [`verifier.py`](../../python/verifier.py); registry has one entry per tag (the historical `equalize variable` alias was removed). Full details in [`20_core_concepts/08_proof_tags.md`](20_core_concepts/08_proof_tags.md) and [`10_pipeline/08_verifier.md`](10_pipeline/08_verifier.md).
 
 Sorted alphabetically for quick lookup:
 
@@ -908,6 +903,7 @@ Sorted alphabetically for quick lookup:
 | `disintegration` | `check_disintegration` | Compound split into its elements. |
 | `equality1` | `check_equality1` | Argument substitution via `(=[a,b])`. |
 | `equality2` | `check_equality2` | Transitivity of equality. |
+| `equality contraposition` | `check_equality_contraposition` | From two opposite-polarity flat atoms differing at one argument slot, derives `!(=[a,b])`. |
 | `expansion` | `check_expansion` | Rewrite a named expression into its compiled-structure form. |
 | `expansion for integration` | `check_expansion_for_integration` | Mirror of `expansion` on the integration side. |
 | `helper formulation` | `check_helper_formulation` | A guarded helper read off a conjunction's definition; cites nothing. |
@@ -968,17 +964,17 @@ The batches a batch builds on: its root path without itself (`run_tree.precursor
 
 ### section (of a proof book), tree book
 
-A run's proof book has one section per batch of its kind, in tree order, and one chapter numbering across the run's tree; the index opens with the run's tree, whose nodes open the sections (`tree_books`). A batch's section is drawn once, from the first branch in tree order that holds it, and is identical in every branch's graph that holds it. A branch is in the books only while it is up to date: its batches built on the current builds of the batches above them and its view processed from them. See [`10_pipeline/07_html_export.md`](10_pipeline/07_html_export.md#tree-books).
+Each up-to-date branch tip `<tip>` in a run receives its own self-contained proof book under `files/runs/<run>/books/<tip>/` (and optional `books/<tip>/incubator/`), with one section per batch along that branch's root-to-tip path and contiguous 0-based chapter numbering across that branch (`tree_books.book_plan`); a branch's index opens with a sibling-book navigation bar and the clickable run tree SVG (`tree_books.tree_figure`), alongside the unified Proof Library page at `files/runs/<run>/books/index.html` (`tree_books.write_library`). A branch is in the books only while it is up to date: its batches built on the current builds of the batches above them and its view processed from them. Sections shared across branches remain identical in each branch's processed graph (`batch_sections.json`, asserted). Optional `book_title` belongs only to a branch tip in `run.json`. See [`10_pipeline/07_html_export.md`](10_pipeline/07_html_export.md#tree-books).
 
 ### tip, branch
 
-A tip is a batch without children; its branch is its root path (`run_tree.tips`, `run_tree.root_path`). A full run finishes every branch; `main.py --branch <tip>` runs one alone; the shortcut runs the last batches of one branch again, as many as its tip's `shortcut_batches` says. The run's two books show every branch that is up to date, a section per batch (see *section*).
+A tip is a batch without children; its branch is its root path (`run_tree.tips`, `run_tree.root_path`), and only a tip may hold `shortcut_batches` or `book_title`. A full run finishes every branch; `main.py --branch <tip>` runs one alone; the shortcut runs the last batches of one branch again, as many as its tip's `shortcut_batches` says. The run's per-branch books and Proof Library show every branch that is up to date, a section per batch along each branch path (see *section*).
 
 ---
 
 ## Pipeline artefacts
 
-A run's files lie in `files/runs/<run>/`: the run file and `configs/`; every batch's own outputs in its subfolder, written `<batch>/` below (`files/runs/<run>/<batch>/`, with its build record `batch.json`); the view of each branch, written `<view>/` (`files/runs/<run>/proof_graphs/<tip>/`, `<tip>` the branch's tip, ENT1 for run main's), which joins the outputs of the branch's batches as one folder and holds the same folders for the branch as a whole; and the two books `full_proof_graph/` and `incubator/full_proof_graph/`, which show one branch ([D-799](40_decisions.md#d-799), [D-798](40_decisions.md#d-798)).
+A run's files lie in `files/runs/<run>/`: the run file and `configs/`; every batch's own outputs in its subfolder, written `<batch>/` below (`files/runs/<run>/<batch>/`, with its build record `batch.json`); the view of each branch, written `<view>/` (`files/runs/<run>/proof_graphs/<tip>/`, `<tip>` the branch's tip — `ENT2`, `HWD3`, and `FTAD` for run `main`), which joins the outputs of the branch's batches as one folder and holds the same folders for the branch as a whole; and the self-contained per-branch proof books under `books/<tip>/` (`books/<tip>/incubator/` for incubators and `books/<tip>/lean_export/` for each branch's Lean export) plus `books/index.html` ([D-1060](40_decisions.md#d-1060), [D-799](40_decisions.md#d-799), [D-798](40_decisions.md#d-798)).
 
 ### `files/definitions/*.mpl`
 
@@ -1069,9 +1065,9 @@ expression \t namespace \t tag \t [ref_expression \t ref_namespace \t ...]
 
 Authoritative theorem registry for verifier. Three columns: `expression`, `method`, `reference`. Live methods are `single chapter proof`, `induction`, `reformulated statement`, `incubator back reformulation`, `or theorem`, `or elimination`, `proved not broadcast`, and the debug-only `debug`. Reference is `-1` for `single chapter proof`, the induction variable for `induction`, and the source-theorem expression for the derived chapter kinds.
 
-### `files/runs/main/full_proof_graph/*.html`
+### `files/runs/main/books/<tip>/*.html` (`books/index.html`)
 
-Generated HTML proof-graph export. `index.html` (chapter list), `tags.html` (tag legend), `chapter<N>.html` (one per theorem, N its position in the theorem list; an induction theorem's three processed chapters share one page, [D-591](40_decisions.md#d-591)).
+Generated per-branch HTML proof-graph export and Proof Library (`D-1060`). Each branch tip `<tip>` (`ENT2`, `HWD3`, `FTAD` for run `main`) gets `books/<tip>/index.html`, `tags.html`, contiguous 0-based `chapter<N>.html` pages (`N` its position along that branch's theorem list; an induction theorem's three processed chapters share one page, [D-591](40_decisions.md#d-591)), optional `books/<tip>/incubator/`, and its Lean 4 export in `books/<tip>/lean_export/`, while `books/index.html` links every up-to-date branch.
 
 ### zoom in
 

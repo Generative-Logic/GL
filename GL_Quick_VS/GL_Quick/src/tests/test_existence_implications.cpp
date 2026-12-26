@@ -10,13 +10,18 @@
 ///        existence disintegrates into, `left -> !right` and
 ///        `right -> !left`, stored as `(implication<N>[u_…])` instances on
 ///        the existence's registry entry, compiled at the existence's mint,
-///        round-tripped through the GL binary, and completed at the seam
-///        for an existence loaded without the field.
+///        round-tripped through the GL binary, and compiled right after the
+///        replacement for an existence whose numbered element it renamed to
+///        a public name, in a batch compile and after a load.
 
 #include "../compiler/compact_expression_syntax.hpp"
 #include "../memory.hpp"
+#include <cassert>
 #include <cstddef>
+#include <optional>
+#include <set>
 #include <utility>
+#include "demand_built_rule_registry_fixture.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "disintegration_processor_fixture.hpp"
@@ -136,6 +141,60 @@ TEST(contraposition, primeseq_definition_prepares_no_reversal) {
     ASSERT_TRUE(entity.contrapositives.empty());
 }
 
+TEST(contraposition, excludes_self_reversing_implication_only) {
+    const gl::LogicalEntity relEmpty("implication",
+        {"(in2[1,2,u_1])", "!(in2[1,2,u_1])"}, "(emptyRelation[u_1])", 1);
+    ASSERT_TRUE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(relEmpty));
+
+    const gl::LogicalEntity negatedPremise("implication",
+        {"!(in2[1,2,u_1])", "(in2[1,2,u_1])"}, "(implication91[u_1])", 1);
+    ASSERT_TRUE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(negatedPremise));
+
+    const gl::LogicalEntity unaryEmpty("implication",
+        {"(in[1,u_1])", "!(in[1,u_1])"}, "(empty[u_1])", 1);
+    ASSERT_TRUE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(unaryEmpty));
+
+    auto candidate = relEmpty;
+    candidate.elements[1] = "(in2[1,2,u_1])";
+    ASSERT_FALSE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(candidate));
+
+    candidate = relEmpty;
+    candidate.elements[1] = "!(in2[2,1,u_1])";
+    ASSERT_FALSE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(candidate));
+
+    candidate = relEmpty;
+    candidate.elements[1] = "!(in[1,u_2])";
+    ASSERT_FALSE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(candidate));
+
+    candidate = relEmpty;
+    candidate.category = "and";
+    ASSERT_FALSE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(candidate));
+
+    candidate = relEmpty;
+    candidate.elements = {"(in2[1,2,u_1])", "(in[1,u_1])", "!(in2[1,2,u_1])"};
+    ASSERT_FALSE(gl::SupportingRuleCompiler::isContrapositionSelfReversal(candidate));
+}
+
+TEST(contraposition, self_reversing_public_definition_prepares_no_reversal) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::CompiledDefinitionFixture::expressionsFromConfig(ea.definitions).insert("emptyRelationTest");
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["emptyRelationTest"] =
+        gl::LogicalEntity("implication", {"(in2[1,2,u_1])", "!(in2[1,2,u_1])"}, "(emptyRelationTest[u_1])", 1);
+    ea.supportingRuleCompiler.compileContrapositionFamilies();
+    const auto& publicEntity = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at("emptyRelationTest");
+    ASSERT_EQ(publicEntity.category, std::string("implication"));
+    ASSERT_TRUE(publicEntity.contrapositionPrepared);
+    ASSERT_TRUE(publicEntity.contrapositives.empty());
+
+    const std::string anon = ea.structuralCompiler.compileExpression("(>[x,y,z](in3[x,y,z,X])!(in3[x,y,z,X]))");
+    const std::string anonCore = gl::extractExpressionUniversalSpan(gl::StrSpan(anon)).toStdString();
+    ea.supportingRuleCompiler.compileContrapositionFamilies();
+    const auto& anonEntity = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at(anonCore);
+    ASSERT_EQ(anonEntity.category, std::string("implication"));
+    ASSERT_TRUE(anonEntity.contrapositionPrepared);
+    ASSERT_TRUE(anonEntity.contrapositives.empty());
+}
+
 TEST(status_gate, configured_implication_definition_is_a_rule_carrier) {
     gl::tests::ProverFixture ea(std::string("FTA"));
     ASSERT_TRUE(ea.statementMemory.isConfiguredImplicationCarrier(gl::StrSpan("(primeseq[1,4,5,6,7,9])")));
@@ -184,6 +243,7 @@ TEST(contraposition, fxy_domain_group_and_hypothetical_publication_boundary) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     ea.supportingRuleCompiler.compileContrapositionFamilies();
     const auto& owner = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at("fXY");
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     bool groupedDomain = false;
     for (const auto& row : owner.contrapositives)
         groupedDomain = groupedDomain || row.sources.size() == 2;
@@ -272,6 +332,7 @@ TEST(existence_implications, count_formula_named_elements_only) {
         {"(in[u_1,u_2])", "(in[u_1,u_3])"}, "(and2[u_1,u_2,u_3])", 3);
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["existence17"] = gl::LogicalEntity("existence",
         {"(in[w1,u_1])", "(in2[w1,u_2,u_3])"}, "(existence17[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const gl::LogicalEntity numbered("existence",
         {"(in[w1,u_1])", "(and2[w1,u_2,u_3])"}, "(existence91[u_1,u_2,u_3])", 3);
     ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(numbered), 0);
@@ -283,6 +344,23 @@ TEST(existence_implications, count_formula_named_elements_only) {
     const gl::LogicalEntity three("existence",
         {"(in[w1,u_1])", "(in[w1,u_2])", "(in[w1,u_3])"}, "(existence94[u_1,u_2,u_3])", 3);
     ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(three), 0);
+
+    // Direct twin coverage for StaticLogicalEntity overload.
+    auto& exprs = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions);
+    exprs["existence90"] = named;
+    exprs["existence91"] = numbered;
+    exprs["existence92"] = nested;
+    exprs["existence93"] = one;
+    exprs["existence94"] = three;
+    ea.definitions.markStaticImageDirty();
+    ea.definitions.syncStaticImage();
+    for (const char* name : { "existence90", "existence91", "existence92", "existence93", "existence94" }) {
+        const gl::LogicalEntity* hostLe = ea.definitions.compiledEntity(gl::StrSpan(name));
+        const gl::StaticLogicalEntity* staticLe = ea.definitions.staticImage().compiledEntity(gl::StrSpan(name));
+        ASSERT_TRUE(hostLe != nullptr && staticLe != nullptr);
+        ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*staticLe),
+                  ea.existenceRuleCompiler.existenceImplicationCount(*hostLe));
+    }
 }
 
 TEST(existence_implications, negated_typed_existence_expands_body_direction_only) {
@@ -292,6 +370,7 @@ TEST(existence_implications, negated_typed_existence_expands_body_direction_only
     // becomes the one product statement and the one rule.
     gl::tests::ProverFixture ea(std::string("Peano"));
     const std::string name = mintExistence(ea, "!(>[x](in[x,a])!(in2[b,x,c]))");
+    ea.definitions.syncStaticImage();
     const gl::LogicalEntity* le = ea.definitions.compiledEntity(gl::StrSpan(name));
     ASSERT_TRUE(le != nullptr);
     ASSERT_EQ(static_cast<int>(le->implications.size()), 2);
@@ -361,6 +440,51 @@ TEST(existence_implications, nested_negated_existence_is_a_stored_statement_only
         gl::StrSpan(inst), gl::StrSpan("main", 4)) != nullptr);
     ASSERT_EQ(((ea.body).intEncodedStatements).size(), rowsBefore + 1);
     ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), rulesBefore);
+}
+
+namespace {
+
+    /// @brief Mint an existence over two named predicates of which one does
+    ///        not hold the witness, and check that it compiles to an entity
+    ///        with two elements, a formula count of 0 and no compacts, also
+    ///        after the closure seam.
+    void expectWitnessMissingFromOneElement(const std::string& text) {
+        gl::tests::ProverFixture ea(std::string("Peano"));
+        const std::string name = mintExistence(ea, text);
+        const gl::LogicalEntity* le = ea.definitions.compiledEntity(gl::StrSpan(name));
+        ASSERT_TRUE(le != nullptr);
+        ASSERT_TRUE(le->category == "existence");
+        ASSERT_EQ(static_cast<int>(le->elements.size()), 2);
+        ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*le), 0);
+        ASSERT_TRUE(le->implications.empty());
+        ea.orRuleCompiler.preMintReducedOrs();
+        ASSERT_TRUE(ea.definitions.compiledEntity(gl::StrSpan(name))->implications.empty());
+    }
+
+} // namespace
+
+TEST(existence_implications, witness_in_first_element_only_has_no_rules) {
+    // The shape of `!(>[j](in2[j,k,s])!(shifter[...]))`: the rule
+    // right -> !left would bind nothing, so the existence gets no rules
+    // instead of stopping the compile in renameLastRemoved.
+    expectWitnessMissingFromOneElement("!(>[x](in[x,a])!(in2[b,c,d]))");
+}
+
+TEST(existence_implications, witness_in_second_element_only_has_no_rules) {
+    // The mirror shape: the rule left -> !right would bind nothing.
+    expectWitnessMissingFromOneElement("!(>[x](in[a,b])!(in2[b,x,c]))");
+}
+
+TEST(existence_implications, witness_in_both_elements_keeps_two_rules) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string name = mintExistence(ea, "!(>[j](in2[j,k,s])!(in3[j,k,n,p]))");
+    const gl::LogicalEntity* le = ea.definitions.compiledEntity(gl::StrSpan(name));
+    ASSERT_TRUE(le != nullptr);
+    ASSERT_TRUE(le->category == "existence");
+    ASSERT_EQ(static_cast<int>(le->elements.size()), 2);
+    ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*le), 2);
+    ASSERT_EQ(static_cast<int>(le->implications.size()), 2);
+    ASSERT_TRUE(le->implications[0] != le->implications[1]);
 }
 
 TEST(existence_implications, compacts_compiled_at_mint_expand_to_todays_rules) {
@@ -483,6 +607,342 @@ TEST(existence_implications, binary_round_trip_always_writes_the_list) {
 
 namespace {
 
+    /// @brief Configure one public definition and compile its signature as
+    ///        a batch compile does: the forced public registration of its
+    ///        body, which retires a numbered definition with the same body.
+    void defineConfiguredDefinition(gl::tests::ProverFixture& ea, const std::string& name,
+                                    const std::string& parameters, int arity, const std::string& body) {
+        ce::CoreExpressionConfig config;
+        config.signature = "(" + name + "[" + parameters + "])";
+        config.arity = arity;
+        config.definition = body;
+        gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions)[name] = config;
+        ASSERT_EQ(ea.structuralCompiler.compileExpression(config.signature), config.signature);
+    }
+
+    /// @brief Build the state the replacement left for `carNext` in HWD3: an
+    ///        outer existence minted over a numbered inner existence (count
+    ///        0, so no list at the mint); then a public definition `innerPub`
+    ///        with the inner existence's body, which retires the number; then
+    ///        the replacement, which renames the outer's element to
+    ///        `innerPub` and records the outer as renamed. Returns the outer
+    ///        existence's registry name; the outer then has the count 2 and
+    ///        still an empty list.
+    std::string existenceRenamedByReplacement(gl::tests::ProverFixture& ea) {
+        const std::string inner = mintExistence(ea, "!(>[y](in[y,a])!(in2[b,y,c]))");
+        const std::string outer = mintExistence(ea, "!(>[z](in[z,a])!(" + inner + "[a,z,c]))");
+        const gl::LogicalEntity* minted = ea.definitions.compiledEntity(gl::StrSpan(outer));
+        ASSERT_TRUE(minted != nullptr);
+        ASSERT_EQ(static_cast<int>(minted->elements.size()), 2);
+        ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*minted), 0);
+        ASSERT_TRUE(minted->implications.empty());
+        ASSERT_EQ(ea.compilationReuse.replacements().count(inner), std::size_t(0));
+
+        defineConfiguredDefinition(ea, "innerPub", "a,b,c", 3, "!(>[y](in[y,a])!(in2[b,y,c]))");
+        ASSERT_EQ(ea.compilationReuse.replacements().count(inner), std::size_t(1));
+        ASSERT_EQ(ea.compilationReuse.replacements().at(inner).target, std::string("innerPub"));
+        ea.compilationReuse.finalizeCompilationReplacements();
+
+        ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).count(inner), std::size_t(0));
+        const gl::LogicalEntity* renamed = ea.definitions.compiledEntity(gl::StrSpan(outer));
+        ASSERT_TRUE(renamed != nullptr);
+        bool namesPublicDefinition = false;
+        for (const std::string& element : renamed->elements)
+            namesPublicDefinition = namesPublicDefinition || coreOf(element) == "innerPub";
+        ASSERT_TRUE(namesPublicDefinition);
+        ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*renamed), 2);
+        ASSERT_TRUE(renamed->implications.empty());
+        ASSERT_TRUE(ea.compilationReuse.state().renamedExistences == std::set<std::string>({outer}));
+        return outer;
+    }
+
+    /// @brief The rule text @p rule with the variables of its outer binder
+    ///        renamed `b1`, `b2`, … in binder order, so that two rules that
+    ///        differ only in the names of their bound variables compare equal.
+    std::string withoutBoundNames(const std::string& rule) {
+        assert(rule.rfind("(>[", 0) == 0 && "withoutBoundNames: a rule text starts with its binder");
+        const std::size_t close = rule.find(']');
+        std::map<std::string, std::string> renaming;
+        std::size_t start = 3;
+        int count = 0;
+        while (start < close) {
+            std::size_t comma = rule.find(',', start);
+            if (comma == std::string::npos || comma > close) comma = close;
+            renaming[rule.substr(start, comma - start)] = "b" + std::to_string(++count);
+            start = comma + 1;
+        }
+        return ce::replaceKeysInString(rule, renaming);
+    }
+
+    /// @brief A configured public definition over Peano's `in` and `in2`,
+    ///        with the definition set of each slot in signature order.
+    ce::CoreExpressionConfig publicDefinition(const std::string& signature, int arity, const std::string& body,
+                                              const std::vector<std::string>& slotSets) {
+        ce::CoreExpressionConfig config(arity, body, signature);
+        for (std::size_t slot = 0; slot < slotSets.size(); ++slot)
+            config.definitionSets[std::to_string(slot + 1)] = { slotSets[slot], slotSets[slot] != "P(1)" };
+        return config;
+    }
+
+    /// @brief The `carNext` shape, outer part: a public definition whose
+    ///        body binds a second witness through an inner existence,
+    ///        `∃z∈a ∃y∈a: in2(z, y, c)`. Its name sorts before the inner
+    ///        definition's, so a batch compile compiles it first, through the
+    ///        forced public registration, and mints its inner body as a
+    ///        numbered existence.
+    ce::CoreExpressionConfig outerDefinition() {
+        return publicDefinition("(aOuterEx[a,c])", 2,
+            "!(>[z](in[z,a])(>[y](in[y,a])!(in2[z,y,c])))", { "P(1)", "P(x(1)(1))" });
+    }
+
+    /// @brief The `carNext` shape, inner part: the public definition whose
+    ///        body is exactly the inner existence of `outerDefinition`
+    ///        (`extendEx` in HWD3), `∃y∈a: in2(b, y, c)`.
+    ce::CoreExpressionConfig innerDefinition() {
+        return publicDefinition("(zInnerEx[a,b,c])", 3,
+            "!(>[y](in[y,a])!(in2[b,y,c]))", { "P(1)", "(1)", "P(x(1)(1))" });
+    }
+
+    /// @brief Compile @p ea's batch again from an empty registry, the way
+    ///        `ProverInitialization::initialize` compiles a batch: the GL
+    ///        binary @p binary is loaded first when one is given, then the
+    ///        batch's configuration with @p extra added is installed, the
+    ///        definitions are compiled (`compileCoreExpressionMap`, with its
+    ///        replacement and the completion of the renamed existences) and
+    ///        the two supporting passes prepare what the compile minted.
+    void compileAsBatch(gl::tests::ProverFixture& ea, const std::vector<ce::CoreExpressionConfig>& extra,
+                        const std::optional<std::filesystem::path>& binary) {
+        ce::CoreExpressionMap configurations = ce::modifyCoreExpressionMap(ea.anchorID_);
+        for (const ce::CoreExpressionConfig& config : extra) configurations[coreOf(config.signature)] = config;
+        ea.definitions = gl::CompiledDefinitionRegistry{};
+        ea.compilationReuse.restoreState(gl::CompilationReuseState{});
+        if (binary.has_value()) ea.compilationPersistence.loadGlBinary(*binary);
+        ea.definitions.configure(std::move(configurations));
+        ea.structuralCompiler.compileCoreExpressionMap();
+        ea.supportingRuleCompiler.compileContrapositionFamilies();
+        ea.supportingRuleCompiler.compileDisintegrationPackages();
+    }
+
+    /// @brief Check the existence `aOuterEx` after a compile that renamed its
+    ///        numbered element: its elements name `zInnerEx`, its list holds
+    ///        the two compacts `left -> !right` and `right -> !left`, and
+    ///        the record of renamed existences is consumed.
+    void expectOuterCompleted(gl::tests::ProverFixture& ea) {
+        const gl::LogicalEntity* le = ea.definitions.compiledEntity(gl::StrSpan("aOuterEx", 8));
+        ASSERT_TRUE(le != nullptr);
+        ASSERT_TRUE(le->category == "existence");
+        ASSERT_EQ(static_cast<int>(le->elements.size()), 2);
+        bool namesInner = false;
+        for (const std::string& element : le->elements) namesInner = namesInner || coreOf(element) == "zInnerEx";
+        ASSERT_TRUE(namesInner);
+        ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*le), 2);
+        ASSERT_EQ(static_cast<int>(le->implications.size()), 2);
+        for (std::size_t i = 0; i < 2; ++i)
+            ASSERT_TRUE(expandCompact(ea, le->implications[i]) == existenceRuleText(ea, *le, i));
+        ASSERT_TRUE(ea.compilationReuse.state().renamedExistences.empty());
+    }
+
+} // namespace
+
+TEST(existence_implications, replacement_naming_an_element_completes_the_list) {
+    // After the replacement the outer existence has two named elements that
+    // both hold its witness and no list: the state the completeness assertion
+    // of I-209 stopped on. The completion of the renamed existences gives it
+    // the two rules left -> !right then right -> !left.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string outer = existenceRenamedByReplacement(ea);
+
+    ea.existenceRuleCompiler.compileRenamedExistenceImplications(ea.compilationReuse.takeRenamedExistences());
+    const gl::LogicalEntity* le = ea.definitions.compiledEntity(gl::StrSpan(outer));
+    ASSERT_TRUE(le != nullptr);
+    ASSERT_EQ(static_cast<int>(le->implications.size()), 2);
+    ASSERT_EQ(static_cast<int>(le->implications.size()), ea.existenceRuleCompiler.existenceImplicationCount(*le));
+    const std::size_t arity = ce::getArgs(le->signature).size();
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::string& compact = le->implications[i];
+        ASSERT_TRUE(compact.rfind("(implication", 0) == 0);
+        ASSERT_EQ(ce::getArgs(compact).size(), arity);
+        ASSERT_TRUE(expandCompact(ea, compact) == existenceRuleText(ea, *le, i));
+    }
+    ASSERT_TRUE(expandCompact(ea, le->implications[0]) != expandCompact(ea, le->implications[1]));
+
+    // The list is the one a mint over the public spelling gives. In a second
+    // fixture the public definition is registered first and the same
+    // statement is minted over its name, so the mint hook compiles the list:
+    // the same elements, and the same two rules up to the names of their
+    // bound variables.
+    gl::tests::ProverFixture minted(std::string("Peano"));
+    defineConfiguredDefinition(minted, "innerPub", "a,b,c", 3, "!(>[y](in[y,a])!(in2[b,y,c]))");
+    const std::string named = mintExistence(minted, "!(>[z](in[z,a])!(innerPub[a,z,c]))");
+    const gl::LogicalEntity* mintedLe = minted.definitions.compiledEntity(gl::StrSpan(named));
+    ASSERT_TRUE(mintedLe != nullptr);
+    ASSERT_TRUE(mintedLe->elements == le->elements);
+    ASSERT_EQ(static_cast<int>(mintedLe->implications.size()), 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::string mintedRule = expandCompact(minted, mintedLe->implications[i]);
+        ASSERT_FALSE(mintedRule.empty());
+        ASSERT_EQ(withoutBoundNames(expandCompact(ea, le->implications[i])), withoutBoundNames(mintedRule));
+    }
+
+    // The record is consumed: a second completion has nothing to compile,
+    // changes nothing and mints nothing.
+    const std::vector<std::string> completed = le->implications;
+    const std::size_t registrySize = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size();
+    const std::set<std::string> again = ea.compilationReuse.takeRenamedExistences();
+    ASSERT_TRUE(again.empty());
+    ea.existenceRuleCompiler.compileRenamedExistenceImplications(again);
+    ASSERT_TRUE(ea.definitions.compiledEntity(gl::StrSpan(outer))->implications == completed);
+    ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size(), registrySize);
+}
+
+TEST(existence_implications, named_spelling_reaches_the_completed_existence) {
+    // The same statement written with the public name compiles to the
+    // completed existence, which keeps its list: the two spellings are one
+    // entity with one list.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string outer = existenceRenamedByReplacement(ea);
+    ea.existenceRuleCompiler.compileRenamedExistenceImplications(ea.compilationReuse.takeRenamedExistences());
+    const std::vector<std::string> completed = ea.definitions.compiledEntity(gl::StrSpan(outer))->implications;
+    ASSERT_EQ(static_cast<int>(completed.size()), 2);
+
+    const std::string named = mintExistence(ea, "!(>[z](in[z,a])!(innerPub[a,z,c]))");
+    ASSERT_TRUE(named == outer);
+    ASSERT_TRUE(ea.definitions.compiledEntity(gl::StrSpan(outer))->implications == completed);
+}
+
+TEST(existence_implications, completion_leaves_a_zero_count_existence_empty) {
+    // Two existences with the count 0, handed to the completion as renamed:
+    // one over a numbered inner existence that no public definition retires
+    // (I-209, D-381), one over two named predicates of which one does not
+    // hold the witness (D-1035). Neither gets a list, the inner existence
+    // keeps its own, nothing is minted, and every existence of the registry
+    // still carries the list its elements give.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string inner = mintExistence(ea, "!(>[y](in[y,a])!(in2[b,y,c]))");
+    const std::string nested = mintExistence(ea, "!(>[z](in[z,a])!(" + inner + "[a,z,c]))");
+    const std::string witnessMissing = mintExistence(ea, "!(>[x](in[x,a])!(in2[b,c,d]))");
+    const std::vector<std::string> innerList = ea.definitions.compiledEntity(gl::StrSpan(inner))->implications;
+    ASSERT_EQ(static_cast<int>(innerList.size()), 2);
+    const int implicationCounter = ea.definitions.nextImplication();
+    const std::size_t registrySize = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size();
+
+    ea.existenceRuleCompiler.compileRenamedExistenceImplications({nested, witnessMissing});
+    for (const std::string& name : {nested, witnessMissing}) {
+        const gl::LogicalEntity* le = ea.definitions.compiledEntity(gl::StrSpan(name));
+        ASSERT_TRUE(le != nullptr);
+        ASSERT_TRUE(le->category == "existence");
+        ASSERT_EQ(static_cast<int>(le->elements.size()), 2);
+        ASSERT_EQ(ea.existenceRuleCompiler.existenceImplicationCount(*le), 0);
+        ASSERT_TRUE(le->implications.empty());
+    }
+    ASSERT_TRUE(ea.definitions.compiledEntity(gl::StrSpan(inner))->implications == innerList);
+    ASSERT_EQ(ea.definitions.nextImplication(), implicationCounter);
+    ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size(), registrySize);
+}
+
+TEST(existence_implications, completion_leaves_a_complete_list_untouched) {
+    // An existence that carries its list from its mint keeps it when it is
+    // handed to the completion as renamed (a mint hook of the same compile
+    // compiled it after the load's rename), and the completion mints
+    // nothing, also when it runs twice.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string name = mintExistence(ea, "!(>[x](in[x,a])!(in2[b,x,c]))");
+    const std::vector<std::string> list = ea.definitions.compiledEntity(gl::StrSpan(name))->implications;
+    ASSERT_EQ(static_cast<int>(list.size()), 2);
+    const int implicationCounter = ea.definitions.nextImplication();
+    const std::size_t registrySize = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size();
+
+    ea.existenceRuleCompiler.compileRenamedExistenceImplications({name});
+    ea.existenceRuleCompiler.compileRenamedExistenceImplications({name});
+    ASSERT_TRUE(ea.definitions.compiledEntity(gl::StrSpan(name))->implications == list);
+    ASSERT_EQ(ea.definitions.nextImplication(), implicationCounter);
+    ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size(), registrySize);
+}
+
+TEST(existence_implications, public_definition_compiled_before_its_public_inner_body_gets_its_list) {
+    // The batch route of `carNext` in HWD3: the public outer definition is
+    // compiled before the public definition of its inner body, through the
+    // forced public registration, so its inner body is first minted as a
+    // numbered existence and the outer gets no list at its mint. The inner
+    // definition then retires the number, the compile's replacement renames
+    // the outer's element and records it, and the completion right after it
+    // compiles the outer's list.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    compileAsBatch(ea, {outerDefinition(), innerDefinition()}, std::nullopt);
+    expectOuterCompleted(ea);
+}
+
+TEST(existence_implications, loaded_existence_renamed_by_the_compile_gets_its_list_and_its_binary_carries_it) {
+    namespace fs = std::filesystem;
+    const fs::path writerDir = fs::temp_directory_path() / "gl_existence_list_writer";
+    const fs::path readerDir = fs::temp_directory_path() / "gl_existence_list_reader";
+    fs::remove_all(writerDir);
+    fs::remove_all(readerDir);
+    fs::create_directories(writerDir);
+    fs::create_directories(readerDir);
+
+    // The writer's batch has the outer definition only: its inner body is a
+    // numbered existence, its count is 0 and its list is empty (HWD1's
+    // `adderEq`).
+    gl::tests::ProverFixture writer(std::string("Peano"));
+    compileAsBatch(writer, {outerDefinition()}, std::nullopt);
+    const gl::LogicalEntity* written = writer.definitions.compiledEntity(gl::StrSpan("aOuterEx", 8));
+    ASSERT_TRUE(written != nullptr);
+    ASSERT_EQ(writer.existenceRuleCompiler.existenceImplicationCount(*written), 0);
+    ASSERT_TRUE(written->implications.empty());
+    writer.compilationPersistence.exportCompiledExpressionsJSON(writerDir);
+
+    // The next batch loads that binary and its configuration also registers
+    // the inner definition (HWD2 with `incEq`): its compile retires the
+    // number, renames the loaded outer's element and compiles its list.
+    gl::tests::ProverFixture reader(std::string("Peano"));
+    compileAsBatch(reader, {outerDefinition(), innerDefinition()}, writerDir / "GL_binary_Peano.json");
+    expectOuterCompleted(reader);
+    const std::vector<std::string> completed =
+        reader.definitions.compiledEntity(gl::StrSpan("aOuterEx", 8))->implications;
+    reader.compilationPersistence.exportCompiledExpressionsJSON(readerDir);
+
+    // A batch that loads the binary written after the completion (HWD3)
+    // reads the list verbatim: the same compacts, with the implication names
+    // of their writer and the same implication entities behind them, and
+    // its own compile renames nothing.
+    gl::tests::ProverFixture later(std::string("Peano"));
+    compileAsBatch(later, {outerDefinition(), innerDefinition()}, readerDir / "GL_binary_Peano.json");
+    const gl::LogicalEntity* loaded = later.definitions.compiledEntity(gl::StrSpan("aOuterEx", 8));
+    ASSERT_TRUE(loaded != nullptr);
+    ASSERT_TRUE(loaded->implications == completed);
+    for (const std::string& compact : completed) {
+        const gl::LogicalEntity* written2 = reader.definitions.compiledEntity(gl::StrSpan(coreOf(compact)));
+        const gl::LogicalEntity* read = later.definitions.compiledEntity(gl::StrSpan(coreOf(compact)));
+        ASSERT_TRUE(written2 != nullptr && read != nullptr);
+        ASSERT_TRUE(read->elements == written2->elements);
+    }
+    expectOuterCompleted(later);
+
+    fs::remove_all(writerDir);
+    fs::remove_all(readerDir);
+}
+
+TEST(existence_implications, every_existence_carries_its_list_after_a_fixture_compile) {
+    // The post-condition of the completion holds after a normal compile of
+    // each configuration: every existence holds `existenceImplicationCount`
+    // compacts, and the record of renamed existences is consumed.
+    std::size_t existences = 0;
+    for (const char* anchor : { "Peano", "Gauss", "FTA" }) {
+        gl::tests::ProverFixture ea(gl::tests::ProverFixture::FreshCompile{}, anchor);
+        ASSERT_TRUE(ea.compilationReuse.state().renamedExistences.empty());
+        for (const auto& entry : gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)) {
+            if (entry.second.category != "existence") continue;
+            ++existences;
+            ASSERT_EQ(static_cast<int>(entry.second.implications.size()),
+                ea.existenceRuleCompiler.existenceImplicationCount(entry.second));
+        }
+    }
+    ASSERT_TRUE(existences > 0);
+}
+
+namespace {
+
     /// @brief Drop every `u_` prefix — the disintegrator's rules carry the
     ///        deposit's arguments u_-prefixed; the comparison is on the bare
     ///        names.
@@ -522,8 +982,13 @@ namespace {
 } // namespace
 
 TEST(contraposition, grouped_source_and_reverse_are_independent_compact_carriers) {
+    struct RegistryGuard {
+        RegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+        ~RegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+    } registryGuard;
     gl::tests::ProverFixture ea(std::string("Peano"));
     const auto& family = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).at("fXY");
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const gl::ContrapositionTemplate* grouped = nullptr;
     for (const auto& record : family.contrapositives)
         if (record.sources.size() == 2) grouped = &record;
@@ -547,17 +1012,29 @@ TEST(contraposition, grouped_source_and_reverse_are_independent_compact_carriers
         for (const std::string& compact : {source, reverse}) {
             ASSERT_TRUE(gl::lookupStatementFlags(((memory).intKnownStatements), ((memory).nameMap),
                 gl::StrSpan(compact), gl::StrSpan("main", 4)) != nullptr);
-            const auto key = gl::packStatementKey(((memory).nameMap).lookup(gl::StrSpan(compact)),
-                ((memory).nameMap).lookup(gl::StrSpan("main", 4)));
-            const int32_t id = ((memory).compactExpansions).lookup(key);
-            ASSERT_TRUE(id != 0);
-            ASSERT_EQ(((memory).compactExpansions).runLen(id), 1);
-            const auto installed = ((memory).compactExpansions).recordAt(id, 0);
             const std::string expected = expandCompact(ea, gl::DefinitionExpansion::prefixArgumentsWithU(compact));
             ASSERT_EQ(ce::getArgs(expected).size(), 2);
-            ASSERT_EQ(((memory).lbStateInterner).decodeView(installed.implTextId).toStdString(), expected);
-            ASSERT_TRUE(installed.kind == (status == 3
-                ? gl::RuleInstallKind::External : gl::RuleInstallKind::Local));
+            const auto key = gl::packStatementKey(((memory).nameMap).lookup(gl::StrSpan(compact)),
+                ((memory).nameMap).lookup(gl::StrSpan("main", 4)));
+            const gl::DemandBuiltRule* deferred =
+                gl::DemandBuiltRuleRegistry::instance().find(gl::StrSpan(expected));
+            if (deferred != nullptr && deferred->kind == gl::DemandBuiltKind::NegatedContrapositive) {
+                ASSERT_EQ(compact, reverse);
+                ASSERT_EQ(((memory).compactExpansions).lookup(key), 0);
+                const int32_t textId = memory.lbStateInterner.lookup(gl::StrSpan(expected));
+                const int32_t mainId = memory.lbStateInterner.lookup(gl::StrSpan("main", 4));
+                ASSERT_TRUE(textId != 0 && mainId != 0);
+                ASSERT_TRUE(memory.expandedImplications.contains(gl::LbStatePairKey{textId, mainId}));
+                ASSERT_NE(memory.negatedContrapositiveLevels.lookup(gl::packInt32Pair(textId, mainId)), 0);
+            } else {
+                const int32_t id = ((memory).compactExpansions).lookup(key);
+                ASSERT_TRUE(id != 0);
+                ASSERT_EQ(((memory).compactExpansions).runLen(id), 1);
+                const auto installed = ((memory).compactExpansions).recordAt(id, 0);
+                ASSERT_EQ(((memory).lbStateInterner).decodeView(installed.implTextId).toStdString(), expected);
+                ASSERT_TRUE(installed.kind == (status == 3
+                    ? gl::RuleInstallKind::External : gl::RuleInstallKind::Local));
+            }
         }
     }
 }
@@ -750,6 +1227,7 @@ RefutationFixture refutationFixture(gl::tests::ProverFixture& analyzer) {
             reverse = ce::replaceKeysInString(record.reverseRule, mapping);
     }
     ASSERT_FALSE(reverse.empty());
+    gl::CompiledDefinitionFixture::sync(analyzer.definitions);
     return {"(" + name + "[i,p,f,n,a])", conjunction, reverse};
 }
 
@@ -779,40 +1257,27 @@ TEST(conjunction_refutation, ordinary_signed_firing_accepts_both_fact_arrival_or
         };
         if (factFirst) deposit(fact);
         registerRefutationSource(analyzer, fixture.source);
-        std::vector<std::string> compacts;
-        for (int32_t row = 1; row <= ((mb).sameIterationInternalMail).statements_.count(); ++row) {
-            const auto key = ((mb).sameIterationInternalMail).statements_.keyAt(row);
-            int32_t expression;
-            std::memcpy(&expression, key.ptr, sizeof(expression));
-            compacts.push_back(((mb).nameMap).decode(expression));
-        }
-        ASSERT_EQ(compacts.size(), static_cast<std::size_t>(2));
-        analyzer.logicBlockOperations.standardProcessing(mb, nullptr, ((mb).sameIterationInternalMail),
-            ((mb).nextIterationInternalMail), -1);
-        for (const auto& compact : compacts)
-            ASSERT_TRUE(((mb).intKnownStatements).find({((mb).nameMap).lookup(compact), gl::NameMap::MAIN_ID}) != nullptr);
+        ASSERT_TRUE(mb.sameIterationInternalMail.statementsEmpty());
+        ASSERT_EQ(mb.overallHashMemory.originals.count(), 0);
         if (!factFirst) deposit(fact);
-        ASSERT_EQ(((((mb).overallHashMemory)).originals).count(), 2);
-        gl::SealedPageSet pages;
-        pages.bind(&gl::staticMemory());
-        std::atomic<int64_t> doomLine{gl::kNoDoomLine};
-        gl::JoinFiring join(analyzer.parameters, analyzer.ruleEvaluator, analyzer.canonicalizer,
-            analyzer.requestGenerator);
-        join.fireBlock(mb, 0u, pages, doomLine);
-        gl::genScratchArenas().forSlot(0).releaseAll();
-        pages.seal();
-        bool fired = false, correctScope = false, correctOrigin = false;
-        pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
-            if (!record.isMarker && !record.isOrdis2Demand
-                && record.rplExpr2.toStdString() == "!" + fixture.conjunction) {
-                correctScope = record.validityName.toStdString() == "main";
-                correctOrigin = record.originTag.toStdString() == "implication";
-                fired = true;
-            }
-        });
-        pages.freePages();
+        ASSERT_EQ(mb.overallHashMemory.originals.count(), 0);
+        analyzer.orImplicationProcessor.drainOrImplications(mb, mb.nextIterationInternalMail);
+        ASSERT_EQ(mb.overallHashMemory.originals.count(), 0);
+        const auto decoded = gl::makeHeapMail(mb.nextIterationInternalMail, mb.nameMap, mb.originInterner);
+        const std::string expected = "!" + fixture.conjunction;
+        bool fired = false;
+        for (const auto& item : decoded.statements) {
+            const auto& expr = std::get<0>(item);
+            if (expr.original == expected && expr.validityName == "main") fired = true;
+        }
+        bool correctOrigin = false;
+        for (const auto& entry : decoded.exprOriginMap) {
+            if (entry.first.original != expected || entry.first.validityName != "main") continue;
+            for (const auto& row : entry.second)
+                if (row.first == "implication") correctOrigin = true;
+        }
         ASSERT_TRUE(fired);
-        ASSERT_TRUE(correctScope && correctOrigin);
+        ASSERT_TRUE(correctOrigin);
     }
 }
 
@@ -857,12 +1322,18 @@ TEST(supporting_implications, immediate_parts_complete_binding_and_no_recursive_
 }
 
 TEST(supporting_implications, composed_fxy_rules_require_guards_and_retain_independent_consumer) {
+    struct RegistryGuard {
+        RegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+        ~RegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+    } registryGuard;
     for (bool factFirst : {false, true}) for (bool includePositive : {false, true})
         for (bool independentConjunction : {false, true}) for (bool negateDomain : {false, true}) {
+        gl::tests::DemandBuiltRuleRegistryFixture::clear();
         gl::tests::ProverFixture analyzer(std::string("Peano"));
         analyzer.parameters.trackHistory = true;
         const auto fixture = refutationFixture(analyzer);
         const auto& reverse = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).at(coreOf(fixture.reverse));
+        gl::CompiledDefinitionFixture::sync(analyzer.definitions);
         std::map<std::string, std::string> substitution;
         const auto formal = ce::getArgs(reverse.signature);
         const auto actual = ce::getArgs(fixture.reverse);
@@ -904,14 +1375,30 @@ TEST(supporting_implications, composed_fxy_rules_require_guards_and_retain_indep
         join.fireBlock(mb, 0u, pages, doomLine);
         gl::genScratchArenas().forSlot(0).releaseAll();
         pages.seal();
-        bool fired = false, producedIntermediate = false;
+        bool eagerFired = false, producedIntermediate = false;
         pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
             if (!record.isMarker && !record.isOrdis2Demand
-                && record.rplExpr2.toStdString() == expected) fired = true;
+                && record.rplExpr2.toStdString() == expected) eagerFired = true;
             if (!record.isMarker && !record.isOrdis2Demand
                 && record.rplExpr2.toStdString() == intermediate) producedIntermediate = true;
         });
         pages.freePages();
+        // D-1164: composed fXY contrapositives and
+        // the independent negated-conjunction consumer stay out of eager join firing and
+        // build on demand with the exact same guard semantics.
+        ASSERT_FALSE(eagerFired);
+        ASSERT_FALSE(producedIntermediate);
+        const gl::NameId expectedId = mb.nameMap.encode(gl::StrSpan(expected));
+        const int64_t goalKey = gl::packStatementKey(expectedId, gl::NameMap::MAIN_ID);
+        mb.intToBeProved.assignSet(goalKey, nullptr, 0);
+        mb.pendingDeferredOrEvents.push_back(goalKey);
+        analyzer.rejectedSourceReplay.drainDeferredOrEvents(mb, mb.sameIterationInternalMail);
+        bool fired = false;
+        for (const auto& row : gl::decodeInternalMailStatements(mb.sameIterationInternalMail, mb.nameMap)) {
+            if (row.first.validityName != "main") continue;
+            if (row.first.original == expected) fired = true;
+            if (row.first.original == intermediate) producedIntermediate = true;
+        }
         ASSERT_EQ(fired, includePositive || independentConjunction);
         ASSERT_FALSE(producedIntermediate);
         bool helperProof = false, ownerExpansion = false, compositionProof = false;
@@ -942,7 +1429,12 @@ TEST(conjunction_refutation, direct_admission_uses_requested_output_and_obeys_di
         analyzer.statementMemory.addStatement(gl::StrSpan(fixture.source), mb, true, levels, 1,
             gl::TransientOrigin{}, gl::StrSpan("main", 4), rows, true, &((mb).nextIterationInternalMail));
         ASSERT_TRUE(((mb).sameIterationInternalMail).statementsEmpty());
-        ASSERT_EQ(((mb).nextIterationInternalMail).statements_.count(), blocked ? 0 : 2);
+        ASSERT_TRUE(((mb).nextIterationInternalMail).statementsEmpty());
+        analyzer.statementMemory.addStatement(gl::StrSpan("!(=[i,n])"), mb, true, levels, 1,
+            gl::TransientOrigin{}, gl::StrSpan("main", 4), rows, false, &((mb).nextIterationInternalMail));
+        analyzer.orImplicationProcessor.drainOrImplications(mb, mb.nextIterationInternalMail);
+        ASSERT_TRUE(((mb).sameIterationInternalMail).statementsEmpty());
+        ASSERT_EQ(((mb).nextIterationInternalMail).statements_.count(), blocked ? 0 : 1);
     }
 }
 
@@ -974,6 +1466,7 @@ TEST(supporting_implications, guarded_helpers_are_recorded_as_helper_formulation
             : "(>[x,y](in[x,u_A])(>[]!" + conjunction + "!(in2[x,y,u_f])))");
         analyzer.supportingRuleCompiler.compileContrapositionFamilies();
         const auto& owner = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).at(coreOf(source));
+        gl::CompiledDefinitionFixture::sync(analyzer.definitions);
         ASSERT_EQ(owner.supportingImplications.size(), std::size_t(2));
         ASSERT_EQ(owner.composedSupportingImplications.size(), unary ? std::size_t(2) : std::size_t(0));
         const std::string ownerRule = expandCompact(analyzer, owner.signature);
@@ -1017,5 +1510,40 @@ TEST(supporting_implications, guarded_helpers_are_recorded_as_helper_formulation
             ASSERT_EQ(compositions, 1);
         }
     }
+}
+
+TEST(existence_implications, named_conjunction_body_expands_both_directions) {
+    // D-382 refinement: a typed existence whose body is a named conjunction
+    // (`hasMinimum` wrapping `minimum`) satisfies `existenceBodyExpandsWhenNegated`
+    // and instantiates BOTH compacts (typing direction `in[k,N] -> !minimum(...)`
+    // and body direction), while an atomic-body existence (`preorder`) keeps the
+    // body-direction-only skip.
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const gl::LogicalEntity* hasMinLe = ea.definitions.compiledEntity(gl::StrSpan("hasMinimum"));
+    const gl::LogicalEntity* preLe = ea.definitions.compiledEntity(gl::StrSpan("preorder"));
+    const gl::LogicalEntity* minLe = ea.definitions.compiledEntity(gl::StrSpan("minimum"));
+    ASSERT_TRUE(hasMinLe != nullptr && preLe != nullptr && minLe != nullptr);
+    ASSERT_TRUE(gl::ExistenceRuleCompiler::existenceBodyExpandsWhenNegated(*hasMinLe, ea.definitions));
+    ASSERT_FALSE(gl::ExistenceRuleCompiler::existenceBodyExpandsWhenNegated(*preLe, ea.definitions));
+    ASSERT_FALSE(gl::ExistenceRuleCompiler::existenceBodyExpandsWhenNegated(*minLe, ea.definitions));
+
+    // Direct twin coverage for StaticLogicalEntity overload.
+    ea.definitions.syncStaticImage();
+    const gl::StaticLogicalEntity* hasMinStatic = ea.definitions.staticImage().compiledEntity(gl::StrSpan("hasMinimum"));
+    const gl::StaticLogicalEntity* preStatic = ea.definitions.staticImage().compiledEntity(gl::StrSpan("preorder"));
+    const gl::StaticLogicalEntity* minStatic = ea.definitions.staticImage().compiledEntity(gl::StrSpan("minimum"));
+    ASSERT_TRUE(hasMinStatic != nullptr && preStatic != nullptr && minStatic != nullptr);
+    ASSERT_TRUE(gl::ExistenceRuleCompiler::existenceBodyExpandsWhenNegated(*hasMinStatic, ea.definitions));
+    ASSERT_FALSE(gl::ExistenceRuleCompiler::existenceBodyExpandsWhenNegated(*preStatic, ea.definitions));
+    ASSERT_FALSE(gl::ExistenceRuleCompiler::existenceBodyExpandsWhenNegated(*minStatic, ea.definitions));
+
+    ea.orRuleCompiler.preMintReducedOrs();
+    const int lv[1] = { 0 };
+    const gl::TransientOrigin origin{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    const int32_t rulesBefore = ea.body.overallHashMemory.originals.count();
+    ea.statementMemory.addExprToMemoryBlock(
+        gl::StrSpan("!(hasMinimum[1,4,9])"), ea.body, 0, 0, lv, 1, origin,
+        -1, -1, gl::StrSpan("main", 4), false);
+    ASSERT_EQ(ea.body.overallHashMemory.originals.count(), rulesBefore + 2);
 }
 

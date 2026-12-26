@@ -1421,8 +1421,7 @@ namespace gl {
     ///        form of the bound-variable cleanup after a variable merge.
     ///
     /// @details
-    /// After variable replacement (`multiplyImplication` merges the variables
-    /// of a partition class into one name) a `(>[...]` bound-variable list may
+    /// After variable replacement a `(>[...]` bound-variable list may
     /// contain a duplicate, a `u_`-prefixed var, or a name that an ENCLOSING
     /// implication already binds. A name binds once per scope chain (I-29: a
     /// name bound again is a new, independent variable), so the merged variable keeps its
@@ -1449,8 +1448,8 @@ namespace gl {
     /// A pure string transform, no mint, no interner. The result rides
     /// @p arena's string tier and is spanned only at the caller's synchronous
     /// edge (09c pitfall 4/5). The open-scope names are a stack
-    /// `StrSpan[kBoundVarCap]` (cap 128, the `MAX_EXPRESSIONS * MAX_ARITY`
-    /// argument ceiling of one rule) and the open implications a stack of
+    /// `StrSpan[kBoundVarCap]` (cap 128, far above the names one theorem
+    /// binds) and the open implications a stack of
     /// `kScopeCap` (64) entries; an overrun is a loud Rule-19 widen-on-STOP
     /// assert, as is a `)` without its `(`.
     ///

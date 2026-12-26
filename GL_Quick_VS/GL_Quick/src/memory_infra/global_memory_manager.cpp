@@ -159,7 +159,7 @@ namespace gl {
             const int64_t directoryBytes =
                 (entries * static_cast<int64_t>(sizeof(RunDirectoryBlock)) + cfg.blockBytes - 1)
                 / cfg.blockBytes * cfg.blockBytes;
-            cfg.budget->relieveBeforeReserve(directoryBytes, nullptr);
+            static_cast<void>(cfg.budget->relieveBeforeReserve(directoryBytes, nullptr));
         }
         std::lock_guard<std::mutex> lock(mutex_);
         if (pool_ != nullptr) {
@@ -571,8 +571,9 @@ namespace gl {
         return slab;
     }
 
-    /// @brief Return an extent slab to its class free-list and drop its
-    ///        slab-registry row (see the declaration).
+    /// @brief Return an extent slab, coalescing adjacent free spans and
+    ///        retracting high-water, and drop its slab-registry row (see the
+    ///        declaration).
     ///
     /// @param ordinal    The owning LB's deload ordinal.
     /// @param offset     The slab offset.
@@ -587,6 +588,33 @@ namespace gl {
             && "extent slab free does not match the registered slab");
         extentSlabRegistry_->erase(it);
         extentAllocator_.freeSlab(offset, classBytes);
+    }
+
+    /// @brief Shrink the open extent file to the chunk-rounded allocator
+    ///        high-water after trailing slabs are freed (see the declaration).
+    ///
+    /// @details
+    /// Acquires `extentMutex_` and computes the target byte size by rounding
+    /// `extentAllocator_.highWaterBytes()` up to a multiple of
+    /// `kExtentGrowChunkBytes` (or `0` when `highWaterBytes() == 0`). When
+    /// the target is strictly smaller than `extentFile_.fileSize()`, invokes
+    /// `PositionedFile::shrink` to reclaim disk space and credit
+    /// `DeloadDiskBudget`. Safe no-op when extent deloading is disabled.
+    ///
+    /// @return Nothing.
+    void GlobalMemoryManager::trimExtentFile() {
+        std::lock_guard<std::mutex> lock(extentMutex_);
+        if (!extentEnabled_.load(std::memory_order_relaxed)) return;
+        assert(extentFile_.isOpen()
+            && "trimExtentFile: extentEnabled_ set on a closed extent file");
+        const int64_t hw = extentAllocator_.highWaterBytes();
+        const int64_t target = (hw == 0)
+            ? int64_t{ 0 }
+            : ((hw + kExtentGrowChunkBytes - 1)
+                / kExtentGrowChunkBytes * kExtentGrowChunkBytes);
+        if (target < extentFile_.fileSize()) {
+            extentFile_.shrink(target);
+        }
     }
 
     /// @brief Return a granted block to the recycle queue.
@@ -640,16 +668,18 @@ namespace gl {
             needed = cfg_.budget == nullptr ? 0 : commitsForGrantLocked(count);
             if (needed > charged) {
                 lock.unlock();
-                if (!tryChargeCommits(needed - charged, requester)) {
+                const ChargeOutcome outcome = tryChargeCommits(needed - charged, requester);
+                if (outcome != ChargeOutcome::Charged) {
                     // The relief may have evicted logic blocks into this pool,
-                    // idle and charged: measure the grant again; only an
-                    // unchanged need is RAM exhaustion.
+                    // idle and charged, or sibling workers may have stolen the
+                    // freed blocks in flight: re-measure the grant and retry
+                    // whenever the need dropped or relief made progress.
                     bool lower = false;
                     {
                         std::lock_guard<std::mutex> again(mutex_);
                         lower = commitsForGrantLocked(count) < needed;
                     }
-                    if (lower) continue;
+                    if (lower || outcome == ChargeOutcome::Relieved) continue;
                     reportRamExhausted((needed - charged) * cfg_.blockBytes);
                 }
                 charged = needed;
@@ -811,29 +841,28 @@ namespace gl {
         return nullptr;
     }
 
-    /// @brief Charge `count` blocks a grant is about to commit, making room
-    ///        first (see the header).
-    ///
-    /// @param count     Blocks about to be committed; >= 1.
-    /// @param requester The pool whose own trimmer the relief skips, or null.
-    /// @return Nothing.
-    void GlobalMemoryManager::chargeCommits(int64_t count, const void* requester) {
-        if (!tryChargeCommits(count, requester)) reportRamExhausted(count * cfg_.blockBytes);
-    }
-
     /// @brief Charge `count` blocks after the budget's relief, reporting
-    ///        whether they fit (see the header).
+    ///        whether they fit or relief made progress (see the header).
+    ///
+    /// @details
+    /// Invokes `RamBudget::relieveBeforeReserve` then `RamBudget::tryReserve`,
+    /// distinguishing a reservation failure after productive relief (eligible
+    /// for retry) from genuine exhaustion.
     ///
     /// @param count     Blocks about to be committed; >= 1.
     /// @param requester The pool whose own trimmer the relief skips, or null.
-    /// @return `true` when charged, `false` when the limit leaves no room.
-    bool GlobalMemoryManager::tryChargeCommits(int64_t count, const void* requester) {
+    /// @return `Charged` on reservation success, `Relieved` when relief made
+    ///         progress or headroom existed, `Exhausted` otherwise.
+    GlobalMemoryManager::ChargeOutcome GlobalMemoryManager::tryChargeCommits(
+        int64_t count, const void* requester) {
         assert(count >= 1);
         RamBudget* const budget = cfg_.budget;
         assert(budget != nullptr);
         const int64_t bytes = count * cfg_.blockBytes;
-        budget->relieveBeforeReserve(bytes, requester);
-        return budget->tryReserve(bytes, static_cast<RamBudgetPool>(cfg_.kind));
+        const bool relieved = budget->relieveBeforeReserve(bytes, requester);
+        if (budget->tryReserve(bytes, static_cast<RamBudgetPool>(cfg_.kind)))
+            return ChargeOutcome::Charged;
+        return relieved ? ChargeOutcome::Relieved : ChargeOutcome::Exhausted;
     }
 
     /// @brief Report RAM exhaustion and stop (see the header).
@@ -1362,9 +1391,13 @@ namespace gl {
             const int64_t needed = cfg_.budget == nullptr ? 0 : commitsForRunLocked(count);
             if (needed > charged) {
                 lock.unlock();
-                chargeCommits(needed - charged, nullptr);
-                charged = needed;
-                continue;
+                const ChargeOutcome outcome = tryChargeCommits(needed - charged, nullptr);
+                if (outcome == ChargeOutcome::Charged) {
+                    charged = needed;
+                    continue;
+                }
+                if (outcome == ChargeOutcome::Relieved) continue;
+                reportRamExhausted((needed - charged) * cfg_.blockBytes);
             }
             const int64_t committedBefore = runCommittedBlocks_;
             char* address = grantRunLocked(count, purpose);

@@ -1,0 +1,24 @@
+(bitSeq[1,4,7,12])	main	contradiction	!(strictOrder[1,4,force_lev_4_1,7])	main	(strictOrder[1,4,force_lev_4_1,7])	main	!(bitSeq[1,4,7,12])	main
+!(strictOrder[1,4,force_lev_4_1,7])	main	disintegration	!(>[force_lev_4_0,force_lev_4_1](in2[force_lev_4_0,force_lev_4_1,12])(strictOrder[1,4,force_lev_4_1,7]))	main
+!(>[force_lev_4_0,force_lev_4_1](in2[force_lev_4_0,force_lev_4_1,12])(strictOrder[1,4,force_lev_4_1,7]))	main	expansion	!(bitSeq[1,4,7,12])	main
+!(bitSeq[1,4,7,12])	main	task formulation
+(strictOrder[1,4,force_lev_4_1,7])	main	equality1	(strictOrder[1,4,11,7])	main	(=[11,force_lev_4_1])	main
+(strictOrder[1,4,11,7])	main	task formulation
+(=[11,force_lev_4_1])	main	symmetry of equality	(=[force_lev_4_1,11])	main
+(=[force_lev_4_1,11])	main	disintegration	(&(=[force_lev_4_0,10])(=[force_lev_4_1,11]))	main
+(&(=[force_lev_4_0,10])(=[force_lev_4_1,11]))	main	expansion	(and23[force_lev_4_0,10,force_lev_4_1,11])	main
+(and23[force_lev_4_0,10,force_lev_4_1,11])	main	implication	(>[]!(in2[u_force_lev_4_0,u_force_lev_4_1,u_9])(and23[u_force_lev_4_0,u_10,u_force_lev_4_1,u_11]))	main	!(in2[force_lev_4_0,force_lev_4_1,9])	main
+(>[]!(in2[u_force_lev_4_0,u_force_lev_4_1,u_9])(and23[u_force_lev_4_0,u_10,u_force_lev_4_1,u_11]))	main	expansion	(implication6545[force_lev_4_0,force_lev_4_1,9,10,11])	main
+(implication6545[force_lev_4_0,force_lev_4_1,9,10,11])	main	disintegration	!(&!(in2[force_lev_4_0,force_lev_4_1,9])!(and23[force_lev_4_0,10,force_lev_4_1,11]))	main
+!(&!(in2[force_lev_4_0,force_lev_4_1,9])!(and23[force_lev_4_0,10,force_lev_4_1,11]))	main	expansion	(or13[force_lev_4_0,force_lev_4_1,9,10,11])	main
+(or13[force_lev_4_0,force_lev_4_1,9,10,11])	main	implication	(>[1,2](in2[1,2,u_12])(or13[1,2,u_9,u_10,u_11]))	main	(in2[force_lev_4_0,force_lev_4_1,12])	main
+(>[1,2](in2[1,2,u_12])(or13[1,2,u_9,u_10,u_11]))	main	expansion	(implication6546[12,9,10,11])	main
+(implication6546[12,9,10,11])	main	disintegration	(&(implication6546[12,9,10,11])(implication6547[9,10,11,12]))	main
+(&(implication6546[12,9,10,11])(implication6547[9,10,11,12]))	main	expansion	(appendToSequence[10,11,9,12])	main
+(appendToSequence[10,11,9,12])	main	task formulation
+(in2[force_lev_4_0,force_lev_4_1,12])	main	disintegration	!(>[force_lev_4_0,force_lev_4_1](in2[force_lev_4_0,force_lev_4_1,12])(strictOrder[1,4,force_lev_4_1,7]))	main
+!(in2[force_lev_4_0,force_lev_4_1,9])	main	contradiction	(strictOrder[1,4,force_lev_4_1,7])	main_boundary_ordis_(or13[force_lev_4_0,force_lev_4_1,9,10,11])_((in2[force_lev_4_0,force_lev_4_1,9]))	!(strictOrder[1,4,force_lev_4_1,7])	main
+(strictOrder[1,4,force_lev_4_1,7])	main_boundary_ordis_(or13[force_lev_4_0,force_lev_4_1,9,10,11])_((in2[force_lev_4_0,force_lev_4_1,9]))	implication	(>[1,2](in2[1,2,u_9])(strictOrder[u_1,u_4,2,u_7]))	main	(in2[force_lev_4_0,force_lev_4_1,9])	main_boundary_ordis_(or13[force_lev_4_0,force_lev_4_1,9,10,11])_((in2[force_lev_4_0,force_lev_4_1,9]))
+(>[1,2](in2[1,2,u_9])(strictOrder[u_1,u_4,2,u_7]))	main	expansion	(bitSeq[1,4,7,9])	main
+(bitSeq[1,4,7,9])	main	task formulation
+(in2[force_lev_4_0,force_lev_4_1,9])	main_boundary_ordis_(or13[force_lev_4_0,force_lev_4_1,9,10,11])_((in2[force_lev_4_0,force_lev_4_1,9]))	or disintegration	(or13[force_lev_4_0,force_lev_4_1,9,10,11])	main

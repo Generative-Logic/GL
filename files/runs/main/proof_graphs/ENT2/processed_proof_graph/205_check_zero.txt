@@ -1,0 +1,11 @@
+(=[i1,b])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[](in3[ỹ,x̃,i1,*])(=[i1,x̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in2[b,a,s])	main	(in3[a,b,i1,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[](in3[y,x,i1,*])(=[i1,x]))))	main	theorem
+(in2[b,a,s])	main	equality1	(in2[i0,i1,s])	main	(=[i0,b])	main	(=[i1,a])	main
+(=[i1,a])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃](in3[ã,b̃,i1,*])(=[i1,ã])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,i1,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,*])(=[i1,a])))	main	theorem
+(=[i0,b])	main	symmetry of equality	(=[b,i0])	main
+(=[b,i0])	main	recursion
+(in3[a,b,i1,*])	main	task formulation
+(in2[i0,i1,s])	main	disintegration	(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))	main
+(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))	main	expansion	(AnchorPeano[N,i0,s,+,*,i1])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

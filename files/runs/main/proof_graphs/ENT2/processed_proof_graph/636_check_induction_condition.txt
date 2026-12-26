@@ -1,0 +1,19 @@
+(existence55[N,+,*,i1,i2,m])	main	implication	(>[p](in[p,N])(>[](prime[N,+,*,i1,i2,p])(>[](preorder[N,*,p,m])(existence55[N,+,*,i1,i2,m]))))	main	(in[x,N])	main	(preorder[N,*,x,m])	main	(prime[N,+,*,i1,i2,x])	main
+(>[p](in[p,N])(>[](prime[N,+,*,i1,i2,p])(>[](preorder[N,*,p,m])(existence55[N,+,*,i1,i2,m]))))	main	expansion	(implication7414[N,+,*,i1,i2,m])	main
+(implication7414[N,+,*,i1,i2,m])	main	reformulation for integration flattened	(existence55[N,+,*,i1,i2,m])_integration_goal	main
+(preorder[N,*,x,m])	main	implication	(>[ñ](in[ñ,X])(preorder[N,*,ñ,m]))	main	(in[x,X])	main
+(prime[N,+,*,i1,i2,x])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[M̃,m̃](minimum[N,+,M̃,m̃])(>[k̃](divisorSet[N,+,*,i2,k̃,M̃])(prime[N,+,*,i1,i2,m̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(divisorSet[N,+,*,i2,m,X])	main	(minimum[N,+,X,x])	main
+(in[x,N])	main	disintegration	!(>[x](in[x,N])!(minimum[N,+,X,x]))	main
+(in[x,X])	main	disintegration	(&(in[x,X])(implication41[X,N,+,x]))	main
+(&(in[x,X])(implication41[X,N,+,x]))	main	expansion	(minimum[N,+,X,x])	main
+(minimum[N,+,X,x])	main	disintegration	!(>[x](in[x,N])!(minimum[N,+,X,x]))	main
+!(>[x](in[x,N])!(minimum[N,+,X,x]))	main	expansion	(hasMinimum[N,+,X])	main
+(hasMinimum[N,+,X])	main	disintegration	!(>[X](divisorSet[N,+,*,i2,m,X])!(hasMinimum[N,+,X]))	main
+(>[ñ](in[ñ,X])(preorder[N,*,ñ,m]))	main	expansion	(implication42[X,N,*,m])	main
+(implication42[X,N,*,m])	main	disintegration	(&(&(&(implication41[X,N,+,i2])(implication42[X,N,+,m]))(implication42[X,N,*,m]))(implication6569[N,+,i2,m,*,X]))	main
+(&(&(&(implication41[X,N,+,i2])(implication42[X,N,+,m]))(implication42[X,N,*,m]))(implication6569[N,+,i2,m,*,X]))	main	expansion	(divisorSet[N,+,*,i2,m,X])	main
+(divisorSet[N,+,*,i2,m,X])	main	disintegration	!(>[X](divisorSet[N,+,*,i2,m,X])!(hasMinimum[N,+,X]))	main
+!(>[X](divisorSet[N,+,*,i2,m,X])!(hasMinimum[N,+,X]))	main	expansion	(existence25[N,+,*,i2,m])	main
+(existence25[N,+,*,i2,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i2,m̃])(existence25[N,+,*,i2,m̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,i2,m])	main
+(preorder[N,+,i2,m])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

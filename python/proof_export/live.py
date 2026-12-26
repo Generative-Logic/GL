@@ -11,8 +11,8 @@ expected coverage and every cited dependency theorem by index. A pipeline run
 produces a fresh proof graph, so nothing can be pinned ahead of it: this module
 derives the selection from the run itself — the anchor blocks of the theorem
 list, the computed hash, the cited theorems by content — and writes the
-certificates, the Lean project and the kernel-check log into the mode's own
-proof-graph folder (`<full_proof_graph>/lean_export/`).
+certificates, the Lean project and the kernel-check log into the branch's own
+proof book (`files/runs/<run>/books/<tip>/lean_export/`).
 
 Policy (maintainer, 2026-09-04): when the Lean toolchain is absent the run
 prints one notice and produces no Lean export; when it is present the run
@@ -38,7 +38,13 @@ from .certificate import (
     theorem_citations_with_tags,
     write_certificate,
 )
-from .graph import TheoremRecord, find_theorem, load_theorem_records, sha256_file
+from .graph import (
+    TheoremRecord,
+    find_theorem,
+    lean_export_cache,
+    load_theorem_records,
+    sha256_file,
+)
 from .lean import write_lean
 from .mpl import Atom, Expression, Implication, alpha_key, expression_json, iter_atoms, parse_mpl, to_mpl
 
@@ -143,7 +149,7 @@ def theorem_anchor_indices(records):
     return groups
 
 
-def parsed_sources(records, indices):
+def parsed_sources(records, indices, *, parsed_cache=None):
     """
     @brief Parse an explicit sorted group of theorem chapters.
 
@@ -151,12 +157,22 @@ def parsed_sources(records, indices):
 
     @param records Complete theorem registry.
     @param indices Nonempty sorted unique valid source indices.
+    @param parsed_cache Optional per-registry source-index cache of parsed theorems.
     @return Parsed theorem records in source order.
     """
     assert indices and indices == sorted(set(indices))
     assert 0 <= indices[0] <= indices[-1] < len(records)
-    return [find_theorem(records, to_mpl(records[index].expression),
-                         records[index].method, index) for index in indices]
+    return [
+        (
+            find_theorem(records, to_mpl(records[index].expression), records[index].method, index)
+            if parsed_cache is None
+            else find_theorem(
+                records, to_mpl(records[index].expression), records[index].method, index,
+                parsed_cache=parsed_cache,
+            )
+        )
+        for index in indices
+    ]
 
 
 def canonical_sources(records, indices):
@@ -266,6 +282,7 @@ def same_list_imports(
     @return Sorted source indices outside the block that the block cites.
     """
 
+    selected_set = None if selected_indices is None else set(selected_indices)
     by_alpha: dict[str, list[int]] = {}
     for record in records:
         by_alpha.setdefault(alpha_key(record.expression), []).append(record.source_index)
@@ -275,12 +292,14 @@ def same_list_imports(
             matches = by_alpha.get(alpha_key(cited), [])
             if not matches:
                 continue
-            if selected_indices is None:
+            if selected_set is None:
                 outside = [index for index in matches if not first <= index <= last]
                 if outside:
                     imported.add(min(outside))
-            elif min(matches) not in selected_indices:
-                imported.add(min(matches))
+            else:
+                earliest = min(matches)
+                if earliest not in selected_set:
+                    imported.add(earliest)
     return sorted(imported)
 
 
@@ -552,8 +571,7 @@ def _fresh_export_directory(out_dir: Path, fresh_lean: bool, folder: str = EXPOR
     tracked project.
     @param out_dir The mode's `full_proof_graph` folder.
     @param fresh_lean Whether `.lake/` is removed too, so Lake builds everything.
-    @param folder The export folder's name in `out_dir` (`lean_export`; a tree
-           book's other branches `lean_export_<tip>`).
+    @param folder The export folder's name in `out_dir` (`lean_export`).
     @return The export folder.
     """
 
@@ -760,8 +778,7 @@ def write_main_export(
            (`files/runs/<run>/proof_graphs/<tip>/GL_binaries`).
     @param fresh_lean Whether Lake's build folder `.lake/` is removed too.
     @param anchor_batches Exact last batch per anchor, or canonical names when None.
-    @param folder The export folder's name in `out_dir`: `lean_export`, or in a
-           tree book `lean_export_<tip>` for a branch other than the run's first.
+    @param folder The export folder's name in `out_dir` (`lean_export`).
     @return The export folder, or None when the toolchain is absent.
     @see export_main_graph
     """
@@ -770,101 +787,115 @@ def write_main_export(
         _skip_without_toolchain(out_dir, folder)
         return None
     export_dir = _fresh_export_directory(out_dir, fresh_lean, folder)
-    records = load_theorem_records(proc_dir)
-    blocks = theorem_anchor_indices(records)
-    assert set(blocks) == MAIN_ANCHORS, f"unexpected anchor blocks {blocks}"
-    if anchor_batches is None:
-        anchor_batches = {anchor: anchor.removeprefix("Anchor") for anchor in MAIN_ANCHORS}
-    assert MAIN_ANCHORS <= set(anchor_batches), "missing selected main batch"
-    theorem_list_hash = sha256_file(proc_dir / "global_theorem_list.txt")
+    with lean_export_cache():
+        records = load_theorem_records(proc_dir)
+        blocks = theorem_anchor_indices(records)
+        assert set(blocks) == MAIN_ANCHORS, f"unexpected anchor blocks {blocks}"
+        if anchor_batches is None:
+            anchor_batches = {anchor: anchor.removeprefix("Anchor") for anchor in MAIN_ANCHORS}
+        assert MAIN_ANCHORS <= set(anchor_batches), "missing selected main batch"
+        theorem_list_hash = sha256_file(proc_dir / "global_theorem_list.txt")
+        parsed_cache: dict[int, TheoremRecord] = {}
+        preloaded_certificates: dict[Path, tuple[str, dict[str, object]]] = {}
 
-    peano_indices = blocks["AnchorPeano"]
-    peano_id = f"peano_live_{len(peano_indices)}"
-    peano_selection_path = export_dir / "selection_peano.json"
-    _write_json(peano_selection_path, {
-        "schema_version": 2,
-        "id": peano_id,
-        "theorem_list_sha256": theorem_list_hash,
-        "source_indices": peano_indices,
-        "complete_anchor": "AnchorPeano",
-        "excluded_sources": [],
-        "citation_source_indices": canonical_sources(records, peano_indices),
-    })
-    peano_certificate_path = export_dir / "certificates" / "peano" / "certificate.json"
-    peano_certificate = build_certificate(
-        peano_selection_path, proc_dir, config_dir / f"Config{anchor_batches['AnchorPeano']}.json",
-        binaries_dir / f"GL_binary_{anchor_batches['AnchorPeano']}.json",
-    )
-    write_certificate(peano_certificate, peano_certificate_path)
-    write_lean(peano_certificate, export_dir)
-    print(f"[lean-export] {peano_id}: {peano_certificate['corpus']['coverage']}")
-
-    gauss_indices = blocks["AnchorGauss"]
-    gauss_id = f"gauss_live_{len(gauss_indices)}"
-    parsed = parsed_sources(records, gauss_indices)
-    gauss_selection_path = export_dir / "selection_gauss.json"
-    _write_json(gauss_selection_path, {
-        "schema_version": 3,
-        "id": gauss_id,
-        "theorem_id_prefix": "gauss_source",
-        "theorem_name_prefix": "Gauss source",
-        "theorem_list_sha256": theorem_list_hash,
-        "source_indices": gauss_indices,
-        "complete_anchor": "AnchorGauss",
-        "excluded_sources": [],
-        "citation_source_indices": canonical_sources(records, gauss_indices),
-        "certificate_dependencies": [{
+        peano_indices = blocks["AnchorPeano"]
+        peano_id = f"peano_live_{len(peano_indices)}"
+        peano_selection_path = export_dir / "selection_peano.json"
+        _write_json(peano_selection_path, {
+            "schema_version": 2,
             "id": peano_id,
-            "certificate": "certificates/peano/certificate.json",
-            "certificate_sha256": sha256_file(peano_certificate_path),
-            "required_source_indices": imports_outside_sources(records, parsed, gauss_indices),
-        }],
-    })
-    gauss_certificate = build_certificate(
-        gauss_selection_path, proc_dir, config_dir / f"Config{anchor_batches['AnchorGauss']}.json",
-        binaries_dir / f"GL_binary_{anchor_batches['AnchorGauss']}.json",
-    )
-    write_certificate(gauss_certificate, export_dir / "certificates" / "gauss" / "certificate.json")
-    write_lean(gauss_certificate, export_dir)
-    print(f"[lean-export] {gauss_id}: {gauss_certificate['corpus']['coverage']}")
-    fta_indices = blocks["AnchorFTA"]
-    fta_id = f"fta_live_{len(fta_indices)}"
-    parsed = parsed_sources(records, fta_indices)
-    imports = imports_outside_sources(records, parsed, fta_indices)
-    gauss_certificate_path = export_dir / "certificates" / "gauss" / "certificate.json"
-    dependencies = []
-    for identifier, path, indices in (
-        (peano_id, peano_certificate_path, peano_indices),
-        (gauss_id, gauss_certificate_path, gauss_indices),
-    ):
-        dependencies.append({
-            "id": identifier,
-            "certificate": str(path.relative_to(export_dir)).replace(chr(92), "/"),
-            "certificate_sha256": sha256_file(path),
-            "required_source_indices": [index for index in imports if index in indices],
+            "theorem_list_sha256": theorem_list_hash,
+            "source_indices": peano_indices,
+            "complete_anchor": "AnchorPeano",
+            "excluded_sources": [],
+            "citation_source_indices": canonical_sources(records, peano_indices),
         })
-    assert set(imports) <= set(peano_indices + gauss_indices)
-    selection_path = export_dir / "selection_fta.json"
-    _write_json(selection_path, {
-        "schema_version": 3, "id": fta_id,
-        "theorem_id_prefix": "fta_source", "theorem_name_prefix": "FTA source",
-        "theorem_list_sha256": theorem_list_hash,
-        "source_indices": fta_indices,
-        "complete_anchor": "AnchorFTA",
-        "excluded_sources": [],
-        "citation_source_indices": canonical_sources(records, fta_indices),
-        "certificate_dependencies": dependencies,
-        "target_source_indices": fta_indices,
-    })
-    fta_certificate = build_certificate(
-        selection_path, proc_dir, config_dir / f"Config{anchor_batches['AnchorFTA']}.json",
-        binaries_dir / f"GL_binary_{anchor_batches['AnchorFTA']}.json")
-    write_certificate(fta_certificate, export_dir / "certificates" / "fta" / "certificate.json")
-    write_lean(fta_certificate, export_dir)
-    print(f"[lean-export] {fta_id}: {fta_certificate['corpus']['coverage']}")
-    from proof_export.nat import write_nat_model
-    write_nat_model([peano_certificate, gauss_certificate, fta_certificate], export_dir)
-    return export_dir
+        peano_certificate_path = export_dir / "certificates" / "peano" / "certificate.json"
+        peano_certificate = build_certificate(
+            peano_selection_path, proc_dir, config_dir / f"Config{anchor_batches['AnchorPeano']}.json",
+            binaries_dir / f"GL_binary_{anchor_batches['AnchorPeano']}.json",
+            records=records, theorem_list_hash=theorem_list_hash,
+            parsed_cache=parsed_cache, preloaded_certificates=preloaded_certificates,
+        )
+        write_certificate(peano_certificate, peano_certificate_path)
+        peano_cert_hash = sha256_file(peano_certificate_path)
+        preloaded_certificates[peano_certificate_path.resolve()] = (peano_cert_hash, peano_certificate)
+        write_lean(peano_certificate, export_dir)
+        print(f"[lean-export] {peano_id}: {peano_certificate['corpus']['coverage']}")
+
+        gauss_indices = blocks["AnchorGauss"]
+        gauss_id = f"gauss_live_{len(gauss_indices)}"
+        parsed = parsed_sources(records, gauss_indices, parsed_cache=parsed_cache)
+        gauss_selection_path = export_dir / "selection_gauss.json"
+        _write_json(gauss_selection_path, {
+            "schema_version": 3,
+            "id": gauss_id,
+            "theorem_id_prefix": "gauss_source",
+            "theorem_name_prefix": "Gauss source",
+            "theorem_list_sha256": theorem_list_hash,
+            "source_indices": gauss_indices,
+            "complete_anchor": "AnchorGauss",
+            "excluded_sources": [],
+            "citation_source_indices": canonical_sources(records, gauss_indices),
+            "certificate_dependencies": [{
+                "id": peano_id,
+                "certificate": "certificates/peano/certificate.json",
+                "certificate_sha256": peano_cert_hash,
+                "required_source_indices": imports_outside_sources(records, parsed, gauss_indices),
+            }],
+        })
+        gauss_certificate_path = export_dir / "certificates" / "gauss" / "certificate.json"
+        gauss_certificate = build_certificate(
+            gauss_selection_path, proc_dir, config_dir / f"Config{anchor_batches['AnchorGauss']}.json",
+            binaries_dir / f"GL_binary_{anchor_batches['AnchorGauss']}.json",
+            records=records, theorem_list_hash=theorem_list_hash,
+            parsed_cache=parsed_cache, preloaded_certificates=preloaded_certificates,
+        )
+        write_certificate(gauss_certificate, gauss_certificate_path)
+        gauss_cert_hash = sha256_file(gauss_certificate_path)
+        preloaded_certificates[gauss_certificate_path.resolve()] = (gauss_cert_hash, gauss_certificate)
+        write_lean(gauss_certificate, export_dir)
+        print(f"[lean-export] {gauss_id}: {gauss_certificate['corpus']['coverage']}")
+        fta_indices = blocks["AnchorFTA"]
+        fta_id = f"fta_live_{len(fta_indices)}"
+        parsed = parsed_sources(records, fta_indices, parsed_cache=parsed_cache)
+        imports = imports_outside_sources(records, parsed, fta_indices)
+        dependencies = []
+        for identifier, path, indices, cert_hash in (
+            (peano_id, peano_certificate_path, peano_indices, peano_cert_hash),
+            (gauss_id, gauss_certificate_path, gauss_indices, gauss_cert_hash),
+        ):
+            dependencies.append({
+                "id": identifier,
+                "certificate": str(path.relative_to(export_dir)).replace(chr(92), "/"),
+                "certificate_sha256": cert_hash,
+                "required_source_indices": [index for index in imports if index in indices],
+            })
+        assert set(imports) <= set(peano_indices + gauss_indices)
+        selection_path = export_dir / "selection_fta.json"
+        _write_json(selection_path, {
+            "schema_version": 3, "id": fta_id,
+            "theorem_id_prefix": "fta_source", "theorem_name_prefix": "FTA source",
+            "theorem_list_sha256": theorem_list_hash,
+            "source_indices": fta_indices,
+            "complete_anchor": "AnchorFTA",
+            "excluded_sources": [],
+            "citation_source_indices": canonical_sources(records, fta_indices),
+            "certificate_dependencies": dependencies,
+            "target_source_indices": fta_indices,
+        })
+        fta_certificate = build_certificate(
+            selection_path, proc_dir, config_dir / f"Config{anchor_batches['AnchorFTA']}.json",
+            binaries_dir / f"GL_binary_{anchor_batches['AnchorFTA']}.json",
+            records=records, theorem_list_hash=theorem_list_hash,
+            parsed_cache=parsed_cache, preloaded_certificates=preloaded_certificates,
+        )
+        write_certificate(fta_certificate, export_dir / "certificates" / "fta" / "certificate.json")
+        write_lean(fta_certificate, export_dir)
+        print(f"[lean-export] {fta_id}: {fta_certificate['corpus']['coverage']}")
+        from proof_export.nat import write_nat_model
+        write_nat_model([peano_certificate, gauss_certificate, fta_certificate], export_dir)
+        return export_dir
 
 
 def external_theorem_lists(

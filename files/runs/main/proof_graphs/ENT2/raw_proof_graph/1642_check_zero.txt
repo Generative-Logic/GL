@@ -1,0 +1,13 @@
+(existence56[1,4,5,6,7,9])	main	vacuous truth	(=[9,2])	main	!(=[9,2])	main	(=[9,2])	main
+(=[9,2])	main	recursion
+!(=[9,2])	main	symmetry of inequality	!(=[2,9])	main
+!(=[2,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,6,9])!(=[2,10]))))	main	(AnchorFTA[1,2,3,4,5,6,x7,8])	main	(preorder[1,4,6,7])	main	(preorder[1,4,7,9])	main
+(AnchorFTA[1,2,3,4,5,6,x7,8])	main	anchor handling	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(preorder[1,4,6,7])	main	disintegration	(&(preorder[1,4,6,7])!(=[6,7]))	main
+(&(preorder[1,4,6,7])!(=[6,7]))	main	expansion	(strictOrder[1,4,6,7])	main
+(strictOrder[1,4,6,7])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,x6,x7,8])	main	(in2[6,7,3])	main
+(AnchorFTA[1,2,3,4,5,x6,x7,8])	main	anchor handling	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in2[6,7,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,7,9])	main	task formulation

@@ -1,0 +1,10 @@
+!(=[11,12])	main	contradiction	!(preorder[1,5,10,11])	main	(preorder[1,5,10,11])	main	(=[11,12])	main
+!(preorder[1,5,10,11])	main	equality1	!(preorder[1,5,10,12])	main	(=[12,11])	main
+!(preorder[1,5,10,12])	main	task formulation
+(=[12,11])	main	symmetry of equality	(=[11,12])	main
+(=[11,12])	main	task formulation
+(preorder[1,5,10,11])	main	equality1	(preorder[1,5,10,12])	main	(=[12,11])	main
+(preorder[1,5,10,12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(preorder[1,5,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[9,10,12,5])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[9,10,12,5])	main	equality1	(in3[9,10,11,5])	main	(=[11,12])	main
+(in3[9,10,11,5])	main	task formulation

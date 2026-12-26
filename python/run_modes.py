@@ -24,10 +24,14 @@ import run_tree
 import tree_books
 import verifier
 from proof_export import live as lean_live
+from proof_export.graph import lean_export_cache
+from proof_layout_search import layout_search_cache
+from proof_processing import finalization_chapter_cache
 import compilation_state
 import commutative_laws
 from incubator_to_simple_facts import convert_incubator_theorems
 from frame_timing import StageTimer
+from hardware_roundtrip import verify_run_hardware
 
 # wherever this file lives, assume the project root is its parent folder
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -99,6 +103,29 @@ def assertion_message(output: str) -> str:
     return quoted.group(1) if quoted else lines[0].strip()
 
 
+def line_before_assertion(output: str) -> str:
+    """@brief The line a native process wrote directly before its first assertion line.
+
+    @details
+    The native compiler says what it stopped on in a line of its own before
+    it asserts (``Uncovered contraposition family: <definition> source ...``
+    before the assertion "contraposition: disintegration family cannot cover
+    every binder"); the assertion's reason alone names no definition.  The
+    line is the last line with text above the first assertion line.  A
+    process that wrote nothing before its assertion has no such line: the
+    result is then the empty text, a defined answer.
+
+    @param output The process's standard output and standard error.
+    @return The line, without surrounding blanks, or the empty text.
+    @invariant The output names an assertion (asserted, with the output's end).
+    """
+    lines = output.splitlines()
+    first = next((index for index, line in enumerate(lines) if "Assertion" in line), None)
+    assert first is not None, f"the native process stopped without an assertion: {output[-600:]}"
+    written = [line.strip() for line in lines[:first] if line.strip()]
+    return written[-1] if written else ""
+
+
 def check_supplied_rows(tag: str, rows: list, config_dir=None) -> list:
     """@brief Compile supplied conjectures with the native compiler, as batch ``tag`` compiles them.
 
@@ -135,7 +162,8 @@ def check_supplied_rows(tag: str, rows: list, config_dir=None) -> list:
                                   encoding="utf-8", errors="replace")
             output = done.stdout + "\n" + done.stderr
             assert _CHECK_READY in done.stdout, (f"{tag}: the native compiler stopped on the batch's definitions, "
-                                                 f"before the conjectures: {assertion_message(output)}")
+                                                 f"before the conjectures: {assertion_message(output)}"
+                                                 f" (its line before: {line_before_assertion(done.stderr)})")
             compiled = [int(number) for number in _CHECK_COMPILED.findall(done.stdout)]
             assert compiled == list(range(1, len(compiled) + 1)), f"{tag}: the check named its conjectures out of order"
             if done.returncode == 0:
@@ -229,6 +257,25 @@ def _merge_into_shared(tag: str) -> None:
     and their references have already been replaced. Surviving entries are
     not overwritten, so every retained name keeps its original definition.
     The compilation-state sidecar preserves monotone issued-number counters.
+
+    One field of a surviving entry is taken from the batch: the
+    existence-implication list of an existence (I-209). When the batch's
+    replacement renamed a numbered element of an existence to a public name,
+    the native compile gave the existence its two compacts
+    (``ExistenceRuleCompiler::compileRenamedExistenceImplications``), while
+    the migration renamed the same element in the shared entry and left its
+    list empty. So an existence whose shared list is empty takes the batch's
+    list when the batch's entry has one; both entries then state the same
+    elements (asserted). The implication entities the list names are the
+    batch's, merged under the same names in this same pass (asserted
+    present). The next batch reads the list verbatim; the native compile
+    stops on an existence that should carry a list and does not.
+
+    @param tag The batch whose registry ``GL_binary_<tag>.json`` is merged.
+    @return None.
+    @invariant An existence list taken from the batch belongs to an entry
+               with the shared entry's elements, and every implication it
+               names is in the shared registry afterwards (asserted).
     """
     bin_dir = output_folder("GL_binaries")
     shared = bin_dir / "GL_binary_shared.json"
@@ -238,36 +285,49 @@ def _merge_into_shared(tag: str) -> None:
         return
 
     try:
-        with open(per_batch, "r", encoding="utf-8") as f:
-            batch_entries = json.load(f) or {}
+        batch_entries = json.loads(per_batch.read_bytes()) or {}
     except (json.JSONDecodeError, OSError) as e:
         print(f"[merge_into_shared] failed to read {per_batch}: {e}")
         return
 
     shared_entries = {}
+    shared_valid = False
     if shared.exists():
         try:
-            with open(shared, "r", encoding="utf-8") as f:
-                shared_entries = json.load(f) or {}
+            shared_entries = json.loads(shared.read_bytes()) or {}
+            shared_valid = True
         except (json.JSONDecodeError, OSError):
             shared_entries = {}
 
     added = 0
+    completed = []
     for name, entry in batch_entries.items():
         if not isinstance(entry, dict):
             continue
         if entry.get("category") not in _SPONTANEOUS_CATEGORIES:
             continue
         if name in shared_entries:
+            shared_entry = shared_entries[name]
+            if entry["category"] == "existence" and not shared_entry["implications"] and entry["implications"]:
+                assert shared_entry["elements"] == entry["elements"], (
+                    f"[merge_into_shared] {tag}: the batch completed the list of {name}, "
+                    f"whose shared entry states other elements")
+                shared_entry["implications"] = list(entry["implications"])
+                completed.append(name)
             continue
         shared_entries[name] = entry
         added += 1
+    for name in completed:
+        for compact in shared_entries[name]["implications"]:
+            for match in compilation_state.ATOM.finditer(compact):
+                assert match.group(1) in shared_entries, (
+                    f"[merge_into_shared] {tag}: the list of {name} names {match.group(1)}, "
+                    f"which the shared registry lacks")
 
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    with open(shared, "w", encoding="utf-8") as f:
-        json.dump(shared_entries, f, indent=2, sort_keys=True)
-        f.write("\n")
-    print(f"[merge_into_shared] {tag}: +{added} new entries "
+    if added > 0 or completed or not shared_valid:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        compilation_state.write_registry_json(shared, shared_entries)
+    print(f"[merge_into_shared] {tag}: +{added} new entries, {len(completed)} existence lists completed "
           f"(shared total: {len(shared_entries)})")
 
 
@@ -775,7 +835,8 @@ def _run_batch(tag: str, prev_tags: list, simple_facts_fn=None, add_cross_anchor
         binaries = output_folder("GL_binaries")
         exported = (binaries / f"GL_binary_{tag}.json").read_bytes()
         migration = compilation_state.migrate_batch(output_directory(), tag, folders=list(run_folders))
-        run_tree.keep_native_registry(binaries, tag, exported)
+        if migration["retired"] > 0:
+            run_tree.keep_native_registry(binaries, tag, exported)
         print(f"[compilation] {tag}: {migration}")
         _merge_into_shared(tag)
 
@@ -889,12 +950,15 @@ def _convert_incubator_facts(run_dir: Path, precursors: list, base: str, main_ta
     The incubator theorem list is processed from the incubator chapters and
     lists of every incubator batch before the main batch, earlier groups'
     included, as one folder holds them: the precursors' outputs are joined
-    into a scratch view (`run_tree.replay`), whose incubator folders the
+    into a scratch view (`run_tree.replay_incubator`), whose incubator folders the
     processing reads.  The processed theorem list goes into the main batch's
     own `incubator/processed_proof_graph`, and the facts converted from it
-    into its own `simple_facts`, which its counterexample filter reads and
-    every later batch inherits (`run_tree.compose_facts`).  The incubator
-    book itself is arranged once, in the finalization.
+    into its own `simple_facts` (passing the precursor incubator batch configs
+    so per-incubator operator flags such as `incubator_equality_head` and
+    `allow_special_shapes` govern equality-head fact extraction), which its
+    counterexample filter reads and every later batch inherits
+    (`run_tree.compose_facts`).  The incubator book itself is arranged once, in
+    the finalization.
 
     @param run_dir The run's folder.
     @param precursors The main batch's precursors in order.
@@ -904,9 +968,14 @@ def _convert_incubator_facts(run_dir: Path, precursors: list, base: str, main_ta
     """
     processed = output_folder("incubator/processed_proof_graph")
     configuration_visu = configuration_reader(batch_config_path("Visu"))
+    incubator_config_paths = [
+        batch_config_path(precursor)
+        for precursor in precursors
+        if configuration_reader(batch_config_path(precursor)).parameters.incubator_mode
+    ]
     with tempfile.TemporaryDirectory(prefix="gl_incubator_input_") as scratch:
         with StageTimer("python.incubator_input", parent="python.pipeline", batch=base):
-            view = run_tree.replay(run_dir, precursors, Path(scratch) / "view")
+            view = run_tree.replay_incubator(run_dir, precursors, Path(scratch) / "view")
         theorems = view / batch_folders.INCUBATOR_THEOREMS
         with StageTimer("python.incubator_theorem_list", parent="python.pipeline", batch=base):
             process_proof_graphs.create_processed_theorem_list(
@@ -914,7 +983,8 @@ def _convert_incubator_facts(run_dir: Path, precursors: list, base: str, main_ta
                 theorems_dir=theorems)
         with StageTimer("python.incubator_conversion", parent="python.pipeline", batch=base):
             convert_incubator_theorems(base, theorems_dir=theorems, main_tag=main_tag, processed_dir=processed,
-                                       out_dir=output_folder("simple_facts"))
+                                       out_dir=output_folder("simple_facts"),
+                                       incubator_config_paths=incubator_config_paths)
 
 
 def _run_unit(step: dict, run_dir: Path, precursors: list) -> None:
@@ -975,9 +1045,7 @@ def default_batches() -> list:
     @details
     The batches of the shipped main run, read from its run file
     (``files/runs/main/run.json``, ``configurator.model.load_run``): the
-    tree ``main.py`` passes when it is given no ``--run``.  Run ``main``
-    continues after IncubatorFTA1, FTA1 and FTA2 in two branches: ENT1 and
-    ENT2, and HWD1.
+    tree ``main.py`` passes when it is given no ``--run``.
 
     @return The run file's batches (`name`, `config`, optional `parent` and `shortcut_batches`).
     """
@@ -1000,36 +1068,42 @@ def batch_schedule(batches: list) -> list:
 
     @details
     An incubator batch (tag ``Incubator<Base><digits>``) produces ground facts
-    for the main batch of its base, so consecutive incubator batches wait for
-    the next main batch, which must be that base (``<Base>`` or
-    ``<Base><digits>``); together they form a group, and further main batches
-    of the same base directly after it join the group.  A main batch with no
-    incubator batches before it, whose base differs from the group before it,
-    is a standalone stage (ENT1 in run ``main``, after the FTA group): it reads
-    the preceding proved pool and adds no anchor connection.
+    for the main batch of its base (``<Base>`` or a tag starting with
+    ``<Base>``, such as ``FTA1``, ``FTA2``, or ``FTAD``), so consecutive
+    incubator batches wait for the next main batch, which must match that
+    base; together they form a group, and further main batches of the same
+    base directly after it join the group.  A main batch with no incubator
+    batches before it, whose base does not extend the group before it, is a
+    standalone stage (for example ``ENT1`` in run ``main``, after the FTA
+    group, or a supplied-only ``FTA1`` batch): it reads the preceding proved
+    pool.
 
     @param batches Ordered batch tags of the run.
     @return Stages: ``{"kind": "group", "base", "incubators", "mains"}`` or
         ``{"kind": "standalone", "tag"}``.
-    @invariant Incubator batches without their main batch, or of another base,
-        assert; a group's incubators include `Incubator<Base>1` and its main
-        batches start with `<Base>` or `<Base><digits>`; conversion reads
-        the actual first main batch configuration.
+    @invariant Incubator batches without a matching main batch assert; a
+        group's incubators share one base and include ``Incubator<Base>1``;
+        each group's main batches start with that base; conversion reads the
+        actual first main batch configuration.
     """
     schedule, pending = [], []
     for tag in batches:
         if tag.startswith("Incubator"):
             pending.append(tag)
             continue
-        base = tag.rstrip("0123456789")
         if pending:
-            assert all(incubator_base(t) == base for t in pending), \
+            inc_bases = {incubator_base(t) for t in pending}
+            assert len(inc_bases) == 1, \
+                f"incubator batches {pending} mix different bases: {sorted(inc_bases)}"
+            base = next(iter(inc_bases))
+            assert tag.startswith(base), \
                 f"incubator batches {pending} are followed by {tag}, not by their main batch"
-            assert f"Incubator{base}1" in pending, \
+            seen_base = any(stage["kind"] == "group" and stage["base"] == base for stage in schedule)
+            assert seen_base or f"Incubator{base}1" in pending, \
                 f"the incubator batches of {base} must include Incubator{base}1, found {pending}"
             schedule.append({"kind": "group", "base": base, "incubators": pending, "mains": [tag]})
             pending = []
-        elif schedule and schedule[-1]["kind"] == "group" and schedule[-1]["base"] == base:
+        elif schedule and schedule[-1]["kind"] == "group" and tag.startswith(schedule[-1]["base"]):
             schedule[-1]["mains"].append(tag)
         else:
             schedule.append({"kind": "standalone", "tag": tag})
@@ -1092,18 +1166,30 @@ def _pipeline_steps(schedule: list) -> list:
     * ``note`` — a line the run prints for a skipped part.
 
     A group adds anchor connections on its first incubator batch of each
-    anchor and on its first main batch; a standalone batch adds none.  The
-    module switches ``RUN_INCUBATOR`` and ``RUN_MAIN_PATH`` leave out the
-    incubator or main batches.
+    anchor, bridging to earlier main batches and to any earlier incubator
+    anchor representative not yet seen on that anchor (non-extending pairs
+    remain no-ops inside ``generate_anchor_connection``). Any main batch,
+    grouped or standalone, adds anchor connections when its anchor has not yet
+    appeared in any earlier main batch on the path, connecting to the first
+    main batch of every earlier main anchor. The module switches
+    ``RUN_INCUBATOR`` and ``RUN_MAIN_PATH`` leave out the incubator or main
+    batches.
 
     @param schedule Stages as ``batch_schedule`` returns them.
     @return The steps in run order, each a dict with ``kind`` and its fields.
-    @invariant Each batch tag appears in at most one ``batch`` step.
+    @invariant Each batch tag appears in at most one ``batch`` step, and every
+        main batch's configuration names an anchor (asserted).
     """
-    # prev_tags lists the first main batch of every earlier group and every
-    # earlier standalone batch, for anchor connections; earlier_mains lists
-    # every main batch already run, whose compiled lists seed the incubators.
+    # run_main_tags lists the first main batch of every earlier group and every
+    # earlier standalone batch, for incubator anchor connections;
+    # seen_main_anchors maps each main anchor already introduced to its first
+    # main batch tag; earlier_mains lists every main batch already run, whose
+    # compiled lists seed the incubators.
     steps, run_main_tags, run_mains = [], [], []
+    seen_bases = set()
+    seen_main_anchors = {}
+    seen_incubator_anchors = {}
+    bridged_incubator_pairs = set()
 
     def batch(tag, label, prev_tags, add_cross_anchor, facts=None, externals=None, incubator_facts=None):
         """One batch step."""
@@ -1111,45 +1197,64 @@ def _pipeline_steps(schedule: list) -> list:
                 "add_cross_anchor": add_cross_anchor, "facts": facts, "incubator_externals": externals,
                 "incubator_facts": incubator_facts}
 
+    def main_bridge(tag, default_prev):
+        """Return cross-anchor (prev_tags, add_cross_anchor) for a main batch, recording its anchor."""
+        anchor = expression_utils.get_anchor_name(configuration_reader(batch_config_path(tag)))
+        assert anchor, f"main batch {tag} has no anchor"
+        if anchor not in seen_main_anchors:
+            bridge_prev = list(seen_main_anchors.values())
+            seen_main_anchors[anchor] = tag
+            return bridge_prev, bool(bridge_prev)
+        return list(default_prev), False
+
     for stage in schedule:
         prev_tags, earlier_mains = list(run_main_tags), list(run_mains)
         if stage["kind"] == "standalone":
-            # A standalone batch (ENT1 in run main) uses the preceding proved
-            # pool of its theorems folder and its supplied conjectures
-            # directly; the pool already holds the earlier anchor connections.
+            # A standalone batch reads the preceding proved pool and its
+            # supplied conjectures; if it introduces a new main anchor, it
+            # still generates and proves bridges to all prior main anchors.
+            bridge_prev, add_bridge = main_bridge(stage["tag"], prev_tags)
             if RUN_MAIN_PATH:
-                steps.append(batch(stage["tag"], stage["tag"], prev_tags, False))
+                steps.append(batch(stage["tag"], stage["tag"], bridge_prev, add_bridge))
             run_main_tags.append(stage["tag"])
             run_mains.append(stage["tag"])
             continue
         base = stage["base"]
+        first_stage_for_base = base not in seen_bases
+        seen_bases.add(base)
         if RUN_INCUBATOR:
             # Main proved theorems become the incubator externals once per
-            # group, at its FIRST incubator batch; later incubator batches of
-            # the group read the earlier ones' proved theorems through the pool.
-            # Cross-anchor is attached for the FIRST batch encountered for
-            # each distinct anchor in the group (so AI8 -> Peano lands on the
-            # first AI8 batch and AI3 -> Peano on the first AI3 batch); later
-            # same-anchor batches inherit the proved connection.
-            bridged = set()
+            # incubator stage, at its FIRST incubator batch; later incubator
+            # batches of the stage read the earlier ones' proved theorems through
+            # the pool. Cross-anchor is attached once per (anchor, prev_tag)
+            # pair across all incubator stages of the group.
             for index, incubator in enumerate(stage["incubators"]):
                 anchor = expression_utils.get_anchor_name(configuration_reader(batch_config_path(incubator)))
-                steps.append(batch(incubator, f"Incubator {base}: {incubator}", prev_tags,
-                                   bool(prev_tags) and anchor not in bridged,
+                bridge_prev = [p for p in prev_tags if (anchor, p) not in bridged_incubator_pairs]
+                if anchor not in seen_incubator_anchors:
+                    for prev_inc_tag in seen_incubator_anchors.values():
+                        if (anchor, prev_inc_tag) not in bridged_incubator_pairs:
+                            bridge_prev.append(prev_inc_tag)
+                    seen_incubator_anchors[anchor] = incubator
+                steps.append(batch(incubator, f"Incubator {base}: {incubator}", bridge_prev,
+                                   bool(bridge_prev),
                                    externals=earlier_mains if index == 0 and earlier_mains else None))
-                bridged.add(anchor)
+                for p in bridge_prev:
+                    bridged_incubator_pairs.add((anchor, p))
         else:
             steps.append({"kind": "note", "text": f"\n=== Skipping Incubator {base} ==="})
-        run_main_tags.append(stage["mains"][0])
+        if first_stage_for_base:
+            run_main_tags.append(stage["mains"][0])
         run_mains.extend(stage["mains"])
         if not RUN_MAIN_PATH:
             steps.append({"kind": "note", "text": f"\n=== Skipping Main {base} ==="})
             continue
-        # Main stage(s) in run order. Cross-anchor only on the first batch; the
-        # group's incubator facts are converted for its first main batch, also
-        # when the incubator batches are left out.
+        # Main stage(s) in run order. Every stage's first main batch converts
+        # all preceding incubator theorems into its counterexample facts; a main
+        # batch adds cross-anchor bridges whenever its anchor is new on the path.
         for j, main_tag in enumerate(stage["mains"]):
-            steps.append(batch(main_tag, main_tag, prev_tags, j == 0, facts=base,
+            bridge_prev, add_bridge = main_bridge(main_tag, prev_tags)
+            steps.append(batch(main_tag, main_tag, bridge_prev, add_bridge, facts=base,
                                incubator_facts=base if j == 0 else None))
     tags = [step["tag"] for step in steps if step["kind"] == "batch"]
     assert len(tags) == len(set(tags)), f"a batch appears twice in the run: {tags}"
@@ -1228,10 +1333,11 @@ def _finalize_path(run_dir: Path, path: list, run_main: bool, run_incubator: boo
     batches would have written; with it as the output root the finalization
     runs as it always did (`_finish_full_graphs`): the processed graphs lie
     in the view, the registries and configs are found from them.  The main
-    graph's Lean export goes into the run's main book, in the branch's own
-    folder (`tree_books.lean_folder`).  The last path a run finishes writes
-    the run's books of the families `book_families` names, from the views of
-    every branch in the books (`tree_books.write_book`).
+    graph's Lean export goes into the branch's own proof book folder
+    (`files/runs/<run>/books/<tip>/lean_export/`, `tree_books.lean_folder`).
+    The last path a run finishes writes every up-to-date branch's proof books
+    of the families `book_families` names, from the views of every branch in
+    the books (`tree_books.write_books`).
 
     @param run_dir The run's folder.
     @param path The path's batches in order, its tip last (`run_tree.root_path`).
@@ -1251,7 +1357,7 @@ def _finalize_path(run_dir: Path, path: list, run_main: bool, run_incubator: boo
     run_dir = Path(run_dir).resolve()
     with _output_root(view.resolve()):
         return _finish_full_graphs(configuration_visu, run_main, run_incubator, fresh_lean, main_tags=main_tags,
-                                   shortcut=shortcut, books=run_tree.book_dirs(run_dir),
+                                   shortcut=shortcut, books=run_tree.book_dirs(run_dir, path[-1]),
                                    html=bool(book_families),
                                    lean_folder=tree_books.lean_folder(batches, path[-1]),
                                    tree={"run_dir": str(run_dir), "batches": batches, "tip": path[-1],
@@ -1283,16 +1389,18 @@ def full_run(fresh_lean: bool = False, batches: list = None, branch: str = None)
     (`_finalize_tips`): its view, processing, verifier and Lean; the last
     one then writes the run's two proof books from every branch in the books
     (`tree_books`), a branch run's included the other branches still up to
-    date.  The verifier counts of every path are summed and the failures
-    returned, so that ``main.py`` can end a run with failures in a failed
-    process status.
+    date.  A full tree run (`branch is None`) then forward-compiles and
+    reverse-compiles every hardware circuit in the run's MPL folder and
+    verifies exact identity (`verify_run_hardware`).  The verifier failures
+    and any hardware round-trip failures are summed and returned, so that
+    ``main.py`` ends a failing run in a failed process status.
 
     @param fresh_lean Whether the Lean export removes Lake's build folder
            ``.lake`` before the kernel check (``main.py --fresh-lean``); by
            default Lake rebuilds only what changed since the last run.
     @param batches The run file's batches (`name`, `config`, optional `parent`); ``default_batches()`` when omitted.
     @param branch A tip whose branch alone runs, or None for the whole tree.
-    @return The verifier failures of every finished graph together.
+    @return The verifier failures of every finished graph plus (for full tree runs) any hardware round-trip failures.
     @invariant A named branch is a tip of the run (asserted).
     """
     batches = default_batches() if batches is None else list(batches)
@@ -1333,8 +1441,15 @@ def full_run(fresh_lean: bool = False, batches: list = None, branch: str = None)
     _execute_steps(steps, run_dir, run_tree.precursors(batches))
 
     # 3. Finalization, path by path, then the books.
-    return _finalize_tips(run_dir, batches, ends, main_history, incubator_history, fresh_lean=fresh_lean,
-                          run_kind="Full run" if branch is None else "Branch run")
+    failures = _finalize_tips(run_dir, batches, ends, main_history, incubator_history, fresh_lean=fresh_lean,
+                              run_kind="Full run" if branch is None else "Branch run")
+
+    # 4. Full tree runs compile and reverse-compile every hardware circuit in
+    # the run's MPL folder and verify exact identity back to GL.
+    if branch is None:
+        with StageTimer("python.hardware_roundtrip", parent="python.pipeline"):
+            failures += verify_run_hardware(run_dir)
+    return failures
 
 
 def _finalize_tips(run_dir: Path, batches: list, ends: list, main_history: bool, incubator_history: bool, *,
@@ -1373,22 +1488,23 @@ def _finalize_tips(run_dir: Path, batches: list, ends: list, main_history: bool,
                                                  ("incubator", RUN_INCUBATOR and incubator_history)) if kept)
     all_success = all_failure = 0
     finished = []
-    for index, tip in enumerate(ends):
-        path = run_tree.root_path(batches, tip)
-        schedule = batch_schedule(path)
-        own = frozenset(t for stage in schedule if stage["kind"] == "group" for t in stage["incubators"])
-        incubator_graph = index == 0 or (bool(own) and own not in finished)
-        finished.append(own)
-        last = index == len(ends) - 1
-        print(f"\n[branch] Finishing branch {tip}"
-              f"{'' if incubator_graph else ' (its incubator graph is the one finished before)'}"
-              f"{', then the run' + chr(39) + 's books' if last and families else ''}")
-        success, failure = _finalize_path(
-            run_dir, path, RUN_MAIN_PATH and main_history, RUN_INCUBATOR and incubator_history and incubator_graph,
-            main_tags=main_batches(schedule), batches=batches, fresh_lean=fresh_lean,
-            book_families=families if last else ())
-        all_success += success
-        all_failure += failure
+    with layout_search_cache(), finalization_chapter_cache(), lean_export_cache():
+        for index, tip in enumerate(ends):
+            path = run_tree.root_path(batches, tip)
+            schedule = batch_schedule(path)
+            own = frozenset(t for stage in schedule if stage["kind"] == "group" for t in stage["incubators"])
+            incubator_graph = index == 0 or (bool(own) and own not in finished)
+            finished.append(own)
+            last = index == len(ends) - 1
+            print(f"\n[branch] Finishing branch {tip}"
+                  f"{'' if incubator_graph else ' (its incubator graph is the one finished before)'}"
+                  f"{', then the run' + chr(39) + 's books' if last and families else ''}")
+            success, failure = _finalize_path(
+                run_dir, path, RUN_MAIN_PATH and main_history, RUN_INCUBATOR and incubator_history and incubator_graph,
+                main_tags=main_batches(schedule), batches=batches, fresh_lean=fresh_lean,
+                book_families=families if last else ())
+            all_success += success
+            all_failure += failure
 
     # The verified message stands unless every enabled graph was skipped; a
     # failure prints the run's counts instead.
@@ -1492,7 +1608,9 @@ def _finalize_incubator_worker(result_path: str, verify: bool, shortcut: bool, t
     @details
     Reads completed processed graphs and writes only incubator HTML, its timing
     records, and the requested result file. Separate process state isolates the
-    renderer's configuration and link maps from simultaneous main rendering.
+    renderer's configuration and link maps from simultaneous main rendering; the
+    Proof Library (`books/index.html`) is written here only when no main book is
+    being written concurrently.
     The view's graphs lie below the process's output root (`output_folder`);
     the book lies in the run's folder and is assembled from the views of
     every branch in the books (`tree_books.write_book`).  A finalization
@@ -1516,8 +1634,11 @@ def _finalize_incubator_worker(result_path: str, verify: bool, shortcut: bool, t
             tree = json.loads(Path(tree_path).read_text(encoding="utf-8"))
             print(f"\n--- Generating {'Shortcut ' if shortcut else ''}Incubator Proof Graph HTML ---")
             with StageTimer(f"python.html.{family}", parent=f"python.finalization.{family}", batch=family):
-                summary = tree_books.write_book(config, Path(tree["run_dir"]), tree["batches"], "incubator")
-            print(f"[books] incubator book: {summary['chapters']} chapters in {len(summary['sections'])} sections")
+                summary = tree_books.write_books(
+                    config, Path(tree["run_dir"]), tree["batches"], "incubator",
+                    include_library=("main" not in tree.get("families", ())),
+                )
+            print(f"[books] incubator books: {summary['chapters']} chapters across {len(summary['books'])} branch(es)")
         success = failure = 0
         if verify:
             print(f"\n--- Running {'Shortcut ' if shortcut else ''}Incubator Proof Graph Verifier ---")
@@ -1546,9 +1667,9 @@ def _write_main_book(config, tree: dict, running: bool, family: str) -> None:
     run_dir = Path(tree["run_dir"])
     with StageTimer(f"python.html.{family}", parent=f"python.finalization.{family}", batch=family):
         print(tree_books.books_line(tree_books.branch_states(run_dir, tree["batches"])))
-        summary = tree_books.write_book(config, run_dir, tree["batches"], "main",
-                                        running=tree["tip"] if running else None)
-    print(f"[books] main book: {summary['chapters']} chapters in {len(summary['sections'])} sections")
+        summary = tree_books.write_books(config, run_dir, tree["batches"], "main",
+                                         running=tree["tip"] if running else None)
+    print(f"[books] main books: {summary['chapters']} chapters across {len(summary['books'])} branch(es)")
 
 
 def _process_incubator_worker(shortcut: bool = False) -> None:
@@ -1604,11 +1725,12 @@ def _start_finalization_worker(prefix: str, statement: str, arguments: list[str]
     return process, worker_log, result_path
 
 
-def _join_finalization_worker(worker) -> None:
+def _join_finalization_worker(worker, label: str = "Incubator finalization") -> None:
     """@brief Wait for a finalization process, print its log and require success.
 
     @param worker The process, log file and result path of
            ``_start_finalization_worker``.
+    @param label Human-readable worker name included in the failure assertion.
     @return None.
     @invariant A failed child asserts with its retained log's path.
     """
@@ -1616,7 +1738,34 @@ def _join_finalization_worker(worker) -> None:
     return_code = process.wait()
     worker_log.close()
     print(Path(worker_log.name).read_text(encoding="utf-8"), end="")
-    assert return_code == 0, f"Incubator finalization failed: {worker_log.name}"
+    assert return_code == 0, f"{label} failed: {worker_log.name}"
+
+
+def _verify_main_worker(result_path: str, proc_dir: str, shortcut: bool) -> None:
+    """@brief Verify the main or shortcut processed proof graph in its own process.
+
+    @details
+    Runs ``verifier.run_verifier`` on ``proc_dir`` concurrently with main HTML
+    book generation (``_write_main_book``), emits the standard verifier report
+    to the worker's retained log, records ``python.verifier.<family>`` in the
+    frame-timing ledger, and writes ``{"success": ..., "failure": ...}`` to
+    ``result_path``.
+
+    @param result_path JSON destination for the verifier success and failure totals.
+    @param proc_dir Processed main proof-graph directory to verify.
+    @param shortcut Whether the run is a shortcut run (heading and timing family name).
+    @return None.
+    @invariant ``proc_dir`` holds a completed processed proof graph before this worker starts.
+    @see _finish_full_graphs, _join_finalization_worker
+    """
+    family = "shortcut" if shortcut else "main"
+    title = "Shortcut " if shortcut else ""
+    print(f"\n--- Running {title}Proof Graph Verifier ---")
+    with StageTimer(f"python.verifier.{family}", parent=f"python.finalization.{family}", batch=family):
+        state = verifier.run_verifier(proc_dir)
+        verifier.print_report(state)
+        success, failure = verifier.get_totals(state)
+    Path(result_path).write_text(json.dumps({"success": success, "failure": failure}), encoding="utf-8")
 
 
 def _finish_full_graphs(config, run_main: bool, run_incubator: bool, fresh_lean: bool = False, main_tags=None,
@@ -1629,10 +1778,14 @@ def _finish_full_graphs(config, run_main: bool, run_incubator: bool, fresh_lean:
     graph; both sibling registries exist once the parent has joined it. A second
     child then writes the run's incubator book and verifies the incubator graph
     while the parent writes the Lean export, starts its kernel check in the
-    background, writes the run's main book, verifies main and finally waits for
-    the kernel check, whose failure fails the run. The parent joins every child
-    and the kernel check on every exit path and retains the child logs. Failed
-    child execution asserts with its log.
+    background, and (when `html` enables the main book) spawns
+    `_verify_main_worker` concurrently with writing the run's main book
+    (`_write_main_book`), joins `_verify_main_worker`, and finally waits for
+    the kernel check, whose failure fails the run. When `html` omits the main
+    book, main verification stays in-process. The parent awaits and closes
+    every started child and the kernel check on every exit path without
+    masking a primary exception, and retains the child logs. Failed child
+    execution asserts with its log.
     The graphs lie below the process's output root (`output_folder`), the
     view of the run's path (`_finalize_path`); the Lean export goes into the
     main book's folder `books` names, as `lean_folder`. The shortcut finishes
@@ -1661,7 +1814,7 @@ def _finish_full_graphs(config, run_main: bool, run_incubator: bool, fresh_lean:
     @return Combined verifier success and failure counts.
     @invariant Main HTML follows the Lean export and both processed registries;
                output trees and renderer state are separate.
-    @see _process_incubator_worker, _finalize_incubator_worker
+    @see _process_incubator_worker, _finalize_incubator_worker, _verify_main_worker
     """
     if books is None:
         books = {"main": output_folder("full_proof_graph"), "incubator": output_folder("incubator/full_proof_graph")}
@@ -1677,7 +1830,8 @@ def _finish_full_graphs(config, run_main: bool, run_incubator: bool, fresh_lean:
     tree_flag = "1" if shortcut else "0"
     success = failure = 0
     with StageTimer("python.finalization", parent="python.pipeline"):
-        processing = rendering = kernel = None
+        processing = main_verifier = rendering = kernel = None
+        try_succeeded = False
         try:
             if run_incubator:
                 processing = _start_finalization_worker(
@@ -1719,13 +1873,25 @@ def _finish_full_graphs(config, run_main: bool, run_incubator: bool, fresh_lean:
                             if export_dir is not None:
                                 kernel = lean_live.start_kernel_check(lean_live.find_lake(), export_dir)
                     if html and "main" in tree["families"]:
+                        main_verifier = _start_finalization_worker(
+                            "main_verifier_",
+                            "import sys, run_modes; run_modes._verify_main_worker("
+                            "sys.argv[1], sys.argv[2], sys.argv[3] == '1')",
+                            [str(main_proc), tree_flag])
                         _write_main_book(config, tree, kernel is not None, family)
-                    print(f"\n--- Running {title}Proof Graph Verifier ---")
-                    with StageTimer(f"python.verifier.{family}", parent=f"python.finalization.{family}",
-                                    batch=family):
-                        state = verifier.run_verifier(str(main_proc))
-                        verifier.print_report(state)
-                        success, failure = verifier.get_totals(state)
+                        worker, main_verifier = main_verifier, None
+                        _join_finalization_worker(worker, label="Main verifier finalization")
+                        result = json.loads(worker[2].read_text(encoding="utf-8"))
+                        assert set(result) == {"success", "failure"}
+                        assert all(type(value) is int and value >= 0 for value in result.values())
+                        success, failure = result["success"], result["failure"]
+                    else:
+                        print(f"\n--- Running {title}Proof Graph Verifier ---")
+                        with StageTimer(f"python.verifier.{family}", parent=f"python.finalization.{family}",
+                                        batch=family):
+                            state = verifier.run_verifier(str(main_proc))
+                            verifier.print_report(state)
+                            success, failure = verifier.get_totals(state)
                     if kernel is not None:
                         check, kernel = kernel, None
                         with StageTimer("python.lean_kernel_wait.main", parent="python.finalization.main",
@@ -1733,12 +1899,26 @@ def _finish_full_graphs(config, run_main: bool, run_incubator: bool, fresh_lean:
                             lean_live.finish_kernel_check(check)
             elif html and "main" in tree["families"]:
                 _write_main_book(config, tree, False, family)
+            try_succeeded = True
         finally:
+            cleanup_error = None
             if kernel is not None:
-                lean_live.finish_kernel_check(kernel)
-            for worker in (processing, rendering):
+                try:
+                    lean_live.finish_kernel_check(kernel)
+                except BaseException as exc:
+                    if cleanup_error is None:
+                        cleanup_error = exc
+            for worker, label in ((processing, "Incubator finalization"),
+                                  (main_verifier, "Main verifier finalization"),
+                                  (rendering, "Incubator finalization")):
                 if worker is not None:
-                    _join_finalization_worker(worker)
+                    try:
+                        _join_finalization_worker(worker, label=label)
+                    except BaseException as exc:
+                        if cleanup_error is None:
+                            cleanup_error = exc
+            if try_succeeded and cleanup_error is not None:
+                raise cleanup_error
         if rendering is not None:
             result = json.loads(rendering[2].read_text(encoding="utf-8"))
             assert set(result) == {"success", "failure"}

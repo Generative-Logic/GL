@@ -127,10 +127,15 @@ class FinalizationTests(unittest.TestCase):
             (root/'.debug').mkdir()
             calls = []
             def start(command, **kwargs):
-                name = 'processing' if '_process_incubator_worker' in command[2] else 'rendering'
-                calls.append(f'spawn {name}')
-                if name == 'rendering':
+                if '_process_incubator_worker' in command[2]:
+                    name = 'processing'
+                elif '_verify_main_worker' in command[2]:
+                    name = 'main_verifier'
+                    Path(command[3]).write_text(json.dumps({'success':10,'failure':0}), encoding='utf-8')
+                else:
+                    name = 'rendering'
                     Path(command[3]).write_text(json.dumps({'success':20,'failure':0}), encoding='utf-8')
+                calls.append(f'spawn {name}')
                 return mock.Mock(wait=mock.Mock(side_effect=lambda: calls.append(f'join {name}') or 0))
             def step(name, result=None):
                 def run(*_, **keywords):
@@ -164,7 +169,8 @@ class FinalizationTests(unittest.TestCase):
     def test_dependencies_counts_and_background_kernel_check(self):
         self.assertEqual(self._finalize(None), [
             'spawn processing', 'process', 'join processing', 'spawn rendering', 'lean',
-            'start kernel', ('html', True), 'verify', 'finish kernel', 'join rendering'])
+            'start kernel', 'spawn main_verifier', ('html', True), 'join main_verifier',
+            'finish kernel', 'join rendering'])
 
     def test_failures_still_join_every_child_and_the_kernel_check(self):
         self.assertEqual(self._finalize('lean'), [
@@ -172,10 +178,86 @@ class FinalizationTests(unittest.TestCase):
         self.assertEqual(self._finalize('process'), ['spawn processing', 'process', 'join processing'])
         self.assertEqual(self._finalize('html'), [
             'spawn processing', 'process', 'join processing', 'spawn rendering', 'lean',
-            'start kernel', ('html', True), 'finish kernel', 'join rendering'])
+            'start kernel', 'spawn main_verifier', ('html', True), 'finish kernel',
+            'join main_verifier', 'join rendering'])
         self.assertEqual(self._finalize('finish kernel'), [
             'spawn processing', 'process', 'join processing', 'spawn rendering', 'lean',
-            'start kernel', ('html', True), 'verify', 'finish kernel', 'join rendering'])
+            'start kernel', 'spawn main_verifier', ('html', True), 'join main_verifier',
+            'finish kernel', 'join rendering'])
+
+    def test_main_verifier_worker_and_html_false_in_process_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory)/'main_verifier.json'
+            with mock.patch.object(run_modes.verifier, 'run_verifier', return_value='state') as verify, \
+                 mock.patch.object(run_modes.verifier, 'print_report') as report, \
+                 mock.patch.object(run_modes.verifier, 'get_totals', return_value=(12, 1)), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                run_modes._verify_main_worker(str(result), str(Path(directory)/'proc'), True)
+            self.assertEqual(json.loads(result.read_text(encoding='utf-8')), {'success': 12, 'failure': 1})
+            verify.assert_called_once_with(str(Path(directory)/'proc'))
+            report.assert_called_once_with('state')
+            self.assertIn('Running Shortcut Proof Graph Verifier', out.getvalue())
+
+            root = Path(directory)
+            (root/'.debug').mkdir()
+            with mock.patch.object(run_modes, 'PROJECT_ROOT', root), \
+                 mock.patch.object(run_modes.process_proof_graphs, 'create_processed_proof_graph'), \
+                 mock.patch.object(run_modes.lean_live, 'write_main_export', return_value=None), \
+                 mock.patch.object(run_modes.subprocess, 'Popen', side_effect=AssertionError('must stay in-process')), \
+                 mock.patch.object(run_modes.verifier, 'run_verifier', return_value='state') as inproc_verify, \
+                 mock.patch.object(run_modes.verifier, 'print_report'), \
+                 mock.patch.object(run_modes.verifier, 'get_totals', return_value=(7, 0)), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run_modes._finish_full_graphs(None, True, False, html=False), (7, 0))
+            inproc_verify.assert_called_once()
+
+            failing = mock.Mock(wait=mock.Mock(return_value=5))
+            log_path = root/'.debug'/'mv.log'
+            log_path.write_text('boom\n', encoding='utf-8')
+            log_handle = log_path.open('r', encoding='utf-8')
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(AssertionError, 'Main verifier finalization failed'):
+                    run_modes._join_finalization_worker((failing, log_handle, result), label='Main verifier finalization')
+
+    def test_double_failure_still_joins_rendering_and_preserves_primary_exception(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as patches:
+            root = Path(directory)
+            (root/'.debug').mkdir()
+            calls = []
+
+            def start(command, **kwargs):
+                if '_process_incubator_worker' in command[2]:
+                    name, code = 'processing', 0
+                elif '_verify_main_worker' in command[2]:
+                    name, code = 'main_verifier', 5
+                else:
+                    name, code = 'rendering', 0
+                calls.append(f'spawn {name}')
+                return mock.Mock(wait=mock.Mock(side_effect=lambda: calls.append(f'join {name}') or code))
+
+            def finish_kernel(_check):
+                calls.append('finish kernel')
+                raise RuntimeError('kernel failure')
+
+            def fail_html(_config, _tree, _running, _family):
+                calls.append('html')
+                raise RuntimeError('html failure')
+
+            patches.enter_context(mock.patch.object(run_modes, 'PROJECT_ROOT', root))
+            patches.enter_context(mock.patch.object(run_modes.process_proof_graphs, 'create_processed_proof_graph'))
+            patches.enter_context(mock.patch.object(run_modes.subprocess, 'Popen', side_effect=start))
+            patches.enter_context(mock.patch.object(run_modes.lean_live, 'write_main_export', return_value=root/'lean_export'))
+            patches.enter_context(mock.patch.object(run_modes.lean_live, 'find_lake', return_value=root/'lake'))
+            patches.enter_context(mock.patch.object(run_modes.lean_live, 'start_kernel_check', return_value='check'))
+            patches.enter_context(mock.patch.object(run_modes.lean_live, 'finish_kernel_check', side_effect=finish_kernel))
+            patches.enter_context(mock.patch.object(run_modes, '_write_main_book', side_effect=fail_html))
+            patches.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            tree = {'run_dir': str(root), 'batches': [], 'tip': 'T', 'families': ['main', 'incubator']}
+            with self.assertRaisesRegex(RuntimeError, 'html failure'):
+                run_modes._finish_full_graphs(None, True, True, html=True, tree=tree)
+            self.assertIn('finish kernel', calls)
+            self.assertIn('join main_verifier', calls)
+            self.assertIn('join rendering', calls)
 
     def test_workers_run_their_statement_and_require_success(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -216,7 +298,9 @@ class FinalizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = Path(directory)/'result.json'
             with mock.patch.object(run_modes,'configuration_reader',return_value=None), \
-                 mock.patch.object(run_modes.tree_books,'write_book',return_value={'chapters':3,'sections':[('I',3)]}) as book, \
+                 mock.patch.object(run_modes.tree_books,'write_books',
+                                   return_value={'chapters':3,'books':{'I':{'chapters':3,'sections':[('I',3)]}},
+                                                 'left_out':{}}) as book, \
                  mock.patch.object(run_modes.verifier,'run_verifier',return_value='state') as verify, \
                  mock.patch.object(run_modes.verifier,'print_report'), \
                  mock.patch.object(run_modes.verifier,'get_totals',return_value=(15,2)), \

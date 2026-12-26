@@ -9,7 +9,7 @@
 #include "../memory_infra/temporary_witness_store.hpp"
 #include "collected_record.hpp"
 namespace gl {
-namespace tests { struct RuntimeSupportFixture; }
+namespace tests { struct DisintegrationProcessorFixture; struct RuntimeSupportFixture; }
 class CaseProcessor;
 class DisintegrationProcessor;
 class Prover;
@@ -23,11 +23,16 @@ class Prover;
         /// std::set<std::string>>>` with a flat `PagedVector<CollectedRec>` on a
         /// per-slot `genScratchArenas` arena (released per task) — no
         /// `std::map`/`std::set` node heap, no per-element `std::string`. Records
-        /// are appended raw because neither order nor duplicates are observable:
-        /// every read funnels into the final `std::set`s (which re-sort) and
-        /// `addToFinal` is idempotent via `finalStringStatements`, so no
-        /// dedup/sort is needed. Strings are copied into the arena once on
-        /// insert (@ref dup); the spans stay valid for the whole
+        /// are appended raw, without dedup or sort. Duplicate records are not
+        /// observable: the publish pass hands the records to the channels of
+        /// `DisintProducts` (`DisintPairChannel`), which drop duplicates and
+        /// are read in sorted order. The order of the keys is observable:
+        /// `forEachKey` visits the keys in first-seen order, and
+        /// `disintegrateExpr2` seeds its selected statements from the discovery
+        /// collection in that order, which fixes the cascade order and through
+        /// it the permanent witness numbers. A change of the discovery walk
+        /// must therefore keep the keys' first-seen order. Strings are copied
+        /// into the arena once on insert (@ref dup); the spans stay valid for the whole
         /// `disintegrateExpr2` call (the scratch arena never compacts mid-use).
         /// Each key's records are also chained in insertion order (`keyRecs`,
         /// `nextOfKey`), so a lookup by key walks only that key's records and
@@ -40,6 +45,7 @@ private:
 friend class CaseProcessor;
 friend class DisintegrationProcessor;
 friend class Prover;
+friend struct tests::DisintegrationProcessorFixture;
 friend struct tests::RuntimeSupportFixture;
 
             LbArena* arena;
@@ -112,6 +118,51 @@ public:
                             const StrSpan& validity) {
                 appendRec(CollectedRec{ strings.mint(key), strings.mint(original),
                                         strings.mint(validity), 0 });
+            }
+            /// @brief Intern @p s into the collection's string table and return its id.
+            /// @details Allows replay callers that reuse the same template-local text across
+            ///          multiple records to mint once and pass the resulting id to `*ById`.
+            /// @param s String bytes to intern.
+            /// @return Non-zero interned identifier valid for this `CollectedArena`.
+            /// @see insertChildById, ensureKeyById, insertOrIntentById.
+            int32_t mintString(const StrSpan& s) {
+                return strings.mint(s);
+            }
+            /// @brief Append a child statement using pre-interned string identifiers.
+            /// @details Identical semantics to `insertChild` without repeating hash lookups.
+            /// @param keyId   Interned statement key identifier (> 0).
+            /// @param childId Interned child statement identifier (> 0).
+            /// @return Nothing.
+            /// @see insertChild, mintString.
+            void insertChildById(int32_t keyId, int32_t childId) {
+                assert(keyId > 0 && keyId <= strings.count()
+                    && childId > 0 && childId <= strings.count()
+                    && "CollectedArena::insertChildById: identifiers must be minted");
+                appendRec(CollectedRec{ keyId, childId, 0, 1 });
+            }
+            /// @brief Record that @p keyId exists using a pre-interned string identifier.
+            /// @details Identical semantics to `ensureKey` without repeating hash lookups.
+            /// @param keyId Interned statement key identifier (> 0).
+            /// @return Nothing.
+            /// @see ensureKey, mintString.
+            void ensureKeyById(int32_t keyId) {
+                assert(keyId > 0 && keyId <= strings.count()
+                    && "CollectedArena::ensureKeyById: identifier must be minted");
+                appendRec(CollectedRec{ keyId, 0, 0, 2 });
+            }
+            /// @brief Append an OR intent using pre-interned string identifiers.
+            /// @details Identical semantics to `insertOrIntent` without repeating hash lookups.
+            /// @param keyId           Interned current statement identifier (> 0).
+            /// @param signatureId     Interned OR signature identifier (> 0).
+            /// @param parentWitnessId Interned parent witness identifier, or `0` when absent.
+            /// @return Nothing.
+            /// @see insertOrIntent, mintString.
+            void insertOrIntentById(int32_t keyId, int32_t signatureId, int32_t parentWitnessId) {
+                assert(keyId > 0 && keyId <= strings.count()
+                    && signatureId > 0 && signatureId <= strings.count()
+                    && parentWitnessId >= 0 && parentWitnessId <= strings.count()
+                    && "CollectedArena::insertOrIntentById: invalid identifiers");
+                appendRec(CollectedRec{ keyId, signatureId, parentWitnessId, 3 });
             }
             /// @brief Append a child statement under @p key.
             /// @param key Statement key. @param child Child statement bytes.
@@ -211,6 +262,23 @@ public:
                 for (int32_t i = firstRecOf(strings.lookup(key)); i >= 0 && i < n; i = nextOfKey[i]) {
                     const CollectedRec& r = recs[i];
                     if (r.kind == 1) fn(strings.decode(r.aId));
+                }
+            }
+            /// @brief Invoke @p fn(signature, parentWitness) for each OR intent under @p key.
+            /// @details Walks @p key's insertion-order chain for kind-3 records, passing an
+            ///          empty `StrSpan` when `bId == 0`.
+            /// @param key Statement key bytes.
+            /// @param fn  Callback `(StrSpan, StrSpan)`.
+            /// @return Nothing.
+            /// @see insertOrIntent, insertOrIntentById.
+            template <typename Fn> void forOrIntents(const StrSpan& key, Fn fn) const {
+                const int32_t n = recs.size();
+                for (int32_t i = firstRecOf(strings.lookup(key)); i >= 0 && i < n; i = nextOfKey[i]) {
+                    const CollectedRec& r = recs[i];
+                    if (r.kind == 3) {
+                        fn(strings.decode(r.aId),
+                           r.bId != 0 ? strings.decode(r.bId) : StrSpan());
+                    }
                 }
             }
             /// @brief Invoke @p fn(key) once per DISTINCT key (any kind).

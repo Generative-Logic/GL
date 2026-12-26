@@ -1,5 +1,27 @@
 # Release Notes
 
+## v0.15.0 — 2026-12-26
+
+**FTA discovery — GL proves the Fundamental Theorem of Arithmetic from conjectures it generates itself; ENT2, powers and special primes; HWD2 and HWD3, word-level circuits and fast adders; and one proof book per branch of the run.**
+
+**FTA discovery.** In v0.14.0, 56 of the 101 lemmas on the way to the theorem were still supplied; now none is. The new batch FTAD is given the definitions and a configuration that limits which statements GL forms. GL generates the conjectures, the theorem's two halves among them, removes those that fail on small numbers or say nothing new, and proves what it can. The conjecturer can now also state that an operator has a result and that the result is unique, for the operators a configuration marks. Peano's seven supplied lemmas are gone as well. The batch FTA1 no longer generates conjectures: it proves the theorem from supplied ones, and FTA2 further lemmas, as the quick base of the branches on number theory and hardware. The configuration was developed with the earlier, supplied proof in view, so this is not blind discovery.
+
+**Four more runs, and a comparison with other provers.** Three runs repeat the discovery with wider configurations, with up to about 124,000 conjectures (`ftad_ablation`, `ftad_ablation2`, `ftad_ablation3`), and one mixes nine supplied milestones with generated conjectures (`ftad_mixed`). They ship as run configurations, without their proofs. `benchmarks/ftad_competitors/` holds steps of the same theorem in the input languages of Vampire, E, cvc5 and Z3, and Peano arithmetic for TheSy and CCLemma, with a runner and the recorded results.
+
+**ENT2 — powers and special primes.** The batch ENT2, which held the laws of exponents, now also proves classical results about primes: if aᵐ − 1 is prime for m ≥ 2, then a = 2 and m is prime; if 2ᵐ + 1 is prime for m ≥ 1, then m is a power of two; Fermat's numbers are pairwise coprime; √2 is irrational; every composite n has a prime divisor p with p² ≤ n; there are runs of composite numbers of any length; and there are infinitely many primes. The goals are supplied, without hints for their proofs.
+
+**HWD2 and HWD3 — word-level circuits and fast adders.** HWD2 proves a library of circuits over words, each once for every width: the subtractor, unsigned and signed comparison, the equality comparator, the incrementer, the multiplexer, shifts by any distance and barrel shifters with up to three stages. HWD3 proves that the Kogge–Stone and Brent–Kung adders with three to six levels, for words of fewer than 8, 16, 32 and 64 bits, compute the sum and the carries of the ripple-carry adder. *Compile to hardware* accepts all of them, 48 circuits in all, and each is read back from its SystemVerilog as the definition it came from.
+
+**The hardware round trip in every full run.** A full run of every branch now ends by compiling every circuit of its MPL folder and reading it back. This needs the OSS CAD Suite, which stays optional: on a computer without it the run leaves this stage out with a notice, as it leaves out the Lean check without a Lean toolchain.
+
+**One proof book per branch.** Each branch of the run now has its own book with chapters numbered from 0 and its Lean export inside it, and a start page, the Proof Library, links the books. Paths changed: the books are under `files/runs/main/books/`, for example `books/FTAD/index.html`.
+
+**The prover.** Each logic block is now loaded, worked through all three phases and released once per round, so a run with a low RAM limit moves less state to the SSD. The code that runs inside a logic block's phases no longer uses the heap or recursion and is markedly smaller, a step towards running it on hardware of its own. Run `main` has grown from 13 to 17 batches since v0.14.0; a full run takes 758 s in a fresh folder and 629 s when repeated on the development laptop (Windows), and 640 s in WSL 2 on the same laptop.
+
+**Memory.** A full run now needs more memory: one incubator batch of the discovery branch, IncubatorFTA2, peaks at about 15 GB, every other batch stays below 6 GB. With the default RAM limit 32 GB of RAM is recommended for a full run. With 16 GB, set the run's RAM limit to 8 GiB on the run page. Measured on the development laptop with 32 GB, a full run with that limit proves the same theorems in about the same time, its prover peaks at 8.5 GB, and up to 7.2 GB of its state goes to the SSD. No computer with 16 GB has been measured.
+
+**macOS: build with GCC.** As before, macOS users build GL from source. This version needs Homebrew's GCC for it (`brew install gcc@15 mimalloc`, then `make CXX=g++-15`, as the README describes). Built with Apple's clang, GL stops in its unit tests, because clang's C++ library does not accept some of the conjecturer's patterns. The build with GCC passes all unit tests on macOS; a full run was not tried there.
+
 ## v0.14.0 — 2026-12-02
 
 **Hardware design and verification 0.1 — digital circuits designed in MPL, a word-level circuit once for every width, proved by GL, compiled to SystemVerilog and checked with open-source hardware tools; FTA discovery, with 56 of the 101 lemmas still supplied; MPU 0.3 (Join Edition); and ENT1, the arithmetic on the road to cryptography.**

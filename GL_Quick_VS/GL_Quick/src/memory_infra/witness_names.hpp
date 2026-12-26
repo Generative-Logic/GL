@@ -9,10 +9,271 @@
 
 #include "../parameters.hpp"
 #include "str_ops.hpp"
+#include <algorithm>
 #include <cassert>
 #include <climits>
+#include <cstring>
+#include <limits>
+#include <string_view>
+#include <type_traits>
 
 namespace gl {
+
+/// @brief Strip a leading `u_` prefix from an argument token when present.
+/// @details Checks whether @p text begins with `"u_"` and returns the trailing slice when so, leaving unprefixed tokens intact.
+/// @param text Argument token span, possibly `u_`-prefixed.
+/// @return Tail slice after `u_`, or @p text unchanged.
+/// @invariant Pure lexical read; allocates and mints nothing.
+inline StrSpan stripUPrefixSpan(StrSpan text) noexcept {
+    return startsWithSpan(text, "u_", 2) ? StrSpan(text.ptr + 2, text.len - 2) : text;
+}
+
+/// @brief Return whether @p text is a non-empty decimal digit sequence.
+/// @details Rejects empty spans and verifies every byte satisfies `isDecimalDigitByte`.
+/// @param text Token span to inspect.
+/// @return True iff `text.len > 0` and every byte is an ASCII decimal digit.
+/// @invariant Pure lexical read; allocates and mints nothing.
+inline bool isDecimalSpan(StrSpan text) noexcept {
+    if (text.len <= 0) return false;
+    for (int32_t i = 0; i < text.len; ++i)
+        if (!isDecimalDigitByte(text.ptr[i])) return false;
+    return true;
+}
+
+/// @brief Return whether @p target equals any element of @p list[0..count).
+/// @details Walks @p list sequentially comparing spans with `equalSpans`.
+/// @param list   Candidate span array (nullable only when `count == 0`).
+/// @param count  Element count in @p list (non-negative, asserted).
+/// @param target Span to search for by exact byte equality.
+/// @return True iff some entry compares equal to @p target under `equalSpans`.
+/// @invariant Pure read; allocates and mints nothing.
+inline bool spanListContains(const StrSpan* list, int32_t count, StrSpan target) {
+    assert(count >= 0 && (count == 0 || list != nullptr));
+    for (int32_t i = 0; i < count; ++i)
+        if (equalSpans(list[i], target)) return true;
+    return false;
+}
+
+/// @brief Return whether any replacement pair in @p pairs[0..pairN) has @p key.
+/// @details Scans @p pairs sequentially checking `pairs[i].key` against @p key via `equalSpans`.
+/// @param pairs Replacement array (nullable only when `pairN == 0`).
+/// @param pairN Number of replacement pairs (non-negative, asserted).
+/// @param key   Candidate key span.
+/// @return True iff some entry's `key` equals @p key under `equalSpans`.
+/// @invariant Pure read; allocates and mints nothing.
+inline bool replacementPairsContainKey(const StrReplacement* pairs, int32_t pairN, StrSpan key) {
+    assert(pairN >= 0 && (pairN == 0 || pairs != nullptr));
+    for (int32_t i = 0; i < pairN; ++i)
+        if (equalSpans(pairs[i].key, key)) return true;
+    return false;
+}
+
+/// @brief Insert @p value into sorted-unique array @p out[0..count), asserting capacity on growth.
+/// @details Finds the insertion slot in ascending `compareSpans` order, returns immediately on duplicates, checks capacity, shifts trailing entries right by one, and stores @p value.
+/// @param out      Caller array of at least @p capacity spans.
+/// @param count    Current element count; incremented on insertion.
+/// @param capacity Maximum capacity allowed for @p out.
+/// @param value    Candidate span to insert.
+/// @param capMsg   Assertion message if insertion exceeds @p capacity.
+/// @return Nothing.
+/// @invariant Preserves ascending `compareSpans` order and duplicate freedom; allocates nothing.
+inline void insertSortedUniqueSpan(StrSpan* out, int32_t& count, int32_t capacity,
+        StrSpan value, const char* capMsg) {
+    int32_t pos = 0;
+    while (pos < count) {
+        const int c = compareSpans(out[pos], value);
+        if (c == 0) return;
+        if (c > 0) break;
+        ++pos;
+    }
+    assert(count < capacity && capMsg);
+    (void)capMsg;
+    for (int32_t j = count; j > pos; --j) out[j] = out[j - 1];
+    out[pos] = value;
+    ++count;
+}
+
+/// @brief Return whether @p value appears in the sorted `compareSpans` run @p sorted[0..count).
+/// @details Executes `std::binary_search` over `[sorted, sorted + count)` under `compareSpans` ordering.
+/// @param sorted Sorted `StrSpan` array.
+/// @param count  Element count in @p sorted.
+/// @param value  Target span to test.
+/// @return True iff @p value compares equal to some entry in @p sorted.
+/// @invariant Pure read; allocates and mints nothing.
+inline bool sortedSpansContain(const StrSpan* sorted, int32_t count, StrSpan value) {
+    return std::binary_search(sorted, sorted + count, value,
+        [](const StrSpan& x, const StrSpan& y) { return compareSpans(x, y) < 0; });
+}
+
+/// @brief Sort @p arr[0..count) under `compareSpans` and deduplicate adjacent equals in place.
+/// @details Returns immediately when `count <= 1`, otherwise sorts under `compareSpans` and compacts consecutive duplicates using `equalSpans`.
+/// @param arr   Span array to sort and deduplicate (nullable only when `count == 0`).
+/// @param count Input element count (non-negative, asserted).
+/// @return Number of distinct sorted spans kept at the front of @p arr.
+/// @invariant Zero heap allocation; preserves byte-lexicographic `compareSpans` order.
+inline int32_t sortUniqueSpans(StrSpan* arr, int32_t count) {
+    assert(count >= 0 && (count == 0 || arr != nullptr));
+    if (count <= 1) return count;
+    std::sort(arr, arr + count, [](const StrSpan& a, const StrSpan& b) {
+        return compareSpans(a, b) < 0;
+    });
+    return static_cast<int32_t>(std::unique(arr, arr + count, [](const StrSpan& a, const StrSpan& b) {
+        return equalSpans(a, b);
+    }) - arr);
+}
+
+/// @brief Concatenate @p parts[0..count) into a single-allocation `ScratchString` on @p arena.
+/// @details Sums byte lengths first, returns an empty `ScratchString` when total length is zero so zero-byte scratch allocation is avoided, otherwise allocates once and copies non-empty slices sequentially.
+/// @param arena Scratch arena receiving the concatenated buffer.
+/// @param parts Pointer to input `StrSpan` slices to concatenate in order.
+/// @param count Number of elements in @p parts.
+/// @return Wrapped `ScratchString` backed by @p arena (empty when total byte length is zero).
+/// @invariant Zero heap; mints nothing; asserts exact byte write count.
+inline ScratchString concatScratch(ScratchArena& arena, const StrSpan* parts, int32_t count) {
+    assert(count >= 0 && (count == 0 || parts != nullptr));
+    int32_t len = 0;
+    for (int32_t i = 0; i < count; ++i) len += parts[i].len;
+    if (len == 0) return ScratchString();
+    char* bytes = arena.allocBytes(len);
+    int32_t at = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        if (parts[i].len == 0) continue;
+        std::memcpy(bytes + at, parts[i].ptr, static_cast<std::size_t>(parts[i].len));
+        at += parts[i].len;
+    }
+    assert(at == len && "concatScratch: concatenated parts fill buffer exactly");
+    return ScratchString::wrap(arena, bytes, len);
+}
+
+/// @brief Concatenate initializer-list @p parts into a single-allocation `ScratchString` on @p arena.
+/// @details Forwards `(parts.begin(), parts.size())` directly to the pointer-plus-count overload.
+/// @param arena Scratch arena receiving the concatenated buffer.
+/// @param parts Sequence of input `StrSpan` slices to concatenate in order.
+/// @return Wrapped `ScratchString` backed by @p arena (empty when total byte length is zero).
+/// @invariant Zero heap; mints nothing; asserts exact byte write count.
+inline ScratchString concatScratch(ScratchArena& arena, std::initializer_list<StrSpan> parts) {
+    return concatScratch(arena, parts.begin(), static_cast<int32_t>(parts.size()));
+}
+
+/// @brief Prepend `"u_"` onto @p text in a single-allocation `ScratchString` on @p arena.
+/// @details Delegates two-part concatenation to `concatScratch`.
+/// @param arena Scratch arena receiving the prefixed buffer.
+/// @param text  Base argument token span.
+/// @return Prefixed `ScratchString` backed by @p arena.
+/// @invariant Zero heap; mints nothing.
+inline ScratchString uPrefixScratch(ScratchArena& arena, StrSpan text) {
+    return concatScratch(arena, { StrSpan("u_", 2), text });
+}
+
+/// @brief Build a scratch atom or expression from @p prefix, comma-joined arguments, and @p suffix.
+/// @details Computes exact output length in one pass, allocates once on @p arena, copies prefix,
+///          arguments with commas and optional per-argument @p argPrefixes, and suffix, and asserts exact fill length.
+/// @param arena       String-tier scratch arena receiving the built expression.
+/// @param prefix      Leading text including predicate and opening `'['`.
+/// @param arguments   Argument spans.
+/// @param argN        Number of elements in @p arguments.
+/// @param suffix      Trailing text appended after the final argument (for example `"]"` or `",4])"`).
+/// @param argPrefixes Optional per-argument prefix array of length @p argN, or null.
+/// @return Wrapped `ScratchString` allocated on @p arena.
+/// @invariant Zero heap; mints nothing; asserts exact length agreement.
+inline ScratchString buildAtomWithArgsScratch(ScratchArena& arena, StrSpan prefix,
+        const StrSpan* arguments, int32_t argN, StrSpan suffix, const StrSpan* argPrefixes = nullptr) {
+    assert(argN >= 0 && (argN == 0 || arguments != nullptr));
+    int32_t len = prefix.len + suffix.len + (argN > 1 ? argN - 1 : 0);
+    for (int32_t i = 0; i < argN; ++i) {
+        if (argPrefixes != nullptr) len += argPrefixes[i].len;
+        len += arguments[i].len;
+    }
+    if (len == 0) return ScratchString();
+    char* buf = arena.allocBytes(len);
+    int32_t at = 0;
+    const auto put = [&](const char* p, int32_t n) {
+        if (n > 0) {
+            std::memcpy(buf + at, p, static_cast<size_t>(n));
+            at += n;
+        }
+    };
+    put(prefix.ptr, prefix.len);
+    for (int32_t i = 0; i < argN; ++i) {
+        if (i > 0) buf[at++] = ',';
+        if (argPrefixes != nullptr) put(argPrefixes[i].ptr, argPrefixes[i].len);
+        put(arguments[i].ptr, arguments[i].len);
+    }
+    put(suffix.ptr, suffix.len);
+    assert(at == len && "buildAtomWithArgsScratch: length pass and fill pass disagree");
+    return ScratchString::wrap(arena, buf, len);
+}
+
+/// @brief Allocate an aligned scratch array of @p count elements of type `T` on @p arena.
+/// @details Allocates at least one slot when @p count is zero so callers always receive a valid
+///          resolved base pointer without invoking the heap allocator; optionally zero-initializes
+///          the allocated bytes when @p zero is true.
+/// @tparam T Trivially copyable element type stored in the scratch array.
+/// @param arena Scratch arena providing backing storage.
+/// @param count Requested element count (non-negative, asserted; minimum one slot allocated).
+/// @param zero  True to zero-fill the allocated slots via `std::memset`.
+/// @return Aligned pointer resolved inside @p arena.
+/// @invariant Zero heap allocations; lifetime bounded by caller's `ScratchScope` or `popTo`.
+template <typename T>
+inline T* allocScratchArray(ScratchArena& arena, int32_t count, bool zero = false) {
+    static_assert(std::is_trivially_copyable_v<T> && alignof(T) <= 16,
+        "allocScratchArray: element type must be trivially copyable with alignment <= 16");
+    assert(count >= 0 && "allocScratchArray: expected non-negative count");
+    const int32_t slots = count > 0 ? count : 1;
+    assert(slots <= (std::numeric_limits<int32_t>::max)() / static_cast<int32_t>(sizeof(T))
+        && "allocScratchArray: byte count overflows int32");
+    const int32_t bytes = slots * static_cast<int32_t>(sizeof(T));
+    T* ptr = static_cast<T*>(static_cast<void*>(arena.resolve(
+        arena.alloc(bytes, static_cast<int32_t>(alignof(T))))));
+    if (zero) std::memset(ptr, 0, static_cast<std::size_t>(bytes));
+    return ptr;
+}
+
+/// @brief Replace every token-boundary occurrence of @p argument in @p expression with `"marker"` on @p arena.
+/// @details Builds a single-entry `StrReplacement` mapping @p argument to `"marker"` and delegates to `replaceKeysScratch`, allocating only inside @p arena.
+/// @param arena      String-tier scratch arena receiving the marked expression bytes.
+/// @param expression Complete expression or key element span.
+/// @param argument   Token to replace with `"marker"`.
+/// @return Wrapped `ScratchString` allocated on @p arena with @p argument replaced by `"marker"`.
+/// @invariant Zero heap; mints nothing.
+/// @see replaceKeysScratch, exprHasExactArg.
+inline ScratchString markArgScratch(ScratchArena& arena, StrSpan expression, StrSpan argument) {
+    const StrReplacement pair[1] = { { argument, StrSpan("marker", 6) } };
+    return replaceKeysScratch(arena, expression, pair, 1);
+}
+
+/// @brief Return whether @p expression has a flat top-level argument exactly equal to @p argument.
+/// @details Extracts the top-level argument list via `getArgsSpans` and checks exact span membership via `spanListContains` without stripping `u_` prefixes.
+/// @param expression Complete expression span to inspect.
+/// @param argument   Exact argument token span to match without stripping prefixes.
+/// @return True iff some top-level argument compares byte-identical to @p argument.
+/// @invariant Pure lexical read; allocates and mints nothing.
+/// @see namesArgument, spanListContains.
+inline bool exprHasExactArg(StrSpan expression, StrSpan argument) {
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    const int32_t count = getArgsSpans(expression, args, ExecutionParameters::MAX_ARITY);
+    return spanListContains(args, count, argument);
+}
+
+/// @brief Return whether @p expression is a demand text: one of its flat top-level arguments is a demand marker.
+/// @details A demand marks the argument it asks for with `marker`; a two-marker demand writes `marker1` and
+/// `marker2`. Such a text names no object at the marked place: it is a key under which statements are admitted,
+/// never a statement. The argument list is read via `getArgsSpans`, on a positive or a negated expression alike,
+/// and compared exactly, so a name that only contains the word (`marker_copy`) does not count.
+/// @param expression Complete expression span to inspect.
+/// @return True iff some top-level argument is `marker`, `marker1` or `marker2`.
+/// @invariant Pure lexical read; allocates and mints nothing.
+/// @see exprHasExactArg, markArgScratch.
+inline bool exprHoldsMarker(StrSpan expression) {
+    StrSpan args[ExecutionParameters::MAX_ARITY];
+    const int32_t count = getArgsSpans(expression, args, ExecutionParameters::MAX_ARITY);
+    for (int32_t a = 0; a < count; ++a) {
+        if (equalSpans(args[a], StrSpan("marker", 6)) || equalSpans(args[a], StrSpan("marker1", 7))
+            || equalSpans(args[a], StrSpan("marker2", 7)))
+            return true;
+    }
+    return false;
+}
 
 /// @brief Semantic class of a permanent variable name.
 /// @details The order is the canonical preference. Integration depth breaks
@@ -125,6 +386,79 @@ inline void forEachWitnessName(StrSpan text, Sink&& sink, bool decodeIdentity = 
     }
 }
 
+/// @brief The iteration and the level a statement row stores for one
+///        argument name.
+///
+/// @details
+/// The two fields `IntEncodedExpr::argIteration` and
+/// `IntEncodedExpr::argLevPlus1` of one argument, as
+/// `argumentIterationOf` derives them from the argument's name. An iteration
+/// above -1 marks an ordinary witness (`it_<iteration>_lev_<level>_<serial>`);
+/// every other name has iteration -1 and level field 0.
+///
+/// @see argumentIterationOf.
+struct ArgumentIteration {
+    int iteration;
+    int levelPlus1;
+};
+
+/// @brief Derive the iteration and the level field of one bare argument
+///        name, exactly as the statement encoder stores them.
+///
+/// @details
+/// The one parser of the encoder's argument fields: the span encoder
+/// (`encodeExpression` over a statement text) calls it for every argument
+/// after stripping a `u_` prefix, and the request gate
+/// (`HashRequestGenerator::foldExprIntoRequestGates`) calls it on a class
+/// representative to decide whether that representative is an ordinary
+/// witness. A name that starts with `it_`, is at least seven bytes long, holds
+/// `_lev_` after the `it_` and a further `_` after that, yields the leading
+/// decimal value between `it_` and `_lev_` as the iteration and one more than
+/// the leading decimal value between `_lev_` and the next `_` as the level
+/// field. A decimal value is read from an optional sign and the digits that
+/// follow it up to the first byte that is no digit; an empty run reads 0. Any
+/// other name yields iteration -1 and level field 0 — a defined result, not a
+/// failure. The range checks against the row's 16-bit fields stay with the
+/// encoder.
+///
+/// @param name Complete bare argument name (without a `u_` prefix).
+/// @return The iteration and the level field of @p name.
+/// @invariant Pure lexical read; allocates and mints nothing.
+/// @see encodeExpression, HashRequestGenerator::secondaryValueOf.
+inline ArgumentIteration argumentIterationOf(StrSpan name) noexcept {
+    const auto leadingValue = [](std::string_view digits) -> int {
+        if (digits.empty()) return 0;
+        std::size_t at = 0;
+        bool negative = false;
+        if (digits[0] == '-') {
+            negative = true;
+            at = 1;
+        } else if (digits[0] == '+') {
+            at = 1;
+        }
+        int value = 0;
+        for (; at < digits.size(); ++at) {
+            const char c = digits[at];
+            if (c < '0' || c > '9') break;
+            value = value * 10 + (c - '0');
+        }
+        return negative ? -value : value;
+    };
+    ArgumentIteration result{ -1, 0 };
+    const std::string_view v(name.ptr, static_cast<std::size_t>(name.len));
+    if (v.size() >= 7 && v[0] == 'i' && v[1] == 't' && v[2] == '_') {
+        const std::size_t p = v.find("_lev_", 3);
+        if (p != std::string_view::npos) {
+            const std::size_t p2 = v.find('_', p + 5);
+            if (p2 != std::string_view::npos) {
+                result.iteration = leadingValue(v.substr(3, p - 3));
+                result.levelPlus1 = leadingValue(v.substr(p + 5, p2 - (p + 5))) + 1;
+            }
+        }
+    }
+    return result;
+}
+
 /// @brief Assign one integration depth to an outer disintegration expansion,
 ///        counting the inner witnesses of a compound operator's integration
 ///        one level lower.
@@ -195,15 +529,11 @@ inline int assignedIntegrationDepth(StrSpan source) {
 /// @invariant Pure lexical read; no allocation, interner or proof-state access.
 /// @see isNumberArgument, hasOnlyNumberFreeArguments.
 inline bool isNumberArgument(StrSpan argument, StrSpan recRole) {
-    if (startsWithSpan(argument, "u_", 2))
-        argument = StrSpan(argument.ptr + 2, argument.len - 2);
+    argument = stripUPrefixSpan(argument);
     assert(argument.len > 0 && "isNumberArgument: empty argument");
     assert(recRole.len > 0 && !startsWithSpan(recRole, "u_", 2)
         && "isNumberArgument: a bare name in rec's role");
-    if (equalSpans(argument, recRole)) return true;
-    for (int32_t j = 0; j < argument.len; ++j)
-        if (!isDecimalDigitByte(argument.ptr[j])) return false;
-    return true;
+    return equalSpans(argument, recRole) || isDecimalSpan(argument);
 }
 
 /// @brief Test whether one argument token is a number.
@@ -230,9 +560,8 @@ inline bool isNumberArgument(StrSpan argument, StrSpan recRole) {
 /// @invariant Pure lexical read; no allocation, interner or proof-state access.
 /// @see hasOnlyNumberArguments, AdmissionPolicy::isAllowedAsOperatorInput.
 inline bool isNumberArgument(StrSpan argument) {
-    const StrSpan bare = startsWithSpan(argument, "u_", 2)
-        ? StrSpan(argument.ptr + 2, argument.len - 2) : argument;
-    return equalSpans(bare, StrSpan("rec2", 4)) || isNumberArgument(argument, StrSpan("rec", 3));
+    return equalSpans(stripUPrefixSpan(argument), StrSpan("rec2", 4))
+        || isNumberArgument(argument, StrSpan("rec", 3));
 }
 
 /// @brief Test whether every argument of an original expression is a number.
@@ -353,9 +682,7 @@ inline bool hasOnlyInductionDigits(StrSpan expression, const int32_t* refused, i
     StrSpan arguments[ExecutionParameters::MAX_ARITY];
     const int32_t count = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
     for (int32_t i = 0; i < count; ++i) {
-        StrSpan argument = arguments[i];
-        if (startsWithSpan(argument, "u_", 2))
-            argument = StrSpan(argument.ptr + 2, argument.len - 2);
+        const StrSpan argument = stripUPrefixSpan(arguments[i]);
         assert(argument.len > 0 && "hasOnlyInductionDigits: empty argument");
         int value = 0;
         if (!parseDigitRunToInt(argument.ptr, argument.len, value)) return false;
@@ -470,9 +797,7 @@ inline void signatureTokenSets(StrSpan expression, uint64_t& variablesOut, uint6
     StrSpan arguments[ExecutionParameters::MAX_ARITY];
     const int32_t count = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
     for (int32_t i = 0; i < count; ++i) {
-        StrSpan argument = arguments[i];
-        if (startsWithSpan(argument, "u_", 2))
-            argument = StrSpan(argument.ptr + 2, argument.len - 2);
+        const StrSpan argument = stripUPrefixSpan(arguments[i]);
         assert(argument.len > 0 && "signatureTokenSets: empty argument");
         int value = 0;
         if (parseDigitRunToInt(argument.ptr, argument.len, value)) {
@@ -524,8 +849,7 @@ inline bool hasRepeatedArgument(StrSpan expression) {
     StrSpan arguments[ExecutionParameters::MAX_ARITY];
     const int32_t count = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
     for (int32_t i = 0; i < count; ++i) {
-        if (startsWithSpan(arguments[i], "u_", 2))
-            arguments[i] = StrSpan(arguments[i].ptr + 2, arguments[i].len - 2);
+        arguments[i] = stripUPrefixSpan(arguments[i]);
         for (int32_t j = 0; j < i; ++j)
             if (equalSpans(arguments[i], arguments[j])) return true;
     }
@@ -553,8 +877,7 @@ inline bool namesArgument(StrSpan expression, StrSpan name) {
     StrSpan arguments[ExecutionParameters::MAX_ARITY];
     const int32_t count = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
     for (int32_t i = 0; i < count; ++i) {
-        StrSpan argument = arguments[i];
-        if (startsWithSpan(argument, "u_", 2)) argument = StrSpan(argument.ptr + 2, argument.len - 2);
+        const StrSpan argument = stripUPrefixSpan(arguments[i]);
         if (equalSpans(argument, name)) return true;
     }
     return false;
@@ -600,13 +923,8 @@ inline int compareWitnessNames(StrSpan left, StrSpan right) {
 /// @see compareRepresentativeNames.
 inline bool isAnchorVariableName(StrSpan name, int32_t anchorArity) {
     assert(anchorArity > 0 && "isAnchorVariableName: an anchor has at least one slot");
-    if (name.len == 0 || name.len > 9) return false;
-    int32_t value = 0;
-    for (int32_t i = 0; i < name.len; ++i) {
-        if (!isDecimalDigitByte(name.ptr[i])) return false;
-        value = value * 10 + (name.ptr[i] - '0');
-    }
-    return value >= 1 && value <= anchorArity;
+    int value = 0;
+    return name.len <= 9 && parseDigitRunToInt(name.ptr, name.len, value) && value >= 1 && value <= anchorArity;
 }
 
 /// @brief Compare two class members for the class representative: the

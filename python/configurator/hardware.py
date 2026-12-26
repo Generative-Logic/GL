@@ -93,7 +93,7 @@ NETLISTSVG_MISSING = ("netlistsvg is not installed: GL uses it to draw the circu
                       "start the GUI again, so that it finds the new program.")
 # Where a suite folder came from, as the view names it.
 SOURCES = {"setting": "chosen here", "environment": f"the environment variable {SUITE_ENVIRONMENT}",
-           "path": "found on the PATH"}
+           "path": "found on the PATH", "home": "the usual folder"}
 
 # Compile and Check write into one design folder; one at a time.
 _LOCK = threading.Lock()
@@ -314,23 +314,30 @@ def compile_design(folder, name, out):
 
 
 def array_parameters(parameters, width):
-    """@brief The parameter values the view draws and reads a design at: an array's top index from its width.
+    """@brief The parameter values the view draws and reads a design at: a module of words' top index from its width.
 
     @details
-    An array has one parameter, its top index n, and one cell for each index
-    0..n, so `width` cells are drawn at n = width - 1.  A module of bits has no
-    parameter, and a width does not concern it.
+    A module of words has its top index n as its first parameter, and one
+    cell (or element of each word) for each index 0..n, so `width` cells are
+    drawn at n = width - 1.  A shift amount and a stride modulus (when the
+    module has them) keep the values the design is read at
+    (`reverse_compiler.ROUND_TRIP_SHIFT`, `ROUND_TRIP_MODULUS`).  A module of
+    bits has no parameter, and a width does not concern it.
 
-    @param parameters The design's parameters as `reverse_compiler.design_parameters` gives them: the top index's
-        name for an array, nothing for a module of bits.
+    @param parameters The design's parameters as `reverse_compiler.design_parameters` gives them, the top index
+        first: nothing for a module of bits.
     @param width The number of cells, LEAST_CELLS to MOST_CELLS.
-    @return Dict parameter name -> value: {top index: width - 1} for an array, empty for a module of bits.
-    @invariant A width outside LEAST_CELLS..MOST_CELLS and a design with more than one parameter assert.
+    @return Dict parameter name -> value, empty for a module of bits.
+    @invariant A width outside LEAST_CELLS..MOST_CELLS and a design with more than three parameters assert.
     """
     assert isinstance(width, int) and LEAST_CELLS <= width <= MOST_CELLS, \
         f"an array is drawn at {LEAST_CELLS} to {MOST_CELLS} cells, not at {width!r}"
-    assert len(parameters) <= 1, f"an array has one parameter, its top index; this design has {sorted(parameters)}"
-    return {parameter: width - 1 for parameter in parameters}
+    assert len(parameters) <= 3, \
+        f"a module of words has a top index and at most a shift amount and a modulus; this design has {sorted(parameters)}"
+    values = dict(parameters)
+    for parameter in list(values)[:1]:
+        values[parameter] = width - 1
+    return values
 
 
 def _compile(folder, name, width):
@@ -551,54 +558,56 @@ def theorem_readings(folder, theorems):
 
 
 def book_pages(run_name, theorems):
-    """@brief The proof page of each theorem in the run's book of its theorems file.
+    """@brief The proof page of each theorem in the run's per-branch book of its theorems file.
 
     @details
-    A run has two proof books, `main` and `incubator` (`report.BOOKS`), each
-    with one section per batch and one chapter numbering across the run's
-    tree (`tree_books`).  A book is written from the processed graphs of the
-    branches in the books (up to date, `tree_books.branch_states`); the
-    theorem in row k of such a graph's `global_theorem_list.txt` is the
-    book's chapter `tree_books.book_plan` numbers it, on the page
-    `chapter<N>.html`.  A theorem links to the chapter that states it,
-    exactly or up to the names of its variables, through the generator's own
-    resolution of renamed statements (`_theorem_shape_targets`,
-    `_alpha_normalize_theorem_expr`) over every graph of its book; a section
-    several branches share is one chapter range of the book, and a statement
-    two branches prove apart takes the page of the first branch in tree
-    order.  The plan reads each section's anchor from the run's compiled
-    configs (`model.compiled_dir`).  The GUI serves the page under
-    `/proofs/<run>/<book>/`.
+    Each branch ending at `tip` of a run has its own self-contained proof book
+    under `files/runs/<run>/books/<tip>/` (`main`) and optional `.../incubator/`
+    (`incubator`), each numbered contiguously from chapter `0` (`tree_books`).
+    For each family (`main` or `incubator`), up-to-date branches whose book has
+    been written (`report.books`) are scanned via `tree_books.book_plan`, in
+    reverse tree order so the first branch in tree order wins on statements
+    several branches share.  The GUI serves each branch page under
+    `/proofs/<run>/<tip>/chapter<N>.html` or
+    `/proofs/<run>/<tip>/incubator/chapter<N>.html`.
 
     @param run_name The run.
-    @param theorems Pairs (book, theorem): the book of the theorem's theorems file (`theorem_files`) and the theorem
-        as `theorems.txt` holds it.
-    @return One entry per theorem: the page's address, or None when the run has not written that book or the book
-        states no such theorem (a branch out of date is in no book).
-    @invariant Each graph of a book has a book number for every row of its theorem list (asserted).
+    @param theorems Pairs (family, theorem): the family of the theorem's theorems file (`theorem_files`, `"main"` or
+        `"incubator"`) and the theorem as `theorems.txt` holds it.
+    @return One entry per theorem: the page's address, or None when no branch has written that book family or states
+        such a theorem.
+    @invariant Each graph of a written branch book has a book number for every row of its theorem list (asserted).
     """
     run = model.load_run(run_name)
     run_dir = model.run_dir(run_name)
-    written = report.books(run_name)
+    written_branches = report.books(run_name)
     states = tree_books.branch_states(run_dir, run["batches"])
+    compiled_dir = model.compiled_dir(run)
     resolutions = {}
-    for book in dict.fromkeys(book for book, _theorem in theorems):
+    for family in dict.fromkeys(family for family, _theorem in theorems):
         targets = {}
-        if written[book]:
-            plan = tree_books.book_plan(run_dir, run["batches"], book, states, model.compiled_dir(run))
-            # Later branches first, so that the first branch in tree order keeps a statement it shares.
-            for tip in reversed(list(plan["graphs"])):
-                entries = generate_full_proof_graph.read_theorem_list(plan["graphs"][tip] / "global_theorem_list.txt")
-                numbers = plan["numbers"][tip]
-                assert len(entries) == len(numbers), \
-                    f"branch {tip}: the {book} book numbers {len(numbers)} rows, its theorem list holds {len(entries)}"
-                targets.update({name: f"chapter{number}.html" for (name, *_rest), number in zip(entries, numbers)})
-        resolutions[book] = (targets, generate_full_proof_graph._theorem_shape_targets(targets))
+        prefix = "incubator/" if family == "incubator" else ""
+        # Reverse tree order so the first branch in tree order keeps a statement shared across branches.
+        for entry in reversed(written_branches):
+            if not entry[family]:
+                continue
+            tip = entry["tip"]
+            plan = tree_books.book_plan(run_dir, run["batches"], tip, family, states, compiled_dir)
+            if plan is None:
+                continue
+            entries = generate_full_proof_graph.read_theorem_list(plan["proc_dir"] / "global_theorem_list.txt")
+            numbers = plan["numbers"]
+            assert len(entries) == len(numbers), \
+                f"branch {tip}: the {family} book numbers {len(numbers)} rows, its theorem list holds {len(entries)}"
+            targets.update({
+                name: f"/proofs/{run_name}/{tip}/{prefix}chapter{number}.html"
+                for (name, *_rest), number in zip(entries, numbers)
+            })
+        resolutions[family] = (targets, generate_full_proof_graph._theorem_shape_targets(targets))
     pages = []
-    for book, theorem in theorems:
-        targets, shapes = resolutions[book]
-        page = targets.get(theorem) or shapes.get(generate_full_proof_graph._alpha_normalize_theorem_expr(theorem))
-        pages.append(None if page is None else f"/proofs/{run_name}/{book}/{page}")
+    for family, theorem in theorems:
+        targets, shapes = resolutions[family]
+        pages.append(targets.get(theorem) or shapes.get(generate_full_proof_graph._alpha_normalize_theorem_expr(theorem)))
     return pages
 
 
@@ -674,8 +683,15 @@ def check_view(folder, name, run_name, width=DEFAULT_CELLS):
             answer["message"] = "The check needs the hardware tools; see above what to install."
             return answer
         if compiled["parameters"]:
+            kind = {module["name"]: module["kind"] for module in compiled["design"]["modules"]}[name]
+            what = {"array": "an array of cells over words", "wiring": "a wiring array over words",
+                    "guarded_array": "a guarded array over words",
+                    "array_structure": "a structure of arrays over words"}[kind]
             answer["message"] = f"{name} is an array of cells over words. The check of proved theorems against the " \
-                                "circuit reads modules of bits only; the round trip above is the test of an array."
+                                "circuit reads modules of bits only; the round trip above is the test of an array." \
+                if kind == "array" else \
+                f"{name} is {what}. The check of proved theorems against the circuit reads " \
+                "modules of bits only; the round trip above is the test of a module of words."
             return answer
         files = [(book, path) for book, path in theorem_files(run_name) if path.is_file()]
         answer["files"] = [model.stored_folder(path) for _book, path in files]

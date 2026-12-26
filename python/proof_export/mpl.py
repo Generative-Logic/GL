@@ -20,12 +20,39 @@ class Atom:
     head: str
     arguments: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_h", hash((0, self.head, self.arguments)))
+
+    def __hash__(self) -> int:
+        return self._h
+
+    def __getstate__(self) -> dict[str, object]:
+        return {"head": self.head, "arguments": self.arguments}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        object.__setattr__(self, "head", state["head"])
+        object.__setattr__(self, "arguments", state["arguments"])
+        self.__post_init__()
+
 
 @dataclass(frozen=True)
 class Conjunction:
     """An MPL conjunction containing at least two expressions."""
 
     parts: tuple["Expression", ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_h", hash((1, self.parts)))
+
+    def __hash__(self) -> int:
+        return self._h
+
+    def __getstate__(self) -> dict[str, object]:
+        return {"parts": self.parts}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        object.__setattr__(self, "parts", state["parts"])
+        self.__post_init__()
 
 
 @dataclass(frozen=True)
@@ -36,12 +63,48 @@ class Implication:
     premise: "Expression"
     conclusion: "Expression"
 
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "_h",
+            hash((2, self.bound_variables, self.premise, self.conclusion)),
+        )
+
+    def __hash__(self) -> int:
+        return self._h
+
+    def __getstate__(self) -> dict[str, object]:
+        return {
+            "bound_variables": self.bound_variables,
+            "premise": self.premise,
+            "conclusion": self.conclusion,
+        }
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        object.__setattr__(self, "bound_variables", state["bound_variables"])
+        object.__setattr__(self, "premise", state["premise"])
+        object.__setattr__(self, "conclusion", state["conclusion"])
+        self.__post_init__()
+
 
 @dataclass(frozen=True)
 class Negation:
     """An MPL prefix negation."""
 
     inner: "Expression"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_h", hash((3, self.inner)))
+
+    def __hash__(self) -> int:
+        return self._h
+
+    def __getstate__(self) -> dict[str, object]:
+        return {"inner": self.inner}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        object.__setattr__(self, "inner", state["inner"])
+        self.__post_init__()
 
 
 Expression = Atom | Conjunction | Implication | Negation
@@ -59,7 +122,8 @@ class _Parser:
         """
 
         assert text, "MPL expression must not be empty"
-        assert not any(character.isspace() for character in text), (
+        parts = text.split()
+        assert len(parts) == 1 and len(parts[0]) == len(text), (
             "canonical MPL expressions contain no whitespace"
         )
         self.text = text
@@ -158,7 +222,7 @@ class _Parser:
         return Atom(head, arguments), close_arguments + 2
 
 
-@lru_cache(maxsize=16384)
+@lru_cache(maxsize=65536)
 def parse_mpl(text: str) -> Expression:
     """
     @brief Parse one canonical MPL expression.
@@ -171,6 +235,7 @@ def parse_mpl(text: str) -> Expression:
     return _Parser(text).parse()
 
 
+@lru_cache(maxsize=65536)
 def to_mpl(expression: Expression) -> str:
     """
     @brief Serialize an MPL expression to canonical compact spelling.
@@ -227,12 +292,13 @@ def map_arguments(
     """
 
     if isinstance(expression, Atom):
-        return Atom(expression.head, tuple(transform(arg) for arg in expression.arguments))
+        return Atom(expression.head, tuple(map(transform, expression.arguments)))
     if isinstance(expression, Conjunction):
         return Conjunction(tuple(map_arguments(part, transform) for part in expression.parts))
     if isinstance(expression, Implication):
+        bound = expression.bound_variables
         return Implication(
-            tuple(transform(name) for name in expression.bound_variables),
+            tuple(map(transform, bound)) if bound else (),
             map_arguments(expression.premise, transform),
             map_arguments(expression.conclusion, transform),
         )
@@ -240,7 +306,7 @@ def map_arguments(
     return Negation(map_arguments(expression.inner, transform))
 
 
-@lru_cache(maxsize=16384)
+@lru_cache(maxsize=65536)
 def alpha_key(expression: Expression) -> str:
     """
     @brief Form a stable key insensitive to bound-variable spelling.
@@ -263,6 +329,8 @@ def alpha_key(expression: Expression) -> str:
 
         nonlocal next_index
         if isinstance(node, Atom):
+            if not environment:
+                return node
             return Atom(
                 node.head,
                 tuple(environment.get(argument, argument) for argument in node.arguments),
@@ -272,6 +340,12 @@ def alpha_key(expression: Expression) -> str:
         if isinstance(node, Negation):
             return Negation(visit(node.inner, environment))
         assert isinstance(node, Implication)
+        if not node.bound_variables:
+            return Implication(
+                (),
+                visit(node.premise, environment),
+                visit(node.conclusion, environment),
+            )
         nested = dict(environment)
         canonical: list[str] = []
         for bound in node.bound_variables:
@@ -301,25 +375,30 @@ def expression_json(expression: Expression) -> dict[str, object]:
             "kind": "atom",
             "head": expression.head,
             "arguments": list(expression.arguments),
-            "mpl": to_mpl(expression),
+            "mpl": f"({expression.head}[{','.join(expression.arguments)}])",
         }
     if isinstance(expression, Conjunction):
+        parts = [expression_json(part) for part in expression.parts]
         return {
             "kind": "conjunction",
-            "parts": [expression_json(part) for part in expression.parts],
-            "mpl": to_mpl(expression),
+            "parts": parts,
+            "mpl": "(&" + "".join(str(part["mpl"]) for part in parts) + ")",
         }
     if isinstance(expression, Implication):
+        premise = expression_json(expression.premise)
+        conclusion = expression_json(expression.conclusion)
+        binder = ",".join(expression.bound_variables)
         return {
             "kind": "implication",
             "bound_variables": list(expression.bound_variables),
-            "premise": expression_json(expression.premise),
-            "conclusion": expression_json(expression.conclusion),
-            "mpl": to_mpl(expression),
+            "premise": premise,
+            "conclusion": conclusion,
+            "mpl": f"(>[{binder}]{premise['mpl']}{conclusion['mpl']})",
         }
     assert isinstance(expression, Negation)
+    inner = expression_json(expression.inner)
     return {
         "kind": "negation",
-        "inner": expression_json(expression.inner),
-        "mpl": to_mpl(expression),
+        "inner": inner,
+        "mpl": "!" + str(inner["mpl"]),
     }

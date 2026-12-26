@@ -1,0 +1,26 @@
+(signedLt[N,s,+,*,i0,n,W,A,B]) :=
+!(>[x]
+	(placeVal[N,s,+,*,i0,n,W,A,x])
+	(>[y]
+		(placeVal[N,s,+,*,i0,n,W,B,y])
+		(>[a]
+			(in2[n,a,A])
+			(>[b]
+				(in2[n,b,B])
+				(>[m]
+					(in2[n,m,s])
+					(>[w]
+						(in2[m,w,W])
+						(>[e]
+							(mac[+,*,x,b,w,e])
+							(>[f]
+								(mac[+,*,y,a,w,f])
+								!(strictOrder[N,+,e,f])
+							)
+						)
+					)
+				)
+			)
+		)
+	)
+)

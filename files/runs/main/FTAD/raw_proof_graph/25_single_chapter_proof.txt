@@ -1,0 +1,19 @@
+(sequence[1,4,2,9,11])	main	equality1	(sequence[1,4,2,10,11])	main	(=[10,9])	main
+(sequence[1,4,2,10,11])	main	task formulation
+(=[10,9])	main	implication	(>[1,2](in2[1,2,u_11])(=[1,u_9]))	main	(in2[10,it_0_lev_2_3,11])	main
+(>[1,2](in2[1,2,u_11])(=[1,u_9]))	main	expansion	(implication7946[11,9])	main
+(implication7946[11,9])	main	disintegration	(&(&(implication7946[11,9])(implication7947[11,10]))(implication7948[9,10,11]))	main
+(&(&(implication7946[11,9])(implication7947[11,10]))(implication7948[9,10,11]))	main	expansion	(EnumerationRelationSet1[9,10,11])	main
+(EnumerationRelationSet1[9,10,11])	main	task formulation
+(in2[10,it_0_lev_2_3,11])	main	disintegration	!(>[it_0_lev_2_3](in[it_0_lev_2_3,1])!(in2[10,it_0_lev_2_3,11]))	main
+!(>[it_0_lev_2_3](in[it_0_lev_2_3,1])!(in2[10,it_0_lev_2_3,11]))	main	expansion	(existence0[1,10,11])	main
+(existence0[1,10,11])	main	implication	(>[1](in[1,u_force_lev_2_0])(existence0[u_1,1,u_11]))	main	(in[10,force_lev_2_0])	main
+(>[1](in[1,u_force_lev_2_0])(existence0[u_1,1,u_11]))	main	expansion	(implication6[force_lev_2_0,1,11])	main
+(implication6[force_lev_2_0,1,11])	main	disintegration	(&(&(&(implication0[11,force_lev_2_0])(implication1[11,1]))(implication6[force_lev_2_0,1,11]))(implication7[force_lev_2_0,11]))	main
+(&(&(&(implication0[11,force_lev_2_0])(implication1[11,1]))(implication6[force_lev_2_0,1,11]))(implication7[force_lev_2_0,11]))	main	expansion	(fXY[11,force_lev_2_0,1])	main
+(fXY[11,force_lev_2_0,1])	main	disintegration	!(>[force_lev_2_0](interval[1,4,2,10,force_lev_2_0])!(fXY[11,force_lev_2_0,1]))	main
+!(>[force_lev_2_0](interval[1,4,2,10,force_lev_2_0])!(fXY[11,force_lev_2_0,1]))	main	expansion	(sequence[1,4,2,10,11])	main
+(in[10,force_lev_2_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](interval[1,4,2,9,10])(in[9,10])))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(interval[1,4,2,10,force_lev_2_0])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorGauss[1,2,3,4,5,6,7,8]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(interval[1,4,2,10,force_lev_2_0])	main	disintegration	!(>[force_lev_2_0](interval[1,4,2,10,force_lev_2_0])!(fXY[11,force_lev_2_0,1]))	main

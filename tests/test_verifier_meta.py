@@ -1532,5 +1532,103 @@ def test_bound_variable_uniqueness_clean_copy_passes():
     )
 
 
+@register
+def test_resolve_defset_composites_and_per_tag_reuse_parity():
+    """Direct coverage for _resolve_defset_composites and shared-seed reuse in build_resolved_defsets_per_tag."""
+    def_sets = {
+        "in": {"1": ["(1)", True], "2": ["P(1)", True]},
+        "p": {"1": ["(1)", True]},
+        "q": {"1": ["P(1)", True]},
+    }
+    shared = {
+        "comp_shared": {"signature": "(comp_shared[u_1,u_2])", "elements": ["(p[u_1])", "(q[u_2])"]},
+        "comp_wait": {"signature": "(comp_wait[u_1])", "elements": ["(comp_added[u_1])"]},
+    }
+    gl_binaries = {
+        "shared": shared,
+        "same": dict(shared),
+        "added": {
+            "comp_added": {"signature": "(comp_added[u_1])", "elements": ["(p[u_1])"]},
+        },
+        "override": {
+            "comp_shared": {"signature": "(comp_shared[u_1,u_2])", "elements": ["(q[u_1])", "(p[u_2])"]},
+        },
+    }
+    atomic_seeds = {k: {p: e[0] for p, e in ds.items()} for k, ds in def_sets.items()}
+    seeded_shared = verifier._resolve_defset_composites(atomic_seeds, shared)
+    assert seeded_shared["comp_shared"] == {"1": "(1)", "2": "P(1)"}
+    assert "comp_wait" not in seeded_shared
+
+    per_tag, atomic_only = verifier.build_resolved_defsets_per_tag(def_sets, gl_binaries)
+    assert atomic_only == atomic_seeds
+    assert per_tag["shared"] == seeded_shared
+    assert per_tag["same"] == seeded_shared
+    assert per_tag["added"]["comp_added"] == {"1": "(1)"}
+    assert per_tag["added"]["comp_wait"] == {"1": "(1)"}
+    assert per_tag["added"]["comp_shared"] == {"1": "(1)", "2": "P(1)"}
+    assert per_tag["override"]["comp_shared"] == {"1": "P(1)", "2": "(1)"}
+
+
+@register
+def test_merged_definitions_for_chapter_precedence():
+    """ChainMap view matches reversed dict.update precedence without mutating inputs."""
+    state = verifier.VerifierState()
+    state.gl_binaries = {
+        "A": {"x": {"val": 1}, "only_a": {"val": 10}},
+        "B": {"x": {"val": 2}, "only_b": {"val": 20}},
+    }
+    state.current_gl_binary = None
+    expected = {}
+    for binary in reversed(state.binaries_for_chapter()):
+        expected.update(binary)
+    merged = state.merged_definitions_for_chapter()
+    assert dict(merged) == expected
+    assert merged["x"] == expected["x"]
+
+
+@register
+def test_has_no_rebound_variables_and_replace_arg_safe_multi():
+    """Direct coverage for cached rebound check and delimiter-aware bulk replacement."""
+    assert verifier._has_no_rebound_variables(_CLEAN_COPY)
+    assert not verifier._has_no_rebound_variables(_REBOUND_COPY)
+    assert not verifier._has_no_rebound_variables("(>[a](p[a]")
+
+    assert verifier._replace_arg_safe_multi("plain", {"a": "b"}) == "plain"
+    assert verifier._replace_arg_safe_multi("a,b,c", {"b": "x"}) == "a,x,c"
+    assert verifier._replace_arg_safe_multi("a,b]", {"b": "x"}) == "a,x]"
+    assert verifier._replace_arg_safe_multi("(p[a,a2])", {}) == "(p[a,a2])"
+    assert verifier._replace_arg_safe_multi("(p[a,a2,b])", {"a": "x", "b": "y"}) == "(p[x,a2,y])"
+    assert verifier._replace_arg_safe_multi("(p[a,b])", {"a,b": "z"}) == "(p[z])"
+    assert verifier._replace_arg_safe_multi("(p[])", {"": "x"}) == "(p[x])"
+
+
+@register
+def test_check_defset_consistency_cached_matches_uncached():
+    """Cached per-expression D-41 verdicts match uncached evaluation for pass and mismatch."""
+    resolved = {"in": {"1": "(1)", "2": "P(1)"}}
+    good = make_proof_line("(in[a,S])", "main", "task formulation")
+    bad = make_proof_line("(in[a,a])", "main", "task formulation")
+
+    uncached = verifier.VerifierState()
+    uncached.current_resolved_defsets = resolved
+    cached = verifier.VerifierState()
+    cached.current_resolved_defsets = resolved
+    cached._defset_expr_cache = {}
+
+    for _ in range(2):
+        assert verifier.check_defset_consistency(good, cached) == verifier.check_defset_consistency(good, uncached)
+        assert verifier.check_defset_consistency(good, cached) is True
+        assert verifier.check_defset_consistency(bad, cached) == verifier.check_defset_consistency(bad, uncached)
+        assert verifier.check_defset_consistency(bad, cached) is False
+    assert cached._defset_expr_cache[id(resolved)][0] is resolved
+
+    swapped = {"in": {"1": "(1)", "2": "(1)"}}
+    cached.current_resolved_defsets = swapped
+    uncached.current_resolved_defsets = swapped
+    assert verifier.check_defset_consistency(bad, cached) is True
+    assert verifier.check_defset_consistency(bad, cached) == verifier.check_defset_consistency(bad, uncached)
+    assert cached._defset_expr_cache[id(swapped)][0] is swapped
+
+
 if __name__ == "__main__":
     sys.exit(run_all_tests())

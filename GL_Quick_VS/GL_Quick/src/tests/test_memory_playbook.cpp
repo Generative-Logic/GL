@@ -407,3 +407,21 @@ TEST(memory_playbook, lb_memory_directories_live_in_its_shell) {
     // The shell still fits one LB-pool slot with room to spare.
     ASSERT_TRUE(sizeof(gl::Memory) <= static_cast<std::size_t>(gl::lbMemory().blockBytes()));
 }
+
+TEST(memory_playbook, compression_maintenance_active_obeys_wake_and_stop_hysteresis) {
+    // 37.5% (3/8) wake, 31.25% (5/16) stop -> test on denominator 320 (wake at 120, stop at <= 100).
+    constexpr int64_t kTotal = 320;
+    // Inactive below wake stays inactive; at or above wake activates.
+    ASSERT_FALSE(gl::steward::compressionMaintenanceActive(0, kTotal, false));
+    ASSERT_FALSE(gl::steward::compressionMaintenanceActive(100, kTotal, false));
+    ASSERT_FALSE(gl::steward::compressionMaintenanceActive(119, kTotal, false));
+    ASSERT_TRUE(gl::steward::compressionMaintenanceActive(120, kTotal, false));
+    ASSERT_TRUE(gl::steward::compressionMaintenanceActive(320, kTotal, false));
+
+    // Active stays active across the hysteresis band (101..119), drops at <= 100.
+    ASSERT_TRUE(gl::steward::compressionMaintenanceActive(120, kTotal, true));
+    ASSERT_TRUE(gl::steward::compressionMaintenanceActive(119, kTotal, true));
+    ASSERT_TRUE(gl::steward::compressionMaintenanceActive(101, kTotal, true));
+    ASSERT_FALSE(gl::steward::compressionMaintenanceActive(100, kTotal, true));
+    ASSERT_FALSE(gl::steward::compressionMaintenanceActive(0, kTotal, true));
+}

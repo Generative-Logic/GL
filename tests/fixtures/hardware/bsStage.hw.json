@@ -1,0 +1,349 @@
+{
+  "format": "gl-hardware-1",
+  "mpl_folder": "files/definitions",
+  "top": "bsStage",
+  "modules": [
+    {
+      "name": "shiftLeft",
+      "kind": "wiring",
+      "parameter": "n",
+      "shift": "k",
+      "ports": [
+        {
+          "name": "A",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "S",
+          "direction": "output",
+          "range": "[n:0]"
+        }
+      ],
+      "words": [
+        {
+          "name": "A",
+          "high": 0,
+          "direction": "input",
+          "split": false
+        },
+        {
+          "name": "S",
+          "high": 0,
+          "direction": "output",
+          "split": false
+        }
+      ],
+      "clauses": [
+        {
+          "index": "i",
+          "conditions": [
+            {
+              "left": {
+                "shift": 0
+              },
+              "relation": "<",
+              "right": "k",
+              "mpl": "(strictOrder[N,+,i,k])"
+            },
+            {
+              "left": {
+                "shift": 0
+              },
+              "relation": "<=",
+              "right": "n",
+              "mpl": "(preorder[N,+,i,n])"
+            }
+          ],
+          "target": {
+            "word": "S",
+            "shift": 0
+          },
+          "value": 0,
+          "mpl": "(>[i](strictOrder[N,+,i,k])(>[](preorder[N,+,i,n])(in2[i,i0,S])))"
+        },
+        {
+          "index": "i",
+          "conditions": [
+            {
+              "left": {
+                "shift": 1
+              },
+              "relation": "<=",
+              "right": "n",
+              "mpl": "(preorder[N,+,j,n])"
+            }
+          ],
+          "target": {
+            "word": "S",
+            "shift": 1
+          },
+          "value": {
+            "word": "A",
+            "shift": 0
+          },
+          "mpl": "(>[i,a](in2[i,a,A])(>[j](in3[i,k,j,+])(>[](preorder[N,+,j,n])(in2[j,a,S]))))"
+        }
+      ]
+    },
+    {
+      "name": "muxGate",
+      "kind": "truth_table",
+      "ports": [
+        {
+          "name": "q",
+          "direction": "input"
+        },
+        {
+          "name": "a",
+          "direction": "input"
+        },
+        {
+          "name": "b",
+          "direction": "input"
+        },
+        {
+          "name": "c",
+          "direction": "output"
+        }
+      ],
+      "rows": [
+        {
+          "inputs": {
+            "q": 0,
+            "a": 0,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[q,i0])(&(=[a,i0])(&(=[b,i0])(=[c,i0]))))"
+        },
+        {
+          "inputs": {
+            "q": 0,
+            "a": 0,
+            "b": 1
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[q,i0])(&(=[a,i0])(&(=[b,i1])(=[c,i0]))))"
+        },
+        {
+          "inputs": {
+            "q": 0,
+            "a": 1,
+            "b": 0
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[q,i0])(&(=[a,i1])(&(=[b,i0])(=[c,i1]))))"
+        },
+        {
+          "inputs": {
+            "q": 0,
+            "a": 1,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[q,i0])(&(=[a,i1])(&(=[b,i1])(=[c,i1]))))"
+        },
+        {
+          "inputs": {
+            "q": 1,
+            "a": 0,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[q,i1])(&(=[a,i0])(&(=[b,i0])(=[c,i0]))))"
+        },
+        {
+          "inputs": {
+            "q": 1,
+            "a": 0,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[q,i1])(&(=[a,i0])(&(=[b,i1])(=[c,i1]))))"
+        },
+        {
+          "inputs": {
+            "q": 1,
+            "a": 1,
+            "b": 0
+          },
+          "outputs": {
+            "c": 0
+          },
+          "mpl": "!(&(=[q,i1])(&(=[a,i1])(&(=[b,i0])(=[c,i0]))))"
+        },
+        {
+          "inputs": {
+            "q": 1,
+            "a": 1,
+            "b": 1
+          },
+          "outputs": {
+            "c": 1
+          },
+          "mpl": "!(&(=[q,i1])(&(=[a,i1])(&(=[b,i1])(=[c,i1]))))"
+        }
+      ]
+    },
+    {
+      "name": "muxWord",
+      "kind": "array",
+      "parameter": "n",
+      "ports": [
+        {
+          "name": "q",
+          "direction": "input"
+        },
+        {
+          "name": "A",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "B",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "C",
+          "direction": "output",
+          "range": "[n:0]"
+        }
+      ],
+      "index": "i",
+      "words": [
+        {
+          "name": "A",
+          "high": 0,
+          "direction": "input",
+          "split": false
+        },
+        {
+          "name": "B",
+          "high": 0,
+          "direction": "input",
+          "split": false
+        },
+        {
+          "name": "C",
+          "high": 0,
+          "direction": "output",
+          "split": false
+        }
+      ],
+      "bits": [
+        "q"
+      ],
+      "cell": {
+        "module": "muxGate",
+        "connections": {
+          "q": "q",
+          "a": {
+            "word": "A",
+            "offset": 0
+          },
+          "b": {
+            "word": "B",
+            "offset": 0
+          },
+          "c": {
+            "word": "C",
+            "offset": 0
+          }
+        },
+        "mpl": "(muxGate[i0,i1,q,a,b,c])"
+      }
+    },
+    {
+      "name": "bsStage",
+      "kind": "array_structure",
+      "parameter": "n",
+      "shift": "k",
+      "ports": [
+        {
+          "name": "q",
+          "direction": "input"
+        },
+        {
+          "name": "A",
+          "direction": "input",
+          "range": "[n:0]"
+        },
+        {
+          "name": "T",
+          "direction": "output",
+          "range": "[n:0]"
+        }
+      ],
+      "words": [
+        {
+          "name": "A",
+          "high": 0,
+          "direction": "input",
+          "split": false,
+          "inner": false
+        },
+        {
+          "name": "T",
+          "high": 0,
+          "direction": "output",
+          "split": false,
+          "inner": false
+        },
+        {
+          "name": "S",
+          "high": 0,
+          "direction": "output",
+          "split": false,
+          "inner": true
+        }
+      ],
+      "bits": [
+        "q"
+      ],
+      "instances": [
+        {
+          "name": "shiftLeft_1",
+          "module": "shiftLeft",
+          "parameters": {
+            "n": "n",
+            "k": "k"
+          },
+          "connections": {
+            "A": "A",
+            "S": "S"
+          },
+          "mpl": "(shiftLeft[N,+,i0,n,k,A,S])"
+        },
+        {
+          "name": "muxWord_1",
+          "module": "muxWord",
+          "parameters": {
+            "n": "n"
+          },
+          "connections": {
+            "q": "q",
+            "A": "A",
+            "B": "S",
+            "C": "T"
+          },
+          "mpl": "(muxWord[N,+,i0,i1,n,q,A,S,T])"
+        }
+      ],
+      "facts": []
+    }
+  ]
+}

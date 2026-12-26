@@ -180,22 +180,37 @@ public:
     /// @return True for a live record.
     bool liveRecordAt(int32_t id) const { return records_.valueAt(id) != kRetired; }
 
-    /// @brief Insert a distinct dependency at both list heads.
+    /// @brief Insert a distinct dependency at both list heads, or optionally
+    ///        promote an existing pair to both list heads with a new revision.
     ///
-    /// @details The record becomes live first. Duplicates leave the counter
-    /// and every list unchanged. A retired slot can serve a different pair.
-    /// Fresh edges receive the next caller-owned logical revision.
+    /// @details The record becomes live first. When @p refreshExisting is false,
+    /// duplicates leave the counter and every list unchanged. When
+    /// @p refreshExisting is true, an existing pair is unlinked and relinked at
+    /// both list heads with the next monotone revision so newest-first prefix
+    /// walks (`select`) revisit the record while keeping revision order intact.
+    /// A retired slot can serve a different pair.
     /// @param token Exact packed dependency name and scope.
     /// @param record Exact packed owning record identity.
-    /// @param revision Monotone logical revision, incremented only on insertion.
-    /// @return True exactly when a new live edge is inserted.
+    /// @param revision Monotone logical revision, incremented on insert or refresh.
+    /// @param refreshExisting True to unlink and relink an existing pair at head.
+    /// @return True when a new edge was inserted or an existing edge was refreshed.
     /// @invariant Revision overflow asserts before changing edge storage.
-    bool insert(int64_t token, int64_t record, int32_t& revision) {
+    bool insert(int64_t token, int64_t record, int32_t& revision,
+                bool refreshExisting = false) {
         const int32_t recordId = markRecord(record);
         HeadMap::InsertHint hint;
         int32_t memberId = members_.lookupForInsert(token, hint);
         int32_t previous = -1;
-        if (memberId != 0 && findOnRecord(memberId, recordId, previous) >= 0) return false;
+        if (memberId != 0) {
+            const int32_t existing = findOnRecord(memberId, recordId, previous);
+            if (existing >= 0) {
+                if (!refreshExisting) return false;
+                assert(revision < INT32_MAX && "canonical dependency revision overflow");
+                unlink(existing, previous);
+                linkNew(memberId, recordId, revision);
+                return true;
+            }
+        }
         assert(revision < INT32_MAX && "canonical dependency revision overflow");
         if (memberId == 0) memberId = members_.insertAt(token, kNoEdge, hint);
         linkNew(memberId, recordId, revision);

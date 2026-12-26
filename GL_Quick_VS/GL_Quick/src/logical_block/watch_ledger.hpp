@@ -10,5 +10,5 @@ namespace gl {
 
         /// @brief The watch-ledger container type (`Memory::negationLedger`,
         ///        `Memory::goalLedger`).
-        using WatchLedger = TypedColdSetMap<int64_t, int64_t>;
+        using WatchLedger = WatchLedgerMap;
 }

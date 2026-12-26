@@ -9,6 +9,11 @@
 
 Each test injects exactly ONE subtle malformation. See
 ``tests/test_harness.py`` for fixtures and runner.
+
+The contradiction-scope section also holds the accepted cases of the
+polarity rule (D-1014): a scope
+``contradiction_<P>`` assumes the negation of its product ``P``, ``S`` for
+``P = !S`` and ``!P`` for a positive ``P``, each beside its rejected twin.
 """
 
 import os
@@ -19,10 +24,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from tests.test_harness import (  # noqa: E402
     register, make_state_with_binaries, make_proof_line,
-    assert_failure, run_all_tests,
+    assert_failure, assert_pass, run_all_tests,
 )
 from verifier import (  # noqa: E402
-    check_contradiction, check_vacuous_truth,
+    check_contradiction, check_task_formulation, check_vacuous_truth,
+    verify_chapter,
 )
 
 
@@ -173,6 +179,138 @@ def test_contradiction_clean_op_present_but_wrong_tag():
     )
     chapter = [contr_line, impostor]
     assert_failure(check_contradiction, contr_line, chapter, state)
+
+
+# ===========================================================================
+#  contradiction scopes: the assumption is the negation of the product
+# ===========================================================================
+
+# A positive product (the existence head of an induction step block) and a
+# negated compound product nested inside it.
+POSITIVE_SCOPE = "main_boundary_contradiction_(=[a,b])"
+NESTED_SCOPE = POSITIVE_SCOPE + "_boundary_contradiction_!(=[b,a])"
+NEGATED_SCOPE = "main_boundary_contradiction_!(=[a,b])"
+
+
+@register
+def test_task_formulation_positive_product_assumes_its_negation():
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line("!(=[a,b])", POSITIVE_SCOPE, "task formulation")
+    assert_pass(check_task_formulation, line, [line], state)
+
+
+@register
+def test_task_formulation_positive_product_rejects_the_product_itself():
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line("(=[a,b])", POSITIVE_SCOPE, "task formulation")
+    assert_failure(check_task_formulation, line, [line], state)
+
+
+@register
+def test_task_formulation_positive_product_rejects_an_unrelated_expression():
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line("!(=[b,a])", POSITIVE_SCOPE, "task formulation")
+    assert_failure(check_task_formulation, line, [line], state)
+
+
+@register
+def test_task_formulation_negated_product_assumes_the_positive():
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line("(=[a,b])", NEGATED_SCOPE, "task formulation")
+    assert_pass(check_task_formulation, line, [line], state)
+
+
+@register
+def test_task_formulation_negated_product_rejects_the_product_itself():
+    """The wrong polarity of the negated-compound form stays rejected."""
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line("!(=[a,b])", NEGATED_SCOPE, "task formulation")
+    assert_failure(check_task_formulation, line, [line], state)
+
+
+@register
+def test_task_formulation_nested_negated_product_inside_a_positive_one():
+    """Only the last scope segment counts: the inner scope assumes (=[b,a])."""
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line("(=[b,a])", NESTED_SCOPE, "task formulation")
+    assert_pass(check_task_formulation, line, [line], state)
+    outer = make_proof_line("!(=[a,b])", NESTED_SCOPE, "task formulation")
+    assert_failure(check_task_formulation, outer, [outer], state)
+
+
+@register
+def test_contradiction_scoped_positive_product_at_the_parent():
+    """The product lands at the scope's parent; it cites a statement inside
+    the scope and that statement's negation at an ancestor."""
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line(
+        "(=[a,b])", "main", "contradiction",
+        "!(=[b,a])", POSITIVE_SCOPE,
+        "(=[b,a])", "main",
+    )
+    assert_pass(check_contradiction, line, [line], state)
+
+
+@register
+def test_contradiction_scoped_negated_product_cites_the_outer_assumption():
+    """The inner product lands at the outer contradiction scope and cites the
+    outer assumption there as the negation."""
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line(
+        "!(=[b,a])", POSITIVE_SCOPE, "contradiction",
+        "(=[a,b])", NESTED_SCOPE,
+        "!(=[a,b])", POSITIVE_SCOPE,
+    )
+    assert_pass(check_contradiction, line, [line], state)
+
+
+@register
+def test_contradiction_scoped_positive_product_of_another_scope():
+    """The row's expression must be the product its scope names."""
+    state = make_state_with_binaries(("Peano",))
+    line = make_proof_line(
+        "(=[b,a])", "main", "contradiction",
+        "!(=[b,a])", POSITIVE_SCOPE,
+        "(=[b,a])", "main",
+    )
+    assert_failure(check_contradiction, line, [line], state)
+
+
+def _positive_product_chapter_counters(rows):
+    """Run ``verify_chapter`` on a theorem ``b = a => a = b`` and return its
+    counters."""
+    state = make_state_with_binaries(("Peano",))
+    theorem = ("(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+               "(>[a,b](=[b,a])(=[a,b])))", "single chapter proof", "ref")
+    verify_chapter("test_chapter.txt", rows, "single_chapter_proof", state, theorem)
+    return state.tag_counters
+
+
+@register
+def test_positive_product_chapter_passes_the_scope_checks():
+    """The rows of a refuted positive-product scope, with a negated-compound
+    scope nested in it, pass every check that reads the scope's rows."""
+    rows = [
+        make_proof_line("(=[a,b])", "main", "contradiction",
+                        "!(=[b,a])", POSITIVE_SCOPE, "(=[b,a])", "main", line_no=1),
+        make_proof_line("!(=[b,a])", POSITIVE_SCOPE, "contradiction",
+                        "(=[a,b])", NESTED_SCOPE, "!(=[a,b])", POSITIVE_SCOPE, line_no=2),
+        make_proof_line("(=[a,b])", NESTED_SCOPE, "symmetry of equality",
+                        "(=[b,a])", NESTED_SCOPE, line_no=3),
+        make_proof_line("(=[b,a])", NESTED_SCOPE, "task formulation", line_no=4),
+        make_proof_line("!(=[a,b])", POSITIVE_SCOPE, "task formulation", line_no=5),
+        make_proof_line("(=[b,a])", "main", "task formulation", line_no=6),
+    ]
+    counters = _positive_product_chapter_counters(rows)
+    expected_successes = {"task formulation": 3, "contradiction": 2,
+                          "contradiction trace": 2, "symmetry of equality": 1,
+                          "bound variable uniqueness": 6}
+    for name, successes in expected_successes.items():
+        counter = counters.get(name)
+        assert counter is not None and counter.failure == 0 and counter.success == successes, (
+            f"{name}: {None if counter is None else (counter.success, counter.failure)}")
+    origin = counters.get("origin")
+    assert origin is None or origin.failure == 0, (origin.success, origin.failure)
 
 
 # ===========================================================================

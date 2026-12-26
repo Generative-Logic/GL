@@ -5,20 +5,22 @@
  Production use requires a commercial license — see https://generative-logic.com/license.
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include "../compiler/static_definition_image.hpp"
 #include "../memory.hpp"
+#include "../memory_infra/witness_names.hpp"
 
 #include <cassert>
 #include <cstdint>
-#include <cstring>
 
 namespace gl {
 
 /// @brief Capacity of the premise chain of a universal fired by a
-///        disintegration shot.
-constexpr int32_t kMaxShotPremises = 8;
+///        disintegration shot: the storage cap of a rule.
+constexpr int32_t kMaxShotPremises = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS;
 
 /// @brief Capacity of the bound variables of a universal fired by a
-///        disintegration shot.
+///        disintegration shot (asserted; a count of variables, not of
+///        premises).
 constexpr int32_t kMaxShotBoundVariables = 32;
 
 /// @brief One firing of a universal on products: a disintegration shot
@@ -38,23 +40,6 @@ struct UniversalShot {
     ScratchString head;
 };
 
-/// @brief Strip one leading `u_` from an argument span.
-///
-/// @details
-/// A shot compares arguments regardless of the `u_` prefix: the compiler
-/// spells a fixed argument `u_<k>` and a placeholder `u_pi_lev_0_<n>`, the
-/// disintegrator spells an enclosing witness `u_<token>` and the slot's own
-/// witness as the bare token. Stripping one prefix makes both spellings
-/// compare equal.
-///
-/// @param argument An argument span.
-/// @return The argument without its leading `u_`, or the argument itself.
-inline StrSpan shotArgumentCore(StrSpan argument) {
-    if (argument.len >= 2 && argument.ptr[0] == 'u' && argument.ptr[1] == '_')
-        return StrSpan(argument.ptr + 2, argument.len - 2);
-    return argument;
-}
-
 /// @brief Whether @p text contains @p token as a bracket argument.
 ///
 /// @details
@@ -67,14 +52,9 @@ inline StrSpan shotArgumentCore(StrSpan argument) {
 /// @return True iff @p token occurs as an argument of @p text.
 inline bool shotTextHasToken(StrSpan text, StrSpan token) {
     assert(token.len > 0 && "shotTextHasToken: empty token");
-    for (int32_t i = 1; i + token.len < text.len; ++i) {
-        const char before = text.ptr[i - 1];
-        if (before != '[' && before != ',') continue;
-        if (std::memcmp(text.ptr + i, token.ptr, static_cast<size_t>(token.len)) != 0) continue;
-        const char after = text.ptr[i + token.len];
-        if (after == ']' || after == ',') return true;
-    }
-    return false;
+    bool found = false;
+    forEachSubstitutionToken(text, [&](StrSpan arg) { if (equalSpans(arg, token)) found = true; });
+    return found;
 }
 
 /// @brief Fire one universal once on a set of products: the shared shot
@@ -177,10 +157,10 @@ inline int32_t shootUniversal(StrSpan rule, const StrSpan* products, int32_t pro
         for (int32_t a = 0; a < n; ++a) {
             const int32_t b = boundIndex(premiseArgs[a]);
             if (b < 0) {
-                if (!equalSpans(shotArgumentCore(premiseArgs[a]), shotArgumentCore(productArgs[a])))
+                if (!equalSpans(stripUPrefixSpan(premiseArgs[a]), stripUPrefixSpan(productArgs[a])))
                     return false;
             } else if (taken[b]) {
-                if (!equalSpans(shotArgumentCore(value[b]), shotArgumentCore(productArgs[a])))
+                if (!equalSpans(stripUPrefixSpan(value[b]), stripUPrefixSpan(productArgs[a])))
                     return false;
             } else {
                 taken[b] = true;
@@ -196,9 +176,7 @@ inline int32_t shootUniversal(StrSpan rule, const StrSpan* products, int32_t pro
         int32_t pairN = 0;
         for (int32_t b = 0; b < boundN; ++b) {
             if (taken[b]) {
-                pairs[pairN].key = bound[b];
-                pairs[pairN].value = value[b];
-                ++pairN;
+                pairs[pairN++] = { bound[b], value[b] };
             } else if (shotTextHasToken(head, bound[b])) {
                 return;
             }
@@ -210,24 +188,63 @@ inline int32_t shootUniversal(StrSpan rule, const StrSpan* products, int32_t pro
         shot.head = replaceKeysScratch(arena, head, pairs, pairN);
     };
 
-    const auto match = [&](int32_t p, const auto& self) -> void {
-        if (p == premiseN) { emit(); return; }
-        for (int32_t q = 0; q < productN; ++q) {
-            int32_t newly[ExecutionParameters::MAX_ARITY];
-            int32_t newlyN = 0;
-            if (unify(p, q, newly, newlyN)) {
-                chosen[p] = q;
-                self(p + 1, self);
-            }
-            for (int32_t k = 0; k < newlyN; ++k) taken[newly[k]] = false;
-        }
+    if (premiseN == 0) {
+        emit();
+        return outN;
+    }
+    struct MatchFrame {
+        int32_t q;
+        int32_t newly[ExecutionParameters::MAX_ARITY];
+        int32_t newlyN;
     };
-    match(0, match);
+    MatchFrame frames[kMaxShotPremises];
+    int32_t sp = 0;
+    frames[0].q = 0;
+    frames[0].newlyN = 0;
+    while (sp >= 0) {
+        MatchFrame& f = frames[sp];
+        bool descended = false;
+        for (; f.q < productN; ++f.q) {
+            f.newlyN = 0;
+            if (unify(sp, f.q, f.newly, f.newlyN)) {
+                chosen[sp] = f.q;
+                if (sp + 1 == premiseN) {
+                    emit();
+                } else {
+                    ++sp;
+                    frames[sp].q = 0;
+                    frames[sp].newlyN = 0;
+                    descended = true;
+                    break;
+                }
+            }
+            for (int32_t k = 0; k < f.newlyN; ++k) taken[f.newly[k]] = false;
+            f.newlyN = 0;
+        }
+        if (!descended) {
+            --sp;
+            if (sp >= 0) {
+                for (int32_t k = 0; k < frames[sp].newlyN; ++k) taken[frames[sp].newly[k]] = false;
+                frames[sp].newlyN = 0;
+                ++frames[sp].q;
+            }
+        }
+    }
     return outN;
 }
 
 /// @brief Capacity of the binders of one disintegration package.
-constexpr int32_t kMaxShotBinders = 16;
+///
+/// @details A package has one binder for its own witness and one for every
+/// existence nested below it, the existences inside nested definitions
+/// included. A definition that nests a chain of definitions grows by the
+/// whole chain: an adder around a network of three levels has 30 binders
+/// and nine more with every further level. The capacity sizes
+/// `ShotFrame::binderToken` (a member of the disintegration walk's frame,
+/// on the scratch arena) and the pair array of `instantiateShotText` (on
+/// the stack); `bindShotFrame` asserts it. The fills of one visit have a
+/// capacity of their own, asserted in the disintegration walk.
+constexpr int32_t kMaxShotBinders = 128;
 
 /// @brief One disintegration package applied along the current witness path
 ///        of a disintegration walk (I-333).
@@ -243,7 +260,7 @@ constexpr int32_t kMaxShotBinders = 16;
 /// enclosing frame; all of them live on the walk's stack.
 struct ShotFrame {
     /// The existence entity whose package this frame applies.
-    const LogicalEntity* owner = nullptr;
+    const StaticLogicalEntity* owner = nullptr;
     /// The owner's signature arguments (keys) and the visited instance's
     /// arguments (values); the value spans live as long as the frame.
     StrReplacement args[ExecutionParameters::MAX_ARITY];
@@ -273,13 +290,13 @@ struct ShotFrame {
 /// @param outer    The enclosing frame, or null.
 /// @return Void.
 /// @see ShotFrame, instantiateShotText.
-inline void bindShotFrame(ShotFrame& frame, const LogicalEntity& owner, StrSpan instance, ShotFrame* outer) {
+inline void bindShotFrame(ShotFrame& frame, const StaticLogicalEntity& owner, StrSpan instance, ShotFrame* outer) {
     assert(owner.shotsPrepared && "bindShotFrame: the existence's package is prepared");
-    assert(owner.shotBinders.size() <= static_cast<std::size_t>(kMaxShotBinders)
+    assert(owner.shotBinders.size() <= kMaxShotBinders
         && owner.shotPlaceholders.size() == owner.shotBinders.size()
         && "bindShotFrame: one placeholder per binder, within kMaxShotBinders");
     StrSpan signatureArgs[ExecutionParameters::MAX_ARITY];
-    const int32_t n = getArgsSpans(StrSpan(owner.signature), signatureArgs, ExecutionParameters::MAX_ARITY);
+    const int32_t n = getArgsSpans(owner.signature, signatureArgs, ExecutionParameters::MAX_ARITY);
     StrSpan instanceArgs[ExecutionParameters::MAX_ARITY];
     const int32_t m = getArgsSpans(instance, instanceArgs, ExecutionParameters::MAX_ARITY);
     assert(n == m && "bindShotFrame: the instance has the owner's arity");
@@ -318,19 +335,12 @@ inline ScratchString instantiateShotText(StrSpan text, const ShotFrame& frame, i
     StrReplacement pairs[ExecutionParameters::MAX_ARITY + kMaxShotBinders];
     int32_t n = 0;
     for (int32_t i = 0; i < frame.argN; ++i) pairs[n++] = frame.args[i];
-    const int32_t binderN = static_cast<int32_t>(frame.owner->shotBinders.size());
+    const int32_t binderN = frame.owner->shotBinders.size();
     for (int32_t b = 0; b < binderN; ++b) {
         const StrSpan token = frame.binderToken[b];
         if (token.len == 0) continue;
-        StrSpan value = token;
-        if (b != current) {
-            char* bytes = arena.allocBytes(token.len + 2);
-            bytes[0] = 'u';
-            bytes[1] = '_';
-            std::memcpy(bytes + 2, token.ptr, static_cast<size_t>(token.len));
-            value = StrSpan(bytes, token.len + 2);
-        }
-        pairs[n++] = StrReplacement{ StrSpan(frame.owner->shotPlaceholders[static_cast<std::size_t>(b)]), value };
+        StrSpan value = b != current ? StrSpan(uPrefixScratch(arena, token)) : token;
+        pairs[n++] = StrReplacement{ frame.owner->shotPlaceholders[b], value };
     }
     return replaceKeysScratch(arena, text, pairs, n);
 }
@@ -353,12 +363,12 @@ inline ScratchString instantiateShotText(StrSpan text, const ShotFrame& frame, i
 /// @see instantiateShotText, ShotFrame.
 inline int32_t matchShotBinder(const ShotFrame& frame, StrSpan instance, ScratchArena& arena) {
     assert(frame.owner != nullptr && "matchShotBinder: the frame is open");
-    const int32_t binderN = static_cast<int32_t>(frame.owner->shotBinders.size());
+    const int32_t binderN = frame.owner->shotBinders.size();
     for (int32_t b = 1; b < binderN; ++b) {
         if (frame.binderToken[b].len != 0) continue;
         ScratchScope scope(arena);
         const ScratchString text = instantiateShotText(
-            StrSpan(frame.owner->shotBinders[static_cast<std::size_t>(b)]), frame, -1, arena);
+            frame.owner->shotBinders[b], frame, -1, arena);
         if (equalSpans(StrSpan(text), instance)) return b;
     }
     return -1;

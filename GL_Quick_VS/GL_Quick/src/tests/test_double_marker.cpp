@@ -291,6 +291,7 @@ TEST(double_marker, single_two_open_flat_premise_qualifies) {
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["or990"] = gl::LogicalEntity("or",
         { "(bezEq[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])", "(bezEq[u_1,u_2,u_3,u_4,u_7,u_8,u_5,u_6])" },
         "(or990[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])", 8);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const gl::StrSpan x = span("(in[pi_lev_2_15,u_1])");
     const gl::StrSpan y = span("(in[pi_lev_2_16,u_1])");
     const gl::StrSpan linSol[] = { x, y, span("(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])") };
@@ -311,6 +312,7 @@ TEST(double_marker, single_two_open_flat_premise_qualifies) {
     // An atomic condition does not qualify, whatever its open arguments.
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).insert(std::make_pair(std::string("="),
         gl::LogicalEntity("atomic", std::vector<std::string>(1, ""), "(=[u_1,u_2])", 2)));
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const gl::LogicalEntity* in3 = ea.definitions.compiledEntity(span("in3"));
     ASSERT_TRUE(in3 != nullptr && in3->category == "atomic");
     const gl::StrSpan sum[] = { x, y, span("(in3[pi_lev_2_15,pi_lev_2_16,u_10,u_4])") };

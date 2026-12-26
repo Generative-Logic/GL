@@ -104,10 +104,11 @@ static bool markerAtUniquelyDefinable(const CompiledDefinitionRegistry& definiti
     if (key.ptr[0] != '(') return false;
     const int32_t position = markerPosition(key);
     if (position < 0) return false;
-    const ce::CoreExpressionConfig* config = definitions.coreConfig(extractExpressionSpan(key));
+    const StaticCoreConfig* config = definitions.staticImage().coreConfig(extractExpressionSpan(key));
     if (config == nullptr) return false;
-    return std::find(config->uniquelyDefinableIndices.begin(), config->uniquelyDefinableIndices.end(), position)
-        != config->uniquelyDefinableIndices.end();
+    for (const int32_t idx : config->uniquelyDefinableIndices)
+        if (idx == position) return true;
+    return false;
 }
 
 /// @brief The one-level and flat variants of an existence instance, its
@@ -135,10 +136,10 @@ static int32_t markedVariants(const CompiledDefinitionRegistry& definitions, Str
                               ScratchArena& strings, MarkedVariant* out, int32_t cap) {
     assert(existence.len >= 3 && "markedVariants: an expression instance");
     if (existence.ptr[0] != '(') return 0;
-    const LogicalEntity* entity = definitions.compiledEntity(extractExpressionSpan(existence));
-    if (entity == nullptr || entity->category != "existence") return 0;
+    const StaticLogicalEntity* entity = definitions.staticImage().compiledEntity(extractExpressionSpan(existence));
+    if (entity == nullptr || entity->category != EntityCategory::Existence) return 0;
     StrSpan parameters[ExecutionParameters::MAX_ARITY];
-    const int32_t parameterN = getArgsSpans(StrSpan(entity->signature), parameters, ExecutionParameters::MAX_ARITY);
+    const int32_t parameterN = getArgsSpans(entity->signature, parameters, ExecutionParameters::MAX_ARITY);
     StrSpan arguments[ExecutionParameters::MAX_ARITY];
     const int32_t argumentN = getArgsSpans(existence, arguments, ExecutionParameters::MAX_ARITY);
     assert(parameterN == argumentN && "markedVariants: an instance with its predicate's arity");
@@ -149,19 +150,19 @@ static int32_t markedVariants(const CompiledDefinitionRegistry& definitions, Str
         return StrSpan();
     };
     int32_t count = 0;
-    for (const IntegrationImplication& implication : entity->integrationImplications) {
+    for (const StaticIntegrationImpl& implication : entity->integrationImplications) {
         if (implication.kind != IntegrationRuleKind::OneLevel && implication.kind != IntegrationRuleKind::Flat)
             continue;
-        const StrSpan compact(implication.compact);
-        const LogicalEntity* rule = definitions.compiledEntity(extractExpressionSpan(compact));
+        const StrSpan compact = implication.compact;
+        const StaticLogicalEntity* rule = definitions.staticImage().compiledEntity(extractExpressionSpan(compact));
         assert(rule != nullptr && "markedVariants: an integration compact is compiled");
-        const int32_t premiseN = static_cast<int32_t>(rule->elements.size()) - 1;
+        const int32_t premiseN = rule->elements.size() - 1;
         assert(premiseN >= 1 && premiseN <= kMarkedGroupAtomCap
             && "markedVariants: a compact with one to kMarkedGroupAtomCap premises");
         StrSpan callArguments[ExecutionParameters::MAX_ARITY];
         const int32_t callN = getArgsSpans(compact, callArguments, ExecutionParameters::MAX_ARITY);
         StrSpan ruleParameters[ExecutionParameters::MAX_ARITY];
-        const int32_t ruleParameterN = getArgsSpans(StrSpan(rule->signature), ruleParameters,
+        const int32_t ruleParameterN = getArgsSpans(rule->signature, ruleParameters,
             ExecutionParameters::MAX_ARITY);
         assert(callN == ruleParameterN && "markedVariants: a compact call with its compact's arity");
         // The witness: the one name of the premises that is no parameter.
@@ -169,7 +170,7 @@ static int32_t markedVariants(const CompiledDefinitionRegistry& definitions, Str
         bool single = true;
         for (int32_t e = 0; e < premiseN && single; ++e) {
             StrSpan elementArguments[ExecutionParameters::MAX_ARITY];
-            const int32_t n = getArgsSpans(StrSpan(rule->elements[e]), elementArguments,
+            const int32_t n = getArgsSpans(rule->elements[e], elementArguments,
                 ExecutionParameters::MAX_ARITY);
             for (int32_t a = 0; a < n && single; ++a) {
                 if (startsWithSpan(elementArguments[a], "u_", 2)) continue;
@@ -187,7 +188,7 @@ static int32_t markedVariants(const CompiledDefinitionRegistry& definitions, Str
         variant.kind = implication.kind;
         variant.atomN = premiseN;
         for (int32_t e = 0; e < premiseN; ++e)
-            variant.atoms[e] = StrSpan(replaceKeysScratch(strings, StrSpan(rule->elements[e]), replacements,
+            variant.atoms[e] = StrSpan(replaceKeysScratch(strings, rule->elements[e], replacements,
                 ruleParameterN + 1));
     }
     return count;
@@ -281,7 +282,7 @@ static ScratchString groupText(ScratchArena& strings, StrSpan trigger, const Str
     buffer[at++] = '|';
     for (int32_t i = 0; i < otherN; ++i) { if (i > 0) buffer[at++] = ';'; put(other[i]); }
     assert(at == length && "groupText: the text has its computed length");
-    return ScratchString::copyFrom(strings, buffer, length);
+    return ScratchString::wrap(strings, buffer, length);
 }
 
 /// @brief Read a group's text into its parts.
@@ -333,7 +334,7 @@ static void parseGroupText(StrSpan text, MarkedGroupView& out) {
 /// names into @p out, the trigger bare as well.
 ///
 /// @param elements   The chain: premises in order, the head last.
-/// @param count      Number of @p elements (at least 2, at most 64).
+/// @param count      Number of @p elements (at least 2, at most `MAX_RULE_CHAIN_ELEMENTS`).
 /// @param key        The trigger key, `u_` names and one `marker`.
 /// @param anchors    The block's anchor arguments, bare.
 /// @param anchorN    Number of @p anchors.
@@ -344,7 +345,7 @@ static void parseGroupText(StrSpan text, MarkedGroupView& out) {
 /// @see IntegrationProcessor::fileMarkedPremiseGroups.
 static bool bindRule(const StrSpan* elements, int32_t count, StrSpan key, const StrSpan* anchors, int32_t anchorN,
                      ScratchArena& strings, MarkedGroupView& out) {
-    assert(count >= 2 && count <= 64 && "bindRule: a chain with a premise and a head");
+    assert(count >= 2 && count <= ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS && "bindRule: a chain with a premise and a head");
     const StrSpan marker("marker", 6);
     const StrSpan head = elements[count - 1];
     assert(head.len >= 3 && "bindRule: a chain head is an expression");
@@ -354,9 +355,6 @@ static bool bindRule(const StrSpan* elements, int32_t count, StrSpan key, const 
     StrSpan keyArguments[ExecutionParameters::MAX_ARITY];
     const int32_t keyN = getArgsSpans(key, keyArguments, ExecutionParameters::MAX_ARITY);
     if (headN != keyN) return false;
-    const auto bare = [](StrSpan s) {
-        return startsWithSpan(s, "u_", 2) ? StrSpan(s.ptr + 2, s.len - 2) : s;
-    };
     StrReplacement bind[2 * ExecutionParameters::MAX_ARITY];
     int32_t bindN = 0;
     const auto bindVariable = [&](StrSpan variable, StrSpan value) {
@@ -369,7 +367,9 @@ static bool bindRule(const StrSpan* elements, int32_t count, StrSpan key, const 
     for (int32_t i = 0; i < headN; ++i) {
         const bool keyMarker = equalSpans(keyArguments[i], marker);
         if (startsWithSpan(headArguments[i], "u_", 2)) {
-            if (keyMarker || !equalSpans(bare(headArguments[i]), bare(keyArguments[i]))) return false;
+            if (keyMarker || !equalSpans(demandBuiltArgumentCore(headArguments[i]),
+                    demandBuiltArgumentCore(keyArguments[i])))
+                return false;
             continue;
         }
         if (!bindVariable(headArguments[i], keyArguments[i])) return false;
@@ -384,7 +384,7 @@ static bool bindRule(const StrSpan* elements, int32_t count, StrSpan key, const 
         if (n != anchorN) return false;
         for (int32_t j = 0; j < n; ++j) {
             if (startsWithSpan(anchorArguments[j], "u_", 2)) {
-                if (!equalSpans(bare(anchorArguments[j]), anchors[j])) return false;
+                if (!equalSpans(demandBuiltArgumentCore(anchorArguments[j]), anchors[j])) return false;
                 continue;
             }
             char* value = strings.allocBytes(anchors[j].len + 2);
@@ -450,11 +450,7 @@ static bool matchDemandBuiltGroup(const DemandBuiltRule& rule, const CompiledDef
         if (variants[v].atomN != group.markedN) continue;
         StrSpan bound[kDemandBuiltBoundCap];
         bool found[kDemandBuiltBoundCap] = {};
-        for (int32_t b = 0; b < rule.boundCount; ++b)
-            if (rule.fixedValue[b].length > 0) {
-                bound[b] = rule.fixedSpan(b);
-                found[b] = true;
-            }
+        initDemandBuiltFixedValues(rule, bound, found);
         bool used[kMarkedGroupAtomCap] = {};
         if (!assignAtoms(rule, variants[v], group, 0, used, bound, found)) continue;
         bool complete = true;
@@ -479,67 +475,64 @@ private:
 /// @param bound   The bindings so far (copied per level, written on success).
 /// @param found   Which bindings are set (copied per level, written on success).
 /// @return True when every remaining group premise pairs.
-/// @invariant Pure; recursion depth at most `kMarkedGroupAtomCap`.
-/// @see matchAtom.
+/// @invariant Pure; frame stack depth at most `kMarkedGroupAtomCap`.
+/// @see matchDemandBuiltAtom.
 static bool assignAtoms(const DemandBuiltRule& rule, const MarkedVariant& variant, const MarkedGroupView& group,
                         int32_t at, const bool* used, StrSpan* bound, bool* found) {
+    assert(at >= 0 && at <= group.markedN && "assignAtoms: marked index out of bounds");
     if (at == group.markedN) return true;
-    for (int32_t j = 0; j < variant.atomN; ++j) {
-        if (used[j]) continue;
-        StrSpan nextBound[kDemandBuiltBoundCap];
-        bool nextFound[kDemandBuiltBoundCap];
-        for (int32_t b = 0; b < rule.boundCount; ++b) { nextBound[b] = bound[b]; nextFound[b] = found[b]; }
-        if (!matchAtom(rule, variant.atoms[j], group.marked[at], nextBound, nextFound)) continue;
-        bool nextUsed[kMarkedGroupAtomCap];
-        for (int32_t u = 0; u < variant.atomN; ++u) nextUsed[u] = used[u];
-        nextUsed[j] = true;
-        if (!assignAtoms(rule, variant, group, at + 1, nextUsed, nextBound, nextFound)) continue;
-        for (int32_t b = 0; b < rule.boundCount; ++b) { bound[b] = nextBound[b]; found[b] = nextFound[b]; }
-        return true;
+    assert(rule.boundCount <= kDemandBuiltBoundCap && "assignAtoms: boundCount exceeds cap");
+    assert(group.markedN - at <= kMarkedGroupAtomCap && "assignAtoms: marked count exceeds cap");
+    assert(variant.atomN <= kMarkedGroupAtomCap && "assignAtoms: variant atom count exceeds cap");
+    struct Frame {
+        StrSpan bound[kDemandBuiltBoundCap];
+        bool found[kDemandBuiltBoundCap];
+        int32_t j;
+    };
+    Frame frames[kMarkedGroupAtomCap + 1];
+    bool workUsed[kMarkedGroupAtomCap] = {};
+    for (int32_t u = 0; u < variant.atomN; ++u) workUsed[u] = used[u];
+    for (int32_t b = 0; b < rule.boundCount; ++b) {
+        frames[0].bound[b] = bound[b];
+        frames[0].found[b] = found[b];
+    }
+    frames[0].j = 0;
+    int32_t sp = 0;
+    while (sp >= 0) {
+        Frame& fr = frames[sp];
+        const int32_t curAt = at + sp;
+        bool descended = false;
+        for (; fr.j < variant.atomN; ++fr.j) {
+            if (workUsed[fr.j]) continue;
+            Frame& nextFr = frames[sp + 1];
+            for (int32_t b = 0; b < rule.boundCount; ++b) {
+                nextFr.bound[b] = fr.bound[b];
+                nextFr.found[b] = fr.found[b];
+            }
+            if (!matchDemandBuiltAtom(rule, variant.atoms[fr.j], group.marked[curAt],
+                    nextFr.bound, nextFr.found, DemandBuiltMatchOptions{ true, false })) continue;
+            if (curAt + 1 == group.markedN) {
+                for (int32_t b = 0; b < rule.boundCount; ++b) {
+                    bound[b] = nextFr.bound[b];
+                    found[b] = nextFr.found[b];
+                }
+                return true;
+            }
+            workUsed[fr.j] = true;
+            nextFr.j = 0;
+            ++sp;
+            descended = true;
+            break;
+        }
+        if (!descended) {
+            --sp;
+            if (sp >= 0) {
+                workUsed[frames[sp].j] = false;
+                ++frames[sp].j;
+            }
+        }
     }
     return false;
-}
-
-/// @brief Match one group premise against one variant premise, extending
-///        the bindings as `matchDemandBuiltWitness` matches a key.
-///
-/// @param rule      The demand-built rule.
-/// @param pattern   The variant premise, in the rule's names.
-/// @param premise   The group premise, bare names.
-/// @param bound     The bindings, extended on a match.
-/// @param found     Which bindings are set.
-/// @return True on a match.
-/// @invariant Pure.
-static bool matchAtom(const DemandBuiltRule& rule, StrSpan pattern, StrSpan premise, StrSpan* bound, bool* found) {
-    if ((pattern.ptr[0] == '!') != (premise.ptr[0] == '!')) return false;
-    if (!equalSpans(extractExpressionSpan(pattern), extractExpressionSpan(premise))) return false;
-    StrSpan patternArguments[ExecutionParameters::MAX_ARITY];
-    const int32_t n = getArgsSpans(pattern, patternArguments, ExecutionParameters::MAX_ARITY);
-    StrSpan premiseArguments[ExecutionParameters::MAX_ARITY];
-    if (getArgsSpans(premise, premiseArguments, ExecutionParameters::MAX_ARITY) != n) return false;
-    const StrSpan marker("marker", 6);
-    for (int32_t j = 0; j < n; ++j) {
-        const bool patternMarker = equalSpans(patternArguments[j], marker);
-        if (patternMarker != equalSpans(premiseArguments[j], marker)) return false;
-        if (patternMarker) continue;
-        int32_t b = -1;
-        for (int32_t q = 0; q < rule.boundCount; ++q)
-            if (equalSpans(rule.sliceSpan(rule.bound[q]), patternArguments[j])) b = q;
-        if (b < 0) {
-            if (!equalSpans(demandBuiltArgumentCore(patternArguments[j]),
-                            demandBuiltArgumentCore(premiseArguments[j]))) return false;
-            continue;
-        }
-        if (rule.fixedValue[b].length > 0) {
-            if (!equalSpans(rule.fixedSpan(b), demandBuiltArgumentCore(premiseArguments[j]))) return false;
-            continue;
-        }
-        if (startsWithSpan(premiseArguments[j], "u_", 2)) return false;
-        if (found[b] && !equalSpans(bound[b], premiseArguments[j])) return false;
-        bound[b] = premiseArguments[j];
-        found[b] = true;
-    }
-    return true;
 }
 
 };

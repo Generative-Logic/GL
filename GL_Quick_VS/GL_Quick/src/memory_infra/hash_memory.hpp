@@ -29,7 +29,7 @@ namespace gl {
     struct AdmissionMapValue;
     struct IntegrationEntry;
     struct RejectedMapValue;
-    struct RejectedMapIntegrationValue;
+    using RejectedMapIntegrationValue = RejectedMapValue;
     struct RejectedMapOrdisValue;
     struct AdmissionMapOrdis2Value;
 
@@ -60,6 +60,21 @@ namespace gl {
         // bookkeeping, never deloaded (a removal and its erasure sit inside
         // one single-threaded seam).
         bool ownerlessPending = false;
+        /// @brief Whether any `admissionMapIntegration` entry in this instance uses a wildcard (`pi_`) argument (D-586).
+        ///
+        /// @details Set on integration key insert and re-key; reset on `clear()`
+        ///          and `releaseAllCold()`. Resident scalar, never deloaded: a
+        ///          reload preserves existing integration keys in cold storage.
+        ///          Replaces the retired `varsInAdmissionMapIntegrationKeys` set for
+        ///          `AdmissionMemory::integrationWildcardFiled`.
+        bool hasWildcardIntegrationKey = false;
+        /// @brief Whether any `admissionMapIntegration` entry in this instance uses the keyless root-existence 2-input relation fallback (`D-1149`).
+        ///
+        /// @details Set in `IntegrationProcessor::prepareIntegrationCore2NoDrain` immediately
+        ///          before filing a connected fallback relation key; reset on `clear()` and
+        ///          `releaseAllCold()`. Resident scalar, never deloaded: a reload preserves
+        ///          existing integration keys in cold storage.
+        bool hasRelationFallbackIntegrationKey = false;
         // The owning block's join rule store and the pool bit of this
         // instance in it (JoinRuleStore::kPoolAll); nullptr and 0 for an
         // instance outside a block. Set once at LbMemory construction, never
@@ -86,6 +101,14 @@ namespace gl {
         // remapped by the owner-less sweep exactly as the goal-rescan floor.
         // Resident scalar, never deloaded.
         int32_t contradictionChainMark = 0;
+        // How many `originals` chains the owner-less sweep has erased so far,
+        // a monotone count. A goal back tracking record keeps its own chain
+        // floor and this count at the time of its search
+        // (`GoalBacktrackWanted`); the sweep's compaction keeps the
+        // survivors' order, so the record's floor minus the chains erased
+        // since is a floor no higher than the survivors it has seen.
+        // Resident scalar, never deloaded.
+        int32_t originalsErasedChains = 0;
         // --- shared members (path-independent) ---
         // Implication chains (premises + head) as ruleInterner id vectors
         // (D-133). Written at install; iterated in ascending chain-id (install)
@@ -202,7 +225,7 @@ namespace gl {
         // Statified COLD blob map (D-172): packed
         // key -> a run of RejectedMapIntegrationValue record blobs, kept sorted
         // by DecodedRejectedIntegrationValueLess. Writes via
-        // updateRejectedMapIntegration (RMW insertRejectedIntegrationValue); reads
+        // updateRejectedMapIntegration (RMW insertRejectedIdsBlobIfNew<true>); reads
         // snapshot (rejectedIntegrationRecordsAt). NEVER written directly by the
         // equi-class hook (I-37); revisitRejectedIntegration2 erases the consumed
         // cohort. Four facets: key, run-starts, blob-starts, blob-pool.
@@ -211,54 +234,12 @@ namespace gl {
         TypedColdBlobMap<int64_t, RejectedMapIntegrationValue>::RunStartsView rejectedMapIntegrationRunStarts;
         TypedColdBlobMap<int64_t, RejectedMapIntegrationValue>::BlobStartsView rejectedMapIntegrationBlobStarts;
         TypedColdBlobMap<int64_t, RejectedMapIntegrationValue>::BlobPoolView rejectedMapIntegrationBlobPool;
-        // Parked or-cohorts (the admission-based ordis polarity): an or head
-        // whose cohort-opening probe found no admission demand parks here,
-        // one entry per operator-based disjunct product template at the
-        // cohort parent's validity. Packed (templateId, validityId) keys —
-        // the SAME admission key space, so revival at key-gain is a direct
-        // probe. Values = RejectedMapOrdisValue (or statement + levels),
-        // canonical run under DecodedRejectedOrdisValueLess. Mirror contract
-        // with rejectedMap: same RMW / wipe / deload / dump discipline;
-        // NEVER written directly by the equi-class hook (I-37); the revival
-        // consumer revisitRejectedOrdis erases the consumed cohort. Four
-        // facets: key, run-starts, blob-starts, blob-pool.
-        TypedColdBlobMap<int64_t, RejectedMapOrdisValue> rejectedMapOrdis;
-        TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::KeysView rejectedMapOrdisKeys;
-        TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::RunStartsView rejectedMapOrdisRunStarts;
-        TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobStartsView rejectedMapOrdisBlobStarts;
-        TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobPoolView rejectedMapOrdisBlobPool;
-        // Symmetric cache for admissionMap, populated at every admissionMap
-        // insert. Used by applyEquivalenceClassToAdmissionMap to short-circuit
-        // when an eq class has no overlap with any stored admission key.
-        // Statified COLD set (D-172). Monotone
-        // over-approximation cache; never wiped. One facet: key.
-        TypedColdSet<NameId> varsInAdmissionMapKeys;
-        TypedColdSet<NameId>::KeysView varsInAdmissionMapKeysKeys;
-        // Symmetric cache for admissionMapIntegration. Stores BARE-form
-        // (u_-stripped) non-marker args because admissionMapIntegration keys
-        // are u_-prefixed and class members are bare names; the overlap probe
-        // is on bare names. Used by applyEquivalenceClassToAdmissionMapIntegration
-        // to short-circuit when an eq class has no overlap with any stored
-        // admission-integration key. Populated at every
-        // admissionMapIntegration insert site.
-        // Statified COLD set (D-172). Monotone
-        // over-approximation cache; never wiped. One facet: key.
-        TypedColdSet<NameId> varsInAdmissionMapIntegrationKeys;
-        TypedColdSet<NameId>::KeysView varsInAdmissionMapIntegrationKeysKeys;
-        // Statified COLD single-value map (D-172):
-        // packed key -> partOfRecursion flag (uint8). Parallel to admissionMap.
-        // Two facets: key, value.
-        TypedColdMap<int64_t, uint8_t> admissionStatusMap;
-        TypedColdMap<int64_t, uint8_t>::KeysView admissionStatusMapKeys;
-        TypedColdMap<int64_t, uint8_t>::ValuesView admissionStatusMapValues;
+
         // Statified COLD set (D-173): NameMap-id
         // membership cache (never per-scope wiped). One facet: key.
         TypedColdSet<NameId> productsOfRecursionIds;
         TypedColdSet<NameId>::KeysView productsOfRecursionIdsKeys;
-        // Re-entrant guard for revisitRejectedOrdis. Empty at barriers. One
-        // facet: key.
-        TypedColdSet<int64_t> ordisRevisitInProgress;
-        TypedColdSet<int64_t>::KeysView ordisRevisitInProgressKeys;
+
 
         // Ordis2 demand admission map (D-267):
         // keyed by packed (templateId, validityId) where the template half
@@ -275,8 +256,7 @@ namespace gl {
         TypedColdBlobMap<int64_t, AdmissionMapOrdis2Value>::BlobPoolView admissionMapOrdis2BlobPool;
 
         // Ordis2 park index — the rejected half of the pair
-        // (D-267): the SAME or heads that park in
-        // rejectedMapOrdis additionally file here under each eligible
+        // (D-267): parked or heads file here under each eligible
         // disjunct's clean GROUND text (polarity verbatim, I-175) at the
         // cohort parent's validity — the demand map's key language, so the
         // drain's wake is a plain key rendezvous. Value type REUSES
@@ -287,10 +267,8 @@ namespace gl {
         TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::RunStartsView rejectedMapOrdis2RunStarts;
         TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobStartsView rejectedMapOrdis2BlobStarts;
         TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobPoolView rejectedMapOrdis2BlobPool;
-        // Re-entrant guard for revisitRejectedOrdis2 — DEDICATED (never
-        // shared with ordisRevisitInProgress: a concurrent old-map wake of
-        // the same packed key must not swallow an ordis2 wake). Empty at
-        // barriers. One facet: key.
+        // Re-entrant guard for revisitRejectedOrdis2. Empty at barriers. One
+        // facet: key.
         TypedColdSet<int64_t> ordis2RevisitInProgress;
         TypedColdSet<int64_t>::KeysView ordis2RevisitInProgressKeys;
 
@@ -303,7 +281,7 @@ namespace gl {
         // DecodedInstructionLess) — one stored instruction per parked
         // implication: entity 0 the implication, entities 1..k its parent ands
         // with their gating elements, markedGoal the embedded root goal.
-        // Same RMW / wipe / deload / dump discipline as rejectedMapOrdis; the
+        // Same RMW / wipe / deload / dump discipline as rejectedMapOrdis2; the
         // revival revisitRejectedSubproof erases the consumed run. Four facets:
         // key, run-starts, blob-starts, blob-pool.
         TypedColdBlobMap<int64_t, IntegrationEntry> rejectedMapSubproof;
@@ -366,22 +344,10 @@ namespace gl {
               rejectedMapIntegrationRunStarts(&rejectedMapIntegration.inner()),
               rejectedMapIntegrationBlobStarts(&rejectedMapIntegration.inner()),
               rejectedMapIntegrationBlobPool(&rejectedMapIntegration.inner()),
-              rejectedMapOrdis(arena, dirty),
-              rejectedMapOrdisKeys(&rejectedMapOrdis.inner()),
-              rejectedMapOrdisRunStarts(&rejectedMapOrdis.inner()),
-              rejectedMapOrdisBlobStarts(&rejectedMapOrdis.inner()),
-              rejectedMapOrdisBlobPool(&rejectedMapOrdis.inner()),
-              varsInAdmissionMapKeys(arena, dirty),
-              varsInAdmissionMapKeysKeys(&varsInAdmissionMapKeys.inner()),
-              varsInAdmissionMapIntegrationKeys(arena, dirty),
-              varsInAdmissionMapIntegrationKeysKeys(&varsInAdmissionMapIntegrationKeys.inner()),
-              admissionStatusMap(arena, dirty),
-              admissionStatusMapKeys(&admissionStatusMap.inner()),
-              admissionStatusMapValues(&admissionStatusMap.inner()),
+
               productsOfRecursionIds(arena, dirty),
               productsOfRecursionIdsKeys(&productsOfRecursionIds.inner()),
-              ordisRevisitInProgress(arena, dirty),
-              ordisRevisitInProgressKeys(&ordisRevisitInProgress.inner()),
+
               admissionMapOrdis2(arena, dirty),
               admissionMapOrdis2Keys(&admissionMapOrdis2.inner()),
               admissionMapOrdis2RunStarts(&admissionMapOrdis2.inner()),
@@ -440,10 +406,7 @@ namespace gl {
         /// @return Live bytes across this instance's cold containers.
         int64_t liveBytes() const {
             return peak_snapshot::measure("admissionMap", admissionMap, [&] { return admissionMap.liveBytes(); })
-                 + peak_snapshot::measure("admissionStatusMap", admissionStatusMap, [&] { return admissionStatusMap.liveBytes(); })
-                 + peak_snapshot::measure("varsInAdmissionMapKeys", varsInAdmissionMapKeys, [&] { return varsInAdmissionMapKeys.liveBytes(); })
                  + peak_snapshot::measure("rejectedMap", rejectedMap, [&] { return rejectedMap.liveBytes(); })
-                 + peak_snapshot::measure("ordisRevisitInProgress", ordisRevisitInProgress, [&] { return ordisRevisitInProgress.liveBytes(); })
                  + peak_snapshot::measure("admissionMapOrdis2", admissionMapOrdis2, [&] { return admissionMapOrdis2.liveBytes(); })
                  + peak_snapshot::measure("rejectedMapOrdis2", rejectedMapOrdis2, [&] { return rejectedMapOrdis2.liveBytes(); })
                  + peak_snapshot::measure("ordis2RevisitInProgress", ordis2RevisitInProgress, [&] { return ordis2RevisitInProgress.liveBytes(); })
@@ -451,8 +414,6 @@ namespace gl {
                  + peak_snapshot::measure("subproofRevisitInProgress", subproofRevisitInProgress, [&] { return subproofRevisitInProgress.liveBytes(); })
                  + peak_snapshot::measure("admissionMapIntegration", admissionMapIntegration, [&] { return admissionMapIntegration.liveBytes(); })
                  + peak_snapshot::measure("rejectedMapIntegration", rejectedMapIntegration, [&] { return rejectedMapIntegration.liveBytes(); })
-                 + peak_snapshot::measure("rejectedMapOrdis", rejectedMapOrdis, [&] { return rejectedMapOrdis.liveBytes(); })
-                 + peak_snapshot::measure("varsInAdmissionMapIntegrationKeys", varsInAdmissionMapIntegrationKeys, [&] { return varsInAdmissionMapIntegrationKeys.liveBytes(); })
                  + peak_snapshot::measure("admissionSetIntegration", admissionSetIntegration, [&] { return admissionSetIntegration.liveBytes(); })
                  + peak_snapshot::measure("triggersForAdmissionSetIntegration", triggersForAdmissionSetIntegration, [&] { return triggersForAdmissionSetIntegration.liveBytes(); })
                  + peak_snapshot::measure("admissionMapIntegrationDouble", admissionMapIntegrationDouble, [&] { return admissionMapIntegrationDouble.liveBytes(); })
@@ -471,10 +432,7 @@ namespace gl {
         /// precondition. Add each migrated cold container here.
         void releaseAllCold() {
             admissionMap.release();
-            admissionStatusMap.release();
-            varsInAdmissionMapKeys.release();
             rejectedMap.release();
-            ordisRevisitInProgress.release();
             admissionMapOrdis2.release();
             rejectedMapOrdis2.release();
             ordis2RevisitInProgress.release();
@@ -482,8 +440,6 @@ namespace gl {
             subproofRevisitInProgress.release();
             admissionMapIntegration.release();
             rejectedMapIntegration.release();
-            rejectedMapOrdis.release();
-            varsInAdmissionMapIntegrationKeys.release();
             admissionSetIntegration.release();
             triggersForAdmissionSetIntegration.release();
             admissionMapIntegrationDouble.release();
@@ -491,6 +447,8 @@ namespace gl {
             originals.release();
             premisePatterns.release();
             originalsHeadIndex.clear();
+            hasWildcardIntegrationKey = false;
+            hasRelationFallbackIntegrationKey = false;
             goalScanChainMark = 0;
             contradictionChainMark = 0;
             // The all-rules instance releases the block's join rule store.
@@ -501,6 +459,8 @@ namespace gl {
             premisePatterns.resetToFresh();
             originalsHeadIndex.clear();
             ownerlessPending = false;
+            hasWildcardIntegrationKey = false;
+            hasRelationFallbackIntegrationKey = false;
             goalScanChainMark = 0;
             contradictionChainMark = 0;
             originals.resetToFresh();
@@ -511,12 +471,7 @@ namespace gl {
             admissionMapIntegrationDouble.resetToFresh();
             rejectedMap.resetToFresh();
             rejectedMapIntegration.resetToFresh();
-            rejectedMapOrdis.resetToFresh();
-            varsInAdmissionMapKeys.resetToFresh();
-            varsInAdmissionMapIntegrationKeys.resetToFresh();
-            admissionStatusMap.resetToFresh();
             productsOfRecursionIds.resetToFresh();
-            ordisRevisitInProgress.resetToFresh();
             admissionMapOrdis2.resetToFresh();
             rejectedMapOrdis2.resetToFresh();
             ordis2RevisitInProgress.resetToFresh();
@@ -540,28 +495,23 @@ namespace gl {
         template <typename Self, typename Visitor>
         static void visitContainersImpl(Self& self, uint32_t base, Visitor&& visit) {
             // Tags are explicit and ascending; a removed container leaves a hole
-            // (base+0..24, base+31, base+37, base+47, base+53..57 and
+            // (base+0..24, base+29..32, base+37, base+46..47, base+53..62 and
             // base+72..74, base+78..87) rather than renumbering the survivors.
             // Algebra admission subsystem (D-172):
-            // admissionMap 4 facets at base+25..28, admissionStatusMap 2 at
-            // base+29..30, varsInAdmissionMapKeys 1 at base+32 (base+31 is
-            // permanently unused). Rejection side: rejectedMap
-            // 4 facets at base+33..36.
+            // admissionMap 4 facets at base+25..28 (base+29..32 retired).
+            // Rejection side: rejectedMap 4 facets at base+33..36.
             visit(base + 25u, self.admissionMapKeys);
             visit(base + 26u, self.admissionMapRunStarts);
             visit(base + 27u, self.admissionMapBlobStarts);
             visit(base + 28u, self.admissionMapBlobPool);
-            visit(base + 29u, self.admissionStatusMapKeys);
-            visit(base + 30u, self.admissionStatusMapValues);
-            visit(base + 32u, self.varsInAdmissionMapKeysKeys);
             visit(base + 33u, self.rejectedMapKeys);
             visit(base + 34u, self.rejectedMapRunStarts);
             visit(base + 35u, self.rejectedMapBlobStarts);
             visit(base + 36u, self.rejectedMapBlobPool);
             // Integration admission/rejection subsystem
             // (D-172): admissionMapIntegration 4
-            // facets at base+38..41, rejectedMapIntegration 4 at base+42..45,
-            // varsInAdmissionMapIntegrationKeys 1 at base+46.
+            // facets at base+38..41, rejectedMapIntegration 4 at base+42..45
+            // (base+46 retired).
             visit(base + 38u, self.admissionMapIntegrationKeys);
             visit(base + 39u, self.admissionMapIntegrationRunStarts);
             visit(base + 40u, self.admissionMapIntegrationBlobStarts);
@@ -570,7 +520,6 @@ namespace gl {
             visit(base + 43u, self.rejectedMapIntegrationRunStarts);
             visit(base + 44u, self.rejectedMapIntegrationBlobStarts);
             visit(base + 45u, self.rejectedMapIntegrationBlobPool);
-            visit(base + 46u, self.varsInAdmissionMapIntegrationKeysKeys);
             // Residual statified sets (D-173):
             // admissionSetIntegration base+48, triggersForAdmissionSetIntegration
             // base+49, productsOfRecursionIds base+50.
@@ -580,16 +529,7 @@ namespace gl {
             // originals byte-key set (D-173): 2 facets.
             visit(base + 51u, self.originalsLengths);
             visit(base + 52u, self.originalsBytes);
-            // Parked or-cohorts (rejectedMapOrdis, the admission-based ordis
-            // polarity): 4 facets at base+58..61, appended — the band is
-            // append-only, key tag first so reload rebuilds the index before
-            // the parallel columns.
-            visit(base + 58u, self.rejectedMapOrdisKeys);
-            visit(base + 59u, self.rejectedMapOrdisRunStarts);
-            visit(base + 60u, self.rejectedMapOrdisBlobStarts);
-            visit(base + 61u, self.rejectedMapOrdisBlobPool);
-            // ordisRevisitInProgress re-entrancy guard: 1 facet at base+62.
-            visit(base + 62u, self.ordisRevisitInProgressKeys);
+            // base+58..62 retired (rejectedMapOrdis, ordisRevisitInProgress).
             // Ordis2 demand admission map
             // (D-267): 4 facets at base+63..66,
             // appended per the band's append-only discipline (D-174).

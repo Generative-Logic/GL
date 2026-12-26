@@ -6,10 +6,11 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "demand_built_rules.hpp"
-#include <atomic>
+#include "../memory_infra/witness_names.hpp"
 #include <cassert>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 namespace gl {
 
@@ -88,6 +89,16 @@ struct BracketLemma {
     /// @param slice The slice.
     /// @return A span over `text`.
     StrSpan sliceSpan(DemandBuiltSlice slice) const { return StrSpan(text + slice.offset, slice.length); }
+    /// @brief Position of a bound variable token, or -1 if @p token is unbound.
+    /// @details Linearly scans `bound[0 .. boundCount - 1]` comparing slices in lemma spelling.
+    /// @param token Token text in the lemma's spelling.
+    /// @return Index below `boundCount`, or -1.
+    /// @invariant Pure; allocates nothing.
+    int32_t boundIndex(StrSpan token) const {
+        for (int32_t q = 0; q < boundCount; ++q)
+            if (equalSpans(sliceSpan(bound[q]), token)) return q;
+        return -1;
+    }
 };
 
 /// @brief Whether a predicate name is a numbered existence, `existence<N>`
@@ -106,11 +117,7 @@ struct BracketLemma {
 /// @invariant Pure; allocates nothing.
 /// @see analyzeBracketLemma.
 inline bool isNumberedExistenceName(StrSpan name) {
-    constexpr int32_t kPrefix = 9;
-    if (name.len <= kPrefix || std::memcmp(name.ptr, "existence", kPrefix) != 0) return false;
-    for (int32_t i = kPrefix; i < name.len; ++i)
-        if (name.ptr[i] < '0' || name.ptr[i] > '9') return false;
-    return true;
+    return startsWithSpan(name, "existence", 9) && isDecimalSpan(StrSpan(name.ptr + 9, name.len - 9));
 }
 
 /// @brief Decide whether a rule is a bracket lemma and parse it
@@ -148,68 +155,44 @@ inline bool isNumberedExistenceName(StrSpan name) {
 /// @see BracketLemmaRegistry, BracketOpeningProcessor::recordBracketLemma.
 inline bool analyzeBracketLemma(StrSpan rule, const CompiledDefinitionRegistry& definitions, StrSpan anchorName,
     BracketLemma& out) {
-    if (rule.len < 4 || std::memcmp(rule.ptr, "(>[", 3) != 0) return false;
-    if (rule.len >= kBracketTextCap) return false;
-    StrSpan premises[kBracketPremiseCount];
-    StrSpan bound[kBracketBoundCap];
-    int32_t premiseN = 0;
-    int32_t boundN = 0;
-    bool fits = true;
-    StrSpan head;
-    ce::disintegrateImplicationSpans(rule, head, [&](StrSpan key, const StrSpan* variables, int32_t variableN) {
-        if (!fits || premiseN == kBracketPremiseCount || boundN + variableN > kBracketBoundCap) {
-            fits = false;
-            return;
-        }
-        premises[premiseN++] = key;
-        for (int32_t v = 0; v < variableN; ++v) bound[boundN++] = variables[v];
-    });
-    if (!fits || premiseN != kBracketPremiseCount) return false;
+    if (!startsWithSpan(rule, "(>[", 3) || rule.len >= kBracketTextCap) return false;
+    StrSpan tailHead;
+    if (extractImplicationTailHeadSpan(rule, tailHead)) {
+        if (tailHead.len < 3 || tailHead.ptr[0] != '(') return false;
+        if (!isNumberedExistenceName(extractExpressionSpan(tailHead))) return false;
+    }
+    ParsedImplicationChain<kBracketPremiseCount, kBracketBoundCap> chain;
+    if (!chain.parse(rule) || chain.premiseCount != kBracketPremiseCount) return false;
 
     // The head: a positive numbered existence.
-    if (head.len < 3 || head.ptr[0] != '(') return false;
-    const StrSpan headCore = extractExpressionSpan(head);
+    if (chain.head.len < 3 || chain.head.ptr[0] != '(') return false;
+    const StrSpan headCore = extractExpressionSpan(chain.head);
     if (!isNumberedExistenceName(headCore)) return false;
-    const LogicalEntity* headEntity = definitions.compiledEntity(headCore);
-    assert(headEntity != nullptr && headEntity->category == "existence"
+    const StaticLogicalEntity* headEntity = definitions.staticImage().compiledEntity(headCore);
+    assert(headEntity != nullptr && headEntity->category == EntityCategory::Existence
         && "analyzeBracketLemma: a numbered existence head is compiled as an existence");
     (void)headEntity;
-
-    const auto boundIndex = [&](StrSpan token) -> int32_t {
-        for (int32_t b = 0; b < boundN; ++b)
-            if (equalSpans(bound[b], token)) return b;
-        return -1;
-    };
 
     // The anchor premise: exactly one, over distinct bound variables.
     int32_t anchorPremise = -1;
     bool slot[kBracketBoundCap] = {};
     StrSpan anchorArguments[ExecutionParameters::MAX_ARITY];
     int32_t anchorArgumentN = 0;
-    for (int32_t p = 0; p < premiseN; ++p) {
-        if (premises[p].len < 3 || premises[p].ptr[0] != '('
-            || !equalSpans(extractExpressionSpan(premises[p]), anchorName)) continue;
-        if (anchorPremise >= 0) return false;
-        anchorArgumentN = getArgsSpans(premises[p], anchorArguments, ExecutionParameters::MAX_ARITY);
-        for (int32_t i = 0; i < anchorArgumentN; ++i) {
-            const int32_t b = boundIndex(anchorArguments[i]);
-            if (b < 0 || slot[b]) return false;
-            slot[b] = true;
-        }
-        anchorPremise = p;
-    }
-    if (anchorPremise < 0) return false;
-    const LogicalEntity* anchorEntity = definitions.compiledEntity(anchorName);
+    if (!chain.bindAnchorPremise(anchorName, true, nullptr, 0, slot, nullptr, anchorPremise,
+            anchorArguments, &anchorArgumentN)
+        || anchorPremise < 0)
+        return false;
+    const StaticLogicalEntity* anchorEntity = definitions.staticImage().compiledEntity(anchorName);
     assert(anchorEntity != nullptr && "analyzeBracketLemma: the anchor has a compiled definition");
     bool naturalNumbers = false;
-    for (const std::string& element : anchorEntity->elements)
+    for (const StrSpan element : anchorEntity->elements)
         naturalNumbers = naturalNumbers
-            || equalSpans(extractExpressionSpan(StrSpan(element)), StrSpan("NaturalNumbers", 14));
+            || equalSpans(extractExpressionSpan(element), StrSpan("NaturalNumbers", 14));
     if (!naturalNumbers) return false;
     const DemandBuiltAnchorRoles roles = demandBuiltAnchorRoles(definitions, anchorName);
     assert(roles.plus < anchorArgumentN
         && "analyzeBracketLemma: the anchor premise holds the anchor's addition");
-    const int32_t plus = boundIndex(anchorArguments[roles.plus]);
+    const int32_t plus = chain.boundIndex(anchorArguments[roles.plus]);
 
     // The three other premises apply configured two-input, one-output
     // operators.
@@ -217,25 +200,25 @@ inline bool analyzeBracketLemma(StrSpan rule, const CompiledDefinitionRegistry& 
     bool sum[3] = {};
     bool isOutput[kBracketBoundCap] = {};
     int32_t operatorN = 0;
-    for (int32_t p = 0; p < premiseN; ++p) {
+    for (int32_t p = 0; p < chain.premiseCount; ++p) {
         if (p == anchorPremise) continue;
-        const StrSpan application = premises[p];
+        const StrSpan application = chain.premises[p];
         if (application.len < 3 || application.ptr[0] != '(') return false;
         const StrSpan core = extractExpressionSpan(application);
-        const ce::CoreExpressionConfig* config = definitions.coreConfig(core);
+        const StaticCoreConfig* config = definitions.staticImage().coreConfig(core);
         if (config == nullptr || config->inputIndices.size() != 2 || config->outputIndices.size() != 1)
             return false;
         StrSpan arguments[ExecutionParameters::MAX_ARITY];
         const int32_t argumentN = getArgsSpans(application, arguments, ExecutionParameters::MAX_ARITY);
-        const int input0 = config->inputIndices[0];
-        const int input1 = config->inputIndices[1];
-        const int output = config->outputIndices[0];
+        const int32_t input0 = config->inputIndices[0];
+        const int32_t input1 = config->inputIndices[1];
+        const int32_t output = config->outputIndices[0];
         assert(input0 >= 0 && input0 < argumentN && input1 >= 0 && input1 < argumentN
             && output >= 0 && output < argumentN
             && "analyzeBracketLemma: an operator's configured indices lie inside its arity");
         bool isSum = equalSpans(core, StrSpan("in3", 3));
         for (int32_t j = 0; j < argumentN; ++j) {
-            const int32_t b = boundIndex(arguments[j]);
+            const int32_t b = chain.boundIndex(arguments[j]);
             if (b < 0) return false;
             const bool inputOrOutput = j == input0 || j == input1 || j == output;
             if (inputOrOutput == slot[b]) return false;
@@ -243,9 +226,9 @@ inline bool analyzeBracketLemma(StrSpan rule, const CompiledDefinitionRegistry& 
         }
         BracketOperatorPremise op;
         op.premise = p;
-        op.input[0] = boundIndex(arguments[input0]);
-        op.input[1] = boundIndex(arguments[input1]);
-        op.output = boundIndex(arguments[output]);
+        op.input[0] = chain.boundIndex(arguments[input0]);
+        op.input[1] = chain.boundIndex(arguments[input1]);
+        op.output = chain.boundIndex(arguments[output]);
         if (isOutput[op.output]) return false;
         isOutput[op.output] = true;
         sum[operatorN] = isSum;
@@ -255,7 +238,7 @@ inline bool analyzeBracketLemma(StrSpan rule, const CompiledDefinitionRegistry& 
     // The catcher: four lemma inputs, two brackets over them, the third
     // premise over the brackets' outputs.
     int32_t inputN = 0;
-    for (int32_t b = 0; b < boundN; ++b)
+    for (int32_t b = 0; b < chain.boundCount; ++b)
         if (!slot[b] && !isOutput[b]) ++inputN;
     if (inputN != 4) return false;
     const auto lemmaInput = [&](int32_t b) { return !slot[b] && !isOutput[b]; };
@@ -284,16 +267,13 @@ inline bool analyzeBracketLemma(StrSpan rule, const CompiledDefinitionRegistry& 
     }
     if (first < 0) return false;
 
-    const auto sliceOf = [&](StrSpan part) {
-        return DemandBuiltSlice{ static_cast<int32_t>(part.ptr - rule.ptr), part.len };
-    };
     std::memcpy(out.text, rule.ptr, static_cast<std::size_t>(rule.len));
     out.textLength = rule.len;
-    for (int32_t p = 0; p < premiseN; ++p) out.premises[p] = sliceOf(premises[p]);
+    for (int32_t p = 0; p < chain.premiseCount; ++p) out.premises[p] = chain.sliceOf(chain.premises[p]);
     out.anchorPremise = anchorPremise;
-    out.boundCount = boundN;
-    for (int32_t b = 0; b < boundN; ++b) {
-        out.bound[b] = sliceOf(bound[b]);
+    out.boundCount = chain.boundCount;
+    for (int32_t b = 0; b < chain.boundCount; ++b) {
+        out.bound[b] = chain.sliceOf(chain.bound[b]);
         out.slot[b] = slot[b];
     }
     out.fragment[0] = operators[first];
@@ -301,7 +281,7 @@ inline bool analyzeBracketLemma(StrSpan rule, const CompiledDefinitionRegistry& 
     out.fragment[2] = operators[third];
     out.fragmentSum[0] = sum[first];
     out.fragmentSum[1] = sum[second];
-    out.head = sliceOf(head);
+    out.head = chain.sliceOf(chain.head);
     return true;
 }
 
@@ -334,9 +314,7 @@ inline bool bindBracketPremise(const BracketLemma& lemma, int32_t premise, StrSp
     const int32_t n = getArgsSpans(text, premiseArguments, ExecutionParameters::MAX_ARITY);
     if (getArgsSpans(fact, factArguments, ExecutionParameters::MAX_ARITY) != n) return false;
     for (int32_t j = 0; j < n; ++j) {
-        int32_t b = -1;
-        for (int32_t q = 0; q < lemma.boundCount && b < 0; ++q)
-            if (equalSpans(lemma.sliceSpan(lemma.bound[q]), premiseArguments[j])) b = q;
+        const int32_t b = lemma.boundIndex(premiseArguments[j]);
         assert(b >= 0 && "bindBracketPremise: every argument of a bracket lemma's premise is bound");
         if (values[b].len == 0) {
             values[b] = factArguments[j];
@@ -358,21 +336,47 @@ inline bool bindBracketPremise(const BracketLemma& lemma, int32_t premise, StrSp
 /// @param used   Which facts are bound already; restored on failure.
 /// @param values The bound values; restored on failure.
 /// @return True when every remaining premise is bound.
-/// @invariant Allocates nothing; recursion depth at most four.
+/// @invariant Allocates nothing; frame stack depth at most four.
 /// @see bindBracketFacts.
 inline bool bindBracketFactsFrom(const BracketLemma& lemma, int32_t at, const StrSpan* facts, int32_t factN,
     bool* used, StrSpan* values) {
+    assert(at >= 0 && at <= kBracketPremiseCount && "bindBracketFactsFrom: premise index out of bounds");
     if (at == kBracketPremiseCount) return true;
-    for (int32_t f = 0; f < factN; ++f) {
-        if (used[f]) continue;
-        int32_t trail[kBracketBoundCap];
+    struct Frame {
+        int32_t f = 0;
+        int32_t trail[kBracketBoundCap] = {};
         int32_t trailN = 0;
-        if (bindBracketPremise(lemma, at, facts[f], values, trail, trailN)) {
-            used[f] = true;
-            if (bindBracketFactsFrom(lemma, at + 1, facts, factN, used, values)) return true;
-            used[f] = false;
+    };
+    Frame frames[kBracketPremiseCount];
+    int32_t sp = 0;
+    frames[0].f = 0;
+    frames[0].trailN = 0;
+    while (sp >= 0) {
+        Frame& fr = frames[sp];
+        const int32_t curAt = at + sp;
+        bool descended = false;
+        for (; fr.f < factN; ++fr.f) {
+            if (used[fr.f]) continue;
+            fr.trailN = 0;
+            if (bindBracketPremise(lemma, curAt, facts[fr.f], values, fr.trail, fr.trailN)) {
+                used[fr.f] = true;
+                if (curAt + 1 == kBracketPremiseCount) return true;
+                ++sp;
+                frames[sp].f = 0;
+                frames[sp].trailN = 0;
+                descended = true;
+                break;
+            }
+            for (int32_t t = 0; t < fr.trailN; ++t) values[fr.trail[t]] = StrSpan();
         }
-        for (int32_t t = 0; t < trailN; ++t) values[trail[t]] = StrSpan();
+        if (!descended) {
+            --sp;
+            if (sp >= 0) {
+                used[frames[sp].f] = false;
+                for (int32_t t = 0; t < frames[sp].trailN; ++t) values[frames[sp].trail[t]] = StrSpan();
+                ++frames[sp].f;
+            }
+        }
     }
     return false;
 }
@@ -431,25 +435,16 @@ inline int32_t bracketText(const BracketLemma& lemma, const StrSpan* values, cha
         const int32_t x = lemma.fragment[i].input[0];
         const int32_t y = lemma.fragment[i].input[1];
         assert(ordered[x].len > 0 && ordered[y].len > 0 && "bracketText: an addition bracket's inputs are bound");
-        if (compareSpans(ordered[y], ordered[x]) < 0) {
-            const StrSpan swap = ordered[x];
-            ordered[x] = ordered[y];
-            ordered[y] = swap;
-        }
+        if (compareSpans(ordered[y], ordered[x]) < 0) std::swap(ordered[x], ordered[y]);
     }
-    int32_t n = 0;
-    const auto append = [&](StrSpan piece) {
-        assert(n + piece.len < cap && "bracketText: the text exceeds its capacity");
-        std::memcpy(out + n, piece.ptr, static_cast<std::size_t>(piece.len));
-        n += piece.len;
-    };
-    append(lemma.textSpan());
-    append(StrSpan("|", 1));
+    FixedTextWriter writer{ out, cap };
+    writer.append(lemma.textSpan());
+    writer.appendChar('|');
     for (int32_t b = 0; b < lemma.boundCount; ++b) {
-        if (b > 0) append(StrSpan(",", 1));
-        append(ordered[b]);
+        if (b > 0) writer.appendChar(',');
+        writer.append(ordered[b]);
     }
-    return n;
+    return writer.length;
 }
 
 namespace tests { struct BracketLemmaRegistryFixture; }
@@ -486,44 +481,33 @@ public:
     ///            finalization (asserted).
     bool add(const BracketLemma& lemma) {
         std::lock_guard<std::mutex> lock(mutex_);
-        const int32_t n = count_.load(std::memory_order_relaxed);
-        for (int32_t i = 0; i < n; ++i)
-            if (equalSpans(lemmas_.at(i).textSpan(), lemma.textSpan())) return false;
-        assert(!WorkerContext::inPhase2Finalize()
-            && "finalization cannot publish a bracket lemma beyond its registry boundary");
-        lemmas_.slot(n) = lemma;
-        count_.store(n + 1, std::memory_order_release);
+        if (lemmas_.findIndex(lemma.textSpan(),
+                [](const BracketLemma& r) { return r.textSpan(); }, lemmas_.countRelaxed()) >= 0)
+            return false;
+        lemmas_.append(lemma);
         return true;
     }
 
     /// @brief Number of registered lemmas.
     /// @return The published count.
-    int32_t count() const { return count_.load(std::memory_order_acquire); }
+    int32_t count() const { return lemmas_.count(); }
 
     /// @brief The position of a lemma text.
     /// @param text An installed or fired rule's text.
-    /// @return The position, or -1 when the text is no registered lemma
-    ///         (both answers are results: most rules are no bracket lemma).
+    /// @return The position, or -1 when the text is no registered lemma.
     /// @invariant Pure; reads the published records only; allocates nothing.
     int32_t find(StrSpan text) const {
-        const int32_t n = count();
-        for (int32_t i = 0; i < n; ++i)
-            if (equalSpans(lemmas_.at(i).textSpan(), text)) return i;
-        return -1;
+        return lemmas_.findIndex(text, [](const BracketLemma& r) { return r.textSpan(); }, count());
     }
 
     /// @brief One registered lemma.
     /// @param index A position below `count()` (asserted).
     /// @return The record.
-    const BracketLemma& at(int32_t index) const {
-        assert(index >= 0 && index < count() && "BracketLemmaRegistry: lemma out of range");
-        return lemmas_.at(index);
-    }
+    const BracketLemma& at(int32_t index) const { return lemmas_.at(index); }
 
 private:
     std::mutex mutex_;
-    std::atomic<int32_t> count_{0};
-    StableRecordArray<BracketLemma, kBracketInlineLemmas> lemmas_;
+    AppendOnlyRecordStore<BracketLemma, kBracketInlineLemmas> lemmas_;
 };
 
 }

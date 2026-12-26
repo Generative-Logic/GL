@@ -53,16 +53,20 @@ void StatementRegistryOperations::removeExpressionFromMemoryBlock(StrSpan origin
         if (origId == 0 || valId == 0) return;
         // Erase back to front to keep indices valid.
         auto eraseIntRows = [origId, valId](SharedExpressionList& intVec) {
+            bool erased = false;
             for (int32_t i = intVec.size(); i-- > 0; ) {
                 if (intVec[i].originalId == origId
                     && intVec[i].validityId == valId) {
                     intVec.erase(i);
+                    erased = true;
                 }
             }
+            return erased;
         };
         {
             RT_SCOPE_HERE("RMEXPR_LOCAL_ERASE");
-            eraseIntRows(mb.intLocalEncodedStatements);
+            if (eraseIntRows(mb.intLocalEncodedStatements))
+                mb.lbMemory.localEncodedSetStale = true;
             eraseIntRows(mb.intLocalEncodedStatementsDelta);
         }
         // intEncodedStatements erasures shift the positions the persistent
@@ -182,8 +186,9 @@ void StatementRegistryOperations::RowRemovalBatch::apply(Memory& mb) {
     };
     {
         RT_SCOPE_HERE("RMEXPR_LOCAL_ERASE");
-        mb.intLocalEncodedStatements.eraseIf(
-            [&](const IntEncodedExpr& row) { return pairIndex(row) >= 0; });
+        if (mb.intLocalEncodedStatements.eraseIf(
+                [&](const IntEncodedExpr& row) { return pairIndex(row) >= 0; }) > 0)
+            mb.lbMemory.localEncodedSetStale = true;
         mb.intLocalEncodedStatementsDelta.eraseIf(
             [&](const IntEncodedExpr& row) { return pairIndex(row) >= 0; });
     }

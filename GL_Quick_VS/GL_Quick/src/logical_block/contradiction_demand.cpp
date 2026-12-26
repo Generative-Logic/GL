@@ -6,15 +6,25 @@
  Contributions require CLA — see CONTRIBUTING.md.*/
 #include "scope_syntax.hpp"
 #include "contradiction_demand.hpp"
+#include "canonical_template_matcher.hpp"
 #include "integration_processor.hpp"
 #include "implication_subproofs.hpp"
 #include "../infra/rt_tracker.hpp"
-#include "../proof/worker_context.hpp"
+#include "../memory_infra/witness_names.hpp"
 #include "theorem_store.hpp"
 
-#include <cstring>
-
 namespace gl {
+namespace {
+/// @brief Return the block's active theorem-store source block when theorem-store mode is enabled, else null.
+/// @details Checks `theoremStoreMode() == 1 && mb.theoremStore != nullptr` and resolves the stream's store block.
+/// @param mb Owning logical block.
+/// @return Borrowed read-only store block pointer, or `nullptr` when inactive.
+/// @invariant Pure read; allocates and mints nothing.
+const Memory* resolveStoreBlock(const Memory& mb) {
+    return (theoremStoreMode() == 1 && mb.theoremStore != nullptr)
+        ? mb.theoremStore->storeBlock(*mb.theoremStoreStream) : nullptr;
+}
+} // namespace
 
 /// @brief Bind inputs for the contradiction-scope demand.
 /// @details Construction stores explicit references; block storage and all
@@ -35,19 +45,24 @@ ContradictionDemand::ContradictionDemand(const CompiledDefinitionRegistry& defin
 /// @brief Whether a registered contradiction scope takes part in a drain.
 ///
 /// @details
-/// A scope under a Phase-3-ignored OR root, and a scope filtered for the
+/// A scope under a Phase-3-ignored OR root, a numbered implication reductio
+/// scope (`contradiction_!(implication<digits>...)`) or any scope below one
+/// (D-1161), and a scope filtered for the
 /// end-of-burst wipe or below a filtered scope (a discharged scope and its
-/// subtree), are closing: they are neither served nor bootstrapped, and a
+/// subtree) do not participate: they are neither served nor bootstrapped, and a
 /// demand staged for them is not run.
 ///
 /// @param mb      Owning block.
 /// @param scopeId A registered contradiction scope.
-/// @return True iff the scope is not Phase-3 ignored and neither it nor an
-///         ancestor is filtered.
+/// @return True iff the scope is not Phase-3 ignored, is not at or below a
+///         numbered implication reductio scope, and neither it nor an ancestor
+///         is filtered.
 /// @invariant Pure.
-/// @see drainContradictionDemands.
+/// @see drainContradictionDemands,
+///      ScopeSyntax::atOrBelowNumberedImplicationContradictionScope.
 bool ContradictionDemand::participates(const Memory& mb, NameId scopeId) const {
     if (mb.phase3IgnoresScope(scopeId)) return false;
+    if (gl::ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(mb.nameMap, scopeId)) return false;
     for (NameId v = scopeId; v != 0; v = mb.nameMap.parentOf(v))
         if (mb.lbMemory.intValidityNamesToFilter.lookup(v) != 0) return false;
     return true;
@@ -61,16 +76,8 @@ bool ContradictionDemand::participates(const Memory& mb, NameId scopeId) const {
 /// @return The input text.
 /// @invariant Zero heap; mints nothing.
 StrSpan ContradictionDemand::negatedInput(StrSpan fact, ScratchArena& strings) {
-    StrSpan negated;
-    if (fact.len > 0 && fact.ptr[0] == '!') {
-        negated = StrSpan(fact.ptr + 1, fact.len - 1);
-    } else {
-        char* b = strings.allocBytes(fact.len + 1);
-        b[0] = '!';
-        std::memcpy(b + 1, fact.ptr, static_cast<size_t>(fact.len));
-        negated = StrSpan(b, fact.len + 1);
-    }
-    return StrSpan(gl::DefinitionExpansion::prefixArgumentsWithUScratch(strings, negated));
+    return StrSpan(gl::DefinitionExpansion::prefixArgumentsWithUScratch(
+        strings, gl::DefinitionExpansion::negateScratch(strings, fact)));
 }
 
 /// @brief File one known fact in the fact index under every key of
@@ -84,9 +91,7 @@ StrSpan ContradictionDemand::negatedInput(StrSpan fact, ScratchArena& strings) {
 void ContradictionDemand::fileFact(Memory& mb, int64_t fact) {
     ContradictionFactIndex& index = mb.lbMemory.contradictionFacts;
     if (!index.addFact(fact)) return;
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchArena& strings = workerStringScratch();
     ScratchScope frame(strings);
     const StrSpan view = mb.nameMap.decodeView(Codec<StatementKey>::decode(fact).orig);
     const ScratchString text = ScratchString::copyFrom(strings, view.ptr, view.len);
@@ -126,13 +131,10 @@ bool ContradictionDemand::matchFact(Memory& mb, NameId scopeId, int64_t fact,
                                     int32_t firstStoreChain, int32_t lastStoreChain) {
     assert(firstChain >= 1 && "matchFact: chain ids start at 1");
     assert(firstStoreChain >= 1 && "matchFact: store chain ids start at 1");
-    const Memory* storeBlock = (theoremStoreMode() == 1 && mb.theoremStore != nullptr)
-        ? mb.theoremStore->storeBlock(*mb.theoremStoreStream) : nullptr;
+    const Memory* storeBlock = resolveStoreBlock(mb);
     if (storeBlock == nullptr) lastStoreChain = 0;
     if (lastChain < firstChain && lastStoreChain < firstStoreChain) return false;
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchArena& strings = workerStringScratch();
     ScratchScope frame(strings);
     // copyFrom (I-3): a candidate's park mints between the decisions.
     const StrSpan view = mb.nameMap.decodeView(Codec<StatementKey>::decode(fact).orig);
@@ -141,29 +143,21 @@ bool ContradictionDemand::matchFact(Memory& mb, NameId scopeId, int64_t fact,
     StrSpan inputArgs[ExecutionParameters::MAX_ARITY];
     const int32_t inputArgN = getArgsSpans(input, inputArgs, ExecutionParameters::MAX_ARITY);
     if (!integrationProcessor.headMatchPossible(extractExpressionSpan(input), inputArgN)) return false;
-    const unsigned genSlot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-    ScratchArena& gen = genScratchArenas().forSlot(genSlot);
+    ScratchArena& gen = workerGenScratch();
     const ArenaOffset mark = gen.cursor();
     DirtyState dirty = DirtyState::Clean;
     PagedVector<int32_t> chains(&gen, &dirty);
     bool candidate = false;
-    if (lastChain >= firstChain) {
-        const int32_t chainN = integrationProcessor.collectHeadMatchChains(input, mb, firstChain,
-            lastChain, gen, chains);
-        for (int32_t c = 0; c < chainN; ++c)
-            if (decideCandidate(mb, mb, scopeId, chains[c], input)) candidate = true;
+    const auto scanSource = [&](const Memory& src, int32_t first, int32_t last) {
+        if (last < first) return;
+        const int32_t n = integrationProcessor.collectHeadMatchChains(input, src, first, last, gen, chains);
+        for (int32_t c = 0; c < n; ++c)
+            if (decideCandidate(mb, src, scopeId, chains[c], input)) candidate = true;
         chains.clear();
-    }
-    // The theorem store's chains the block has received, after its own
-    // (D-663).
-    if (lastStoreChain >= firstStoreChain) {
-        const int32_t storeN = integrationProcessor.collectHeadMatchChains(input, *storeBlock,
-            firstStoreChain, lastStoreChain, gen, chains);
-        for (int32_t c = 0; c < storeN; ++c)
-            if (decideCandidate(mb, *storeBlock, scopeId, chains[c], input)) candidate = true;
-        chains.clear();
-    }
+    };
+    scanSource(mb, firstChain, lastChain);
+    // The theorem store's chains the block has received, after its own (D-663).
+    if (storeBlock != nullptr) scanSource(*storeBlock, firstStoreChain, lastStoreChain);
     gen.popTo(mark);
     return candidate;
 }
@@ -200,34 +194,25 @@ bool ContradictionDemand::decideCandidate(Memory& mb, const Memory& src, NameId 
         if (!mb.theoremStore->cumulativeSide(mb).allowsOwners(
                 src.overallHashMemory.originals, chainId)) return false;
     }
-    // The chain's rule ids, zero-copy into a stack buffer.
-    int32_t ids[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-    int32_t count = 0;
-    {
-        const StrSpan kb = src.overallHashMemory.originals.inner().keyAt(chainId);
-        const IdVecKeyView kv = viewIdVecKey(kb);
-        count = kv.count();
-        assert(count >= 1 && count <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-            && "decideCandidate: a matched chain has a head and at most 63 premises");
-        for (int32_t i = 0; i < count; ++i) ids[i] = kv.idAt(i);
-    }
+    StrSpan elems[ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS];
+    const int32_t count = IntegrationProcessor::decodeOriginalChain(
+        src, chainId, elems, ExecutionParameters::MAX_RULE_CHAIN_ELEMENTS);
+    assert(count >= 1 && "decideCandidate: a matched chain has a head");
     // Only a demandable compound premise can ever be demanded.
     bool demandable = false;
     for (int32_t k = 0; k + 1 < count && !demandable; ++k)
-        demandable = implicationSubproofs.isDemandableCompound(src.ruleInterner.decodeView(ids[k]));
+        demandable = implicationSubproofs.isDemandableCompound(elems[k]);
     if (!demandable) return false;
 
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
-    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchArena& strings = workerStringScratch();
     ScratchScope frame(strings);
     const StrSpan inputName = extractExpressionSpan(input);
     StrSpan inputArgs[ExecutionParameters::MAX_ARITY];
     const int32_t inputArgN = getArgsSpans(input, inputArgs, ExecutionParameters::MAX_ARITY);
     const bool negated = input.len > 0 && input.ptr[0] == '!';
-    // The rule interner's views stay valid up to the verdict below: nothing
+    // The decoded element spans remain valid up to the verdict below: nothing
     // before it mints rules.
-    const StrSpan headView = src.ruleInterner.decodeView(ids[count - 1]);
+    const StrSpan headView = elems[count - 1];
     int32_t constantSlots[2] = { -1, -1 };
     const int32_t constantCount = integrationProcessor.headMatchConstantSlots(headView, inputName,
         negated, inputArgs, inputArgN, constantSlots);
@@ -242,15 +227,13 @@ bool ContradictionDemand::decideCandidate(Memory& mb, const Memory& src, NameId 
     StrSpan premises[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
     int32_t premiseN = 0;
     for (int32_t k = 0; k + 1 < count; ++k) {
-        const ScratchString instantiated = replaceKeysScratch(strings,
-            src.ruleInterner.decodeView(ids[k]), binding, constantCount);
+        const ScratchString instantiated = replaceKeysScratch(strings, elems[k], binding, constantCount);
         const StrSpan premise(instantiated);
         StrSpan args[ExecutionParameters::MAX_ARITY];
         const int32_t argN = getArgsSpans(premise, args, ExecutionParameters::MAX_ARITY);
         // A premise the head leaves unbound names an object the fact does not
         // determine (D-534).
-        for (int32_t a = 0; a < argN; ++a)
-            if (!startsWithSpan(args[a], "u_", 2)) return false;
+        if (!IntegrationProcessor::allSpansPrefixedWithU(args, argN)) return false;
         // A premise reading `!(=[Y,Y])` can never hold (D-535).
         if (startsWithSpan(premise, "!(=[", 4) && argN == 2 && equalSpans(args[0], args[1])) return false;
         premises[premiseN++] = StrSpan(gl::DefinitionExpansion::removeUPrefixScratch(strings, premise));
@@ -324,18 +307,15 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
         && "drainContradictionDemands: chain floor above the chain count");
     // The theorem store's chains the block has received carry their own
     // floor (D-663); its head index is built at its seam.
-    const Memory* storeBlock = (theoremStoreMode() == 1 && mb.theoremStore != nullptr)
-        ? mb.theoremStore->storeBlock(*mb.theoremStoreStream) : nullptr;
+    const Memory* storeBlock = resolveStoreBlock(mb);
     const int32_t storeChainsAtStart = (storeBlock != nullptr)
         ? mb.theoremStore->chainEndOfSegment(*mb.theoremStoreStream, mb.theoremStoreCursor) : 0;
     const int32_t oldStoreMark = mb.storeContradictionChainMark;
     assert(oldStoreMark >= 0 && (storeBlock == nullptr || oldStoreMark <= storeChainsAtStart)
         && "drainContradictionDemands: store chain floor above the store's chain count");
 
-    const unsigned slot = gl::WorkerContext::coreId() >= 0
-        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
-    ScratchArena& gen = genScratchArenas().forSlot(slot);
-    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchArena& gen = workerGenScratch();
+    ScratchArena& strings = workerStringScratch();
     ScratchScope genFrame(gen), stringFrame(strings);
     DirtyState dirty = DirtyState::Clean;
 
@@ -362,14 +342,15 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
             else served.push_back(s);
         }
     }
-    // A scope sees the facts at itself and its ancestors, and the facts of an
-    // `_if_` scope whose parent is the scope or one of its ancestors: an
-    // `_if_` scope carries no assumption (experiment D-732).
+    // A scope sees the facts at itself and its ancestors, plus any `_if_` scope
+    // exposed through `ScopeSyntax::contradictionViewSees` (negated
+    // contradiction scopes and the block's step-head scope lift the `_if_`
+    // fence; the goal near-miss reductio scopes see only ancestor `_if_`
+    // scopes above them, D-732 / D-990 / D-1023).
     const auto sees = [&](NameId scope, NameId factScope) {
         if (factScope == scope || mb.nameMap.isStrictAncestor(factScope, scope)) return true;
-        if (!gl::ScopeSyntax::isIfScope(mb.nameMap, factScope)) return false;
-        const NameId firing = mb.nameMap.parentOf(factScope);
-        return firing == scope || mb.nameMap.isStrictAncestor(firing, scope);
+        return gl::ScopeSyntax::contradictionViewSees(mb.nameMap, scope, factScope,
+            mb.stepHeadContradictionScope);
     };
     const auto seenByAny = [&](NameId factScope) {
         for (int32_t i = 0; i < fresh.size(); ++i) if (sees(fresh[i], factScope)) return true;
@@ -483,17 +464,8 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
         }
         demands.clear();
     }
-    const auto less = [&](int32_t a, int32_t b) {
-        const StatementKey ka = Codec<StatementKey>::decode(ready[a]);
-        const StatementKey kb = Codec<StatementKey>::decode(ready[b]);
-        const int c = compareSpans(mb.templateInterner.decodeView(ka.orig),
-            mb.templateInterner.decodeView(kb.orig));
-        return c != 0 ? c < 0 : compareSpans(mb.nameMap.decodeView(ka.validity),
-            mb.nameMap.decodeView(kb.validity)) < 0;
-    };
-    ChunkSortedOrdinals<decltype(less)> order(gen, ready.size(), 0, less);
     PagedVector<int64_t> ordered(&gen, &dirty);
-    for (int32_t i = 0; i < ready.size(); ++i) ordered.push_back(ready[order.next()]);
+    gl::sortTemplateKeysDecoded(mb, gen, ready, ordered);
     for (int32_t i = 0; i < ordered.size(); ++i) {
         const StatementKey k = Codec<StatementKey>::decode(ordered[i]);
         assert(scopes.contains(static_cast<int64_t>(k.validity))
@@ -509,25 +481,10 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
         // Every argument of the compound is fixed: the sorted-unique run is
         // prepareIntegration's unchangeable set, as for a CNFE premise.
         StrSpan args[ExecutionParameters::MAX_ARITY];
-        const int32_t argN = getArgsSpans(StrSpan(compound), args, ExecutionParameters::MAX_ARITY);
-        StrSpan argsSet[ExecutionParameters::MAX_ARITY];
-        int32_t argsSetN = 0;
-        for (int32_t a = 0; a < argN; ++a) {
-            int32_t lo = 0, hi = argsSetN;
-            bool duplicate = false;
-            while (lo < hi) {
-                const int32_t mid = (lo + hi) / 2;
-                const int cmp = compareSpans(argsSet[mid], args[a]);
-                if (cmp == 0) { duplicate = true; break; }
-                if (cmp < 0) lo = mid + 1; else hi = mid;
-            }
-            if (duplicate) continue;
-            for (int32_t z = argsSetN; z > lo; --z) argsSet[z] = argsSet[z - 1];
-            argsSet[lo] = args[a];
-            ++argsSetN;
-        }
+        const int32_t argN = gl::sortUniqueSpans(args,
+            getArgsSpans(StrSpan(compound), args, ExecutionParameters::MAX_ARITY));
         RT_SCOPE_HERE("CONTRA_DEMAND_PREPARE");
-        integrationProcessor.prepareIntegration(StrSpan(compound), argsSet, argsSetN, mb,
+        integrationProcessor.prepareIntegration(StrSpan(compound), args, argN, mb,
             StrSpan(scope), StrSpan("", 0));
     }
 }

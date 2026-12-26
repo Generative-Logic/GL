@@ -992,54 +992,6 @@
       "negated": "{M} \\text{ has no minimum}"
     }
   },
-  "hasPrimeFactorization": {
-    "arity": 8,
-    "definition_sets": {
-      "1": [
-        "P(1)",
-        false
-      ],
-      "2": [
-        "P(x(1)(1))",
-        false
-      ],
-      "3": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "4": [
-        "P(x(1)(x(1)(1)))",
-        false
-      ],
-      "5": [
-        "(1)",
-        false
-      ],
-      "6": [
-        "(1)",
-        false
-      ],
-      "7": [
-        "(1)",
-        false
-      ],
-      "8": [
-        "(1)",
-        true
-      ]
-    },
-    "full_mpl": "hasPrimeFactorization.mpl",
-    "short_mpl": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,n])",
-    "input_args": [
-      "n"
-    ],
-    "output_args": [],
-    "uniquely_definable": [],
-    "notation": {
-      "reads": "\\exists \\text{ primes } p_0 \\ge p_1 \\ge \\ldots \\ge p_k: {n} = \\prod_{i=0}^{k} p_i",
-      "negated": "\\nexists \\text{ primes } p_0 \\ge p_1 \\ge \\ldots \\ge p_k: {n} = \\prod_{i=0}^{k} p_i"
-    }
-  },
   "identity": {
     "arity": 2,
     "definition_sets": {
@@ -1580,7 +1532,6 @@
     "full_mpl": "primeFactorSeq.mpl",
     "short_mpl": "(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])",
     "input_args": [
-      "k",
       "P"
     ],
     "output_args": [
@@ -1786,7 +1737,7 @@
     "full_mpl": "sequence.mpl",
     "short_mpl": "(sequence[N,+,n,m,seq])",
     "input_args": [
-      "m"
+      "seq"
     ],
     "output_args": [],
     "uniquely_definable": [],

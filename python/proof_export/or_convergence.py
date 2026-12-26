@@ -121,23 +121,33 @@ def match_equality_convergence(target: Expression, parent: str,
     goal = signed_atom(target)
     if goal is None or len(cases) < 2 or len(set(dependencies)) != len(dependencies):
         return None
-    plans, used, changed = [], set(), False
+    case_candidates: list[list[tuple[dict, frozenset[int], bool]]] = []
     for disjunct, branch in cases:
         if not branch.startswith(parent + '_boundary_ordis_'):
             return None
+        ordered_indices = sorted(
+            range(len(dependencies)),
+            key=lambda idx: (dependencies[idx][1] != branch, idx),
+        )
         # Retired cases keep the existing explicit refutation contract.
         negated = disjunct.inner if isinstance(disjunct, Negation) else Negation(disjunct)
-        retired = next((i for i, (expression, scope) in enumerate(dependencies)
-                        if expression == negated and (visible(scope, parent) or scope == branch)), None)
-        if retired is not None:
-            plans.append({'source': retired, 'equalities': [], 'retired': True})
-            used.add(retired)
+        retired_indices = [i for i in ordered_indices
+                           if dependencies[i][0] == negated
+                           and (visible(dependencies[i][1], parent) or dependencies[i][1] == branch)]
+        if retired_indices:
+            case_candidates.append([
+                ({'source': i, 'equalities': [], 'retired': True}, frozenset((i,)), False)
+                for i in retired_indices
+            ])
             continue
-        equalities = [(i, expression) for i, (expression, scope) in enumerate(dependencies)
-                      if visible(scope, branch) and isinstance(expression, Atom)
-                      and expression.head == '=' and len(expression.arguments) == 2]
-        matched = None
-        for i, (expression, scope) in enumerate(dependencies):
+        equalities = [(i, dependencies[i][0]) for i in ordered_indices
+                      if visible(dependencies[i][1], branch)
+                      and isinstance(dependencies[i][0], Atom)
+                      and dependencies[i][0].head == '='
+                      and len(dependencies[i][0].arguments) == 2]
+        candidates: list[tuple[dict, frozenset[int], bool]] = []
+        for i in ordered_indices:
+            expression, scope = dependencies[i]
             source = signed_atom(expression)
             if not visible(scope, branch) or source is None:
                 continue
@@ -162,14 +172,57 @@ def match_equality_convergence(target: Expression, parent: str,
                     break
                 edges.update(reached[right])
             if compatible:
-                matched = {'source': i, 'equalities': sorted(edges), 'retired': False}
-                changed |= expression != target
-                used.add(i)
-                used.update(edges)
-                break
-        if matched is None:
+                used_set = frozenset((i, *edges))
+                candidates.append((
+                    {'source': i, 'equalities': sorted(edges), 'retired': False},
+                    used_set,
+                    expression != target,
+                ))
+        if not candidates:
             return None
-        plans.append(matched)
-    if not changed or used != set(range(len(dependencies))):
+        case_candidates.append(candidates)
+
+    all_deps = frozenset(range(len(dependencies)))
+    greedy_plans = [cands[0][0] for cands in case_candidates]
+    greedy_used = frozenset().union(*(cands[0][1] for cands in case_candidates))
+    greedy_changed = any(cands[0][2] for cands in case_candidates)
+    if greedy_changed and greedy_used == all_deps:
+        return greedy_plans
+
+    # Greedy matching can reuse a parent-scope source and leave another case's
+    # cited source or equality unused (e.g. when a branch-local copy of the same
+    # fact also appears). Search for a valid cover that uses every dependency.
+    suffix_union: list[frozenset[int]] = [frozenset()] * (len(case_candidates) + 1)
+    for idx in range(len(case_candidates) - 1, -1, -1):
+        suffix_union[idx] = suffix_union[idx + 1].union(*(cand[1] for cand in case_candidates[idx]))
+    if suffix_union[0] != all_deps:
         return None
-    return plans
+
+    chosen: list[dict] = []
+    dead: set[tuple[int, frozenset[int], bool]] = set()
+
+    def search(case_idx: int, used: frozenset[int], changed: bool) -> bool:
+        """@brief Backtrack across cases until all cited dependencies participate.
+        @details Prunes states whose remaining suffix union cannot cover missing
+        dependencies and memoizes unsatisfiable ``(case_idx, used, changed)`` states.
+        @param case_idx Current case index.
+        @param used Dependency indexes covered by earlier cases.
+        @param changed Whether some earlier case rewrote its source via equality.
+        @return True once ``chosen`` covers every dependency with ``changed == True``.
+        """
+        if case_idx == len(case_candidates):
+            return changed and used == all_deps
+        if (used | suffix_union[case_idx]) != all_deps:
+            return False
+        state = (case_idx, used, changed)
+        if state in dead:
+            return False
+        for plan_entry, cand_used, cand_changed in case_candidates[case_idx]:
+            chosen.append(plan_entry)
+            if search(case_idx + 1, used | cand_used, changed or cand_changed):
+                return True
+            chosen.pop()
+        dead.add(state)
+        return False
+
+    return chosen if search(0, frozenset(), False) else None

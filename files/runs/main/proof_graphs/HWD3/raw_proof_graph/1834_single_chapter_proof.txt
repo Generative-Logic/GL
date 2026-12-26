@@ -1,0 +1,72 @@
+(bits01[2,6,9])	main	validity name	(or4[repl_lev_1_1,2,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(or4[repl_lev_1_1,2,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	or branch proven	(=[repl_lev_1_1,2])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(=[repl_lev_1_1,2])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	symmetry of equality	(=[2,repl_lev_1_1])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(=[2,repl_lev_1_1])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	implication	(>[]!(preorder[u_1,u_4,u_6,u_2])(=[u_2,u_repl_lev_1_1]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	!(preorder[1,4,6,2])	main
+(>[]!(preorder[u_1,u_4,u_6,u_2])(=[u_2,u_repl_lev_1_1]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	expansion	(implication7013[1,4,6,2,repl_lev_1_1])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(implication7013[1,4,6,2,repl_lev_1_1])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	disintegration	!(&!(=[2,repl_lev_1_1])!(preorder[1,4,6,2]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+!(&!(=[2,repl_lev_1_1])!(preorder[1,4,6,2]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	expansion	(or22[2,repl_lev_1_1,1,4,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(or22[2,repl_lev_1_1,1,4,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	equality1	(or22[it_0_lev_1_1,repl_lev_1_1,1,4,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	(=[it_0_lev_1_1,2])	main
+(or22[it_0_lev_1_1,repl_lev_1_1,1,4,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or22[10,9,1,4,6])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,repl_lev_1_1,it_0_lev_1_1])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(preorder[1,4,repl_lev_1_1,it_0_lev_1_1])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](strictOrder[1,4,11,10])(preorder[1,4,11,9]))))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(in2[it_0_lev_1_1,6,3])	main	(strictOrder[1,4,repl_lev_1_1,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	anchor handling	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in2[it_0_lev_1_1,6,3])	main	disintegration	!(>[it_0_lev_1_1](in[it_0_lev_1_1,1])!(in2[it_0_lev_1_1,6,3]))	main
+!(>[it_0_lev_1_1](in[it_0_lev_1_1,1])!(in2[it_0_lev_1_1,6,3]))	main	expansion	(inSequence[1,6,3])	main
+(inSequence[1,6,3])	main	implication	(>[]!(=[u_2,u_6])(inSequence[u_1,u_6,u_3]))	main	!(=[2,6])	main
+(>[]!(=[u_2,u_6])(inSequence[u_1,u_6,u_3]))	main	expansion	(implication5154[2,6,1,3])	main
+(implication5154[2,6,1,3])	main	disintegration	!(&!(inSequence[1,6,3])!(=[2,6]))	main
+!(&!(inSequence[1,6,3])!(=[2,6]))	main	expansion	(or0[1,6,3,2])	main
+(or0[1,6,3,2])	main	equality1	(or0[1,it_0_lev_1_0,3,2])	main	(=[it_0_lev_1_0,6])	main
+(or0[1,it_0_lev_1_0,3,2])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(or0[1,7,3,2])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in[it_0_lev_1_0,1])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in[it_0_lev_1_0,1])	main	disintegration	!(>[it_0_lev_1_0](in[it_0_lev_1_0,1])!(in2[it_0_lev_1_0,7,3]))	main
+!(>[it_0_lev_1_0](in[it_0_lev_1_0,1])!(in2[it_0_lev_1_0,7,3]))	main	expansion	(inSequence[1,7,3])	main
+(inSequence[1,7,3])	main	implication	(>[]!(=[u_2,u_7])(inSequence[u_1,u_7,u_3]))	main	!(=[2,7])	main
+(>[]!(=[u_2,u_7])(inSequence[u_1,u_7,u_3]))	main	expansion	(implication5154[2,7,1,3])	main
+(implication5154[2,7,1,3])	main	disintegration	!(&!(inSequence[1,7,3])!(=[2,7]))	main
+!(&!(inSequence[1,7,3])!(=[2,7]))	main	expansion	(or0[1,7,3,2])	main
+(or0[1,7,3,2])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(or0[1,7,3,2])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in[7,1])	main
+(in[7,1])	main	implication	(>[1,2](in2[1,2,u_3])(in[2,u_1]))	main	(in2[6,7,3])	main
+(>[1,2](in2[1,2,u_3])(in[2,u_1]))	main	expansion	(implication1[3,1])	main
+(implication1[3,1])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main	expansion	(fXY[3,1,1])	main
+(fXY[3,1,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main	expansion	(NaturalNumbers[1,2,3,4,5])	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in2[6,7,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+!(=[2,7])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](strictOrder[1,4,10,11])!(=[9,11]))))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(preorder[1,4,2,6])	main	(strictOrder[1,4,6,7])	main
+(preorder[1,4,2,6])	main	disintegration	(&(preorder[1,4,2,6])!(=[2,6]))	main
+(&(preorder[1,4,2,6])!(=[2,6]))	main	expansion	(strictOrder[1,4,2,6])	main
+(strictOrder[1,4,2,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(in2[2,6,3])	main
+(in2[2,6,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(strictOrder[1,4,6,7])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(in2[6,7,3])	main
+(=[it_0_lev_1_0,6])	main	implication	(>[1](in[1,u_1])(>[2](in2[2,1,u_3])(>[3](in2[3,1,u_3])(=[2,3]))))	main	(in2[6,7,3])	main	(in2[it_0_lev_1_0,7,3])	main	(in[7,1])	main
+(>[1](in[1,u_1])(>[2](in2[2,1,u_3])(>[3](in2[3,1,u_3])(=[2,3]))))	main	expansion	(implication10[1,3])	main
+(implication10[1,3])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(in2[it_0_lev_1_0,7,3])	main	disintegration	!(>[it_0_lev_1_0](in[it_0_lev_1_0,1])!(in2[it_0_lev_1_0,7,3]))	main
+!(=[2,6])	main	disintegration	(&(preorder[1,4,2,6])!(=[2,6]))	main
+(strictOrder[1,4,repl_lev_1_1,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	implication	(>[]!(=[u_repl_lev_1_1,u_6])(strictOrder[u_1,u_4,u_repl_lev_1_1,u_6]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	!(=[repl_lev_1_1,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))
+(>[]!(=[u_repl_lev_1_1,u_6])(strictOrder[u_1,u_4,u_repl_lev_1_1,u_6]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	expansion	(implication6811[repl_lev_1_1,6,1,4])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(implication6811[repl_lev_1_1,6,1,4])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	disintegration	!(&!(=[repl_lev_1_1,6])!(strictOrder[1,4,repl_lev_1_1,6]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+!(&!(=[repl_lev_1_1,6])!(strictOrder[1,4,repl_lev_1_1,6]))	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	expansion	(or15[repl_lev_1_1,6,1,4])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(or15[repl_lev_1_1,6,1,4])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or15[9,10,1,4])))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(preorder[1,4,repl_lev_1_1,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(preorder[1,4,repl_lev_1_1,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](strictOrder[1,4,11,10])(preorder[1,4,11,9]))))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(in2[6,7,3])	main	(strictOrder[1,4,repl_lev_1_1,7])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(strictOrder[1,4,repl_lev_1_1,7])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	implication	(>[1,2](in2[1,2,u_9])(strictOrder[u_1,u_4,2,u_7]))	main	(in2[repl_lev_1_0,repl_lev_1_1,9])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(>[1,2](in2[1,2,u_9])(strictOrder[u_1,u_4,2,u_7]))	main	expansion	(bitSeq[1,4,7,9])	main
+(bitSeq[1,4,7,9])	main	task formulation
+(in2[repl_lev_1_0,repl_lev_1_1,9])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])	premise element	(>[repl_lev_1_0,repl_lev_1_1](in2[repl_lev_1_0,repl_lev_1_1,9])(or4[repl_lev_1_1,2,6]))_integration_goal	main
+(>[repl_lev_1_0,repl_lev_1_1](in2[repl_lev_1_0,repl_lev_1_1,9])(or4[repl_lev_1_1,2,6]))_integration_goal	main	expansion for integration	(bits01[2,6,9])_integration_goal	main
+!(=[repl_lev_1_1,6])	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])_boundary_orint_(or4[repl_lev_1_1,2,6])_((=[repl_lev_1_1,2]))	or branch assumption	(or4[repl_lev_1_1,2,6])_integration_goal	main_boundary_(bits01[2,6,9])_subproof_(bits01[2,6,9])
+(=[it_0_lev_1_1,2])	main	implication	(>[1](in[1,u_1])(>[2](in2[2,1,u_3])(>[3](in2[3,1,u_3])(=[2,3]))))	main	(in2[2,6,3])	main	(in2[it_0_lev_1_1,6,3])	main	(in[6,1])	main
+(in[6,1])	main	disintegration	(&(in[2,1])(in[6,1]))	main
+(&(in[2,1])(in[6,1]))	main	expansion	(and20[2,1,6,1])	main
+(and20[2,1,6,1])	main	implication	(>[1,2](in2[1,2,u_3])(and20[1,u_1,2,u_1]))	main	(in2[2,6,3])	main
+(>[1,2](in2[1,2,u_3])(and20[1,u_1,2,u_1]))	main	implication grouping	(>[1,2](in2[1,2,u_3])(in[1,u_1]))	main	(>[1,2](in2[1,2,u_3])(in[2,u_1]))	main
+(>[1,2](in2[1,2,u_3])(in[1,u_1]))	main	expansion	(implication0[3,1])	main
+(implication0[3,1])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+!(preorder[1,4,6,2])	main	implication	(>[]!(=[u_6,u_2])!(preorder[u_1,u_4,u_6,u_2]))	main	!(=[6,2])	main
+(>[]!(=[u_6,u_2])!(preorder[u_1,u_4,u_6,u_2]))	main	disintegration	!(&(preorder[1,4,6,2])!(=[6,2]))	main
+!(&(preorder[1,4,6,2])!(=[6,2]))	main	expansion	!(strictOrder[1,4,6,2])	main
+!(strictOrder[1,4,6,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](strictOrder[1,4,9,10])!(strictOrder[1,4,10,9])))	main	(AnchorFTA[1,x2,3,4,5,x6,x7,8])	main	(strictOrder[1,4,2,6])	main
+!(=[6,2])	main	symmetry of inequality	!(=[2,6])	main

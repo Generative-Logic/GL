@@ -138,13 +138,18 @@ namespace gl {
 
     /// @brief Install (or clear) the grant-time pressure valve.
     ///
-    /// @param valve      Relief call; empty clears the valve.
-    /// @param floorBytes Free bytes a grant must leave; >= 1 with a valve.
-    void RamBudget::setPressureValve(std::function<bool()> valve, int64_t floorBytes) {
+    /// @param valve             Relief call; empty clears the valve.
+    /// @param floorBytes        Free bytes a grant must leave; >= 1 with a valve.
+    /// @param emergencyFallback Optional OOM-only fallback relief call; must be
+    ///                          empty when `valve` is empty.
+    void RamBudget::setPressureValve(std::function<bool()> valve, int64_t floorBytes,
+                                     std::function<bool()> emergencyFallback) {
         std::lock_guard<std::mutex> lock(valveMutex_);
         assert(!valve || floorBytes >= 1);
+        assert(valve || !emergencyFallback);
         floorBytes_.store(valve ? floorBytes : -1, std::memory_order_relaxed);
         valve_ = std::move(valve);
+        emergencyFallback_ = std::move(emergencyFallback);
     }
 
     /// @brief Attach a pool's idle trimmer and its idle-bytes probe (see the
@@ -204,39 +209,102 @@ namespace gl {
         return released;
     }
 
+    namespace {
+        thread_local int gSuppressEmergencyFallbackDepth = 0;
+        thread_local bool gInRelief = false;
+    } // anonymous namespace
+
+    /// @brief Increment the thread-local emergency-fallback suppression depth on
+    ///        entry (see the header).
+    ///
+    /// @details Nesting-safe guard preventing background prefetch loads from
+    ///          triggering `emergencyFallback`.
+    /// @return Nothing.
+    RamBudget::SuppressEmergencyFallbackScope::SuppressEmergencyFallbackScope() {
+        ++gSuppressEmergencyFallbackDepth;
+    }
+
+    /// @brief Restore the thread-local emergency-fallback suppression depth on
+    ///        exit (see the header).
+    ///
+    /// @details Asserts positive depth so mismatched exits are caught immediately.
+    /// @return Nothing.
+    RamBudget::SuppressEmergencyFallbackScope::~SuppressEmergencyFallbackScope() {
+        assert(gSuppressEmergencyFallbackDepth > 0
+            && "SuppressEmergencyFallbackScope depth underflow");
+        --gSuppressEmergencyFallbackDepth;
+    }
+
+    /// @brief Whether the current thread suppresses `emergencyFallback` (see
+    ///        the header).
+    ///
+    /// @details Reads `gSuppressEmergencyFallbackDepth`.
+    /// @return `true` when `gSuppressEmergencyFallbackDepth > 0`.
+    bool RamBudget::isEmergencyFallbackSuppressed() {
+        return gSuppressEmergencyFallbackDepth > 0;
+    }
+
+    /// @brief Whether the current thread is executing inside
+    ///        `relieveBeforeReserve` (see the header).
+    ///
+    /// @details Reads `gInRelief`.
+    /// @return `true` while `relieveBeforeReserve` is active on this thread.
+    bool RamBudget::inRelief() {
+        return gInRelief;
+    }
+
     /// @brief Make room before a charge of `bytes` (see the header).
+    ///
+    /// @details
+    /// Reports whether relief was either skipped because free headroom already
+    /// existed or actually released memory (via idle trimmers or the pressure
+    /// valve), allowing callers whose `tryReserve` races with concurrent grants
+    /// to distinguish transient contention from true exhaustion.
     ///
     /// @param bytes     Positive bytes about to be charged.
     /// @param requester The pool whose trimmer is skipped, or null.
-    /// @return Nothing.
-    void RamBudget::relieveBeforeReserve(int64_t bytes, const void* requester) {
+    /// @return `true` when headroom already existed or trimming / the valve
+    ///         freed memory; `false` when nested in relief or nothing was freed.
+    bool RamBudget::relieveBeforeReserve(int64_t bytes, const void* requester) {
         assert(bytes > 0);
-        thread_local bool inRelief = false;
-        if (inRelief) return;
+        if (gInRelief) return false;
         const int64_t floor = floorBytes_.load(std::memory_order_relaxed);
         const int64_t wanted = floor > 0 ? bytes + floor : bytes;
-        if (freeBytes() >= wanted) return;
-        inRelief = true;
+        if (freeBytes() >= wanted) return true;
+        struct InReliefGuard {
+            InReliefGuard() { gInRelief = true; }
+            ~InReliefGuard() { gInRelief = false; }
+        } reliefGuard;
+        bool progress = trimIdle(requester) > 0;
         // Room for the charge: the budget's free bytes, plus what the valve
         // returned to the requester itself (its grant reuses those blocks).
         const int64_t requesterIdleBefore = idleBytesOf(requester);
         const auto room = [&] {
             return freeBytes() + std::max<int64_t>(0, idleBytesOf(requester) - requesterIdleBefore);
         };
-        trimIdle(requester);
         if (room() < wanted) {
             std::function<bool()> valve;
+            std::function<bool()> emergencyFallback;
             {
                 std::lock_guard<std::mutex> lock(valveMutex_);
                 valve = valve_;
+                emergencyFallback = emergencyFallback_;
             }
             if (valve) {
-                valve();
-                trimIdle(requester);
-                while (room() < bytes && valve()) trimIdle(requester);
+                if (valve()) progress = true;
+                if (trimIdle(requester) > 0) progress = true;
+                while (room() < bytes && valve()) {
+                    progress = true;
+                    if (trimIdle(requester) > 0) progress = true;
+                }
+                while (room() < bytes && !isEmergencyFallbackSuppressed()
+                       && emergencyFallback && emergencyFallback()) {
+                    progress = true;
+                    if (trimIdle(requester) > 0) progress = true;
+                }
             }
         }
-        inRelief = false;
+        return progress;
     }
 
     /// @brief The process-wide budget every production pool charges.

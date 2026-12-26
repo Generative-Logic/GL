@@ -1,0 +1,18 @@
+(sumBitOut[1,2,6,9,10,11])	main	implication	(>[pi_lev_1_57](in[pi_lev_1_57,u_1])(>[pi_lev_1_58](xorGate[u_2,u_6,u_9,u_10,pi_lev_1_58])(>[](xorGate[u_2,u_6,pi_lev_1_58,u_11,pi_lev_1_57])(sumBitOut[u_1,u_2,u_6,u_9,u_10,u_11]))))	main	(in[force_lev_1_0,1])	main	(xorGate[2,6,9,10,force_lev_1_2])	main	(xorGate[2,6,force_lev_1_2,11,force_lev_1_0])	main
+(>[pi_lev_1_57](in[pi_lev_1_57,u_1])(>[pi_lev_1_58](xorGate[u_2,u_6,u_9,u_10,pi_lev_1_58])(>[](xorGate[u_2,u_6,pi_lev_1_58,u_11,pi_lev_1_57])(sumBitOut[u_1,u_2,u_6,u_9,u_10,u_11]))))	main	expansion	(implication20204[1,2,6,9,10,11])	main
+(implication20204[1,2,6,9,10,11])	main	reformulation for integration flattened	(sumBitOut[1,2,6,9,10,11])_integration_goal	main
+(in[force_lev_1_0,1])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(faY[1,2,6,9,10,11,force_lev_1_0]))	main
+!(>[force_lev_1_0](in[force_lev_1_0,1])!(faY[1,2,6,9,10,11,force_lev_1_0]))	main	expansion	(faX[1,2,6,9,10,11])	main
+(faX[1,2,6,9,10,11])	main	task formulation
+(xorGate[2,6,9,10,force_lev_1_2])	main	disintegration	!(>[force_lev_1_2](xorGate[2,6,9,10,force_lev_1_2])!(existence38[2,6,9,10,force_lev_1_2,11,force_lev_1_0,force_lev_1_1]))	main
+!(>[force_lev_1_2](xorGate[2,6,9,10,force_lev_1_2])!(existence38[2,6,9,10,force_lev_1_2,11,force_lev_1_0,force_lev_1_1]))	main	expansion	(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1])	main
+(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1])	main	disintegration	!(>[force_lev_1_1](in[force_lev_1_1,1])!(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1]))	main
+!(>[force_lev_1_1](in[force_lev_1_1,1])!(fullAdder[2,6,9,10,11,force_lev_1_0,force_lev_1_1]))	main	expansion	(faY[1,2,6,9,10,11,force_lev_1_0])	main
+(faY[1,2,6,9,10,11,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(faY[1,2,6,9,10,11,force_lev_1_0]))	main
+(xorGate[2,6,force_lev_1_2,11,force_lev_1_0])	main	disintegration	(&(xorGate[2,6,force_lev_1_2,11,force_lev_1_0])(orGate[2,6,force_lev_1_3,force_lev_1_4,force_lev_1_1]))	main
+(&(xorGate[2,6,force_lev_1_2,11,force_lev_1_0])(orGate[2,6,force_lev_1_3,force_lev_1_4,force_lev_1_1]))	main	expansion	(and32[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_4,force_lev_1_1])	main
+(and32[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_4,force_lev_1_1])	main	disintegration	!(>[force_lev_1_4](andGate[2,6,force_lev_1_2,11,force_lev_1_4])!(and32[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_4,force_lev_1_1]))	main
+!(>[force_lev_1_4](andGate[2,6,force_lev_1_2,11,force_lev_1_4])!(and32[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_4,force_lev_1_1]))	main	expansion	(existence37[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_1])	main
+(existence37[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_1])	main	disintegration	!(>[force_lev_1_3](andGate[2,6,9,10,force_lev_1_3])!(existence37[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_1]))	main
+!(>[force_lev_1_3](andGate[2,6,9,10,force_lev_1_3])!(existence37[2,6,force_lev_1_2,11,force_lev_1_0,force_lev_1_3,force_lev_1_1]))	main	expansion	(existence38[2,6,9,10,force_lev_1_2,11,force_lev_1_0,force_lev_1_1])	main
+(existence38[2,6,9,10,force_lev_1_2,11,force_lev_1_0,force_lev_1_1])	main	disintegration	!(>[force_lev_1_2](xorGate[2,6,9,10,force_lev_1_2])!(existence38[2,6,9,10,force_lev_1_2,11,force_lev_1_0,force_lev_1_1]))	main

@@ -70,9 +70,8 @@ The switch and `RTMeasurementParameters` entries live in
 selected at compile time. Releases ship the layer off; a runtime investigation
 switches it on (`1`). `main` carries `1` (a runtime campaign left it on;
 release preparation sets `0`). The checked-in trigger is `360000` seconds, so no
-per-call `.rt/<chain>.log` snapshot is written: the aggregate,
-`.rt/burst_phases.log` and the chain-selected `GL_RT_AUDIT_CHAIN` audit carry
-the measurements. Lower the trigger only to watch one long call live (see
+per-call `.rt/<chain>.log` snapshot is written: the aggregate and
+`.rt/burst_phases.log` carry the measurements. Lower the trigger only to watch one long call live (see
 *Probing with a low trigger* below).
 
 ```cpp
@@ -160,10 +159,9 @@ The hashburst dump in
 remains untouched. It is a separate diagnostic tool, with separate
 output (), separate targeting (a hard-coded
 LB chain match), and separate semantics (state snapshot, not timing).
-The ordinary RT aggregate is an independent timing mechanism. The optional
-`GL_FTA_BLOWUP_TRACE` per-call audit in `rt_tracker.cpp`, `RTTracker`, uses
-the sacred matcher to select blocks and writes its section records to
-; it does not change the sacred dump format. The complete-chain
+The ordinary RT aggregate is an independent timing mechanism. (The optional
+`GL_FTA_BLOWUP_TRACE` per-call audit and `GL_RT_AUDIT_CHAIN` / `RTTracker::auditChainSelects`
+were retired in `D-1270`.) The complete-chain
 `isTargetLB` matcher is retargetable under Rule 14; all other sacred dump edits
 require explicit user consent. Runtime observation does not authorize changes
 to proof behavior.
@@ -176,22 +174,8 @@ patterns held back. The GPU route is removed
 and the protected dump is unchanged, so every EXIT frame writes the section's
 zero-count header.
 
-`GL_RT_AUDIT_CHAIN` selects one block for the same per-call section audit
-without the dump, a rebuild or a temporary matcher: its value is the block's
-complete chain, either as `[RT-LB]` rows print it (leaf to root, ` <- `
-separators, ending in `(root)`) or as the audit's own `chain=` field prints it
-(root to leaf, ` -> `). `RTTracker::auditChainSelects` compares every element;
-a partial chain selects nothing. The rows, in the `[FTA-RT-CALL]` / `[FTA-RT]`
-format, go to their own , which `main.py` truncates once
-per run, so no other writer holds the file. Unlike `GL_FTA_BLOWUP_TRACE` it
-starts none of the dump target's admission observers, so a dump-free run with
-it yields an uninflated section split (`.scripts/rt_audit_tree.py` renders the
-inclusive tree). Every tracker of the selected block writes its rows: the
-phase-1 and phase-3 calls and the finalize calls (`root=PH2_FINALIZE`), so the
-rendered tree shows the finalize sections of *The finalize tree* below beside
-the phase sections. The script strips the phase roots and merges the phase
-rows by label path, but keeps `PH2_FINALIZE` as the root of its own subtree;
-its `roots:` summary names the finalize total.
+For per-call section trees captured from trap logs (),
+`.scripts/rt_audit_tree.py` renders the inclusive tree.
 
 ---
 
@@ -389,6 +373,29 @@ from entry through every return, and `CANONICAL_MATCH_INDEX_SYNC` surrounds
 projection-rebuild iteration inside the query; it does not cover its enclosing
 class scans, pending selection, sorting or result collection. The existing
 `CANONICAL_CLASS_VIEW` surrounds the whole `rebuildCanonicalScope` function.
+Inside it `CLASS_VIEW_MERGE` builds one component: `CLASS_VIEW_SEED` is the first input's members, levels and
+origin lines, `CLASS_VIEW_PAIR_MERGE` one call of `mergeTwoEquivalenceClasses` for a further input, whose
+`EQ_MERGE_PAIRS` covers the walk over the member pairs (it notes the pair count as iterations) and
+`EQ_MERGE_FOLD` the fold of members, levels and origins; `CLASS_VIEW_REUSE_TEST` is the test whether a
+one-input component keeps its previous record and `CLASS_VIEW_REUSE` the copy of a kept record.
+
+The per-burst offer of the stored case demands (`WAITING_OR_CASE_DEMANDS`, in the finalize) splits a gated OR
+case build (`WAITING_GATED_OR_CASE`) into `WAITING_GATED_OR_RULE` (one held rule), `WAITING_GATED_OR_TEMPLATE`
+(the template match and the premises it already binds), `WAITING_GATED_OR_DIRECT` (a build without a join),
+`WAITING_GATED_OR_POSTINGS` (the lists per argument position and value), `WAITING_GATED_OR_JOIN` and
+`WAITING_GATED_OR_BINDINGS` (the builds of the collected bindings). Inside a build `DEMAND_BUILD_INSTANTIATE`,
+`DEMAND_BUILD_RULE_LOOKUP`, `DEMAND_BUILD_PREMISE_LOOKUP`, `DEMAND_BUILD_KNOWN_CHECK` and `DEMAND_BUILD_WRITE`
+cover the steps of `RejectedSourceReplay::buildRuleInstance`.
+
+The OR exclusion (`OR_IMPLICATION_EVALUATE`) reports in `selectOrImplication` the kinds
+`OR_SELECT_GATES`, `OR_SELECT_LEAVES`, `OR_SELECT_DECIDE` and the scopes `OR_SELECT_CARRIERS`
+(a full walk over an entry's carriers) and `OR_SELECT_REPRESENTATIVE` (the representative of
+an entry), and in `materializeOrImplication` the kinds `OR_MAT_DIRECT`, `OR_MAT_PREMISES`,
+`OR_MAT_RULE`, `OR_MAT_LEVELS`, `OR_MAT_KNOWN`, `OR_MAT_FLAGS`, `OR_MAT_HISTORY`, `OR_MAT_DELIVER`.
+The depth scan of the parked existences (`SRQ_DEPTH`) reports its identity reads as
+`SRQ_DEPTH_CANONICAL`; the revival of joint parks (`PH3_REVIVE_JOINT_PARKS`) reports the joint
+search as `REVIVE_JOINT_AVAILABLE`; the discover pass (`DISINT_DISCOVER`) reports the build of a
+template as `DISCOVER_TEMPLATE_BUILD` and an instantiation as `DISCOVER_TEMPLATE_INSTANCE`.
 `CANONICAL_COMPARISON_INVALIDATION` measures the complete call to
 `CanonicalUseIndexes::invalidateComparisonMember`, including its token decoding,
 all comparison stores and queue updates, inside the class-view timer.
@@ -436,7 +443,12 @@ untouched; the door scopes below no-op when the door runs with no tracker
 active (the post-join barrier seams) and record under `PH2_FINALIZE` when the
 finalize reaches them. New labelled scopes, grouped by owner:
 
-- **Phase helpers:** `PH1_CLAIM_LOAD`, `PH1_MAIL_PULL`, `PH3_CLAIM_LOAD`;
+- **Phase helpers:** `PH1_CLAIM_LOAD`, `PH1_MAIL_PULL` (nested: the pass of
+ `IntegrationProcessor::retireInstructionsInsideComputedCompounds`, which
+ first re-checks the marked recipe compound premises under
+ `COMPUTED_COMPOUND_EVALUATE`, then retires instructions under
+ `COMPUTED_COMPOUND_RETIRE` and their orphan subproofs under
+ `COMPUTED_COMPOUND_RETIRE_SUBPROOFS`), `PH3_CLAIM_LOAD`;
  the per-burst steps after each phase's `standardProcessing`:
  `PH1_SHARED_KEYS_COLLECT` / `PH3_SHARED_KEYS_COLLECT`,
  `PH1_SHARE_BATCH_BYTES` / `PH3_SHARE_BATCH_BYTES`,
@@ -452,8 +464,7 @@ finalize reaches them. New labelled scopes, grouped by owner:
  `SWEEP_ANCESTOR_KNOWN_ROWS` (with `SWEEP_SCAN` / `SWEEP_REMOVE` nested; the
  state-0 statement remover reports `RMEXPR_LOCAL_ERASE`,
  `RMEXPR_ENCODED_ERASE`, `RMEXPR_WATERLINES`).
-- **`standardProcessing`:** `SP_ABSORB_ORIGINS_EXT` / `_INT` (with the
- nested `SP_ABSORB_EQORIGIN_SYNC`), `SP_ABSORB_STMTS_EXT` / `_INT`
+- **`standardProcessing`:** `SP_ABSORB_ORIGINS_EXT` / `_INT` (`SP_ABSORB_EQORIGIN_SYNC` retired in `D-1267`), `SP_ABSORB_STMTS_EXT` / `_INT`
  (`iter` = mailed statement count; nested `SP_ABSORB_STMT_ROW`,
  `SP_ABSORB_ROW_ORIGIN_MIN`, `SP_ABSORB_STAGE_EXTERNAL`),
  `SP_CLEAR_INTERNAL_MAIL`, `SP_APPLY_EQUI_CLASSES`,
@@ -462,6 +473,12 @@ finalize reaches them. New labelled scopes, grouped by owner:
  `SP_DISCHARGE_CONTRA_SCOPES`, `SP_FILL_MAILOUT`,
  `SP_CLEAR_CHANGED_CLASSES`, `SP_USEFULNESS_TEST` (a weak step block's
  induction usefulness test, D-521).
+ Scopes of the containment decisions of 2026-12-09: `SERVED_GOAL_GATE`
+ (the served gate of route 3), `RETIRE_SUPERSEDED_CANDIDATE_SCAN` and
+ `SUPERSEDED_CANDIDATE_TEST` (the superseded-candidate sweep),
+ `RETIRE_SERVED_INT_SCOPES`, `USEFULNESS_CONTRADICTION_CHECK` and
+ `USEFULNESS_RETIRE_HYPOTHESIS` (the contradiction kind of the usefulness
+ test), `RETIRED_HYPOTHESIS_GOAL` (the dead-goal reason).
 - **Deposit door (`addExprToMemoryBlock`):** `DOOR_ADD_EXPR` (self-time =
  gates + glue) with children `DOOR_CANONICALIZE` (pre-existing),
  `DOOR_GOAL_CHECK_NECESSITY`, `DOOR_PREPARE_INTEGRATION`,
@@ -488,6 +505,14 @@ finalize reaches them. New labelled scopes, grouped by owner:
  `AEC_BATCH_TABLE` (once per apply), `AEC_BATCH_SCAN`,
  `AEC_BATCH_CLOSURE`, `AEC_BATCH_DRAIN` (with `AEC_BATCH_ORDIS` nested
  under it), and the per-row `AEC_NEGEQ_EXPANSION`.
+ Under `AEC_NEGEQ_EXPANSION` and the door's `ADDSTMT_APPLY_TO_NEGEQ` the expander reports
+ `AEC_NEGEQ_CLASS_INDEX` (the per-round index of the classes that hold a side) and the kinds
+ `NEGEQ_ENTRY`, `NEGEQ_PUSH_FRAME`, `NEGEQ_STEP`, `NEGEQ_OWN_CHECK`, `NEGEQ_DESCENDANTS`,
+ `NEGEQ_DEPOSIT_CHECK`, `NEGEQ_SIDE_CLASSES`, `NEGEQ_CLASS_LOAD`, `NEGEQ_PRODUCT_BUILD`,
+ `NEGEQ_KNOWN_CHECK`, `NEGEQ_OTHER_CHECKS`, `NEGEQ_PUBLISH`. Under `AEC_BATCH_CLOSURE`:
+ `AEC_CLOSURE_MEMBER_SCOPES`, `AEC_CLOSURE_SCOPE_CACHE`, `AEC_CLOSURE_READ_SPELLINGS`, and in
+ `stageReadSpellings` the kinds `RSP_SEED`, `RSP_CANDIDATES`, `RSP_SCOPE_CLASSES`,
+ `RSP_CANONICAL`, `RSP_SPELLINGS` and the label `RSP_STAGE_PRODUCT`.
 - **`fillMailOut`:** `FMO_DELTA_ROW` (per delta row; nested
  `FMO_COPY_ORIGIN_ROWS`), `FMO_RELAY_DIRECT_DEPOSIT`; `iter` on the
  caller's `SP_FILL_MAILOUT` row = delta size.
@@ -528,11 +553,16 @@ finalize reaches them. New labelled scopes, grouped by owner:
  there are no per-pool scopes), `INSTALL_ORIGIN_ROW`
  (status-3 D-274 row), `INSTALL_INDEX_PAIR` (the `expandedImplications`
  pair) and `INSTALL_INDEX_COMPACT` (`appendCompactExpansion`).
-- **`addToHashMemory`** (under whichever caller scope is open): `HM_MULTIPLY`
- (`multiplyImplication`; `iter` = copies), then per copy `HM_COPY` (self =
- arena setup + `idsRun` extraction) with children `HM_COPY_HISTORY` (the
- multiplied copy's origin rows), `HM_COPY_DISINT`, `HM_COPY_OWNER_MINT`
- (the three interner encodes),
+- **`installAncestorCanonicalCompacts`** (under `AEC_INSTALL_ANCESTOR_COMPACTS`):
+ `ANCESTOR_PROJECTION_STAMP` (the stamp of a target scope, computed once per
+ target scope per call and again after an expansion) and
+ `ANCESTOR_PROJECTION_HIT_TEST` (the memo test of a triple); the self time
+ is the full computation of the triples the memo does not skip, nested
+ expansions under the `CANON_EXPAND_*` rows
+ ([D-1058](../40_decisions.md#d-1058)).
+- **`addToHashMemory`** (under whichever caller scope is open): `HM_COPY` (self =
+ arena setup + `idsRun` extraction; `HM_MULTIPLY`, `HM_COPY_HISTORY`, `HM_COPY_DISINT`, and `HM_REMARGS_MINT` retired with `multiplyImplication` in `D-1267`) with live child `HM_COPY_OWNER_MINT`
+ (the interner encode),
  `HM_ORIGINALS_CHAIN`, `HM_TRIGGERS` (`iter` = triggers; the overall
  memory's triggers, run only when the install enters the pool of all
  rules),
@@ -545,10 +575,10 @@ finalize reaches them. New labelled scopes, grouped by owner:
  `ADM_WK_KEYIDS` / `ADM_WK_LMV_FIELDS` (the remaining-argument and
  original ids of the rule data) / `ADM_JOIN_RECORD` (the variant's join
  record))),
- `HM_REMARGS_MINT` (a multiplied copy's remaining-argument extraction,
- `getRemainingArgs`; the first copy reads the caller's run),
  `HM_UPDATE_ADMISSION_MAP` (children `UAM_RENAME_CHAIN`,
- `UAM_PREPARE_INTEGRATION`, `UAM_ADMISSION_BLOB`, `UAM_REVISIT_ORDIS`),
+ `UAM_PREPARE_INTEGRATION`, `UAM_ADMISSION_BLOB`,
+ `UAM_REVISIT_PARKED` (the replay of the sources parked under a key to
+ which the call added a demand value)),
  `HM_SHAPE_DETECT`, `HM_WHOLEKEY_RECORDS` (the copy's one sorted premise
  ordering, `sortedPremiseOrdering`; the name is kept: `HM_WK_ENCODE` (the
  `encodeExpression` twin per premise), `HM_WK_VALUE_VARIANT` (rename pairs
@@ -704,10 +734,9 @@ canonical-template and cold-store scopes) records under these sections. The
 aggregate puts every path whose root is exactly `PH2_FINALIZE` in its own
 *finalize tree* (`phaseOfAggPath`), apart from the phase-2 tree. The tree's wall
 is the summed elapsed time of the finalize pools, from starting a pool's threads
-to joining them (`addRtFinalizeWallSeconds`, called by `Phase2Executor::execute`
-and, for a join batch's two-sweep burst, by `Prover::executeJoinBurst`); it lies
+to joining them (`addRtFinalizeWallSeconds`, called by `Phase2Executor::execute` and `Prover::executeFusedBurst`; `Prover::executeJoinBurst` retired in `D-1267`); it lies
 inside the phase-2 wall. A pool worker marks its thread
-(`setRtFinalizePoolThread`, also around `Phase2Executor::runJoinBlock`'s finalize);
+(`setRtFinalizePoolThread`, also around `Phase2Executor::runUnsplitPhase2` and `Prover::executeFusedBurst`'s last-part finalize);
 a finalize tracker folded on an unmarked thread, which has no pool and no wall,
 counts in the tree and is also summed apart, so the header line's ratio divides
 only the pool calls by the pool wall:

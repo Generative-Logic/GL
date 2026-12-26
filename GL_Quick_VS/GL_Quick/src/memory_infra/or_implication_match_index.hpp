@@ -16,7 +16,7 @@ namespace gl {
     /// CacheTokens/TokenCaches hold the tokens of an entry's canonical form;
     /// ViewTokens/TokenViews hold the tokens a view's own spelling adds to it.
     enum class OrPostingKind : int64_t {
-        CacheUsers, OwnerViews, ScopeViews, TokenCaches, ClassScopes,
+        CacheUsers, OwnerViews, TokenCaches, ClassScopes,
         WatchKey, FactKey, WatchScopes, FactScopes, SourceCore, OwnerCores,
         FactCore, CacheScope, CacheTokens, ViewTokens, TokenViews
     };
@@ -37,10 +37,13 @@ namespace gl {
 
     /// @brief Stable identity of one source-leaf or known-fact lookup view.
     /// @details Owner is the original expression/validity pair. Leaf -1 names
-    /// a known fact; nonnegative leaves name an OR source's ordered leaf.
-    /// Evaluation requests use a separate OrEvaluation record.
+    /// a known fact; leaves in `[0, ConjRefuteLeafBase)` name an OR source's
+    /// ordered leaf; leaves at or above `ConjRefuteLeafBase` name an on-demand
+    /// conjunction-refutation watch view for one member of a positive `and`
+    /// leaf. Evaluation requests use a separate OrEvaluation record.
     struct OrViewIdentity {
         static constexpr int32_t FactLeaf = -1;
+        static constexpr int32_t ConjRefuteLeafBase = 1024;
         int64_t owner;
         NameId scope;
         int32_t leaf;
@@ -59,11 +62,24 @@ namespace gl {
         /// @details Leaf ordinals retain the original OR's order at every scope.
         /// @param owner Original OR and source validity.
         /// @param scope Effective lookup validity.
-        /// @param leaf Nonnegative ordered leaf ordinal.
+        /// @param leaf Nonnegative ordered leaf ordinal strictly below `ConjRefuteLeafBase`.
         /// @return An OR-leaf lookup identity.
         static OrViewIdentity sourceLeaf(int64_t owner, NameId scope, int32_t leaf) {
-            assert(owner != 0 && scope != 0 && leaf >= 0);
+            assert(owner != 0 && scope != 0 && leaf >= 0 && leaf < ConjRefuteLeafBase);
             return {owner, scope, leaf};
+        }
+
+        /// @brief Construct the lookup identity of one conjunction-refutation watch view.
+        /// @details Offset by `ConjRefuteLeafBase` so conjunction-refutation views
+        /// never collide with ordinary source leaves while sharing the parent OR's
+        /// canonical cache entry and cleanup paths.
+        /// @param owner Original OR and source validity.
+        /// @param scope Effective lookup validity.
+        /// @param index Zero-based ordinal among the OR's flattened conjunction refutations.
+        /// @return A conjunction-refutation watch identity.
+        static OrViewIdentity conjRefutation(int64_t owner, NameId scope, int32_t index) {
+            assert(owner != 0 && scope != 0 && index >= 0);
+            return {owner, scope, ConjRefuteLeafBase + index};
         }
 
         /// @brief Preserve a view's owner and role at another lookup scope.
@@ -77,8 +93,16 @@ namespace gl {
 
         /// @brief Distinguish a known fact from an OR source leaf.
         /// @details Evaluation work cannot enter this identity type.
-        /// @return True for a known-fact view, false for an ordered source leaf.
+        /// @return True for a known-fact view, false for an ordered source leaf or conjunction refutation.
         bool isFact() const { assert(leaf >= FactLeaf); return leaf == FactLeaf; }
+
+        /// @brief Distinguish a conjunction-refutation watch view from facts and ordinary leaves.
+        /// @details Uses the `ConjRefuteLeafBase` band reserved inside `OrViewIdentity::leaf`.
+        /// @return True when this identity encodes a conjunction-refutation watch view.
+        bool isConjRefutation() const {
+            assert(leaf >= FactLeaf);
+            return leaf >= ConjRefuteLeafBase;
+        }
     };
     template<> struct Codec<OrViewIdentity> : IdentityKeyCodec<OrViewIdentity> {};
 
@@ -91,7 +115,7 @@ namespace gl {
     /// @brief Shared canonical entry for one canonical-expression/scope pair.
     /// @details The map key packs this canonical NameMap id with the effective
     /// scope, so every spelling with this form at that scope shares the entry.
-    /// Template ids belong to the rejected-map template interner. Dirty entries
+    /// Template ids belong to the block's NameMap (`canonicalId` / leaf `complementId`). Dirty entries
     /// require the shared chooser before matching. The fact-carrier count is the
     /// number of known-fact views on the entry; the entry's single fact lookup
     /// posting exists exactly while that count is positive. No rewrite locality
@@ -154,19 +178,28 @@ namespace gl {
         TypedColdSet<OrViewIdentity> changedViews;
         TypedColdSet<int64_t> changedFacts;
         TypedColdSet<OrEvaluation> evaluations;
-        /// @brief Source/scope pairs whose leaf views were bound in a spelling
-        ///        the scope's classes give the source, awaiting the
-        ///        publication of the source's refutation compacts in that
-        ///        spelling (`OrImplicationProcessor::drainRespelledOrSources`,
-        ///        D-844). Derived work: empty
+        /// @brief Source/scope pairs awaiting on-demand conjunction-refutation evaluation
+        ///        (`OrImplicationProcessor::evaluateConjunctionRefutations`,
+        ///        D-1166). Derived work: empty
         ///        after every drain, cleared with the index.
-        TypedColdSet<OrEvaluation> respelledSources;
+        TypedColdSet<OrEvaluation> conjunctionEvaluations;
+        /// @brief Derived set of active symmetric-OR source keys in `OrImplications`.
+        TypedColdSet<int64_t> symmetricSources;
+        /// @brief Derived winning symmetric source per `packInt32Pair(canonicalId, scopeId)`.
+        TypedColdMap<int64_t, int64_t> symmetricWinners;
+        /// @brief Derived set of distinct non-main class-bearing scopes in `ClassScopes`.
+        TypedColdSet<NameId> nonMainClassScopes;
         int32_t freeView = -1;
         int32_t liveViews = 0;
         int32_t deadIdentities = 0;
         int32_t deadCaches = 0;
+        int32_t nonMainClassScopeCount = 0;
+        int32_t symmetricSourcesVersion = -1;
+        uint32_t symmetricSourcesRepEpoch = 0;
+        int32_t symmetricSourcesRepCount = -1;
         bool built = false;
         bool classScopesBuilt = false;
+        bool symmetricSourcesBuilt = false;
 
         /// @brief Bind empty derived matching state to one block arena.
         /// @details A private dirty flag keeps cache changes out of the logical
@@ -178,7 +211,9 @@ namespace gl {
               caches_(arena, &dirty), initializedCores(arena, &dirty),
               dirtyCaches(arena, &dirty), projections(arena, &dirty),
               changedViews(arena, &dirty), changedFacts(arena, &dirty),
-              evaluations(arena, &dirty), respelledSources(arena, &dirty) {}
+              evaluations(arena, &dirty), conjunctionEvaluations(arena, &dirty),
+              symmetricSources(arena, &dirty), symmetricWinners(arena, &dirty),
+              nonMainClassScopes(arena, &dirty) {}
 
         /// @brief Expose lookup postings without permitting partial mutations.
         /// @details Relationship writes belong to this index's lifecycle methods.
@@ -216,9 +251,15 @@ namespace gl {
         /// @param member Whole substitution-token id.
         /// @param scope Validity containing the equality class.
         /// @return True when this member/scope edge is new.
+        static constexpr NameId kMainScopeId = 1;
         bool recordClassScope(NameId member, NameId scope) {
             assert(member != 0 && scope != 0);
-            return postings_.insert(orPostingKey(OrPostingKind::ClassScopes, member), scope);
+            const bool inserted = postings_.insert(orPostingKey(OrPostingKind::ClassScopes, member), scope);
+            if (inserted && scope != kMainScopeId) {
+                ++nonMainClassScopeCount;
+                nonMainClassScopes.mint(scope);
+            }
+            return inserted;
         }
 
         /// @brief Dirty a live cache and queue its canonical reconciliation.
@@ -418,6 +459,7 @@ namespace gl {
         /// @param scratch Page-tier temporary storage.
         /// @return Void.
         void retireSource(int64_t source, ScratchArena& scratch) {
+            symmetricSources.erase(source);
             ScratchScope work(scratch);
             DirtyState temporaryDirty = DirtyState::Clean;
             PagedVector<int64_t> cores(&scratch, &temporaryDirty);
@@ -616,7 +658,6 @@ namespace gl {
             ++liveViews;
             postings_.insert(orPostingKey(OrPostingKind::CacheUsers, cacheKey), id);
             postings_.insert(orPostingKey(OrPostingKind::OwnerViews, identity.owner), id);
-            postings_.insert(orPostingKey(OrPostingKind::ScopeViews, identity.scope), id);
             attachCanonical(id, templateId, canonicalId);
             if (identity.isFact()) changedFacts.mint(cacheKey);
             else changedViews.mint(identity);
@@ -641,9 +682,7 @@ namespace gl {
                 orPostingKey(OrPostingKind::CacheUsers, view.cacheKey), id);
             const bool ownerErased = postings_.erase(
                 orPostingKey(OrPostingKind::OwnerViews, view.identity.owner), id);
-            const bool scopeErased = postings_.erase(
-                orPostingKey(OrPostingKind::ScopeViews, view.identity.scope), id);
-            assert(cacheErased && ownerErased && scopeErased);
+            assert(cacheErased && ownerErased);
             viewIds.upsert(view.identity, -1);
             views.setAt(id, OrIndexedView{view.identity, view.cacheKey, freeView, 0});
             freeView = id;
@@ -699,14 +738,29 @@ namespace gl {
             changedViews.resetToFresh();
             changedFacts.resetToFresh();
             evaluations.resetToFresh();
-            respelledSources.resetToFresh();
+            conjunctionEvaluations.resetToFresh();
+            symmetricSources.resetToFresh();
+            symmetricWinners.resetToFresh();
+            nonMainClassScopes.resetToFresh();
             freeView = -1;
             liveViews = 0;
             deadIdentities = 0;
             deadCaches = 0;
+            nonMainClassScopeCount = 0;
+            symmetricSourcesVersion = -1;
+            symmetricSourcesRepEpoch = 0;
+            symmetricSourcesRepCount = -1;
             built = false;
             classScopesBuilt = false;
+            symmetricSourcesBuilt = false;
+            dirty = DirtyState::Restructured;
         }
+
+        /// @brief Report whether derived matching state changed since the last raw image snapshot.
+        bool hasRawChanges() const { return dirty != DirtyState::Clean || postings_.hasRawChanges(); }
+
+        /// @brief Acknowledge a completed raw image snapshot of this derived matching index.
+        void markRawClean() { dirty = DirtyState::Clean; postings_.markRawClean(); }
 
         /// @brief Account for every retained derived matching column.
         /// @details Includes cache and queue bytes as well as posting storage.
@@ -717,8 +771,14 @@ namespace gl {
                 + peak_snapshot::measure("dirtyCaches", dirtyCaches, [&] { return dirtyCaches.liveBytes(); }) + peak_snapshot::measure("projections", projections, [&] { return projections.liveBytes(); })
                 + peak_snapshot::measure("changedViews", changedViews, [&] { return changedViews.liveBytes(); }) + peak_snapshot::measure("changedFacts", changedFacts, [&] { return changedFacts.liveBytes(); })
                 + peak_snapshot::measure("evaluations", evaluations, [&] { return evaluations.liveBytes(); })
-                + peak_snapshot::measure("respelledSources", respelledSources,
-                    [&] { return respelledSources.liveBytes(); });
+                + peak_snapshot::measure("conjunctionEvaluations", conjunctionEvaluations,
+                    [&] { return conjunctionEvaluations.liveBytes(); })
+                + peak_snapshot::measure("symmetricSources", symmetricSources,
+                    [&] { return symmetricSources.liveBytes(); })
+                + peak_snapshot::measure("symmetricWinners", symmetricWinners,
+                    [&] { return symmetricWinners.liveBytes(); })
+                + peak_snapshot::measure("nonMainClassScopes", nonMainClassScopes,
+                    [&] { return nonMainClassScopes.liveBytes(); });
         }
     };
 }

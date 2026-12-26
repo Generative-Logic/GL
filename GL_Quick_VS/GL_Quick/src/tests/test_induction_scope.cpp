@@ -246,6 +246,40 @@ TEST(induction_scope, goal_exit_names_the_root_of_a_goal_hit) {
     ASSERT_EQ(untouched, gl::NameId(0));
 }
 
+TEST(induction_scope, goal_exit_exits_contradiction_at_main_when_primed) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(std::string("main"));
+    const gl::NameId ind = nm.encodePush(root, std::string("is_(in3[marker1,marker2,u_10,u_4])_r_d"));
+    const gl::NameId fired = nm.encodePush(ind, std::string("if_(in[r,9])_shot_(p[1])"));
+    const gl::NameId orBranch = nm.encodePush(root, std::string("ordis_(or9[1,6,9])_((=[1,9]))"));
+    const gl::NameId underOr = nm.encodePush(orBranch, std::string("is_(in3[2,3,marker,4])_r"));
+
+    const gl::NameId pPos = nm.encode(std::string("(p[1])"));
+    const gl::NameId pNeg = nm.encode(std::string("!(p[1])"));
+    const gl::NameId qPos = nm.encode(std::string("(q[1])"));
+    const gl::NameId qNeg = nm.encode(std::string("!(q[1])"));
+    const gl::NameId other = nm.encode(std::string("(r[1])"));
+
+    m.intKnownStatements.insert(gl::StatementKey{ pNeg, root }, gl::StatementFlags{ true, false });
+    m.intKnownStatements.insert(gl::StatementKey{ qPos, root }, gl::StatementFlags{ true, false });
+
+    gl::NameId exit = 0;
+    m.primedForContradiction = false;
+    ASSERT_FALSE(gl::ScopeSyntax::inductionGoalExit(m, pPos, fired, exit));
+    ASSERT_FALSE(gl::ScopeSyntax::inductionGoalExit(m, qNeg, fired, exit));
+
+    m.primedForContradiction = true;
+    ASSERT_TRUE(gl::ScopeSyntax::inductionGoalExit(m, pPos, fired, exit));
+    ASSERT_EQ(exit, root);
+    exit = 0;
+    ASSERT_TRUE(gl::ScopeSyntax::inductionGoalExit(m, qNeg, fired, exit));
+    ASSERT_EQ(exit, root);
+    ASSERT_FALSE(gl::ScopeSyntax::inductionGoalExit(m, other, fired, exit));
+    // Under an assumption-bearing branch (`root != MAIN_ID`), no exit occurs.
+    ASSERT_FALSE(gl::ScopeSyntax::inductionGoalExit(m, pPos, underOr, exit));
+}
+
 // One order per path: the first recorded eat at a scope fixes its slot; the
 // same slot stays open there, every other slot (the strong demand included)
 // closes, and other scopes are unaffected.
@@ -808,7 +842,7 @@ TEST(induction_scope, strong_catch_files_the_premise_its_scope_misses) {
     const gl::StrSpan productChain[4] = { span("(in3[12,11,u_9,u_5])"), span("!(=[11,u_9])"),
         span("(preorder[u_1,u_5,12,u_9])"), span("(preorder[u_1,u_4,u_7,11])") };
     const char* catcher = "(>[11,12](in3[12,11,u_9,u_5])(>[]!(=[11,u_9])(>[](preorder[u_1,u_5,12,u_9])"
-        "(>[](preorder[u_1,u_4,u_7,11])(hasPrimeFactorization[u_1,u_3,u_4,u_5,u_2,u_6,u_7,11])))))";
+        "(>[](preorder[u_1,u_4,u_7,11])(prime[u_1,u_4,u_5,u_6,u_7,11])))))";
     const gl::StrSpan mainScope("main", 4);
     int levels[2] = {0, 2};
 
@@ -863,14 +897,16 @@ TEST(induction_scope, strong_catch_files_the_premise_its_scope_misses) {
 
 // A forced disintegration in a strong step block records the forced witnesses
 // typed `(1)` that index a structure of the expansion with their minting scope
-// for the successor demand: the end index k of a shot `hasPrimeFactorization`
-// (typed by `in[k,N]`, named by the sequence P's element `sequence(k,P)`), not
-// the sequence P. A block without the strong induction demand records nothing
-// (D-571, D-739).
+// for the successor demand: the end index k of a shot `primeFactorSeq`
+// existence head (typed by `in[k,N]`, named by the sequence P's domain
+// `sequence(0,k,P)`), not the sequence P. A block without the strong induction
+// demand records nothing (D-571, D-739).
 TEST(induction_scope, forced_witness_typed_one_records_its_successor_demand) {
     gl::tests::ProverFixture ea("FTA");
     const gl::StrSpan mainScope("main", 4);
-    const std::string source = "(hasPrimeFactorization[1,3,4,5,2,6,7,9])";
+    const std::string source = ea.structuralCompiler.compileExpression(
+        "!(>[10](in[10,1])(>[11](sequence[1,4,2,10,11])!(primeFactorSeq[1,3,4,5,2,6,7,10,11,9])))");
+    ea.structuralCompiler.compileSupportingFamilies();
     int levels[2] = {0, 2};
     gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
 
@@ -981,9 +1017,11 @@ TEST(induction_scope, forced_successor_demand_is_filed_at_the_minting_scope) {
     gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
     int32_t length = 0;
     const char* bytes = block.overallHashMemory.admissionMap.peekRecordBytes(id, 0, length, arena);
-    ASSERT_EQ(gl::AdmissionValueBlobView(bytes, length).flagByte(), static_cast<uint8_t>(0));
-    const uint8_t* status = block.overallHashMemory.admissionStatusMap.find(pk);
-    ASSERT_TRUE(status != nullptr && *status == 1);
+    const gl::AdmissionValueBlobView view(bytes, length);
+    ASSERT_EQ(view.flagByte(), gl::kAdmissionRecursionStatusFlag);
+    ASSERT_FALSE(view.isRecursionOwned());
+    ASSERT_TRUE(view.hasRecursionStatus());
+    ASSERT_TRUE(gl::admissionKeyHasRecursionStatus(block.overallHashMemory.admissionMap, pk, arena));
     int64_t mainPk = 0;
     ASSERT_FALSE(gl::lookupTemplateKey(block.templateInterner, block.nameMap,
         "(in2[force_lev_2_5,marker,3])", "main", mainPk)
@@ -1074,8 +1112,9 @@ TEST(induction_scope, if_scope_payload_parts_split_premises_and_shot_head) {
 // without a declaration report nothing (D-680, D-724).
 TEST(induction_scope, cancellative_operation_slots_of_a_declared_operation) {
     gl::tests::ProverFixture ana(std::string("Peano"));
-    const ce::CoreExpressionConfig* in3 = ana.definitions.coreConfig(span("in3"));
-    const ce::CoreExpressionConfig* in = ana.definitions.coreConfig(span("in"));
+    ana.definitions.syncStaticImage();
+    const gl::StaticCoreConfig* in3 = ana.definitions.staticImage().coreConfig(span("in3"));
+    const gl::StaticCoreConfig* in = ana.definitions.staticImage().coreConfig(span("in"));
     ASSERT_TRUE(in3 != nullptr && in != nullptr);
     const gl::StrSpan anchor[6] = { span("1"), span("2"), span("3"), span("4"), span("5"), span("6") };
     gl::StrSpan sum[4] = { span("a"), span("b"), span("c"), span("4") };
@@ -1105,8 +1144,9 @@ TEST(induction_scope, cancellative_operation_slots_of_a_declared_operation) {
 // and leave the slots untouched (D-804).
 TEST(induction_scope, declared_operation_slots_at_listed_positions) {
     gl::tests::ProverFixture ana(std::string("Peano"));
-    const ce::CoreExpressionConfig* in3 = ana.definitions.coreConfig(span("in3"));
-    const ce::CoreExpressionConfig* in2 = ana.definitions.coreConfig(span("in2"));
+    ana.definitions.syncStaticImage();
+    const gl::StaticCoreConfig* in3 = ana.definitions.staticImage().coreConfig(span("in3"));
+    const gl::StaticCoreConfig* in2 = ana.definitions.staticImage().coreConfig(span("in2"));
     ASSERT_TRUE(in3 != nullptr && in2 != nullptr);
     const gl::StrSpan anchor[6] = { span("1"), span("2"), span("3"), span("4"), span("5"), span("6") };
     gl::StrSpan sum[4] = { span("a"), span("b"), span("c"), span("4") };
@@ -1301,21 +1341,21 @@ TEST(induction_scope, contradiction_scopes_join_the_if_scopes_they_see) {
     ASSERT_FALSE(gl::ScopeSyntax::isContradictionScope(nm, lookalike));
     ASSERT_FALSE(gl::ScopeSyntax::isContradictionScope(nm, root));
     ASSERT_FALSE(gl::ScopeSyntax::isContradictionScope(nm, fired));
-    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, contra, fired));
-    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, contra, inner));
-    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, belowContra, fired));
-    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, inner, fired));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, fired, inner));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, root, fired));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, subproof, fired));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, firedTwo, fired));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, lookalike, fired));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, contra, belowFired));
-    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, contra, subproof));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, contra, fired, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, contra, inner, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, belowContra, fired, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, inner, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, fired, inner, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, root, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, subproof, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, firedTwo, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, lookalike, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, contra, belowFired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, contra, subproof, 0));
 
     const auto join = [&nm](gl::NameId a, gl::NameId b) {
         gl::NameId out = 0;
-        const bool joined = gl::ScopeSyntax::joinFactScopes(nm, a, b, out);
+        const bool joined = gl::ScopeSyntax::joinFactScopes(nm, a, b, out, 0);
         return joined ? out : gl::NameId(-1);
     };
     ASSERT_EQ(join(root, fired), fired);
@@ -1379,7 +1419,7 @@ TEST(induction_scope, strong_catch_opens_no_scope_in_an_if_scope) {
     const gl::StrSpan productChain[4] = { span("(in3[12,11,u_9,u_5])"), span("!(=[11,u_9])"),
         span("(preorder[u_1,u_5,12,u_9])"), span("(preorder[u_1,u_4,u_7,11])") };
     const char* catcher = "(>[11,12](in3[12,11,u_9,u_5])(>[]!(=[11,u_9])(>[](preorder[u_1,u_5,12,u_9])"
-        "(>[](preorder[u_1,u_4,u_7,11])(hasPrimeFactorization[u_1,u_3,u_4,u_5,u_2,u_6,u_7,11])))))";
+        "(>[](preorder[u_1,u_4,u_7,11])(prime[u_1,u_4,u_5,u_6,u_7,11])))))";
     int levels[2] = {0, 2};
 
     gl::Memory memory;
@@ -1462,7 +1502,7 @@ TEST(induction_scope, hypothesis_firing_gate_allowed_instances) {
         const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
         const std::string head = "(bezGcd[1,4,5," + partner + "," + m + "])";
         return allowed(gl::StrSpan(rule), false, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
-                       gl::StrSpan(catchChain), false);
+                       gl::StrSpan(catchChain), false, 4);
     };
     const auto decide = [&](const std::string& m, const std::string& x, const std::string& partner,
                             const std::string& scope) {
@@ -1501,7 +1541,7 @@ TEST(induction_scope, hypothesis_firing_gate_product_and_free_variables) {
         const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
         const std::string head = "(bezGcd[1,4,5," + partner + "," + m + "])";
         return allowed(gl::StrSpan(product), true, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
-                       gl::StrSpan(productChain), false);
+                       gl::StrSpan(productChain), false, 4);
     };
     ASSERT_TRUE(decide("rec", "6", "9", "main"));
     ASSERT_TRUE(decide("r", "d", "10_copy", productScope));
@@ -1517,7 +1557,7 @@ TEST(induction_scope, hypothesis_firing_gate_product_and_free_variables) {
                                          gl::StrSpan(p3), gl::StrSpan(p4), gl::StrSpan(p5) };
         const std::string head = "!(preorder[1,4," + element + "," + m + "])";
         return allowed(gl::StrSpan(ordering), false, premises, 6, gl::StrSpan(head),
-                       gl::StrSpan("main", 4), gl::StrSpan(), false);
+                       gl::StrSpan("main", 4), gl::StrSpan(), false, 4);
     };
     ASSERT_TRUE(orderingFiring("rec", "int_0_lev_5_21"));
     ASSERT_TRUE(orderingFiring("rec", "11"));
@@ -1539,7 +1579,7 @@ TEST(induction_scope, hypothesis_firing_gate_partner_merged_only_at_a_caught_m) 
         const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
         const std::string head = "(bezGcd[1,4,5,10," + m + "])";
         return allowed(gl::StrSpan(merged), false, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
-                       gl::StrSpan(chain), true);
+                       gl::StrSpan(chain), true, 4);
     };
     ASSERT_TRUE(decide("r", "d", catchScope));
     ASSERT_TRUE(decide("r", "d", catchScope + "_boundary_if_(p[1])"));
@@ -1547,4 +1587,654 @@ TEST(induction_scope, hypothesis_firing_gate_partner_merged_only_at_a_caught_m) 
     ASSERT_FALSE(decide("rec", "6", catchScope));
     ASSERT_FALSE(decide("r", "d", "main"));
     ASSERT_FALSE(decide("d", "r", catchScope));
+}
+
+// A premise's witness is a forced witness of a level below the step block's
+// own; a witness forced in the step block, every other witness kind, an
+// ordinary name and a malformed forced name are not
+// (D-1024).
+TEST(induction_scope, hypothesis_firing_gate_premise_witness_names) {
+    using namespace gl::HypothesisFiringGate;
+    const auto named = [](const char* value, int stepLevel) {
+        return namedByPremise(gl::StrSpan(value, static_cast<int32_t>(std::strlen(value))), stepLevel);
+    };
+    ASSERT_TRUE(named("force_lev_3_0", 4));
+    ASSERT_TRUE(named("force_lev_1_12", 4));
+    ASSERT_TRUE(named("force_lev_0_2", 4));
+    ASSERT_FALSE(named("force_lev_4_0", 4));
+    ASSERT_FALSE(named("force_lev_5_1", 4));
+    ASSERT_FALSE(named("force_lev_3_0", 3));
+    ASSERT_FALSE(named("it_0_lev_3_1", 4));
+    ASSERT_FALSE(named("int_0_lev_3_5", 4));
+    ASSERT_FALSE(named("test_level_3_0", 4));
+    ASSERT_FALSE(named("rec", 4));
+    ASSERT_FALSE(named("7", 4));
+    ASSERT_FALSE(named("force_lev_3", 4));
+    ASSERT_FALSE(named("force_lev_3_0_copy", 4));
+}
+
+// The strong hypothesis of the lemma "1 <= m, oddFree m, even m => 2^n = m"
+// and its multiplication catcher stand at m = the half of m that the premise
+// `even m` forced in the goal block (level 3, the step block at level 4),
+// with or without a catch chain; a witness forced in the step block, an
+// algebra witness and a lemma constant at m are refused. The catcher reads m
+// at the bound's second slot
+// (D-1024).
+TEST(induction_scope, hypothesis_firing_gate_premise_witness_sum_and_product) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string tail = "(>[]!(=[10,u_9])(>[](preorder[u_1,u_4,u_6,10])(>[](oddFree[u_3,u_5,u_7,10])"
+        "(>[](even[u_1,u_5,u_7,10])(existence56[u_1,u_2,u_3,u_4,u_5,u_6,u_7,10]))))))";
+    const std::string sum = "(>[10,11](in3[10,11,u_9,u_4])" + tail;
+    const std::string product = "(>[11,10](in3[11,10,u_9,u_5])" + tail;
+    const std::string sumChain = "(in3[marker1,marker2,u_9,u_4])!(=[marker1,u_9])";
+    const std::string productChain = "(in3[marker1,marker2,u_9,u_5])!(=[marker2,u_9])";
+    const auto decide = [&](bool isProduct, const std::string& m, const std::string& x, const std::string& chain) {
+        const std::string bound = isProduct ? "(in3[" + x + "," + m + ",9,5])" : "(in3[" + m + "," + x + ",9,4])";
+        const std::string p1 = "!(=[" + m + ",9])", p2 = "(preorder[1,4,6," + m + "])",
+                          p3 = "(oddFree[3,5,7," + m + "])", p4 = "(even[1,5,7," + m + "])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p4), gl::StrSpan(bound), gl::StrSpan(p2),
+                                         gl::StrSpan(p1), gl::StrSpan(p3) };
+        const std::string head = "(existence56[1,2,3,4,5,6,7," + m + "])";
+        const std::string& rule = isProduct ? product : sum;
+        return allowed(gl::StrSpan(rule), isProduct, premises, 5, gl::StrSpan(head), gl::StrSpan("main", 4),
+                       gl::StrSpan(chain), false, 4);
+    };
+    ASSERT_TRUE(decide(false, "force_lev_3_0", "7", sumChain));
+    ASSERT_TRUE(decide(false, "force_lev_3_0", "force_lev_3_0", sumChain));
+    ASSERT_TRUE(decide(false, "force_lev_1_0", "7", sumChain));
+    ASSERT_TRUE(decide(false, "force_lev_3_0", "7", std::string()));
+    ASSERT_TRUE(decide(false, "rec", "1", sumChain));
+    ASSERT_FALSE(decide(false, "force_lev_4_0", "7", sumChain));
+    ASSERT_FALSE(decide(false, "it_0_lev_3_1", "7", sumChain));
+    ASSERT_FALSE(decide(false, "7", "force_lev_3_0", sumChain));
+    ASSERT_TRUE(decide(true, "force_lev_3_0", "7", productChain));
+    ASSERT_TRUE(decide(true, "force_lev_3_0", "7", std::string()));
+    ASSERT_FALSE(decide(true, "7", "force_lev_3_0", productChain));
+    ASSERT_FALSE(decide(true, "force_lev_4_2", "7", productChain));
+    ASSERT_FALSE(decide(true, "it_0_lev_3_1", "7", productChain));
+}
+
+// Under a premise's witness a variable typed alone keeps its own value, as
+// under rec: the copy of n or another value is refused. A caught pair whose
+// first name is a premise's witness also stands with that variable at the
+// copy of n, as at every caught m. A partner-merged hypothesis does not stand
+// at a premise's witness; it stands only at a caught pair
+// (D-1024, D-737).
+TEST(induction_scope, hypothesis_firing_gate_premise_witness_typed_alone_and_partner_merged) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string rule =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[9](in[9,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    const std::string chain = "(in3[marker1,marker2,u_10,u_4])!(=[marker1,u_10])(in[9,u_1])(in[marker1,u_1])";
+    const std::string caughtWitness = "main_boundary_is_" + chain + "_force_lev_3_0_d";
+    const auto decide = [&](const std::string& m, const std::string& x, const std::string& partner,
+                            const std::string& scope) {
+        const std::string p0 = "!(=[" + m + ",10])", p1 = "(in3[" + m + "," + x + ",10,4])",
+                          p2 = "(in[" + partner + ",1])", p3 = "(in[" + m + ",1])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
+        const std::string head = "(bezGcd[1,4,5," + partner + "," + m + "])";
+        return allowed(gl::StrSpan(rule), false, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
+                       gl::StrSpan(chain), false, 4);
+    };
+    ASSERT_TRUE(decide("force_lev_3_0", "d", "9", "main"));
+    ASSERT_FALSE(decide("force_lev_3_0", "d", "10_copy", "main"));
+    ASSERT_FALSE(decide("force_lev_3_0", "d", "force_lev_3_1", "main"));
+    ASSERT_FALSE(decide("force_lev_3_0", "d", "rec", "main"));
+    ASSERT_FALSE(decide("force_lev_4_0", "d", "9", "main"));
+    ASSERT_TRUE(decide("force_lev_3_0", "d", "9", caughtWitness));
+    ASSERT_TRUE(decide("force_lev_3_0", "d", "10_copy", caughtWitness));
+    ASSERT_FALSE(decide("force_lev_3_0", "d", "10_copy", caughtWitness.substr(0, caughtWitness.size() - 2)));
+
+    const std::string merged =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[](in[u_10,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,u_10,11])))))";
+    const auto decideMerged = [&](const std::string& m, const std::string& x, const std::string& scope) {
+        const std::string p0 = "!(=[" + m + ",10])", p1 = "(in3[" + m + "," + x + ",10,4])",
+                          p2 = "(in[10,1])", p3 = "(in[" + m + ",1])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
+        const std::string head = "(bezGcd[1,4,5,10," + m + "])";
+        return allowed(gl::StrSpan(merged), false, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
+                       gl::StrSpan(chain), true, 4);
+    };
+    ASSERT_FALSE(decideMerged("force_lev_3_0", "d", "main"));
+    ASSERT_FALSE(decideMerged("force_lev_1_0", "d", "main"));
+    ASSERT_TRUE(decideMerged("force_lev_3_0", "d", caughtWitness));
+}
+
+// An instance of the head of the O3 lemma's strong hypothesis or of its
+// multiplication catcher stands at m = `rec` and at m = a witness a premise
+// forced above the step block (level 4); a witness of the step block's own
+// level, an algebra witness and an ordinary variable name at m do not. The
+// catcher reads m at the bound's second slot, so the sum rule read as a
+// catcher finds no m in its head
+// (D-1025).
+TEST(induction_scope, hypothesis_head_instance_stands_at_rec_and_premise_witnesses) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string tail = "(>[]!(=[10,u_9])(>[](preorder[u_1,u_4,u_6,10])(>[](oddFree[u_3,u_5,u_7,10])"
+        "(>[](even[u_1,u_5,u_7,10])(existence56[u_1,u_2,u_3,u_4,u_5,u_6,u_7,10]))))))";
+    const std::string sum = "(>[10,11](in3[10,11,u_9,u_4])" + tail;
+    const std::string product = "(>[11,10](in3[11,10,u_9,u_5])" + tail;
+    const auto stands = [&](const std::string& rule, bool isProduct, const std::string& m) {
+        const std::string statement = "(existence56[1,2,3,4,5,6,7," + m + "])";
+        return headInstanceStands(gl::StrSpan(rule), isProduct, gl::StrSpan(statement), 4);
+    };
+    ASSERT_TRUE(stands(sum, false, "force_lev_3_0"));
+    ASSERT_TRUE(stands(sum, false, "force_lev_1_2"));
+    ASSERT_TRUE(stands(sum, false, "rec"));
+    ASSERT_TRUE(stands(product, true, "force_lev_3_0"));
+    ASSERT_TRUE(stands(product, true, "rec"));
+    ASSERT_FALSE(stands(sum, false, "force_lev_4_0"));
+    ASSERT_FALSE(stands(sum, false, "it_0_lev_3_1"));
+    ASSERT_FALSE(stands(sum, false, "int_0_lev_3_5"));
+    ASSERT_FALSE(stands(sum, false, "7"));
+    ASSERT_FALSE(stands(sum, false, "9"));
+    ASSERT_FALSE(stands(product, true, "force_lev_4_2"));
+    ASSERT_FALSE(stands(product, true, "it_0_lev_3_1"));
+    ASSERT_FALSE(stands(sum, true, "force_lev_3_0"));
+}
+
+// A statement of another predicate (also one whose name the head's predicate
+// extends), another argument count or another fixed argument, and a negated
+// statement are no instance of the head. A variable typed alone keeps its own
+// value; a variable a relation constrains binds freely; one variable holds one
+// value at every place; a head without m has no instance
+// (D-1025).
+TEST(induction_scope, hypothesis_head_instance_shape_and_variables) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string o3 = "(>[10,11](in3[10,11,u_9,u_4])(>[]!(=[10,u_9])(>[](preorder[u_1,u_4,u_6,10])"
+        "(>[](oddFree[u_3,u_5,u_7,10])(>[](even[u_1,u_5,u_7,10])(existence56[u_1,u_2,u_3,u_4,u_5,u_6,u_7,10]))))))";
+    const auto o3Stands = [&](const char* statement) {
+        return headInstanceStands(gl::StrSpan(o3), false, span(statement), 4);
+    };
+    ASSERT_TRUE(o3Stands("(existence56[1,2,3,4,5,6,7,force_lev_3_0])"));
+    ASSERT_FALSE(o3Stands("(existence57[1,2,3,4,5,6,7,force_lev_3_0])"));
+    ASSERT_FALSE(o3Stands("(existence5[1,2,3,4,5,6,7,force_lev_3_0])"));
+    ASSERT_FALSE(o3Stands("(existence56[1,2,3,4,5,6,force_lev_3_0])"));
+    ASSERT_FALSE(o3Stands("(existence56[1,2,3,4,5,6,7,force_lev_3_0,8])"));
+    ASSERT_FALSE(o3Stands("(existence56[1,2,3,4,5,6,8,force_lev_3_0])"));
+    ASSERT_FALSE(o3Stands("!(existence56[1,2,3,4,5,6,7,force_lev_3_0])"));
+
+    const std::string typed =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[9](in[9,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    const auto typedStands = [&](const char* statement) {
+        return headInstanceStands(gl::StrSpan(typed), false, span(statement), 4);
+    };
+    ASSERT_TRUE(typedStands("(bezGcd[1,4,5,9,force_lev_3_0])"));
+    ASSERT_TRUE(typedStands("(bezGcd[1,4,5,9,rec])"));
+    ASSERT_FALSE(typedStands("(bezGcd[1,4,5,10_copy,force_lev_3_0])"));
+    ASSERT_FALSE(typedStands("(bezGcd[1,4,5,force_lev_3_1,rec])"));
+
+    const std::string related =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[9](p[9,11])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    ASSERT_TRUE(headInstanceStands(gl::StrSpan(related), false, span("(bezGcd[1,4,5,int_0_lev_4_3,force_lev_3_0])"), 4));
+    ASSERT_FALSE(headInstanceStands(gl::StrSpan(related), false, span("(bezGcd[1,4,5,9,it_0_lev_4_1])"), 4));
+
+    const std::string twice = "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(r[u_1,11,11])))";
+    ASSERT_TRUE(headInstanceStands(gl::StrSpan(twice), false, span("(r[1,force_lev_3_0,force_lev_3_0])"), 4));
+    ASSERT_FALSE(headInstanceStands(gl::StrSpan(twice), false, span("(r[1,force_lev_3_0,rec])"), 4));
+
+    const std::string withoutM = "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(q[u_1,12])))";
+    ASSERT_FALSE(headInstanceStands(gl::StrSpan(withoutM), false, span("(q[1,force_lev_3_0])"), 4));
+}
+
+// A strong hypothesis with more than eight premises is read whole
+// (D-1107): the bound, the inequality, nine
+// relation premises and the head are twelve atoms; its head stands at rec
+// and at a premise's witness and not at a witness of the step block's level.
+TEST(induction_scope, hypothesis_head_instance_reads_a_hypothesis_of_twelve_atoms) {
+    using namespace gl::HypothesisFiringGate;
+    std::string tail = "(>[]!(=[10,u_9])";
+    for (int32_t k = 1; k <= 9; ++k) tail += "(>[](rel" + std::to_string(k) + "[u_1,u_2,10])";
+    tail += "(existence56[u_1,u_2,u_3,u_4,u_5,u_6,u_7,10])" + std::string(10, ')') + ")";
+    const std::string rule = "(>[10,11](in3[10,11,u_9,u_4])" + tail;
+    const auto stands = [&](const std::string& m) {
+        const std::string statement = "(existence56[1,2,3,4,5,6,7," + m + "])";
+        return headInstanceStands(gl::StrSpan(rule), false, gl::StrSpan(statement), 4);
+    };
+    ASSERT_TRUE(stands("rec"));
+    ASSERT_TRUE(stands("force_lev_3_0"));
+    ASSERT_FALSE(stands("force_lev_4_0"));
+}
+
+// The statement door forces the split of a strong step block's existence that
+// is an instance of its hypothesis's head at a premise's witness: "6 divides
+// m" (`preorder[N,*,6,m]` = there is p in N with 6 * p = m) at m =
+// `force_lev_3_0` mints the cofactor as a forced witness of the step block's
+// level (4). The same statement at an algebra witness, or in a block that is
+// no strong step block, is split as before and mints no forced witness
+// (D-1025).
+TEST(induction_scope, hypothesis_head_instance_takes_a_forced_split_at_the_door) {
+    gl::tests::ProverFixture ea("FTA");
+    const gl::LogicalEntity* entity = ea.definitions.compiledEntity(span("preorder"));
+    ASSERT_TRUE(entity != nullptr && entity->category == "existence");
+    const gl::StrSpan mainScope("main", 4);
+    const char* rule = "(>[10,11](in3[10,11,u_9,u_4])(>[]!(=[10,u_9])(preorder[u_1,u_5,u_6,10])))";
+    const gl::TransientOrigin origin{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    int levels[1] = {4};
+    const auto deposit = [&](gl::Memory& block, bool strong, const std::string& statement) {
+        block.level = 4;
+        block.nameMap.encode(mainScope);
+        block.strongStepBlock = strong;
+        block.recursionAuxyImplId = block.ruleInterner.encode(rule);
+        ea.statementMemory.addExprToMemoryBlock(gl::StrSpan(statement), block, 0, 1, levels, 1, origin,
+            -1, -1, mainScope, false);
+    };
+    // Whether a statement typing a forced witness of level 4 is known at main.
+    const auto forcedWitnessAtMain = [](gl::Memory& block) {
+        for (gl::NameId id = 1; id <= block.nameMap.nameCount(); ++id) {
+            const std::string name = block.nameMap.decode(id);
+            if (name.rfind("(in[force_lev_4_", 0) == 0
+                && gl::lookupStatementFlags(block.intKnownStatements, block.nameMap,
+                    gl::StrSpan(name), gl::StrSpan("main", 4)) != nullptr)
+                return true;
+        }
+        return false;
+    };
+    gl::Memory atPremiseWitness;
+    deposit(atPremiseWitness, true, "(preorder[1,5,6,force_lev_3_0])");
+    ASSERT_TRUE(forcedWitnessAtMain(atPremiseWitness));
+    gl::Memory atAlgebraWitness;
+    deposit(atAlgebraWitness, true, "(preorder[1,5,6,it_0_lev_4_1])");
+    ASSERT_FALSE(forcedWitnessAtMain(atAlgebraWitness));
+    gl::Memory plainBlock;
+    deposit(plainBlock, false, "(preorder[1,5,6,force_lev_3_0])");
+    ASSERT_FALSE(forcedWitnessAtMain(plainBlock));
+}
+
+// Targeted existence replays (`replayKinds != 0`) must return to the
+// non-forced path even when the expression matches the strong hypothesis head
+// at a premise's witness: algebra-only replays must not enter
+// `disintegrateExpr2NoDrain(..., forceDeep=true)` (which asserts `replayKinds == 0 || (replayKinds & 2) != 0`),
+// and integration replays must retain their integration-trial and receipt path.
+TEST(induction_scope, hypothesis_head_instance_does_not_force_existence_replays) {
+    gl::tests::ProverFixture ea("FTA");
+    const gl::LogicalEntity* entity = ea.definitions.compiledEntity(span("preorder"));
+    ASSERT_TRUE(entity != nullptr && entity->category == "existence");
+    const gl::StrSpan mainScope("main", 4);
+    const char* rule = "(>[10,11](in3[10,11,u_9,u_4])(>[]!(=[10,u_9])(preorder[u_1,u_5,u_6,10])))";
+    const gl::TransientOrigin origin{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+    int levels[1] = {4};
+    const std::string statement = "(preorder[1,5,6,force_lev_3_0])";
+    const auto deposit = [&](gl::Memory& block, int status, int32_t replayKinds,
+                             int32_t replayIntegrationDepth) {
+        block.level = 4;
+        block.nameMap.encode(mainScope);
+        block.strongStepBlock = true;
+        block.recursionAuxyImplId = block.ruleInterner.encode(rule);
+        ea.statementMemory.addExprToMemoryBlock(gl::StrSpan(statement), block, 0, status, levels, 1, origin,
+            -1, -1, mainScope, false, false, nullptr, false, nullptr, replayKinds, replayIntegrationDepth);
+    };
+    const auto forcedWitnessAtMain = [](gl::Memory& block) {
+        for (gl::NameId id = 1; id <= block.nameMap.nameCount(); ++id) {
+            const std::string name = block.nameMap.decode(id);
+            if (name.rfind("(in[force_lev_4_", 0) == 0
+                && gl::lookupStatementFlags(block.intKnownStatements, block.nameMap,
+                    gl::StrSpan(name), gl::StrSpan("main", 4)) != nullptr)
+                return true;
+        }
+        return false;
+    };
+    gl::Memory algebraReplay;
+    deposit(algebraReplay, 1, 1, 0);
+    ASSERT_FALSE(forcedWitnessAtMain(algebraReplay));
+    gl::Memory inheritedAlgebraReplay;
+    deposit(inheritedAlgebraReplay, 5, 9, 0);
+    ASSERT_FALSE(forcedWitnessAtMain(inheritedAlgebraReplay));
+    gl::Memory integrationReplay;
+    deposit(integrationReplay, 1, 2, 0);
+    ASSERT_FALSE(forcedWitnessAtMain(integrationReplay));
+    gl::Memory combinedReplay;
+    deposit(combinedReplay, 1, 3, 0);
+    ASSERT_FALSE(forcedWitnessAtMain(combinedReplay));
+    gl::Memory freshArrival;
+    deposit(freshArrival, 1, 0, -1);
+    ASSERT_TRUE(forcedWitnessAtMain(freshArrival));
+}
+
+TEST(induction_scope, positive_contradiction_scopes_respect_if_fence_and_negated_predicates) {
+    auto sp = [](const char* s) { return gl::StrSpan(s, static_cast<int32_t>(std::strlen(s))); };
+    ASSERT_TRUE(gl::ScopeSyntax::isNegatedContradictionScopePayload(sp("contradiction_!(p[1])")));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScopePayload(sp("contradiction_(p[1])")));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScopePayload(sp("contradiction_!(")));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScopePayload(sp("contradiction_!()")));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScopePayload(sp("contradiction_xyz")));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScopePayload(sp("if_(in[9,1])")));
+
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(std::string("main"));
+    const gl::NameId fired = nm.encodePush(root, std::string("if_(in[9,1])"));
+    const gl::NameId firedTwo = nm.encodePush(root, std::string("if_(in[8,1])"));
+    const gl::NameId posContra = nm.encodePush(root, std::string("contradiction_(p[1])"));
+    const gl::NameId belowPosContra = nm.encodePush(posContra, std::string("(implication1[a])"));
+    const gl::NameId posIfA = nm.encodePush(posContra, std::string("if_(in[7,1])"));
+    const gl::NameId posIfB = nm.encodePush(posContra, std::string("if_(in[6,1])"));
+    const gl::NameId posUnderIf = nm.encodePush(fired, std::string("contradiction_(p[1])"));
+    const gl::NameId negContra = nm.encodePush(root, std::string("contradiction_!(p[1])"));
+    const gl::NameId belowNegContra = nm.encodePush(negContra, std::string("(implication2[b])"));
+    const gl::NameId posUnderNeg = nm.encodePush(negContra, std::string("contradiction_(p[1])"));
+    const gl::NameId negUnderPos = nm.encodePush(posContra, std::string("contradiction_!(q[1])"));
+    const gl::NameId negIfA = nm.encodePush(negContra, std::string("if_(in[5,1])"));
+    const gl::NameId negIfB = nm.encodePush(negContra, std::string("if_(in[4,1])"));
+
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScope(nm, root));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScope(nm, fired));
+    ASSERT_FALSE(gl::ScopeSyntax::isNegatedContradictionScope(nm, posContra));
+    ASSERT_TRUE(gl::ScopeSyntax::isNegatedContradictionScope(nm, negContra));
+    ASSERT_TRUE(gl::ScopeSyntax::isNegatedContradictionScope(nm, negUnderPos));
+
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, root, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, negContra, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, belowNegContra, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, posContra, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, belowPosContra, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, posUnderIf, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, negUnderPos, 0));
+
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, posContra, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, belowPosContra, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, posIfA, fired, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, posUnderIf, fired, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, posUnderNeg, fired, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, negUnderPos, fired, 0));
+
+    const auto join = [&nm](gl::NameId a, gl::NameId b) {
+        gl::NameId out = 0;
+        const bool joined = gl::ScopeSyntax::joinFactScopes(nm, a, b, out, 0);
+        return joined ? out : gl::NameId(-1);
+    };
+    ASSERT_EQ(join(posContra, fired), gl::NameId(-1));
+    ASSERT_EQ(join(belowPosContra, firedTwo), gl::NameId(-1));
+    ASSERT_EQ(join(posIfA, posIfB), gl::NameId(-1));
+    ASSERT_EQ(join(posUnderIf, fired), posUnderIf);
+    ASSERT_EQ(join(posUnderNeg, fired), posUnderNeg);
+    ASSERT_EQ(join(negUnderPos, fired), negUnderPos);
+    ASSERT_EQ(join(negIfA, negIfB), negContra);
+}
+
+// The block's step-head scope (`Memory::stepHeadContradictionScope`, the
+// step-head reductio's `contradiction_(<head>)`) is a positive-product
+// contradiction scope that is not guarded: the hypothesis fires at it and its
+// head lands in an `_if_` scope under it, so it lifts the `_if_` fence like a
+// negated contradiction scope and none of the guards of D-983, D-990 and D-991
+// holds at or below it. Every other positive-product scope, a goal near-miss
+// scope below the step-head scope included, stays guarded. A zero step-head
+// scope gives the answers of a block without one
+// (D-1023).
+TEST(induction_scope, step_head_scope_is_unguarded_and_lifts_the_if_fence) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(std::string("main"));
+    const gl::NameId fired = nm.encodePush(root, std::string("if_(in[9,1])"));
+    const gl::NameId stepHead = nm.encodePush(root, std::string("contradiction_(s[1])"));
+    const gl::NameId belowStep = nm.encodePush(stepHead, std::string("(implication1[a])"));
+    const gl::NameId stepIfA = nm.encodePush(stepHead, std::string("if_(in[7,1])"));
+    const gl::NameId stepIfB = nm.encodePush(stepHead, std::string("if_(in[6,1])"));
+    const gl::NameId nearMiss = nm.encodePush(stepHead, std::string("contradiction_(p[1])"));
+    const gl::NameId nearMissIfA = nm.encodePush(nearMiss, std::string("if_(in[5,1])"));
+    const gl::NameId nearMissIfB = nm.encodePush(nearMiss, std::string("if_(in[4,1])"));
+    const gl::NameId otherPos = nm.encodePush(root, std::string("contradiction_(q[1])"));
+    const gl::NameId belowOtherPos = nm.encodePush(otherPos, std::string("(implication2[b])"));
+    const gl::NameId otherIfA = nm.encodePush(otherPos, std::string("if_(in[3,1])"));
+    const gl::NameId otherIfB = nm.encodePush(otherPos, std::string("if_(in[2,1])"));
+    const gl::NameId negContra = nm.encodePush(root, std::string("contradiction_!(r[1])"));
+
+    // 1. Guarded: every positive-product scope except the step-head scope.
+    ASSERT_FALSE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, stepHead, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, stepHead, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, otherPos, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, nearMiss, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, negContra, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, root, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::isGuardedPositiveContradictionScope(nm, belowStep, stepHead));
+
+    // 2. At or below a guarded scope: not the step-head scope and its plain
+    //    children; still a goal near-miss scope below it and the other scope.
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, stepHead, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, belowStep, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, stepIfA, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, nearMiss, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, nearMissIfA, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, otherPos, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, belowOtherPos, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, stepHead, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowPositiveContradictionScope(nm, belowStep, 0));
+
+    // 3. Induction scopes: open at the step-head scope, not in its `_if_`
+    //    scopes (D-723) and not at the guarded scopes.
+    ASSERT_FALSE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, stepHead, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, belowStep, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, stepIfA, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, nearMiss, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, otherPos, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, stepHead, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, belowStep, 0));
+
+    // 4. Guarded scope between a firing scope and its owner.
+    ASSERT_FALSE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, stepHead, root, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, belowStep, root, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, nearMiss, root, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, nearMiss, nearMiss, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, belowOtherPos, root, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, stepHead, root, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::hasPositiveContradictionBelow(nm, belowStep, root, 0));
+
+    // 5. The `_if_` fence: the step-head scope lifts it for itself and the
+    //    scopes below it; the other positive scope and the near-miss scope's
+    //    own `_if_` children stay fenced.
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, stepHead, stepIfA, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, belowStep, stepIfA, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, stepIfB, stepIfA, stepHead));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, stepHead, fired, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, stepIfA, belowStep, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, root, stepIfA, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, nearMissIfA, nearMissIfB, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, otherPos, fired, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, otherIfA, otherIfB, stepHead));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, stepHead, stepIfA, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, stepIfB, stepIfA, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, stepHead, fired, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, negContra, fired, stepHead));
+
+    const auto join = [&nm](gl::NameId a, gl::NameId b, gl::NameId stepHeadScope) {
+        gl::NameId out = 0;
+        const bool joined = gl::ScopeSyntax::joinFactScopes(nm, a, b, out, stepHeadScope);
+        return joined ? out : gl::NameId(-1);
+    };
+    ASSERT_EQ(join(stepIfA, stepIfB, stepHead), stepHead);
+    ASSERT_EQ(join(stepHead, fired, stepHead), stepHead);
+    ASSERT_EQ(join(belowStep, stepIfA, stepHead), belowStep);
+    ASSERT_EQ(join(nearMissIfA, nearMissIfB, stepHead), gl::NameId(-1));
+    ASSERT_EQ(join(otherIfA, otherIfB, stepHead), gl::NameId(-1));
+    ASSERT_EQ(join(otherPos, fired, stepHead), gl::NameId(-1));
+    ASSERT_EQ(join(stepIfA, stepIfB, 0), gl::NameId(-1));
+    ASSERT_EQ(join(stepHead, fired, 0), gl::NameId(-1));
+    ASSERT_EQ(join(belowStep, stepIfA, 0), gl::NameId(-1));
+}
+
+// Positive-product contradiction scopes (`contradiction_(...)`) forbid opening
+// induction scopes, advancing induction-hypothesis chains, and catching strong
+// induction demands at or below them, matching `_if_` scopes via
+// `ScopeSyntax::inductionScopeForbiddenAt` (while negated contradiction scopes
+// `contradiction_!(...)` remain open; D-991).
+TEST(induction_scope, positive_contradiction_scopes_forbid_induction_scopes_and_chains) {
+    gl::tests::ProverFixture ana(std::string("FTA"));
+    gl::Memory& mb = ana.body;
+    const gl::StrSpan mainScope("main", 4);
+    ASSERT_TRUE(ana.admissionMemory.updateAdmissionMapIntegrationDouble(mb,
+        span("(in3[11,12,u_10,u_4])"), mainScope, gl::InductionDemand::sum));
+    ASSERT_TRUE(ana.admissionMemory.updateAdmissionMapIntegrationDouble(mb,
+        span("(in3[12,11,u_10,u_5])"), mainScope, gl::InductionDemand::product));
+    ASSERT_TRUE(mb.inductionDoubleKey != 0 && mb.inductionProductKey != 0);
+
+    gl::ScratchArena& arena = stringArena();
+    gl::ScratchScope frame(arena);
+    const gl::StrSpan sumChain[2] = { span("(in3[11,12,u_10,u_4])"), span("!(=[11,u_10])") };
+    const gl::StrSpan productChain[2] = { span("(in3[12,11,u_10,u_5])"), span("!(=[11,u_10])") };
+    const gl::ScratchString sumMarked = gl::ScopeSyntax::inductionDoubleChainScratch(arena, sumChain, 2);
+    const gl::ScratchString productMarked = gl::ScopeSyntax::inductionDoubleChainScratch(arena, productChain, 2);
+    mb.inductionDoubleChainId = mb.nameMap.encode(gl::StrSpan(sumMarked));
+    mb.inductionProductChainId = mb.nameMap.encode(gl::StrSpan(productMarked));
+
+    mb.strongStepBlock = true;
+    mb.inductionVariableDigits[0] = 10;
+    mb.inductionVariableDigits[1] = 1;
+    mb.inductionVariableDigits[2] = 4;
+    mb.inductionVariableDigitCount = 3;
+    mb.inductionParameterDigitCount = 0;
+
+    gl::NameMap& nm = mb.nameMap;
+    const gl::NameId root = nm.encode(mainScope);
+    const gl::NameId ifScope = nm.encodePush(root, span("if_(in[9,1])_shot_(p[1])"));
+    const gl::NameId childUnderIf = nm.encodePush(ifScope, span("(implication1[a])"));
+    const gl::NameId negContra = nm.encodePush(root, span("contradiction_!(p[1])"));
+    const gl::NameId childUnderNeg = nm.encodePush(negContra, span("(implication2[b])"));
+    const gl::NameId posContra = nm.encodePush(root, span("contradiction_(primeseq[1,4,5,6,7,int_0_lev_2_14])"));
+    const gl::NameId childUnderPos = nm.encodePush(posContra, span("(implication3[c])"));
+    const gl::NameId posUnderNeg = nm.encodePush(negContra, span("contradiction_(q[1])"));
+
+    // 1. ScopeSyntax::inductionScopeForbiddenAt truth table.
+    ASSERT_FALSE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, root, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, ifScope, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, childUnderIf, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, negContra, 0));
+    ASSERT_FALSE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, childUnderNeg, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, posContra, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, childUnderPos, 0));
+    ASSERT_TRUE(gl::ScopeSyntax::inductionScopeForbiddenAt(nm, posUnderNeg, 0));
+
+    // 2. AdmissionMemory::originalInductionGates refuses strongDemands under contradiction_(...).
+    const gl::StrSpan strongOrig = span("(in3[10,1,9,4])");
+    ASSERT_TRUE(ana.admissionMemory.originalInductionGates(mb, strongOrig, root).strongDemands);
+    ASSERT_TRUE(ana.admissionMemory.originalInductionGates(mb, strongOrig, negContra).strongDemands);
+    ASSERT_FALSE(ana.admissionMemory.originalInductionGates(mb, strongOrig, ifScope).strongDemands);
+    ASSERT_FALSE(ana.admissionMemory.originalInductionGates(mb, strongOrig, posContra).strongDemands);
+    ASSERT_FALSE(ana.admissionMemory.originalInductionGates(mb, strongOrig, childUnderPos).strongDemands);
+
+    // 3. isAdmittedIntegrationDouble and doubleMarkerKeyCanCatch refuse induction demands
+    //    at/below contradiction_(...), while remaining open at main and contradiction_!(...).
+    const gl::StrSpan factor = span("(in3[p,marker,10,5])");
+    const gl::StrSpan summand = span("(in3[r,marker,10,4])");
+    const std::string negName = nm.decode(negContra);
+    const std::string posName = nm.decode(posContra);
+    const std::string childPosName = nm.decode(childUnderPos);
+
+    ASSERT_TRUE(ana.admissionMemory.isAdmittedIntegrationDouble(mb, factor, mainScope));
+    ASSERT_TRUE(ana.admissionMemory.isAdmittedIntegrationDouble(mb, factor, gl::StrSpan(negName)));
+    ASSERT_FALSE(ana.admissionMemory.isAdmittedIntegrationDouble(mb, factor, gl::StrSpan(posName)));
+    ASSERT_FALSE(ana.admissionMemory.isAdmittedIntegrationDouble(mb, factor, gl::StrSpan(childPosName)));
+    ASSERT_FALSE(ana.admissionMemory.isAdmittedIntegrationDouble(mb, summand, gl::StrSpan(posName)));
+    ASSERT_FALSE(ana.admissionMemory.isAdmittedIntegrationDouble(mb, summand, gl::StrSpan(childPosName)));
+
+    ASSERT_TRUE(gl::AdmissionMemory::doubleMarkerKeyCanCatch(mb, factor, root));
+    ASSERT_TRUE(gl::AdmissionMemory::doubleMarkerKeyCanCatch(mb, factor, negContra));
+    ASSERT_FALSE(gl::AdmissionMemory::doubleMarkerKeyCanCatch(mb, factor, posContra));
+    ASSERT_FALSE(gl::AdmissionMemory::doubleMarkerKeyCanCatch(mb, factor, childUnderPos));
+    ASSERT_FALSE(gl::AdmissionMemory::doubleMarkerKeyCanCatch(mb, summand, posContra));
+}
+
+// Companion D-532 reductio scopes (`contradiction_!(implication<digits>...)`)
+// are contained (D-1161): all five
+// `ScopeSyntax` helpers classify them accurately, they mint no witnesses and
+// forbid induction scopes/chains even when `stepHeadScope == 0`, and they do
+// not lift ancestor `_if_` fences themselves while still inheriting fence
+// lifting from an enclosing genuine `contradiction_!(preorder[...])` scope.
+TEST(induction_scope, numbered_implication_reductio_containment_matrix) {
+    using gl::ScopeSyntax;
+    ASSERT_TRUE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(implication6141[1,5,it_0_lev_2_30,6])")));
+    ASSERT_TRUE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(implication0[a])")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(preorder[1,4,11,9])")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_(implication6141[1,5,it_0_lev_2_30,6])")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(implicationFoo[1])")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(implication6141foo[1])")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(implication6141)")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("contradiction_!(implication")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(
+        span("(implication6141[1,5,it_0_lev_2_30,6])")));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScopePayload(span("")));
+
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(span("main"));
+    const gl::NameId mainIf = nm.encodePush(root, span("if_(in[9,1])"));
+    const gl::NameId implReductio = nm.encodePush(root, span("contradiction_!(implication6141[1,5,2,6])"));
+    const gl::NameId implChild = nm.encodePush(implReductio, span("(implication7000[1])"));
+    const gl::NameId implIfA = nm.encodePush(implReductio, span("if_(in[7,1])"));
+    const gl::NameId implIfB = nm.encodePush(implReductio, span("if_(in[6,1])"));
+    const gl::NameId genuineContra = nm.encodePush(root, span("contradiction_!(preorder[1,4,11,9])"));
+    const gl::NameId nestedImpl = nm.encodePush(genuineContra, span("contradiction_!(implication89[1,2])"));
+    const gl::NameId nestedImplIfA = nm.encodePush(nestedImpl, span("if_(in[5,1])"));
+    const gl::NameId nestedImplIfB = nm.encodePush(nestedImpl, span("if_(in[4,1])"));
+    const gl::NameId genuineIfA = nm.encodePush(genuineContra, span("if_(in[3,1])"));
+    const gl::NameId genuineIfB = nm.encodePush(genuineContra, span("if_(in[2,1])"));
+
+    // 1. Direct and descendant classifiers.
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScope(nm, root));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScope(nm, genuineContra));
+    ASSERT_FALSE(ScopeSyntax::isNumberedImplicationContradictionScope(nm, implChild));
+    ASSERT_TRUE(ScopeSyntax::isNumberedImplicationContradictionScope(nm, implReductio));
+    ASSERT_TRUE(ScopeSyntax::isNumberedImplicationContradictionScope(nm, nestedImpl));
+
+    ASSERT_FALSE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, root));
+    ASSERT_FALSE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, genuineContra));
+    ASSERT_TRUE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, implReductio));
+    ASSERT_TRUE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, implChild));
+    ASSERT_TRUE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, implIfA));
+    ASSERT_TRUE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, nestedImpl));
+    ASSERT_TRUE(ScopeSyntax::atOrBelowNumberedImplicationContradictionScope(nm, nestedImplIfA));
+
+    // 2. Path check between firing scope and owner scope.
+    ASSERT_FALSE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, root, root));
+    ASSERT_FALSE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, genuineContra, root));
+    ASSERT_FALSE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, implReductio, implReductio));
+    ASSERT_FALSE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, implChild, implReductio));
+    ASSERT_TRUE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, implReductio, root));
+    ASSERT_TRUE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, implChild, root));
+    ASSERT_TRUE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, nestedImpl, genuineContra));
+    ASSERT_TRUE(ScopeSyntax::hasNumberedImplicationContradictionBelow(nm, nestedImplIfA, root));
+
+    // 3. Fence-lifting classification and visibility/joins.
+    ASSERT_FALSE(ScopeSyntax::isFenceLiftingNegatedContradictionScope(nm, root));
+    ASSERT_FALSE(ScopeSyntax::isFenceLiftingNegatedContradictionScope(nm, implReductio));
+    ASSERT_FALSE(ScopeSyntax::isFenceLiftingNegatedContradictionScope(nm, nestedImpl));
+    ASSERT_TRUE(ScopeSyntax::isFenceLiftingNegatedContradictionScope(nm, genuineContra));
+
+    ASSERT_FALSE(ScopeSyntax::contradictionViewSees(nm, implReductio, mainIf, 0));
+    ASSERT_FALSE(ScopeSyntax::contradictionViewSees(nm, implChild, mainIf, 0));
+    ASSERT_FALSE(ScopeSyntax::contradictionViewSees(nm, implIfA, implIfB, 0));
+    ASSERT_TRUE(ScopeSyntax::contradictionViewSees(nm, genuineContra, mainIf, 0));
+    ASSERT_TRUE(ScopeSyntax::contradictionViewSees(nm, nestedImpl, mainIf, 0));
+    ASSERT_TRUE(ScopeSyntax::contradictionViewSees(nm, nestedImpl, genuineIfA, 0));
+    ASSERT_FALSE(ScopeSyntax::contradictionViewSees(nm, nestedImplIfA, nestedImplIfB, 0));
+
+    const auto join = [&nm](gl::NameId a, gl::NameId b) {
+        gl::NameId out = 0;
+        return ScopeSyntax::joinFactScopes(nm, a, b, out, 0) ? out : gl::NameId(-1);
+    };
+    ASSERT_EQ(join(implReductio, mainIf), gl::NameId(-1));
+    ASSERT_EQ(join(implIfA, implIfB), gl::NameId(-1));
+    ASSERT_EQ(join(nestedImplIfA, nestedImplIfB), gl::NameId(-1));
+    ASSERT_EQ(join(genuineIfA, genuineIfB), genuineContra);
+    ASSERT_EQ(join(nestedImpl, mainIf), nestedImpl);
+    ASSERT_EQ(join(nestedImpl, genuineIfA), nestedImpl);
+
+    // 4. Witness minting and induction scopes forbidden with stepHeadScope == 0.
+    ASSERT_FALSE(ScopeSyntax::mintsNoWitness(nm, root, 0));
+    ASSERT_FALSE(ScopeSyntax::mintsNoWitness(nm, genuineContra, 0));
+    ASSERT_TRUE(ScopeSyntax::mintsNoWitness(nm, implReductio, 0));
+    ASSERT_TRUE(ScopeSyntax::mintsNoWitness(nm, implChild, 0));
+    ASSERT_TRUE(ScopeSyntax::mintsNoWitness(nm, nestedImpl, 0));
+
+    ASSERT_FALSE(ScopeSyntax::inductionScopeForbiddenAt(nm, root, 0));
+    ASSERT_FALSE(ScopeSyntax::inductionScopeForbiddenAt(nm, genuineContra, 0));
+    ASSERT_TRUE(ScopeSyntax::inductionScopeForbiddenAt(nm, implReductio, 0));
+    ASSERT_TRUE(ScopeSyntax::inductionScopeForbiddenAt(nm, implChild, 0));
+    ASSERT_TRUE(ScopeSyntax::inductionScopeForbiddenAt(nm, nestedImpl, 0));
 }

@@ -382,6 +382,9 @@ namespace gl {
             lb.existenceLookups.clear();
             lb.orImplicationMatches.clear();
             lb.contradictionFacts.clear();
+            lb.ownJoinRuleIndex.clear();
+            lb.processedOrLookup.clear();
+            lb.clearDerivedIntakeAndContraCaches();
             const auto loadStart = std::chrono::steady_clock::now();
             int64_t totalPayloadBytes = 0;
 
@@ -597,12 +600,61 @@ namespace gl {
             /// @param ordinal  The LB's deload ordinal (header field).
             /// @param writeRel The positioned byte sink.
             /// @return The payload byte count written (page + byte-bump bytes).
+            // Thread-local write-coalescing buffer for raw image emission:
+            // `LbArena::emitRawImage` walks live pages in ascending virtual-ID
+            // order and only coalesces physically-adjacent runs, so a
+            // fragmented arena otherwise issues one `WriteFile` syscall per
+            // 2 KiB page. Buffering sequential chunks up to 1 MiB collapses
+            // millions of scattered small writes into sequential transfers
+            // without changing a single byte of the v4 image format.
+            constexpr int64_t kRawWriteBufferBytes = 1LL << 20;
+
             template <typename WriteRel>
             int64_t emitRawImageStream(const LbMemory& lb,
                                        const std::string& chain,
                                        int64_t ordinal, WriteRel&& writeRel) {
                 const LbArena::RawShape shape = lb.manager.rawShape();
                 const RawHeaderLayout L = computeRawHeaderLayout(shape, chain);
+
+                thread_local std::vector<char> writeBuf;
+                if (writeBuf.empty())
+                    writeBuf.resize(
+                        static_cast<std::size_t>(kRawWriteBufferBytes));
+                int64_t bufStart = 0;
+                int64_t bufLen = 0;
+                const auto flush = [&]() {
+                    if (bufLen > 0) {
+                        writeRel(bufStart, writeBuf.data(), bufLen);
+                        bufLen = 0;
+                    }
+                };
+                const auto bufferedWrite = [&](int64_t offset, const void* data,
+                                               int64_t len) {
+                    if (len == 0) return;
+                    assert(len > 0
+                        && "emitRawImageStream write length must be positive");
+                    assert((bufLen == 0 || offset == bufStart + bufLen)
+                        && "emitRawImageStream writes must stay contiguous");
+                    const char* src = static_cast<const char*>(data);
+                    int64_t cur = offset;
+                    int64_t rem = len;
+                    while (rem > 0) {
+                        if (bufLen == 0 && rem >= kRawWriteBufferBytes) {
+                            writeRel(cur, src, rem);
+                            return;
+                        }
+                        if (bufLen == 0) bufStart = cur;
+                        const int64_t room = kRawWriteBufferBytes - bufLen;
+                        const int64_t take = rem < room ? rem : room;
+                        std::memcpy(writeBuf.data() + bufLen, src,
+                                    static_cast<std::size_t>(take));
+                        bufLen += take;
+                        cur += take;
+                        src += take;
+                        rem -= take;
+                        if (bufLen == kRawWriteBufferBytes) flush();
+                    }
+                };
 
                 char prefix[kRawHeaderPrefixBytes];
                 std::size_t hn = 0;
@@ -642,10 +694,10 @@ namespace gl {
                        "kRawHeaderPrefixBytes");
 
                 int64_t rel = 0;
-                writeRel(rel, prefix, kRawHeaderPrefixBytes);
+                bufferedWrite(rel, prefix, kRawHeaderPrefixBytes);
                 rel += kRawHeaderPrefixBytes;
-                writeRel(rel, chain.data(),
-                         static_cast<int64_t>(L.chainLen));
+                bufferedWrite(rel, chain.data(),
+                              static_cast<int64_t>(L.chainLen));
                 rel += L.chainLen;
                 {
                     unsigned char chunk[kRawHeaderAlignBytes];
@@ -657,7 +709,7 @@ namespace gl {
                                 ? shape.vidCount - startVid : vidsPerChunk;
                         lb.manager.fillLiveBitmapRange(chunk, startVid, vidSpan);
                         const int64_t nb = (vidSpan + 7) / 8;
-                        writeRel(rel, chunk, nb);
+                        bufferedWrite(rel, chunk, nb);
                         rel += nb;
                     }
                 }
@@ -667,7 +719,7 @@ namespace gl {
                     while (pad > 0) {
                         const int64_t take = pad < kRawHeaderAlignBytes
                             ? pad : kRawHeaderAlignBytes;
-                        writeRel(rel, zeros, take);
+                        bufferedWrite(rel, zeros, take);
                         rel += take;
                         pad -= take;
                     }
@@ -678,10 +730,11 @@ namespace gl {
                 int64_t payloadBytes = 0;
                 lb.manager.emitRawImage(
                     [&](const char* data, int64_t len) {
-                        writeRel(rel, data, len);
+                        bufferedWrite(rel, data, len);
                         rel += len;
                         payloadBytes += len;
                     });
+                flush();
                 return payloadBytes;
             }
 

@@ -863,17 +863,23 @@ TEST(theorem_usage_graph, subproof_premise_elements_are_the_closed_opening_s_ass
     seedUnusedPremiseSubproof(mb);
 
     using F = gl::tests::ProofReconstructorFixture;
+    std::string closedTemplate;
     const std::vector<gl::ExpressionWithValidity> premises =
-        F::subproofPremiseElements(mb, gl::ExpressionWithValidity("(G)", kSubproof));
+        F::subproofPremiseElements(mb, gl::ExpressionWithValidity("(G)", kSubproof), &closedTemplate);
+    ASSERT_EQ(closedTemplate, kClosedTemplate);
     ASSERT_EQ(premises.size(), 2u);
     ASSERT_TRUE(premises[0] == gl::ExpressionWithValidity("(P1)", kSubproof));
     ASSERT_TRUE(premises[1] == gl::ExpressionWithValidity("(P2)", kSubproof));
+    std::string firstTemplate;
     const std::vector<gl::ExpressionWithValidity> first =
-        F::subproofPremiseElements(mb, gl::ExpressionWithValidity("(H)", kSubproof));
+        F::subproofPremiseElements(mb, gl::ExpressionWithValidity("(H)", kSubproof), &firstTemplate);
+    ASSERT_EQ(firstTemplate, kFirstTemplate);
     ASSERT_EQ(first.size(), 1u);
     ASSERT_TRUE(first[0] == gl::ExpressionWithValidity("(Q1)", kSubproof));
+    std::string otherTemplate;
     const std::vector<gl::ExpressionWithValidity> other =
-        F::subproofPremiseElements(mb, gl::ExpressionWithValidity("(G)", kOtherSubproof));
+        F::subproofPremiseElements(mb, gl::ExpressionWithValidity("(G)", kOtherSubproof), &otherTemplate);
+    ASSERT_EQ(otherTemplate, kClosedTemplate);
     ASSERT_EQ(other.size(), 1u);
     ASSERT_TRUE(other[0] == gl::ExpressionWithValidity("(P3)", kOtherSubproof));
 }
@@ -915,6 +921,137 @@ TEST(theorem_usage_graph, closed_subproof_is_written_with_its_premise_elements) 
     F::emitSettled(goalOnly, G, goalRows, goalCovered);
     ASSERT_EQ(goalRows.size(), 2u);
     ASSERT_FALSE(hasRow(goalRows, "(P1)", "premise element", kClosedTemplate));
+}
+
+// When a subproof scope holds both an unclosed opening (`kFirstTemplate`,
+// premise `(Q1)`) and a closed opening (`kClosedTemplate`, premise `(P1)`),
+// `settle` locks onto the first closing opening's template and excludes
+// `premise element` lines from any other opening at that scope: covering
+// indirect derivations (`(M)` citing `(Q1)` first and `(P1)` second), shared
+// premise statements carrying both openings' `premise element` records, dual
+// `validity name` records for the same scope, and the negative unclosed case.
+TEST(theorem_usage_graph, closed_subproof_settle_ignores_unclosed_opening_premises) {
+    using F = gl::tests::ProofReconstructorFixture;
+    // Subtest A: indirect derivation chain where Record 0 uses `(Q1)` (unclosed)
+    // and Record 1 uses `(P1)` (closed).
+    {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        const int64_t kFirst = gl::mintOriginKey(mb.originInterner, kFirstTemplate, "main");
+        const int64_t kClosed = gl::mintOriginKey(mb.originInterner, kClosedTemplate, "main");
+        const int64_t kQ1 = gl::mintOriginKey(mb.originInterner, "(Q1)", kSubproof);
+        const int64_t kP1 = gl::mintOriginKey(mb.originInterner, "(P1)", kSubproof);
+        const int64_t kM = gl::mintOriginKey(mb.originInterner, "(M)", kSubproof);
+        const int64_t kG = gl::mintOriginKey(mb.originInterner, "(G)", kSubproof);
+        recordRun(mb, "(Q1)", kSubproof, { gl::IdOrigin(gl::OriginTag::premiseElement, {kFirst}) });
+        recordRun(mb, "(P1)", kSubproof, { gl::IdOrigin(gl::OriginTag::premiseElement, {kClosed}) });
+        recordRun(mb, "(M)", kSubproof, {
+            gl::IdOrigin(gl::OriginTag::implication, {kQ1}),
+            gl::IdOrigin(gl::OriginTag::implication, {kP1})
+        });
+        recordRun(mb, "(G)", kSubproof, { gl::IdOrigin(gl::OriginTag::implication, {kM}) });
+        recordRun(mb, "(C)", "main", { gl::IdOrigin(gl::OriginTag::validityName, {kG}) });
+
+        const gl::ExpressionWithValidity C("(C)", "main");
+        const auto settled = F::settle(ana.proofReconstructor, mb, C, false);
+        ASSERT_GE(F::round(settled, C), 0);
+
+        std::vector<std::vector<std::string>> rows;
+        std::set<gl::ExpressionWithValidity> covered{ C };
+        F::emitSettled(settled, C, rows, covered);
+        ASSERT_TRUE(hasRow(rows, "(P1)", "premise element", kClosedTemplate));
+        ASSERT_TRUE(hasRow(rows, "(M)", "implication", "(P1)"));
+        ASSERT_FALSE(hasRow(rows, "(Q1)", "premise element", kFirstTemplate));
+        ASSERT_FALSE(hasRow(rows, "(M)", "implication", "(Q1)"));
+    }
+
+    // Subtest B: shared premise statement carrying Record 0 from `kFirstTemplateShared`
+    // and Record 1 from `kClosedTemplateShared`.
+    {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        const std::string kFirstShared = "(>[y](P_shared)(H))_integration_goal";
+        const std::string kClosedShared = "(>[x](P_shared)(G))_integration_goal";
+        const int64_t kFirst = gl::mintOriginKey(mb.originInterner, kFirstShared, "main");
+        const int64_t kClosed = gl::mintOriginKey(mb.originInterner, kClosedShared, "main");
+        const int64_t kPShared = gl::mintOriginKey(mb.originInterner, "(P_shared)", kSubproof);
+        const int64_t kG = gl::mintOriginKey(mb.originInterner, "(G)", kSubproof);
+        recordRun(mb, "(P_shared)", kSubproof, {
+            gl::IdOrigin(gl::OriginTag::premiseElement, {kFirst}),
+            gl::IdOrigin(gl::OriginTag::premiseElement, {kClosed})
+        });
+        recordRun(mb, "(G)", kSubproof, { gl::IdOrigin(gl::OriginTag::implication, {kPShared}) });
+        recordRun(mb, "(C)", "main", { gl::IdOrigin(gl::OriginTag::validityName, {kG}) });
+
+        const gl::ExpressionWithValidity C("(C)", "main");
+        const auto settled = F::settle(ana.proofReconstructor, mb, C, false);
+        ASSERT_GE(F::round(settled, C), 0);
+
+        std::vector<std::vector<std::string>> rows;
+        std::set<gl::ExpressionWithValidity> covered{ C };
+        F::emitSettled(settled, C, rows, covered);
+        ASSERT_TRUE(hasRow(rows, "(P_shared)", "premise element", kClosedShared));
+        ASSERT_FALSE(hasRow(rows, "(P_shared)", "premise element", kFirstShared));
+    }
+
+    // Subtest C: dual `validity name` records on the same scope `kSubproof`;
+    // settle locks onto the first closing opening (`kClosedTemplate`) and keeps
+    // `(Q1)` and `kFirstTemplate` out of the emitted chapter.
+    {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        const int64_t kFirst = gl::mintOriginKey(mb.originInterner, kFirstTemplate, "main");
+        const int64_t kClosed = gl::mintOriginKey(mb.originInterner, kClosedTemplate, "main");
+        const int64_t kQ1 = gl::mintOriginKey(mb.originInterner, "(Q1)", kSubproof);
+        const int64_t kP1 = gl::mintOriginKey(mb.originInterner, "(P1)", kSubproof);
+        const int64_t kM = gl::mintOriginKey(mb.originInterner, "(M)", kSubproof);
+        const int64_t kG = gl::mintOriginKey(mb.originInterner, "(G)", kSubproof);
+        const int64_t kH = gl::mintOriginKey(mb.originInterner, "(H)", kSubproof);
+        recordRun(mb, "(Q1)", kSubproof, { gl::IdOrigin(gl::OriginTag::premiseElement, {kFirst}) });
+        recordRun(mb, "(P1)", kSubproof, { gl::IdOrigin(gl::OriginTag::premiseElement, {kClosed}) });
+        recordRun(mb, "(M)", kSubproof, {
+            gl::IdOrigin(gl::OriginTag::implication, {kQ1}),
+            gl::IdOrigin(gl::OriginTag::implication, {kP1})
+        });
+        recordRun(mb, "(G)", kSubproof, { gl::IdOrigin(gl::OriginTag::implication, {kM}) });
+        recordRun(mb, "(H)", kSubproof, { gl::IdOrigin(gl::OriginTag::implication, {kQ1}) });
+        recordRun(mb, "(C)", "main", {
+            gl::IdOrigin(gl::OriginTag::validityName, {kG}),
+            gl::IdOrigin(gl::OriginTag::validityName, {kH})
+        });
+
+        const gl::ExpressionWithValidity C("(C)", "main");
+        const auto settled = F::settle(ana.proofReconstructor, mb, C, false);
+        ASSERT_GE(F::round(settled, C), 0);
+
+        std::vector<std::vector<std::string>> rows;
+        std::set<gl::ExpressionWithValidity> covered{ C };
+        F::emitSettled(settled, C, rows, covered);
+        ASSERT_TRUE(hasRow(rows, "(P1)", "premise element", kClosedTemplate));
+        ASSERT_TRUE(hasRow(rows, "(M)", "implication", "(P1)"));
+        ASSERT_FALSE(hasRow(rows, "(Q1)", "premise element", kFirstTemplate));
+        ASSERT_FALSE(hasRow(rows, "(H)", "implication", "(Q1)"));
+    }
+
+    // Subtest D (negative case): `(M)` derives only from the unclosed opening `(Q1)`.
+    {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        const int64_t kFirst = gl::mintOriginKey(mb.originInterner, kFirstTemplate, "main");
+        const int64_t kClosed = gl::mintOriginKey(mb.originInterner, kClosedTemplate, "main");
+        const int64_t kQ1 = gl::mintOriginKey(mb.originInterner, "(Q1)", kSubproof);
+        const int64_t kM = gl::mintOriginKey(mb.originInterner, "(M)", kSubproof);
+        const int64_t kG = gl::mintOriginKey(mb.originInterner, "(G)", kSubproof);
+        recordRun(mb, "(Q1)", kSubproof, { gl::IdOrigin(gl::OriginTag::premiseElement, {kFirst}) });
+        recordRun(mb, "(P1)", kSubproof, { gl::IdOrigin(gl::OriginTag::premiseElement, {kClosed}) });
+        recordRun(mb, "(M)", kSubproof, { gl::IdOrigin(gl::OriginTag::implication, {kQ1}) });
+        recordRun(mb, "(G)", kSubproof, { gl::IdOrigin(gl::OriginTag::implication, {kM}) });
+        recordRun(mb, "(C)", "main", { gl::IdOrigin(gl::OriginTag::validityName, {kG}) });
+
+        const gl::ExpressionWithValidity C("(C)", "main");
+        const auto settled = F::settle(ana.proofReconstructor, mb, C, false);
+        ASSERT_LT(F::round(settled, C), 0);
+    }
 }
 
 // The batch's publication order (D-769):
@@ -1008,4 +1145,63 @@ TEST(theorem_usage_graph, buildstack_takes_the_reductio_when_the_block_cites_a_l
     ASSERT_TRUE(hasRow(unordered, "(C)", "implication", "(L)"));
 
     ana.proofGridBuilder.destroyGrid();
+}
+
+// `expansion` and `expansion for integration` lines keep their recorded
+// compact scope (`verifier.check_expansion` / `check_expansion_for_integration`
+// require `line.namespace == rest[1]`), while single-dependency `compilation`
+// lines recorded at their product's scope stay pinned to that scope instead of
+// lifting to `main`.
+TEST(theorem_usage_graph, cites_at_own_scope_pins_same_scope_expansion_and_compilation) {
+    using F = gl::tests::ProofReconstructorFixture;
+    const std::string S = "main_boundary_(R)_subproof_(X)";
+    const gl::ExpressionWithValidity E("(E)", S);
+    const gl::ExpressionWithValidity CS("(C)", S);
+    const gl::ExpressionWithValidity CMain("(C)", "main");
+    const gl::ExpressionWithValidity DS("(D)", S);
+
+    // Direct predicate positive and negative cases.
+    ASSERT_TRUE(F::citesAtOwnScope("expansion", E, { CS }, 0));
+    ASSERT_TRUE(F::citesAtOwnScope("expansion", E, { CMain }, 0));
+    ASSERT_TRUE(F::citesAtOwnScope("expansion", E, { CS, DS }, 0));
+    ASSERT_TRUE(F::citesAtOwnScope("expansion for integration", E, { CMain }, 0));
+    ASSERT_TRUE(F::citesAtOwnScope("compilation", E, { CS }, 0));
+    ASSERT_FALSE(F::citesAtOwnScope("compilation", E, { CMain }, 0));
+    ASSERT_FALSE(F::citesAtOwnScope("compilation", E, { CS, DS }, 1));
+
+    const auto hasScopedRow = [](const std::vector<std::vector<std::string>>& rows,
+            const std::string& head, const std::string& headNs,
+            const std::string& tag, const std::string& dep, const std::string& depNs) {
+        for (const auto& row : rows) {
+            if (row.size() >= 5 && row[0] == head && row[1] == headNs
+                && row[2] == tag && row[3] == dep && row[4] == depNs) return true;
+        }
+        return false;
+    };
+
+    for (const gl::OriginTag originTag : { gl::OriginTag::expansion, gl::OriginTag::compilation }) {
+        const std::string tagName = (originTag == gl::OriginTag::expansion) ? "expansion" : "compilation";
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        const int64_t kCMain = mainKey(mb, "(C)");
+        const int64_t kFMain = mainKey(mb, "(F)");
+        const int64_t kCS = gl::mintOriginKey(mb.originInterner, "(C)", S);
+        const int64_t kES = gl::mintOriginKey(mb.originInterner, "(E)", S);
+        const int64_t kTemplate = gl::mintOriginKey(mb.originInterner, "(>[x](P)(E))_integration_goal", "main");
+        const int64_t kPS = gl::mintOriginKey(mb.originInterner, "(P)", S);
+        mb.exprOriginMap.assignRun(kCMain, { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+        mb.exprOriginMap.assignRun(kFMain, { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+        mb.exprOriginMap.assignRun(kPS, { gl::IdOrigin(gl::OriginTag::premiseElement, { kTemplate }) });
+        mb.exprOriginMap.assignRun(kCS, { gl::IdOrigin(gl::OriginTag::implication, { kFMain }) });
+        mb.exprOriginMap.assignRun(kES, { gl::IdOrigin(originTag, { kCS }) });
+        recordRun(mb, "(Goal)", "main", { gl::IdOrigin(gl::OriginTag::validityName, { kES }) });
+
+        gl::ProofReconstructor::clearChapterGoals();
+        std::vector<std::vector<std::string>> rows;
+        std::set<gl::ExpressionWithValidity> covered;
+        ASSERT_TRUE(ana.proofReconstructor.buildStack(
+            mb, gl::ExpressionWithValidity("(Goal)", "main"), rows, covered));
+        ASSERT_TRUE(hasScopedRow(rows, "(E)", S, tagName, "(C)", S));
+        ASSERT_FALSE(hasScopedRow(rows, "(E)", S, tagName, "(C)", "main"));
+    }
 }

@@ -325,7 +325,7 @@ Each stage's on-disk artefact is named so a claim can be checked at the file lev
       <rect x="232" y="436" width="296" height="38" rx="8" fill="#262938" stroke="#B084EB"/>
       <text x="248" y="460" fill="#B084EB" font-weight="bold">7</text>
       <text x="380" y="460" fill="#F0E8DC" text-anchor="middle">Lean export + HTML export</text>
-      <text x="700" y="460" fill="#8B8FA5" font-size="10.5" text-anchor="end">full_proof_graph/lean_export/ · *.html · *_lean.html</text>
+      <text x="700" y="460" fill="#8B8FA5" font-size="10.5" text-anchor="end">books/&lt;tip&gt;/lean_export/ · *.html · *_lean.html</text>
     </g>
     <path d="M380 474 L380 492" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#ar)"/>
     <g>
@@ -378,8 +378,9 @@ to the selected property, or when an earlier direct equality proves the same
 substitution in one step. Each shortcut retains explicit same-scope evidence.
 The main book also places cited chapters before their consumers, keeping induction
 parts together. Every batch's chapters stay together as the book's section of that
-batch, in the order of the run's path (Peano, Gauss, FTA1, FTA2, then the branch's
-batches): no batch cites a later batch, and the layout improves only inside each
+batch, in the order of the run's path (for example Peano, Gauss, FTA1, FTA2,
+then ENT1, ENT2 or HWD1, HWD2, HWD3; or Peano, Gauss, FTAD on the discovery branch): no
+batch cites a later batch, and the layout improves only inside each
 section; each section ends with its deepest theorem, the one resting on the most
 earlier chapters. Lean checks exact complete theorem selections for each family. Equivalent theorem copies keep the same cited proof.
 Private helper chains are placed close to their consumers when this improves
@@ -480,7 +481,7 @@ still need). The resulting six-stage shape is below.
       <rect x="232" y="320" width="296" height="38" rx="8" fill="#262938" stroke="#B084EB"/>
       <text x="248" y="344" fill="#B084EB" font-weight="bold">5</text>
       <text x="380" y="344" fill="#F0E8DC" text-anchor="middle">HTML export (no Lean export)</text>
-      <text x="700" y="344" fill="#8B8FA5" font-size="10.5" text-anchor="end">full_proof_graph/*.html</text>
+      <text x="700" y="344" fill="#8B8FA5" font-size="10.5" text-anchor="end">books/&lt;tip&gt;/incubator/*.html</text>
     </g>
     <path d="M380 358 L380 376" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#inc-ar)"/>
     <g>
@@ -735,7 +736,14 @@ more comparisons between two variables than operation atoms, and a
 conjecture about two terms that share nothing (<code>x + y = z</code> and
 <code>u + v = w</code>, joined only through comparisons of their parts), which
 combines two statements about one term each and whose counterexample check
-would have to try every pair of the two terms. A batch that declares the units and zeros of its operators (0 for +, 1 and 0 for &middot;) also loses every conjecture that a smaller one already says: one whose conclusion holds for every number beside another premise (<code>a &middot; b = c, 1 &le; d &rArr; 1 &mid; d</code>), one with a premise that holds for every number (<code>1 &mid; c</code>), and one whose conclusion a premise settles beside further premises (<code>a &middot; b = c, b &le; a &rArr; a &mid; c</code>).</li>
+would have to try every pair of the two terms. A closure law is the exception
+to every limit on comparisons: one property stated of each term of one
+operation atom, as in <code>a &mid; b, b + c = d, a &mid; d &rArr; a &mid; c</code>
+(the multiples of <code>a</code> are closed under addition), counts as one
+comparison, so its three divisibility atoms pass the usage count, a group
+limit, the restated-conclusion rule and the rule on four-atom conjectures
+above; its negated variants are no closure laws and are judged by their
+counts. A batch that declares the units and zeros of its operators (0 for +, 1 and 0 for &middot;) also loses every conjecture that a smaller one already says: one whose conclusion holds for every number beside another premise (<code>a &middot; b = c, 1 &le; d &rArr; 1 &mid; d</code>), one with a premise that holds for every number (<code>1 &mid; c</code>), one whose conclusion a premise settles beside further premises (<code>a &middot; b = c, b &le; a &rArr; a &mid; c</code>), and one that becomes such a conjecture or repeats a premise as its conclusion once an equality is substituted: <code>&not;(a &mid; b), 1 &le; b &rArr; a &ne; 1</code> says <code>1 &le; b, a = 1 &rArr; a &mid; b</code>, which reads <code>1 &le; b &rArr; 1 &mid; b</code>, and <code>a &le; b, &not;(c &le; b) &rArr; a &ne; c</code> reads <code>a &le; b &rArr; a &le; b</code>. A reading whose premises only type its variables stays: <code>a &isin; N, &not;(b &le; a) &rArr; a &ne; b</code> is reflexivity.</li>
 </ul>
 
 <div class="note">
@@ -752,7 +760,7 @@ belongs to it, so many runs coexist without touching each other: its run file
 <code>run.json</code> — its configs, its tree of batches with each branch's shortcut choice,
 and its MPL folder —, the batch configs compiled from it in <code>configs/</code>, one per batch,
 and every output of its runs: one folder per batch with that batch's own outputs, a view per
-branch and the two proof books (<a href="#artefacts">§1.4</a>). An MPL folder
+branch, and the self-contained per-branch proof books plus Proof Library (<a href="#artefacts">§1.4</a>). An MPL folder
 holds the definitions a run may use, one file <code>&lt;Name&gt;.mpl</code> per MPL,
 and its <code>interfaces.json</code>. Every MPL definition names its own slots in its
 first line, as in the paper &mdash; <code>(NaturalNumbers[N,i0,s,+,*]) :=</code>
@@ -773,7 +781,7 @@ MPL of the folder &mdash; the interface line, the brackets and the grammar, that
 uses only the atomic MPLs and the other MPLs of its folder, not itself, and its variables
 &mdash; and lists the problems under the editor, each a link to its place and to the MPL
 it conflicts with. The folder also holds the <b>conjectures</b> batches are given besides the
-ones they generate, in conjectures files such as <code>peano.conjectures</code>: complete MPL
+ones they generate, in conjectures files such as <code>fta.conjectures</code>: complete MPL
 formulas with variables named freely, laid out as the definition files are and free in form
 past the batch's anchor (an AND or OR conclusion, an existence premise &mdash; forms the
 conjecture generator never writes), which the editor checks (among the checks: each variable stands in a slot that has names in
@@ -834,9 +842,9 @@ nears the top or the bottom of the window, the page scrolls, as does the mouse w
 the batches of its root path, its precursors: their folders compose its input, and a law one of them
 was supplied is not supplied to it again. A <b>full run</b> runs every batch once, in tree order
 &mdash; down each branch, the branches left to right &mdash; so the batches the branches share run once
-for all of them, and then finishes every branch: its proof graph, its verifier and its Lean check. The
-run's two proof books then show every branch: a section per batch in tree order, one chapter
-numbering across the tree, and the tree on top of each book's index
+for all of them, and then finishes every branch: its proof graph, its verifier and its Lean check. Each
+branch tip receives its own self-contained proof book &mdash; a section per batch in path order, contiguous chapter
+numbering, sibling branch links, and the clickable run tree on top &mdash; alongside the Proof Library index
 (<a href="#proof-books">§1.4, the proof books</a>). A tip's Branch box runs that branch alone, its
 root path (<code>main.py --branch &lt;tip&gt;</code>); the books then show it and every other branch
 whose batches did not change since, the others grey in the tree. The <b>shortcut</b>
@@ -848,71 +856,86 @@ of the one before.
 </p>
 
 <figure>
-<svg viewBox="0 0 760 406" role="img" aria-label="The run page's tree editor: config cards on the left; the tree on the right, from IncubatorPeano1 down to FTA2, which forks into the branches ENT1 to ENT2 and HWD1; a drag of config HWD1's card onto FTA2 made batch HWD1 below it; ENT2's Branch box is ticked, its path drawn in amber, and its Shortcut boxes tick ENT1 and ENT2">
+<svg viewBox="0 0 760 406" role="img" aria-label="The run page's tree editor: config cards on the left; the tree on the right, from IncubatorPeano1 through Gauss splitting into the supplied FTA1 to FTA2 trunk (forking into ENT1 to ENT2 and HWD1 to HWD3) and the parallel IncubatorFTA1, IncubatorFTA2 to FTAD discovery branch; ENT2's Branch box is ticked, its path drawn in amber, and its Shortcut boxes tick ENT1 and ENT2">
   <defs><marker id="te-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#B084EB"/></marker></defs>
   <g font-size="12">
-    <text x="115" y="26" fill="#D1C8BB" text-anchor="middle">Configs</text>
-    <rect x="20" y="38" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
+    <text x="112" y="26" fill="#D1C8BB" text-anchor="middle">Configs</text>
+    <rect x="20" y="38" width="184" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
     <text x="34" y="56" fill="#F0E8DC">Peano</text>
     <text x="34" y="72" fill="#8B8FA5" font-size="10.5">AnchorPeano &middot; 1 batch</text>
-    <rect x="20" y="90" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
+    <rect x="20" y="90" width="184" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
     <text x="34" y="108" fill="#F0E8DC">FTA2</text>
     <text x="34" y="124" fill="#8B8FA5" font-size="10.5">AnchorFTA &middot; 1 batch</text>
-    <rect x="20" y="142" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
+    <rect x="20" y="142" width="184" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
     <text x="34" y="160" fill="#F0E8DC">ENT1</text>
     <text x="34" y="176" fill="#8B8FA5" font-size="10.5">AnchorFTA &middot; 1 batch</text>
-    <rect x="20" y="194" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB" stroke-width="2"/>
+    <rect x="20" y="194" width="184" height="42" rx="10" fill="#282039" stroke="#B084EB" stroke-width="2"/>
     <text x="34" y="212" fill="#F0E8DC">HWD1</text>
-    <text x="34" y="228" fill="#8B8FA5" font-size="10.5">a copy of HWD1 (another run)</text>
-    <text x="115" y="262" fill="#8B8FA5" font-size="10.5" text-anchor="middle">New config&hellip; adds a card: empty,</text>
-    <text x="115" y="277" fill="#8B8FA5" font-size="10.5" text-anchor="middle">or a copy of a config of this</text>
-    <text x="115" y="292" fill="#8B8FA5" font-size="10.5" text-anchor="middle">run or of another run</text>
+    <text x="34" y="228" fill="#8B8FA5" font-size="10.5">copy of HWD1 (another run)</text>
+    <text x="112" y="262" fill="#8B8FA5" font-size="10.5" text-anchor="middle">New config&hellip; adds a card: empty,</text>
+    <text x="112" y="277" fill="#8B8FA5" font-size="10.5" text-anchor="middle">or a copy of a config of this</text>
+    <text x="112" y="292" fill="#8B8FA5" font-size="10.5" text-anchor="middle">run or of another run</text>
 
-    <rect x="250" y="12" width="490" height="384" rx="12" fill="#1C1F2B" stroke="#8B8FA5"/>
-    <text x="264" y="32" fill="#D1C8BB">Tree</text>
-    <path d="M480 84 V104 M480 142 V162 M480 200 V220 M390 324 V344" stroke="#EF9F27" stroke-width="2"/>
-    <path d="M480 258 C480 272, 390 272, 390 286" stroke="#EF9F27" stroke-width="2" fill="none"/>
-    <path d="M480 258 C480 272, 600 272, 600 286" stroke="#5DCAA5" stroke-width="2" fill="none"/>
+    <rect x="240" y="12" width="504" height="384" rx="12" fill="#1C1F2B" stroke="#8B8FA5"/>
+    <text x="254" y="32" fill="#D1C8BB">Tree</text>
+    <path d="M405 84 V106 M405 144 V166 M326 270 V294" stroke="#EF9F27" stroke-width="2"/>
+    <path d="M405 84 C405 95, 650 95, 650 106" stroke="#5DCAA5" stroke-width="2" fill="none"/>
+    <path d="M650 144 V166" stroke="#5DCAA5" stroke-width="2"/>
+    <path d="M405 204 C405 218, 326 218, 326 232" stroke="#EF9F27" stroke-width="2" fill="none"/>
+    <path d="M405 204 C405 218, 484 218, 484 232" stroke="#5DCAA5" stroke-width="2" fill="none"/>
+    <path d="M484 270 V294" stroke="#5DCAA5" stroke-width="2"/>
 
-    <rect x="395" y="46" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
-    <text x="407" y="62" fill="#F0E8DC">IncubatorPeano1 &hellip; Gauss</text>
-    <text x="407" y="77" fill="#8B8FA5" font-size="10.5">seven batches</text>
-    <rect x="395" y="104" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
-    <text x="407" y="120" fill="#F0E8DC">IncubatorFTA1</text>
-    <text x="407" y="135" fill="#8B8FA5" font-size="10.5">AnchorIncubator15</text>
-    <rect x="395" y="162" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
-    <text x="407" y="178" fill="#F0E8DC">FTA1</text>
-    <text x="407" y="193" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
-    <rect x="395" y="220" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
-    <rect x="389" y="214" width="182" height="50" rx="11" fill="none" stroke="#B084EB" stroke-dasharray="5 4"/>
-    <text x="407" y="236" fill="#F0E8DC">FTA2</text>
-    <text x="407" y="251" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
-    <circle cx="480" cy="258" r="4" fill="#5DCAA5"/>
-    <rect x="305" y="286" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
-    <text x="317" y="302" fill="#F0E8DC">ENT1</text>
-    <text x="317" y="317" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
-    <text x="467" y="302" fill="#EF9F27" font-size="10.5" text-anchor="end">&#10003; shortcut</text>
-    <rect x="305" y="344" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
-    <text x="317" y="360" fill="#F0E8DC">ENT2</text>
-    <text x="317" y="375" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
-    <text x="467" y="360" fill="#EF9F27" font-size="10.5" text-anchor="end">&#9745; branch</text>
-    <text x="467" y="375" fill="#EF9F27" font-size="10.5" text-anchor="end">&#10003; shortcut</text>
-    <rect x="515" y="286" width="170" height="38" rx="8" fill="#183E38" stroke="#B084EB" stroke-dasharray="5 4"/>
-    <text x="527" y="302" fill="#F0E8DC">HWD1</text>
-    <text x="527" y="317" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
-    <text x="677" y="302" fill="#D1C8BB" font-size="10.5" text-anchor="end">&#9744; branch</text>
+    <rect x="305" y="46" width="200" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="317" y="62" fill="#F0E8DC">IncubatorPeano1 &hellip; Gauss</text>
+    <text x="317" y="77" fill="#8B8FA5" font-size="10.5">seven batches</text>
 
-    <path d="M210 215 C300 215, 320 239, 386 239" stroke="#B084EB" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#te-ar)"/>
-    <text x="300" y="206" fill="#B084EB" font-size="10.5" text-anchor="middle">drag onto FTA2</text>
+    <rect x="333" y="106" width="144" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="345" y="122" fill="#F0E8DC">FTA1</text>
+    <text x="345" y="137" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+
+    <rect x="333" y="166" width="144" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <rect x="327" y="160" width="156" height="50" rx="11" fill="none" stroke="#B084EB" stroke-dasharray="5 4"/>
+    <text x="345" y="182" fill="#F0E8DC">FTA2</text>
+    <text x="345" y="197" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <circle cx="405" cy="204" r="4" fill="#5DCAA5"/>
+
+    <rect x="572" y="106" width="156" height="38" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+    <text x="582" y="122" fill="#F0E8DC">IncubatorFTA1 &middot; 2</text>
+    <text x="582" y="137" fill="#8B8FA5" font-size="10.5">two incubator batches</text>
+    <rect x="572" y="166" width="156" height="38" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+    <text x="582" y="182" fill="#F0E8DC">FTAD</text>
+    <text x="582" y="197" fill="#8B8FA5" font-size="10.5">AnchorFTA &middot; discovery</text>
+    <text x="720" y="182" fill="#D1C8BB" font-size="10.5" text-anchor="end">&#9744; branch</text>
+
+    <rect x="256" y="232" width="140" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="268" y="248" fill="#F0E8DC">ENT1</text>
+    <text x="268" y="263" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <text x="388" y="248" fill="#EF9F27" font-size="10.5" text-anchor="end">&#10003; shortcut</text>
+
+    <rect x="256" y="294" width="140" height="40" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="268" y="311" fill="#F0E8DC">ENT2</text>
+    <text x="268" y="326" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <text x="388" y="310" fill="#EF9F27" font-size="10.5" text-anchor="end">&#9745; branch</text>
+    <text x="388" y="326" fill="#EF9F27" font-size="10.5" text-anchor="end">&#10003; shortcut</text>
+
+    <rect x="414" y="232" width="140" height="38" rx="8" fill="#183E38" stroke="#B084EB" stroke-dasharray="5 4"/>
+    <text x="426" y="248" fill="#F0E8DC">HWD1</text>
+    <text x="426" y="263" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+
+    <rect x="414" y="294" width="140" height="40" rx="8" fill="#183E38" stroke="#B084EB" stroke-dasharray="5 4"/>
+    <text x="426" y="311" fill="#F0E8DC">HWD2 &rarr; HWD3</text>
+    <text x="426" y="326" fill="#8B8FA5" font-size="10.5">two batches</text>
+    <text x="546" y="326" fill="#D1C8BB" font-size="10.5" text-anchor="end">&#9744; branch</text>
+
+    <path d="M204 215 C255 215, 255 185, 323 185" stroke="#B084EB" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#te-ar)"/>
+    <text x="282" y="168" fill="#B084EB" font-size="10.5" text-anchor="middle">drag onto FTA2</text>
   </g>
 </svg>
 <figcaption><b>The tree editor.</b> The configs as cards (left) and the run's tree (right) on the
-run page. Dropping config HWD1's card onto FTA2 made batch HWD1 below it, so FTA2 forks into the
-branches ENT1&nbsp;&rarr;&nbsp;ENT2 and HWD1. ENT2's ticked Branch box marks its root path, which Run then
+run page. Dropping config HWD1's card onto FTA2 made batch HWD1 (followed by HWD2 and HWD3) below it, so FTA2 forks into the
+branches ENT1&nbsp;&rarr;&nbsp;ENT2 and HWD1&nbsp;&rarr;&nbsp;HWD2&nbsp;&rarr;&nbsp;HWD3 (while Gauss also hosts the parallel IncubatorFTA1&nbsp;&rarr;&nbsp;IncubatorFTA2&nbsp;&rarr;&nbsp;FTAD discovery branch). ENT2's ticked Branch box marks its root path, which Run then
 runs alone; its Shortcut boxes tick ENT1 and ENT2, the batches its shortcut runs again. With no Branch
-box ticked, Run runs the whole tree: every batch once, the ten of the common part, ENT1 and ENT2 first,
-then HWD1 on the folders FTA2 left; it checks both branches, and the books show both, a section
-per batch.</figcaption>
+box ticked, Run runs the whole tree (all 17 batches once): it verifies and Lean-checks all three branch tips (<code>ENT2</code>, <code>HWD3</code>, and <code>FTAD</code>), and writes one self-contained proof book per branch plus the Proof Library index.</figcaption>
 </figure>
 
 <figure>
@@ -1025,14 +1048,14 @@ stops at its start on a folder it cannot use.
   <text x="380" y="172" text-anchor="middle" fill="#F0E8DC" font-size="14">proof_graphs/ENT2/ — the view</text>
   <text x="380" y="190" text-anchor="middle" fill="#D1C8BB" font-size="11">every batch's outputs joined as one folder of the whole run: pools, chapters, registries, fact tables</text>
   <path d="M240 200 V236 M520 200 V236" stroke="#EF9F27" stroke-width="2" marker-end="url(#tree-ar)"/>
-  <rect x="120" y="240" width="240" height="46" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
-  <text x="240" y="261" text-anchor="middle" fill="#F0E8DC" font-size="13">full_proof_graph/</text>
-  <text x="240" y="278" text-anchor="middle" fill="#D1C8BB" font-size="11">the main book, Lean export</text>
-  <rect x="400" y="240" width="240" height="46" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
-  <text x="520" y="261" text-anchor="middle" fill="#F0E8DC" font-size="13">incubator/full_proof_graph/</text>
-  <text x="520" y="278" text-anchor="middle" fill="#D1C8BB" font-size="11">the incubator book</text>
+  <rect x="80" y="240" width="280" height="46" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+  <text x="220" y="261" text-anchor="middle" fill="#F0E8DC" font-size="13">books/&lt;tip&gt;/ (and books/index.html)</text>
+  <text x="220" y="278" text-anchor="middle" fill="#D1C8BB" font-size="11">per-branch book, contiguous 0..N-1, lean_export/</text>
+  <rect x="400" y="240" width="260" height="46" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+  <text x="530" y="261" text-anchor="middle" fill="#F0E8DC" font-size="13">books/&lt;tip&gt;/incubator/</text>
+  <text x="530" y="278" text-anchor="middle" fill="#D1C8BB" font-size="11">the branch's incubator book (when enabled)</text>
 </svg>
-<figcaption><b>The run's folder.</b> Run main has thirteen batches in a tree; five of its first branch are drawn. A batch's
+<figcaption><b>The run's folder.</b> Run main has seventeen batches across three branches (<code>ENT2</code>, <code>HWD3</code>, <code>FTAD</code>); five of its <code>ENT2</code> branch are drawn. A batch's
 folder holds only what the batch wrote: an appending batch's theorem pool holds only its
 own theorems, a compressing batch's its whole kept pool. The theorems a batch builds on
 come from the folders of the batches before it, composed afresh for every run of the
@@ -1050,79 +1073,75 @@ batch's own outputs lie in its folder <code>&lt;run&gt;/&lt;batch&gt;/</code>, w
 view holds the same <code>&lt;batch&gt;/</code> paths for the run as a whole.</p>
 <h3 id="proof-books">The proof books of a run's tree</h3>
 <p>
-A run has two proof books, the main book <code>full_proof_graph/</code> and the incubator book
-<code>incubator/full_proof_graph/</code>. Each has one <b>section per batch</b> of its kind, in tree
-order &mdash; the batches the branches share first, then each branch's own &mdash; and one chapter
-numbering across the whole tree: run main's main book has Peano, Gauss, FTA1, FTA2, ENT1, ENT2 and HWD1,
-chapters 0 to 602, its incubator book the six incubator batches, chapters 0 to 1722. Processing keeps
-every batch's chapters together: the view records which batch added which theorem, the book order
-places cited theorems first and improves the layout only inside a batch's section, and no batch cites
-a later one. A section is drawn once, from the first branch whose path holds it; a section the branches
-share must hold the same theorems in the same order in each branch's graph, or the books stop. A
-branch's own chapters cite and are cited in the book's numbering, and a chapter's "used by" list joins
-every branch. The index opens with the run's tree: every batch is a node naming its chapter count; a
-node of the book opens its section, a node of the other book opens that book at the batch's section
-(dashed). A branch is in the books only while it is up to date: each of its batches was built on the
-current build of the batches above it, and its view was processed from exactly those builds. A branch
-whose batches ran again since, with other results, is left out and its own batches are drawn grey, the
-tooltip saying why (for example <i>out of date: HWD1 was built on an earlier FTA2; run branch HWD1</i>).
-Each section heading carries its number, the batch, its config when the name differs, its anchor and
-its chapter range; every chapter names its section. Each branch's Lean export lies in the main book,
-<code>lean_export/</code> for the first branch and <code>lean_export_&lt;tip&gt;/</code> for the others,
-and a chapter's Lean twin links the export of the branch it was drawn from.
-<code>python python/tree_books.py &lt;run&gt;</code> rebuilds the two books from the current views;
-with <code>--finalize</code> it first finishes every up-to-date branch again (processing, verifier, Lean).
+Every branch tip of a run writes its own self-contained main proof book under
+<code>books/&lt;tip&gt;/</code> (for example <code>books/ENT2/</code>,
+<code>books/HWD3/</code>, and <code>books/FTAD/</code> for run main), and when
+its incubator batches tick <i>Keep history</i>, its own incubator book under
+<code>books/&lt;tip&gt;/incubator/</code>. A branch book covers that branch's
+root-to-tip path, with one <b>section per main batch</b> along the path and one
+contiguous chapter numbering starting from <code>0</code> inside that book; its
+connected Lean 4 export sits directly inside <code>books/&lt;tip&gt;/lean_export/</code>.
+Run main's seven incubator batches keep no history, so a default run of main writes
+no incubator books; ticking <i>Keep history</i> brings them back per branch.
+A unified <b>Proof Library</b> page at <code>books/index.html</code> (linked in
+the GUI and from every book) lists all branch books with their configured
+<code>book_title</code>s (<i>Elementary Number Theory</i> for <code>ENT2</code>,
+<i>Hardware Design</i> for <code>HWD3</code>, and <i>Fundamental Theorem of
+Arithmetic (Discovery)</i> for <code>FTAD</code>), chapter counts, Lean status,
+and a clickable run-tree overview; every book's header bar also links directly to
+its sibling books and the library. Processing keeps every batch's chapters
+together: no batch cites a later one, cited chapters precede consumers, and
+branch-tip state is tracked by each batch's <code>batch.json</code> build record.
+A branch appears in the books and library only while up to date with its
+ancestors; an out-of-date branch's nodes appear greyed out with a tooltip naming
+which ancestor changed.
+<code>python python/tree_books.py &lt;run&gt;</code> rebuilds the Proof Library
+and all branch books from the current views; with <code>--finalize</code> it
+first finishes every up-to-date branch again (processing, verifier, Lean).
 </p>
 
 <figure>
-<svg viewBox="0 0 760 340" role="img" aria-label="A proof book's index: the run's tree at the top, every batch a node with its chapter count; below it the sections in tree order with their chapter ranges">
-  <text x="20" y="22" fill="#D1C8BB" font-size="12">full_proof_graph/index.html — the main book</text>
+<svg viewBox="0 0 760 340" role="img" aria-label="The Proof Library and per-branch proof books: books/index.html displays the run's tree and links each branch tip to its own self-contained book under books/<tip>/ with chapters numbered from 0 and its own lean_export/">
+  <text x="20" y="22" fill="#D1C8BB" font-size="12">books/index.html &amp; books/&lt;tip&gt;/ — Proof Library &amp; per-branch books</text>
   <g font-size="11" text-anchor="middle">
-    <rect x="120" y="36" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#8B8FA5" stroke-dasharray="5 3"/>
-    <text x="185" y="51" fill="#F0E8DC">IncubatorFTA1</text><text x="185" y="64" fill="#8B8FA5">244 chapters</text>
-    <path d="M185 70 V84" stroke="#8B8FA5"/>
-    <rect x="120" y="84" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
-    <text x="185" y="99" fill="#F0E8DC">FTA1</text><text x="185" y="112" fill="#8B8FA5">324 chapters</text>
-    <path d="M185 118 V132" stroke="#8B8FA5"/>
-    <rect x="120" y="132" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
-    <text x="185" y="147" fill="#F0E8DC">FTA2</text><text x="185" y="160" fill="#8B8FA5">80 chapters</text>
-    <path d="M185 166 C185 176, 115 176, 115 186 M185 166 C185 176, 255 176, 255 186" stroke="#8B8FA5" fill="none"/>
-    <rect x="50" y="186" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
-    <text x="115" y="201" fill="#F0E8DC">ENT1</text><text x="115" y="214" fill="#8B8FA5">37 chapters</text>
-    <path d="M115 220 V232" stroke="#8B8FA5"/>
-    <rect x="50" y="232" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
-    <text x="115" y="247" fill="#F0E8DC">ENT2</text><text x="115" y="260" fill="#8B8FA5">38 chapters</text>
-    <rect x="190" y="186" width="130" height="34" rx="8" fill="#14161F" stroke="#5C6070" opacity="0.6"/>
-    <text x="255" y="201" fill="#8B8FA5">HWD1</text><text x="255" y="214" fill="#8B8FA5">out of date</text>
+    <text x="185" y="54" fill="#8B8FA5">Peano &rarr; Gauss</text>
+    <path d="M185 62 C185 72, 115 72, 115 84 M185 62 C185 72, 265 72, 265 84" stroke="#8B8FA5" fill="none"/>
+    <rect x="50" y="84" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
+    <text x="115" y="99" fill="#F0E8DC">FTA1 &rarr; FTA2</text><text x="115" y="112" fill="#8B8FA5">minimal supplied</text>
+    <rect x="200" y="84" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+    <text x="265" y="99" fill="#F0E8DC">FTAD</text><text x="265" y="112" fill="#8B8FA5">books/FTAD/ (0..N)</text>
+    <path d="M115 118 C115 130, 75 130, 75 142 M115 118 C115 130, 165 130, 165 142" stroke="#8B8FA5" fill="none"/>
+    <rect x="16" y="142" width="118" height="38" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
+    <text x="75" y="159" fill="#F0E8DC">ENT1 &rarr; ENT2</text><text x="75" y="173" fill="#8B8FA5">books/ENT2/ (0..N)</text>
+    <rect x="142" y="142" width="118" height="38" rx="8" fill="#14161F" stroke="#5C6070" opacity="0.65"/>
+    <text x="201" y="159" fill="#8B8FA5">HWD1 &rarr; HWD3</text><text x="201" y="173" fill="#8B8FA5">out of date</text>
   </g>
-  <text x="185" y="284" fill="#D1C8BB" font-size="10.5" text-anchor="middle">the run's tree: click a node to open its section</text>
-  <text x="185" y="300" fill="#D1C8BB" font-size="10.5" text-anchor="middle">dashed: the incubator book's batch · grey: out of date</text>
-  <path d="M250 101 H370" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3"/>
-  <path d="M250 149 H370" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3"/>
-  <path d="M180 249 C260 249, 320 246, 370 246" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+  <text x="185" y="214" fill="#D1C8BB" font-size="10.5" text-anchor="middle">click any branch tip to open its book</text>
+  <text x="185" y="230" fill="#D1C8BB" font-size="10.5" text-anchor="middle">grey: out of date (ancestor rebuilt)</text>
+  <path d="M134 161 H370" stroke="#5DCAA5" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <path d="M330 101 H370" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3"/>
   <g font-size="12">
-    <rect x="370" y="36" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
-    <text x="384" y="54" fill="#F0E8DC">1. Peano · 2. Gauss</text>
-    <text x="384" y="69" fill="#8B8FA5" font-size="10.5">AnchorPeano · chapters 0–71 · AnchorGauss · chapters 72–109</text>
-    <rect x="370" y="84" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
-    <text x="384" y="102" fill="#F0E8DC">3. FTA1</text>
-    <text x="384" y="117" fill="#8B8FA5" font-size="10.5">AnchorFTA · chapters 110–433</text>
-    <rect x="370" y="132" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
-    <text x="384" y="150" fill="#F0E8DC">4. FTA2</text>
-    <text x="384" y="165" fill="#8B8FA5" font-size="10.5">AnchorFTA · chapters 434–513</text>
-    <rect x="370" y="226" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
-    <text x="384" y="244" fill="#F0E8DC">5. ENT1 · 6. ENT2</text>
-    <text x="384" y="259" fill="#8B8FA5" font-size="10.5">AnchorFTA · chapters 514–550 · 551–588 · drawn from branch ENT2's view</text>
-    <text x="384" y="196" fill="#8B8FA5" font-size="10.5">each section lists its chapters, numbered on across the tree;</text>
-    <text x="384" y="210" fill="#8B8FA5" font-size="10.5">the shared sections are drawn once, from the first branch</text>
+    <rect x="370" y="38" width="370" height="58" rx="6" fill="#282039" stroke="#B084EB"/>
+    <text x="384" y="57" fill="#F0E8DC">books/ENT2/ — Elementary Number Theory</text>
+    <text x="384" y="73" fill="#8B8FA5" font-size="10.5">Peano &middot; Gauss &middot; FTA1 &middot; FTA2 &middot; ENT1 &middot; ENT2 (0..N-1)</text>
+    <text x="384" y="88" fill="#5DCAA5" font-size="10">own books/ENT2/lean_export/ &middot; sibling links to HWD3, FTAD</text>
+    <rect x="370" y="108" width="370" height="58" rx="6" fill="#282039" stroke="#EF9F27"/>
+    <text x="384" y="127" fill="#F0E8DC">books/FTAD/ — FTA (Discovery)</text>
+    <text x="384" y="143" fill="#8B8FA5" font-size="10.5">Peano &middot; Gauss &middot; FTAD (0..N-1)</text>
+    <text x="384" y="158" fill="#EF9F27" font-size="10">own books/FTAD/lean_export/ &middot; autonomous discovery proofs</text>
+    <rect x="370" y="178" width="370" height="50" rx="6" fill="#1C1F2B" stroke="#5C6070" stroke-dasharray="4 3"/>
+    <text x="384" y="198" fill="#8B8FA5">books/HWD3/ — Hardware Design (hidden while out of date)</text>
+    <text x="384" y="214" fill="#8B8FA5" font-size="10.5">Peano &middot; Gauss &middot; FTA1 &middot; FTA2 &middot; HWD1 to HWD3 &middot; own books/HWD3/lean_export/</text>
   </g>
-  <text x="380" y="328" fill="#D1C8BB" font-size="11" text-anchor="middle">Branch HWD1 left out: its 14 chapters would be section 7, chapters 589–602, with its own Lean export</text>
+  <text x="380" y="286" fill="#D1C8BB" font-size="11" text-anchor="middle">Each branch book is self-contained with 0-based chapters and its own Lean 4 export;</text>
+  <text x="380" y="304" fill="#D1C8BB" font-size="11" text-anchor="middle">books/index.html tracks all up-to-date branch books and displays the full run tree</text>
 </svg>
-<figcaption><b>A proof book of a tree.</b> The index of run main's main book after branch ENT2 ran again
-with other results for FTA2, so HWD1, built on the earlier FTA2, is out of date (drawn grey; its
-tooltip says why). The tree's nodes open the sections; IncubatorFTA1 belongs to the incubator book and
-opens it there. With both branches up to date, as after a full run, HWD1 is section 7 with chapters
-589&ndash;602, and its chapters link the Lean export <code>lean_export_HWD1/</code>.</figcaption>
+<figcaption><b>Per-branch proof books and the Proof Library.</b> <code>books/index.html</code>
+surfaces every up-to-date branch book in the run tree. If <code>FTA2</code> reruns without
+rerunning <code>HWD3</code>, <code>HWD3</code> is marked grey out of date until re-run. With all three
+branches up to date after a full run, <code>books/ENT2/</code>, <code>books/HWD3/</code>,
+and <code>books/FTAD/</code> each contain their own contiguous 0-based chapters and their own
+<code>lean_export/</code> certificate.</figcaption>
 </figure>
 
 <table>
@@ -1131,15 +1150,15 @@ opens it there. With both branches up to date, as after a full run, HWD1 is sect
 <tr><td><code>files/definitions/&lt;operator&gt;.mpl</code></td><td>user input</td><td>MPL definitions of named operators (<code>NaturalNumbers</code>, <code>fold</code>, <code>interval</code>, …), each starting with its interface line <code>(Name[slots]) :=</code>.</td><td>compiler</td></tr>
 <tr><td><code>files/runs/&lt;run&gt;/run.json</code></td><td>user input (run configurator)</td><td>The run: batches in order with their MPLs, conjecture rules and parameters; its MPL folder; the folder of its compiled configs; how many last batches its shortcut replays; its RAM limit and SSD deload limit.</td><td>run configurator, <code>main.py --run</code></td></tr>
 <tr><td><code>files/definitions/interfaces.json</code></td><td>user input (MPL editor)</td><td>Per MPL of the folder the slot types, combinable flags and roles, the slots GL never inducts on, and for an input or the output the letter the proofs name its variables with (a, b, c for in3: a + b = c); every run on the folder shares them, and the editor keeps them in step with the interface lines.</td><td>run configurator, MPL editor</td></tr>
-<tr><td><code>files/definitions/&lt;name&gt;.conjectures</code></td><td>user input (MPL editor)</td><td>Conjectures a batch is given (Peano's supplied lemmas, FTA2's goals, ENT1's rows), written with named variables; Compile checks each and shows it in common notation.</td><td>MPL editor, run configurator</td></tr>
+<tr><td><code>files/definitions/&lt;name&gt;.conjectures</code></td><td>user input (MPL editor)</td><td>Conjectures a batch is given (Peano's supplied lemmas, FTA1's minimal lemmas, FTA2's downstream rows, ENT1's rows), written with named variables; Compile checks each and shows it in common notation.</td><td>MPL editor, run configurator</td></tr>
 <tr><td><code>&lt;run&gt;/configs/Conjectures&lt;Tag&gt;.txt</code></td><td>compiled from the run</td><td>A batch's supplied conjectures, one per line, their variables numbered in binding order; the config's <code>external_conjectures_file</code> names it.</td><td>stage 1 (conjecture preparation)</td></tr>
 <tr><td><code>&lt;run&gt;/configs/Config&lt;Tag&gt;.json</code></td><td>compiled from the run</td><td>Per-batch deductive-neighbourhood policy: anchor name, slot types, enumeration sizes, shape filters, prover iteration budgets, flags.</td><td>every stage</td></tr>
 <tr><td><code>&lt;batch&gt;/GL_binaries/GL_binary_&lt;Tag&gt;.json</code></td><td>—</td><td>Compiled operator registry — head names, arities, bodies, the structural-operator <code>compiledExpressions</code> table. Built at C++ startup, internal to the prover (no longer a separate stage).</td><td>conjecturer + prover</td></tr>
 <tr><td><code>&lt;batch&gt;/GL_binaries/GL_binary_shared.json</code></td><td>—</td><td>Cross-batch singleton: monotonic maxima of the four spontaneous counters (<a href="compilation.html#counters">§8.4</a>). Python-maintained (<code>run_modes.py</code> seed/merge); a batch's folder starts with the one the batch before it left.</td><td>every batch at startup, on shutdown</td></tr>
-<tr><td><code>&lt;batch&gt;/theorems/conjectures.txt</code></td><td>1</td><td>Raw conjectures from the enumerator, plus a handful of template-addon conjectures the enumeration cannot reach (targeted shapes such as the injectivity contrapositive of a single-input operator, anchor-coupled through the standard machinery, and the typed totality <code>a ∈ N, b ∈ N, ¬R(a, b) ⇒ R(b, a)</code> of every non-symmetric relation, and for a strict relation — one defined as another non-symmetric relation and the inequality of its two inputs, such as <code>a &lt; b</code> from <code>a ≤ b</code> and <code>a ≠ b</code> — also its trichotomy <code>a ∈ N, b ∈ N, ¬R(a, b), a ≠ b ⇒ R(b, a)</code> and its asymmetry <code>R(a, b) ⇒ ¬R(b, a)</code>). Tens of thousands of candidates.</td><td>stage 2</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/conjectures.txt</code></td><td>1</td><td>Raw conjectures from the enumerator, plus a handful of template-addon conjectures the enumeration cannot reach (targeted shapes such as the injectivity contrapositive of a single-input operator, anchor-coupled through the standard machinery, and the typed totality <code>a ∈ N, b ∈ N, ¬R(a, b) ⇒ R(b, a)</code> of every non-symmetric relation, and for a strict relation — one defined as another non-symmetric relation and the inequality of its two inputs, such as <code>a &lt; b</code> from <code>a ≤ b</code> and <code>a ≠ b</code> — also its trichotomy <code>a ∈ N, b ∈ N, ¬R(a, b), a ≠ b ⇒ R(b, a)</code> and its asymmetry <code>R(a, b) ⇒ ¬R(b, a)</code>; and the transitivity <code>R(a, b), R(b, c) ⇒ R(a, c)</code> of every relation the batch uses, equality excepted, such as <code>a ∣ b, b ∣ c ⇒ a ∣ c</code>). Tens of thousands of candidates.</td><td>stage 2</td></tr>
 <tr><td><code>&lt;batch&gt;/theorems/mirror_pairs.txt</code></td><td>1</td><td>One <code>source&nbsp;&rarr;&nbsp;mirror</code> row (tab-separated) per operator-only conjecture whose reverse-direction mirror entered the pool; both columns byte-identical to <code>conjectures.txt</code> lines.</td><td>stage 2 (mirror refutation)</td></tr>
 <tr><td><code>&lt;batch&gt;/theorems/filtered_conjectures.txt</code></td><td>2</td><td>CE-filter survivors. Hundreds, not thousands.</td><td>stage 3 (prover)</td></tr>
-<tr><td><code>&lt;batch&gt;/theorems/conjectures_&lt;Tag&gt;.txt</code>, <code>filtered_conjectures_&lt;Tag&gt;.txt</code></td><td>1, 2</td><td>A generating batch's two lists, copied after its run under its tag, so that the view, which joins the batches sharing the folder, keeps every batch's (FTA2 rewrites FTA1's plain lists there).</td><td>audits</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/conjectures_&lt;Tag&gt;.txt</code>, <code>filtered_conjectures_&lt;Tag&gt;.txt</code></td><td>1, 2</td><td>A generating batch's two lists, copied after its run under its tag, so that the view, which joins the batches sharing the folder, keeps every batch's copy cleanly.</td><td>audits</td></tr>
 <tr><td><code>&lt;batch&gt;/simple_facts/simple_facts_&lt;name&gt;_&lt;n&gt;.txt</code></td><td>incubator output / user-supplied</td><td>Ground fact tables about the named numerals, for CE filtering (size <code>&lt;n&gt;</code>).</td><td>CE filter</td></tr>
 <tr><td><code>&lt;batch&gt;/theorems/theorems.txt</code></td><td>3</td><td>Raw MPL of every theorem proved this batch, with compiled structural heads (<code>or&lt;N&gt;</code>, <code>existence&lt;N&gt;</code>) expanded to base form so any downstream parser can read it. A compressing batch's folder holds its whole kept pool, an appending batch's only its own theorems; the run's whole pool is the view's <code>&lt;view&gt;/theorems/theorems.txt</code>. <b>Regression-claim source of truth</b> (per Chapter 10).</td><td>compressor + verifier + next batch (cross-batch external seed for downstream non-incubator parsers)</td></tr>
 <tr><td><code>&lt;batch&gt;/theorems/compiled_theorems.txt</code></td><td>3</td><td>Same proved set, written in compact form — keeps the runtime <code>or&lt;N&gt;</code> / <code>existence&lt;N&gt;</code> heads allocated during the batch. Both files are emitted in the same <code>saveProvedTheoremsFiltered</code> pass.</td><td>incubator external seed across batches (chapter rows cite rules in compact form); proof-graph / verifier-origin registry paths that need the compact heads preserved</td></tr>
@@ -1150,9 +1169,9 @@ opens it there. With both branches up to date, as after a full run, HWD1 is sect
 <tr><td><code>&lt;view&gt;/processed_proof_graph/global_theorem_list.txt</code></td><td>6</td><td>Per-theorem statement, method tag (<code>single chapter proof</code> / <code>induction</code> / …), and induction variable (or <code>-1</code>); chapter filenames follow from registry order and method. <b>Derived</b> — not authoritative for theorem set.</td><td>verifier + HTML export</td></tr>
 <tr><td><code>&lt;view&gt;/raw_proof_graph/global_theorem_batches.json</code></td><td>after the last batch</td><td>Which batch of the branch added which rows of the joined raw theorem list, with each batch's build record.</td><td>proof processing</td></tr>
 <tr><td><code>&lt;view&gt;/processed_proof_graph/batch_sections.json</code></td><td>6</td><td>The graph's sections: per batch, its build record and its run of processed chapters.</td><td>the proof books</td></tr>
-<tr><td><code>&lt;run&gt;/full_proof_graph/*.html</code></td><td>7</td><td>Human-readable per-theorem rendering: a section per batch, one chapter numbering across the tree, the tree on the index.</td><td>maintainer; verifier ignores</td></tr>
-<tr><td><code>&lt;run&gt;/full_proof_graph/lean_export/</code>, <code>lean_export_&lt;tip&gt;/</code></td><td>7</td><td>Lean 4 export of the run's first branch, and of every other branch in its own folder (with a Lean toolchain installed): selection, certificates, a complete Lake project with the generated modules and manifests, and the kernel-check log. The shortcut writes none: Lean certification belongs to the full run.</td><td>Lean kernel (<code>lake build</code>); HTML twin pages</td></tr>
-<tr><td><code>&lt;run&gt;/full_proof_graph/chapter&lt;N&gt;_lean.html</code></td><td>7</td><td>The chapter's Lean twin: the theorem's declarations sliced from the generated module, one named fact per proof row, links to module, certificate, manifest and kernel log.</td><td>maintainer; website copy</td></tr>
+<tr><td><code>&lt;run&gt;/books/index.html</code>, <code>&lt;run&gt;/books/&lt;tip&gt;/*.html</code></td><td>7</td><td>The Proof Library index across all branch tips plus each branch's self-contained book: a section per batch along that branch, contiguous <code>0..N-1</code> chapters, and optional <code>incubator/</code> sub-book.</td><td>maintainer; verifier ignores</td></tr>
+<tr><td><code>&lt;run&gt;/books/&lt;tip&gt;/lean_export/</code></td><td>7</td><td>Lean 4 export inside each branch's proof book (with a Lean toolchain installed): selection, certificates, a complete Lake project with the generated modules and manifests, and the kernel-check log. The shortcut writes none: Lean certification belongs to the full run.</td><td>Lean kernel (<code>lake build</code>); HTML twin pages</td></tr>
+<tr><td><code>&lt;run&gt;/books/&lt;tip&gt;/chapter&lt;N&gt;_lean.html</code></td><td>7</td><td>The chapter's Lean twin inside that branch's book: the theorem's declarations sliced from the generated module, one named fact per proof row, links to module, certificate, manifest and kernel log.</td><td>maintainer; website copy</td></tr>
 <tr><td><code>&lt;batch&gt;/batch.json</code></td><td>every batch, last</td><td>The batch's build record: the fingerprints of its configuration, supplied conjectures, definitions and proof-book configuration, its folders, the batches before it with their records, and the fingerprint of every output. A folder without it belongs to a batch that did not finish.</td><td>the shortcut's check before Run (<code>--shortcut</code>), the release check</td></tr>
 <tr><td><code>&lt;view&gt;/</code></td><td>after the last batch</td><td>Every batch's outputs joined as one folder of the whole run: the theorem folders, the raw and processed proof graphs, the registries and the fact tables.</td><td>the proof books, the verifier, the Lean export</td></tr>
 <tr><td><code>.debug/hashburst_trace.txt</code></td><td>3 (when armed)</td><td>Per-iteration dump of one targeted LB's full state. Manually armed by the user; off by default.</td><td>maintainer during debug</td></tr>

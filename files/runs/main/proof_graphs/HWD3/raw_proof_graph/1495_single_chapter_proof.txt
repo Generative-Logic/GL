@@ -1,0 +1,14 @@
+(onlyValue[15,16,14])	main	validity name	(=[16,repl_lev_4_0])	main_boundary_(onlyValue[15,16,14])_subproof_(onlyValue[15,16,14])
+(=[16,repl_lev_4_0])	main_boundary_(onlyValue[15,16,14])_subproof_(onlyValue[15,16,14])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termAt[5,13,12,10,14])(>[15](termAt[5,13,12,10,15])(=[14,15]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(sequence[1,4,2,11,12])	main	(sequence[1,4,2,9,10])	main	(termAt[5,15,12,10,16])	main	(termAt[5,15,12,10,repl_lev_4_0])	main_boundary_(onlyValue[15,16,14])_subproof_(onlyValue[15,16,14])
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](sequence[1,4,2,11,12])(>[13,14](termAt[5,13,12,10,14])(>[15](termAt[5,13,12,10,15])(=[14,15]))))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(sequence[1,4,2,11,12])	main	task formulation
+(sequence[1,4,2,9,10])	main	task formulation
+(termAt[5,15,12,10,16])	main	task formulation
+(termAt[5,15,12,10,repl_lev_4_0])	main_boundary_(onlyValue[15,16,14])_subproof_(onlyValue[15,16,14])	implication	(>[1,2](in2[1,2,u_14])(termAt[u_5,1,u_12,u_10,2]))	main	(in2[15,repl_lev_4_0,14])	main_boundary_(onlyValue[15,16,14])_subproof_(onlyValue[15,16,14])
+(>[1,2](in2[1,2,u_14])(termAt[u_5,1,u_12,u_10,2]))	main	expansion	(implication7081[14,5,12,10])	main
+(implication7081[14,5,12,10])	main	disintegration	(&(sequence[1,4,2,13,14])(implication7081[14,5,12,10]))	main
+(&(sequence[1,4,2,13,14])(implication7081[14,5,12,10]))	main	expansion	(termSeq[1,4,5,2,13,12,10,14])	main
+(termSeq[1,4,5,2,13,12,10,14])	main	task formulation
+(in2[15,repl_lev_4_0,14])	main_boundary_(onlyValue[15,16,14])_subproof_(onlyValue[15,16,14])	premise element	(>[repl_lev_4_0](in2[15,repl_lev_4_0,14])(=[16,repl_lev_4_0]))_integration_goal	main
+(>[repl_lev_4_0](in2[15,repl_lev_4_0,14])(=[16,repl_lev_4_0]))_integration_goal	main	expansion for integration	(onlyValue[15,16,14])_integration_goal	main

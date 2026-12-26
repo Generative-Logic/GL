@@ -1,0 +1,10 @@
+(preorder[N,+,b,a])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,c̃](in3[ã,i1,c̃,*])(preorder[N,+,c̃,ã])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,i1,b,*])	main
+(in3[a,i1,b,*])	main	equality1	(in3[a,b,i1,*])	main	(=[b,i1])	main	(=[i1,b])	main
+(=[b,i1])	main	symmetry of equality	(=[i1,b])	main
+(=[i1,b])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃](in3[ã,b̃,i1,*])(=[i1,b̃])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,i1,*])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[a,b,i1,*])	main	equality1	(in3[a,b,c,*])	main	(=[c,i1])	main
+(=[c,i1])	main	symmetry of equality	(=[i1,c])	main
+(=[i1,c])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

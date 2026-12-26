@@ -100,7 +100,6 @@ namespace gl {
         // predecessor level's successor-addition firing inside the _orint_
         // branch). Consumed by requestGatesPass.
         int maxNumberSecondaryVariablesOrint = 2;
-        int sizeAllPermutationsAna = 7;
         int minNumOperatorsKey = 2;
         int maxIterationNumberVariable = 1;
         int maxIntegrationDepth = 1;
@@ -146,25 +145,6 @@ namespace gl {
 
         // --- Quiescent-burst skip (D-194) ---
         // When true, proveKernel's single-threaded active-build excludes from the
-        // sweep every active LB whose burst would provably do nothing — no
-        // producer-side work (hasWork clear) and no un-ingested ancestor mail
-        // (mailPeek false). A skipped LB stays isActive and is never paged in,
-        // collapsing the 4 GiB paging of the converged frozen tail. Warm-up
-        // iterations and compressor mode never skip. Set false to A/B against the
-        // sweep-everything reference (must be byte-identical). Config key:
-        // enable_quiesce_skip. See D-194, I-153.
-        bool enable_quiesce_skip = true;
-
-        // --- Extent-file raw eviction (D-195) ---
-        // When true, the v4 raw eviction images live in ONE preallocated extent
-        // file, each LB placed at a stable slab offset and dumped/reloaded by
-        // positioned I/O into the already-open handle — eliminating the per-
-        // eviction NTFS create/truncate/close (and the per-file Defender scan).
-        // When false, the raw path falls back to one named file per LB (the
-        // pre-extent behaviour) for A/B comparison. Default true on the branch.
-        // Config key: enable_extent_deload.
-        bool enable_extent_deload = true;
-
         // Inference engine of phase 2 (InferenceEngine), derived at the
         // parameter load and never read from a config: an incubator batch
         // runs the join, its only engine; every other batch the hash engine.
@@ -211,9 +191,22 @@ namespace gl {
         // (asserted). Off: the join reads every stored row, spellings and
         // copies included.
         bool join_canonical_rows = true;
+        // Unit facts alone fire nothing: a unit fact is a statement that
+        // holds for every typed object of the block, an instance of a rule
+        // whose premises are the anchor, typings and equalities that fix a
+        // variable to an anchor argument, or of what such a law gives
+        // through a rule with one further premise (JoinFiring::markUnitRows).
+        // The join does not fire the head of a rule that names no object
+        // but the anchor's on a binding that has two or more informative
+        // premises (neither the anchor nor a typing) which are all unit
+        // facts: such a firing gives an instance of a law again
+        // (JoinFiring::unitFactsAlone). A marker, a demand and a rule that
+        // names an object of the block fire. False: every complete binding
+        // is fired. Not a config field.
+        bool unit_facts_alone_fire_nothing = true;
         // Request limits: the hash engine's request gates apply to every
         // complete binding (one hypothesis scope, the cap on distinct
-        // secondary variables), and a block's rows end at
+        // secondary values), and a block's rows end at
         // `maxNumberFilteredStatements`.
         bool join_request_limits = false;
         // Block split: a block the work statistic of the last burst flags
@@ -398,19 +391,6 @@ namespace gl {
         // the batch runtime. Config key: axed_anchor_exception.
         bool axed_anchor_exception = false;
 
-        // --- multiplyImplication gate (decoupled from incubator_mode) ---
-        // allow_multiplication gates ImplicationMultiplier::multiplyImplication.
-        // Default false = main-path behavior (multiplication off in plain
-        // prove pass). An incubator batch requires it off: it runs the join
-        // engine, which reads every rule as written.
-        // Pass B gating is on ban_disintegration above (negative-sense, !ban
-        // = Pass B fires); the short-lived allow_disintegration flag was
-        // collapsed into ban_disintegration on 2026-04-29 — see D-28.
-        bool allow_multiplication = false;
-
-        // --- multiplyImplication ---
-        int max_partition_size = 5;
-
         // --- OR expression handling ---
         int max_or_depth = 1;   // max nesting depth of OR scopes (1 = no nested ORs)
 
@@ -527,7 +507,7 @@ namespace gl {
         static constexpr int16_t MAX_KEY_SLOTS   = 256;    // max NameId values in a normalized key
         static constexpr NameId  MAX_NAME_IDS    = (1 << 30) - 1; // NameMap id ceiling: bit 30 stays free for canonical-member record packing (kCanonicalRecordLocalBit); mint-time tripwire at every mint site
         static constexpr int32_t KEY_ARENA_CHUNK = 16384;  // NameId slots per arena chunk (unused knob)
-        static constexpr int16_t MAX_EXPRESSIONS = 8;      // max expressions in a single key
+        static constexpr int16_t MAX_EXPRESSIONS = 8;      // max premises of an extended flat integration variant, one that replaces a configured compound by its definition (forEachFlatIntegrationVariant, D-805); every other rule, a definition's own flat rule included, holds up to MAX_ADMISSION_KEY_ELEMENTS
         static constexpr int16_t MAX_ARITY       = 21;     // max arguments per expression (AnchorIncubator15 has 21)
         static constexpr int32_t MAX_SCOPE_DEPTH = 64;     // max validity ancestor-chain length incl. self; assert tripwire, see strictAncestorSpans
 
@@ -574,13 +554,51 @@ namespace gl {
         /// @details
         /// The run-write tests cross this size: a run of at most this many
         /// bytes fits one byte-bump allocation, a larger one straddles a
-        /// block. The blob-sorted splices (`assignSplicedBlobRun`) always use
+        /// block. The blob-sorted splices (`insertColdBlobsSorted`) always use
         /// the generated write (D-208) and need no threshold. One pool block
         /// (`ProverParameters::static_block_bytes`, default 256 KiB) is the
         /// value; it is not a capacity.
         ///
-        /// @see `assignSplicedBlobRun`.
+        /// @see `insertColdBlobsSorted`.
         static constexpr int32_t kMaxAdmissionRunBytes = 262144;
+
+        /// @brief Ceiling on the element count of one admission-map KEY chain
+        ///        — sizes the fixed `StrSpan` / `SealedString` run buffers the
+        ///        admission gates carry a key through (`renamingChainScratch`,
+        ///        `updateAdmissionMap`, the deferred-admission drain,
+        ///        `isAdmitted`).
+        ///
+        /// @details
+        /// An admission key is a normalized-key chain of expressions. The
+        /// constant is also the storage cap of a rule: every installed rule,
+        /// a supplied or proved theorem of any premise count up to it, gets
+        /// its join record and fires, and the buffers holding the premises of
+        /// one fired rule are sized by it. The rules GL builds by itself have
+        /// the same cap, except the extended flat integration variants, which
+        /// keep `MAX_EXPRESSIONS` premises. The named asserts at each run's fill site make a scale overrun
+        /// read as the designed capacity bound it is (Rule 19), never a silent
+        /// truncation; if one ever fires the documented widening path is a
+        /// page-tier `PagedVector` run in place of the contiguous stack array.
+        ///
+        /// @see `renamingChainScratch`, `updateAdmissionMap`,
+        ///      `drainDeferredAncestorAdmissions`, `isAdmitted`.
+        static constexpr int32_t MAX_ADMISSION_KEY_ELEMENTS = 64;
+
+        /// @brief Ceiling on the elements of one rule's chain: its premises
+        ///        and its head.
+        ///
+        /// @details
+        /// A rule holds at most `MAX_ADMISSION_KEY_ELEMENTS` premises, so its
+        /// chain holds one element more. Sizes every buffer that holds a
+        /// rule's whole chain (the chain readers of the integration and
+        /// demand passes, `ImplicationBuilder::reconstructImplicationFullBind`)
+        /// and, through `MAX_INSTRUCTION_ELEMENTS` and `kMaxOriginDeps`, the
+        /// implication entity of such a rule and the history line of its
+        /// firing. One number, so these buffers stop no rule below the storage
+        /// cap. A rule's text must still fit one interner page, a gated OR copy
+        /// adds a premise, and the demand-built analysis holds 16 bound
+        /// variables (D-1107, Consequences).
+        static constexpr int32_t MAX_RULE_CHAIN_ELEMENTS = MAX_ADMISSION_KEY_ELEMENTS + 1;
 
         /// @brief Ceiling on one origin history line's dependency count —
         ///        sizes the per-blob stack buffers of the origin RMWs
@@ -588,16 +606,18 @@ namespace gl {
         ///        serializers (`serializeMailOriginTo`, `serializeOriginTo`).
         ///
         /// @details
-        /// An origin record's dependencies come from caller stack
-        /// `OriginDep[]` runs whose realistic counts are single-digit (an
-        /// antecedent list), so 64 is generous headroom. The named asserts at
-        /// the serializer fill sites are Rule-19 tripwires: an overrun reads
-        /// as the designed capacity bound, never a silent clamp; the
-        /// documented widening path is raising this constant with evidence.
+        /// The longest history line is the firing of a rule at the storage
+        /// cap: the rule and its `MAX_ADMISSION_KEY_ELEMENTS` premises, one
+        /// dependency per element of its chain, so this is
+        /// `MAX_RULE_CHAIN_ELEMENTS`. The blob is length-prefixed
+        /// (`kMaxOriginBlobBytes`), so the constant sizes buffers, never a
+        /// stored format. The named asserts at the serializer fill sites are
+        /// Rule-19 tripwires: an overrun reads as the designed capacity bound,
+        /// never a silent clamp.
         ///
         /// @see `serializeMailOriginTo`, `serializeOriginTo`,
         ///      `addMailOriginRecord`, `addOriginId` — the guarded sites.
-        static constexpr int32_t kMaxOriginDeps = 64;
+        static constexpr int32_t kMaxOriginDeps = MAX_RULE_CHAIN_ELEMENTS;
 
         /// @brief Byte size of one origin history line's serialized blob at
         ///        the `kMaxOriginDeps` ceiling — the per-blob stack buffer
@@ -634,70 +654,39 @@ namespace gl {
         static constexpr int32_t kMaxOriginRunBytes =
             kMaxOriginRunBlobs * kMaxOriginBlobBytes;
 
-        /// @brief Ceiling on the element count of one admission-map KEY chain
-        ///        — sizes the fixed `StrSpan` / `SealedString` run buffers the
-        ///        admission gates carry a key through (`renamingChainScratch`,
-        ///        `updateAdmissionMap`, the deferred-admission drain,
-        ///        `isAdmitted`).
-        ///
-        /// @details
-        /// An admission key is a normalized-key chain of expressions, bounded
-        /// in production by `MAX_EXPRESSIONS` (8) — this constant is an 8x
-        /// headroom bound so the fixed stack runs never clamp a legitimate
-        /// key. The named asserts at each run's fill site make a scale overrun
-        /// read as the designed capacity bound it is (Rule 19), never a silent
-        /// truncation; if one ever fires the documented widening path is a
-        /// page-tier `PagedVector` run in place of the contiguous stack array.
-        ///
-        /// @see `renamingChainScratch`, `updateAdmissionMap`,
-        ///      `drainDeferredAncestorAdmissions`, `isAdmitted`.
-        static constexpr int32_t MAX_ADMISSION_KEY_ELEMENTS = 64;
-
         /// @brief Ceiling on the count of an admission key's remaining-argument
         ///        run (the sorted-unique `u_`-stripped argument set) and of
         ///        `renamingChainScratch`'s distinct-argument working sets.
         ///
         /// @details
         /// The remaining-args set is a subset of the distinct `u_` arguments
-        /// present across the key chain; the absolute ceiling on distinct
-        /// arguments in a normalized key is `MAX_EXPRESSIONS * MAX_ARITY`
-        /// (128), and this constant sits above it so neither the remaining-args
-        /// run nor the renaming pass ever clamps. The named asserts at each
+        /// present across the key chain, the fixed names of a rule; its size
+        /// does not follow from a premise count. The named asserts at each
         /// fill site are Rule-19 tripwires (widen with evidence, never soften).
         ///
         /// @see `renamingChainScratch`, `updateAdmissionMap`,
         ///      `drainDeferredAncestorAdmissions`, `isAdmitted`.
         static constexpr int32_t MAX_ADMISSION_REM_ARGS = 256;
 
-        /// @brief Ceiling on the distinct variables of one definition-set
-        ///        inference (`Prover::VarTypeTable`).
+        /// @brief Ceiling on the distinct names of one definition-set
+        ///        inference (`VarTypeTable`) and on the open variables of one
+        ///        source rule's other premises
+        ///        (`CaseProcessor::goalRuleDemandedAt`).
         ///
         /// @details
         /// One inference covers the flat leaves of a theorem (premise chain
         /// plus head), of an LB's key chain, or of one compiled entity's
-        /// elements. The distinct-variable ceiling of a normalized key is
-        /// `MAX_EXPRESSIONS * MAX_ARITY` (168); a theorem stays far below it.
+        /// elements. The ceiling is `MAX_RULE_CHAIN_ELEMENTS * MAX_ARITY`
+        /// (1,365): every name a rule of the storage cap's premise count and
+        /// its head can spell, whoever built the rule; a theorem stays far
+        /// below it. One table is about 48 KiB; `ScopeTypeResolver::typeLeafInto`
+        /// holds one per descent level it reaches, on the gen scratch arena.
         /// The table is a fixed stack array, so its add path asserts at this
         /// ceiling (a Rule-19 tripwire: widen with evidence, never truncate).
         ///
-        /// @see `Prover::VarTypeTable`,
-        ///      `ScopeTypeResolver::typeLeafInto`.
-        static constexpr int32_t MAX_TYPED_VARIABLES = MAX_EXPRESSIONS * MAX_ARITY;
-
-        /// @brief Minimum operator-expression count (head included, anchors
-        ///        excluded) for the ordis-only admission qualification route.
-        ///
-        /// @details
-        /// A rule failing the regular (A)/(B)/(C) admission gates still
-        /// installs `ordisOnly`-tagged marker keys iff every non-anchor
-        /// element and the head are operator applications and their count
-        /// reaches this bound. 4 is the maintainer-confirmed boundary: the
-        /// A15 carrier (corpus row 34, 3 premises + head) passes exactly at
-        /// it. The documented tightening knob if the route proves too loose
-        /// is the head-gate of the design's decision 8, not this number.
-        ///
-        /// @see `AdmissionPolicy::ordisRouteQualifies` — the consumer.
-        static constexpr int32_t kOrdisMinOperatorExpressions = 4;
+        /// @see `VarTypeTable`, `ScopeTypeResolver::typeLeafInto`,
+        ///      `CaseProcessor::goalRuleDemandedAt`.
+        static constexpr int32_t MAX_TYPED_VARIABLES = MAX_RULE_CHAIN_ELEMENTS * MAX_ARITY;
 
         /// @brief Minimum argument count for an expression to enter the
         ///        ordis2 demand/park key language
@@ -771,6 +760,39 @@ namespace gl {
         ///      `IntegrationProcessor::forEachGoalDemandVariant`.
         static constexpr int32_t kGoalDemandMinPresentPremises = 4;
 
+        /// @brief The step limit of goal back tracking: a wanted statement is
+        ///        searched only while its step is below this value.
+        ///
+        /// @details
+        /// An open goal is a wanted statement of step 0; an equality that a
+        /// served catcher of a step-n statement raises is a wanted statement
+        /// of step n + 1. Steps 0, 1 and 2 are searched for rules that
+        /// conclude them; a wanted statement of step 3 is recorded and not
+        /// searched, so the back tracking reaches at most three steps below a
+        /// goal.
+        ///
+        /// @see `GoalBacktrack::searchWanted`, `GoalBacktrack::serveMissingPremise`.
+        static constexpr int32_t kGoalBacktrackMaxSteps = 3;
+
+        /// @brief Minimum NON-anchor constructive core premises required by the
+        ///        multi-implication goal near-miss pass (when two or more named
+        ///        positive implication premises are omitted together).
+        ///
+        /// @details
+        /// Guards the multi-implication near-miss sub-pass against firing on
+        /// tiny or ungrounded rule cores: after setting aside all named
+        /// positive implication premises (`>= 2`), the remaining constructive
+        /// core must still hold at least this many NON-anchor premises (at
+        /// least one a positive compound premise) fixing every argument of
+        /// the omitted premise that is no fixed name. On `I4`'s 5-premise flat goal integration rule (`in`,
+        /// `sequence`, `primeseq`, `ordered`, `fold`), setting aside `primeseq`
+        /// and `ordered` leaves 3 core premises (`in`, `sequence`, `fold`),
+        /// matching this exact floor.
+        ///
+        /// @see `AdmissionPolicy::goalMultiImplicationNearMissSlotQualifies`,
+        ///      `AdmissionMarkerBuilder::makeNormalizedKeysForAdmission`.
+        static constexpr int32_t kGoalMultiImplicationMinCorePremises = 3;
+
         /// @brief Minimum NON-anchor premise count for a rule to install
         ///        UNTAGGED input-slot demand variants
         ///        (D-288).
@@ -811,6 +833,21 @@ namespace gl {
         ///      the one consumer.
         static constexpr int32_t kTheoremRelationDemandMinBoundArgs = 2;
 
+        /// @brief Minimum positive non-anchor premises on a theorem/rule
+        ///        before a rule-demanded atomic-bodied existence premise is
+        ///        prepared via `IntegrationProcessor::prepareWitnessedAtomicExistences`.
+        /// @details Counts all positive non-anchor premises on the rule's
+        ///          original key (including the existence premise itself).
+        ///          Requires at least two companion non-anchor premises
+        ///          alongside the existence premise so unary or 2-premise rules
+        ///          never eagerly materialize existences.
+        /// @invariant Must be >= 2 (`>= 1` witnessing relation + `1` existence
+        ///            premise); changing requires validating `FTA2`/`ENT2` RT
+        ///            and non-vacuity.
+        /// @see `AdmissionPolicy::witnessedExistenceSlotQualifies` — the one
+        ///      consumer.
+        static constexpr int32_t kWitnessedExistenceMinPremises = 3;
+
         /// @brief Exact number of positive operator premises (a configuration
         ///        with an output slot) of a rule on the compound-operator
         ///        admission route
@@ -826,14 +863,14 @@ namespace gl {
         ///      consumer.
         static constexpr int32_t kCompoundOperatorRoutePremises = 4;
 
-        /// @brief Exact number of compound operators (compiled non-atomic
-        ///        entities) among the operator premises of a rule on the
-        ///        compound-operator admission route
-        ///        (D-569).
+        /// @brief Maximum number of compound operators (compiled non-atomic
+        ///        entities, lower bound 1) among the operator premises of a rule
+        ///        on the compound-operator admission route
+        ///        (D-569, extended by D-1165).
         ///
         /// @details
-        /// Row 16's `appendToSequence` and `fold`. The missing premise is one
-        /// of them.
+        /// Accepts 1 (`SQ_gcd` with `gcd`) up to 2 (Row 16's `appendToSequence`
+        /// and `fold`) compound operator premises among `kCompoundOperatorRoutePremises`.
         ///
         /// @see `AdmissionPolicy::compoundOperatorSlotQualifies` — the one
         ///      consumer.
@@ -878,16 +915,18 @@ namespace gl {
         ///
         /// @details
         /// A compiled integration template's logical entity (`existence` / `and`
-        /// / `or`) carries a handful of defining elements; this constant is a
-        /// generous headroom bound so the fixed element runs never clamp a
-        /// legitimate entity. The retired heap `std::vector<std::string>`
-        /// element lists had no ceiling. The named asserts at each fill site are
-        /// Rule-19 tripwires; if one ever fires the documented widening path is a
+        /// / `or`) carries a handful of defining elements; an implication
+        /// entity carries its whole chain, premises and head. The constant is
+        /// `MAX_RULE_CHAIN_ELEMENTS`, so the implication of a rule at the
+        /// storage cap fits. The named asserts at each fill site are Rule-19
+        /// tripwires; if one ever fires the documented widening path is a
         /// page-tier `PagedVector<ScratchString>` run in place of the contiguous
         /// stack array. Widen only with evidence.
         ///
         /// @see `prepareIntegrationCore`, `prepareIntegrationCore2`.
-        static constexpr int32_t MAX_INSTRUCTION_ELEMENTS = 64;
+        static constexpr int32_t MAX_INSTRUCTION_ELEMENTS = MAX_RULE_CHAIN_ELEMENTS;
+        static_assert(kMaxOriginDeps >= MAX_RULE_CHAIN_ELEMENTS && MAX_INSTRUCTION_ELEMENTS >= MAX_RULE_CHAIN_ELEMENTS,
+            "a rule at the storage cap: its firing's history line and its implication entity hold its whole chain");
 
         /// @brief Ceiling on the ENTITY count of one integration instruction —
         ///        sizes the stack tables indexed by entity: the OR-root marks and

@@ -217,3 +217,189 @@
 		)
 	)
 )
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[f,p]
+		(fold[N,s,+,+,f,i0,i0,p])
+		(>[x]
+			(in2[i0,x,f])
+			(=[p,x])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[f,m,p]
+		(fold[N,s,+,+,f,i0,m,p])
+		(>[k]
+			(in2[k,m,s])
+			!(>[a]
+				(in[a,N])
+				!(fold[N,s,+,+,f,i0,k,a])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,m]
+		(in2[n,m,s])
+		(>[Q]
+			(sequence[N,+,i0,m,Q])
+			(>[x]
+				(in2[m,x,Q])
+				(>[f]
+					(fold[N,s,+,+,Q,i0,n,f])
+					(>[g]
+						(in3[f,x,g,+])
+						(fold[N,s,+,+,Q,i0,m,g])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,Q,R]
+		(limitSequence[N,+,n,Q,R])
+		(>[f]
+			(fold[N,s,+,+,Q,i0,n,f])
+			(fold[N,s,+,+,R,i0,n,f])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,f]
+		(sequence[N,+,i0,n,f])
+		(>[p]
+			(fold[N,s,+,+,f,i0,n,p])
+			(>[q]
+				(fold[N,s,+,+,f,i0,n,q])
+				(=[p,q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,W,A,P]
+		(termSeq[N,+,*,i0,n,W,A,P])
+		(>[Q]
+			(termSeq[N,+,*,i0,n,W,A,Q])
+			(>[i,x]
+				(in2[i,x,P])
+				!(>[y]
+					(in[y,N])
+					!(in2[i,y,Q])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,A]
+		(sequence[N,+,i0,a,A])
+		(>[b,W]
+			(sequence[N,+,i0,b,W])
+			(>[i,x]
+				(termAt[*,i,W,A,x])
+				(>[y]
+					(termAt[*,i,W,A,y])
+					(=[x,y])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,A]
+		(sequence[N,+,i0,a,A])
+		(>[b,W]
+			(sequence[N,+,i0,b,W])
+			(>[n,Q]
+				(termSeq[N,+,*,i0,n,W,A,Q])
+				(>[i,x]
+					(termAt[*,i,W,A,x])
+					(onlyValue[i,x,Q])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,A]
+		(sequence[N,+,i0,a,A])
+		(>[b,W]
+			(sequence[N,+,i0,b,W])
+			(>[n,P]
+				(termSeq[N,+,*,i0,n,W,A,P])
+				(>[Q]
+					(termSeq[N,+,*,i0,n,W,A,Q])
+					(=[P,Q])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,A]
+		(sequence[N,+,i0,a,A])
+		(>[b,W]
+			(sequence[N,+,i0,b,W])
+			(>[k,v]
+				(placeVal[N,s,+,*,i0,k,W,A,v])
+				(>[u]
+					(placeVal[N,s,+,*,i0,k,W,A,u])
+					(=[v,u])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[q,f]
+		(sequence[N,+,i0,q,f])
+		(>[i,c]
+			(in2[i,c,f])
+			(>[d]
+				(in2[i,d,f])
+				(=[c,d])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,A,B,C,S]
+		(rippleCarry[N,s,+,i0,i1,n,A,B,C,S])
+		(>[m,W]
+			(pow2Seq[N,s,+,*,i0,i1,i2,m,W])
+			(>[k,j]
+				(in2[k,j,s])
+				(>[]
+					(adderSpec[N,s,+,*,i0,k,W,A,B,C,S])
+					(adderLaw[N,s,+,*,i0,k,j,W,A,B,C,S])
+				)
+			)
+		)
+	)
+)

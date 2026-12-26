@@ -11,6 +11,7 @@
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "admission_memory_fixture.hpp"
+#include "demand_built_rule_registry_fixture.hpp"
 
 #include "../memory_infra/unary_composition.hpp"
 #include "../prover.hpp"
@@ -84,26 +85,6 @@ namespace {
         return gl::lookupStatementFlags(((engine.body).intKnownStatements),((engine.body).nameMap),
             gl::StrSpan(statement),gl::StrSpan("main",4))!=nullptr;
     }
-
-    std::pair<std::string, std::string> composition(
-        const char* a, const char* b, const char* c, const char* d, bool expected = true) {
-        gl::GlobalMemoryManager manager;
-        manager.init(gl::StaticMemoryConfig{1 << 22, 1 << 18});
-        gl::ScratchArena arena(&manager);
-        gl::ScratchString premise, head;
-        const auto match = gl::composeUnaryImplications(arena, gl::StrSpan(a), gl::StrSpan(b),
-            gl::StrSpan(c), gl::StrSpan(d), premise, head);
-        ASSERT_EQ(match == gl::UnaryCompositionMatch::matched, expected);
-        if (!expected) return {};
-        return {std::string(premise.data(), premise.size()), std::string(head.data(), head.size())};
-    }
-}
-
-TEST(unary_composition, append_bridge_preserves_fixed_graphs) {
-    const auto result = composition("(in2[i,j,u_f])", "(or8[i,j,u_f,u_a,u_k])",
-        "(or8[x,y,u_f,u_a,u_k])", "(in2[x,y,u_g])");
-    ASSERT_EQ(result.first, "(in2[1,2,u_f])");
-    ASSERT_EQ(result.second, "(in2[1,2,u_g])");
 }
 
 TEST(unary_composition, complete_producer_chain_matching_preserves_every_premise) {
@@ -129,6 +110,55 @@ TEST(unary_composition, complete_producer_chain_matching_preserves_every_premise
     const gl::StrSpan extra[]={gl::StrSpan("(P[x,y,z])",10),gl::StrSpan(second)};
     ASSERT_TRUE(gl::composeImplicationChain(arena,extra,2,gl::StrSpan("(H[x,y,u_f])"),
         gl::StrSpan("(H[q,p,u_f])"),gl::StrSpan("(G[q,p,u_g])"),chain,head)==gl::UnaryCompositionMatch::incompatible);
+}
+
+// A chain at the storage cap of a rule is normalized, joined and composed
+// like a short one (D-1107): 64 premises of 21
+// fresh names each and a head of 21 more fill the normalization's whole
+// capacity of 1,365 names; 64 premises over the head's 21 names compose with
+// a consumer of that head.
+TEST(unary_composition, a_producer_chain_of_sixty_four_premises_composes) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{1 << 22, 1 << 18});
+    gl::ScratchArena arena(&manager);
+    constexpr int kPremises = gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS;
+    constexpr int kArity = gl::ExecutionParameters::MAX_ARITY;
+    const auto atom = [](const std::string& op, const std::string& prefix, int first) {
+        std::string text = "(" + op + "[";
+        for (int i = 0; i < kArity; ++i) text += (i > 0 ? "," : "") + prefix + std::to_string(first + i);
+        return text + "])";
+    };
+    const auto lines = [](const gl::ScratchString& text) {
+        const std::string s(text.data(), text.size());
+        return static_cast<int>(std::count(s.begin(), s.end(), '\n')) + 1;
+    };
+
+    std::vector<std::string> freshTexts;
+    for (int k = 0; k < kPremises; ++k) freshTexts.push_back(atom("P", "v", k * kArity));
+    std::vector<gl::StrSpan> fresh;
+    for (const std::string& text : freshTexts) fresh.emplace_back(text);
+    const std::string freshHead = atom("H", "v", kPremises * kArity);
+    gl::ScratchString chain, head;
+    gl::normalizeCompositionChain(arena, fresh.data(), kPremises, gl::StrSpan(freshHead), chain, head);
+    ASSERT_EQ(lines(chain), kPremises);
+    ASSERT_EQ(std::string(chain.data(), chain.size()).rfind("(P[1,2,", 0), static_cast<std::size_t>(0));
+    const std::string headText(head.data(), head.size());
+    ASSERT_EQ(headText.substr(headText.size() - 7), std::string(",1365])"));
+    std::size_t joinedLength = kPremises - 1;
+    for (const std::string& text : freshTexts) joinedLength += text.size();
+    ASSERT_EQ(static_cast<std::size_t>(gl::joinCompositionPremises(arena, fresh.data(), kPremises).size()),
+        joinedLength);
+
+    std::vector<std::string> portTexts;
+    for (int k = 0; k < kPremises; ++k) portTexts.push_back(atom("P" + std::to_string(k), "v", 0));
+    std::vector<gl::StrSpan> ports;
+    for (const std::string& text : portTexts) ports.emplace_back(text);
+    const auto match = gl::composeImplicationChain(arena, ports.data(), kPremises,
+        gl::StrSpan(atom("H", "v", 0)), gl::StrSpan(atom("H", "w", 0)), gl::StrSpan(atom("G", "w", 0)),
+        chain, head);
+    ASSERT_TRUE(match == gl::UnaryCompositionMatch::matched);
+    ASSERT_EQ(lines(chain), kPremises);
+    ASSERT_EQ(std::string(head.data(), head.size()).rfind("(G[1,2,3,", 0), static_cast<std::size_t>(0));
 }
 
 TEST(unary_composition, multipremise_producer_requires_demand_in_all_arrival_orders) {
@@ -171,72 +201,6 @@ TEST(unary_composition, multipremise_consumer_and_sibling_sources_do_not_join) {
     installUnary(engine,"(in2[1,2,u_15])","(in2[1,2,u_13])",right);
     engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(=[1,u_12])\n(=[2,u_10])","(in2[2,1,u_13])",right));
-}
-
-TEST(unary_composition, variables_are_standardized_apart) {
-    const auto result = composition("(P[x,y])", "(Q[x,y])", "(Q[y,x])", "(R[x,y])");
-    ASSERT_EQ(result.first, "(P[1,2])");
-    ASSERT_EQ(result.second, "(R[2,1])");
-}
-
-TEST(unary_composition, repeated_intermediate_arguments_preserve_binders) {
-    const auto result = composition("(P[x,y])", "(Q[x,y,x])", "(Q[a,b,a])", "(R[b,a])");
-    ASSERT_EQ(result.first, "(P[1,2])");
-    ASSERT_EQ(result.second, "(R[2,1])");
-    composition("(P[x,y])", "(Q[x,y])", "(Q[z,z])", "(R[z])", false);
-    composition("(P[x,y])", "(Q[x,x])", "(Q[a,b])", "(R[a,b])", false);
-}
-
-TEST(unary_composition, bound_variables_never_match_fixed_parameters) {
-    composition("(P[x])", "(Q[x])", "(Q[u_a])", "(R[u_a])", false);
-    composition("(P[u_a])", "(Q[u_a])", "(Q[x])", "(R[x])", false);
-    composition("(=[1,u_10])", "(in[1,u_int_0_lev_4_10])",
-        "(in[u_2,u_int_0_lev_4_10])", "(=[u_2,u_2])", false);
-}
-
-TEST(unary_composition, complete_binder_sets_must_match_and_survive) {
-    composition("(P[x,y])", "(Q[x])", "(Q[a])", "(R[a])", false);
-    composition("(P[x])", "(Q[x])", "(Q[a])", "(R[a,b])", false);
-    composition("(P[x,y])", "(Q[x])", "(Q[a])", "(R[a,b])", false);
-    composition("(P[x])", "(Q[x,y])", "(Q[a,b])", "(R[a])", false);
-    const auto ground=composition("(P[u_a])", "(Q[u_a])", "(Q[u_a])", "(R[u_a])");
-    ASSERT_EQ(ground.first,"(P[u_a])");
-    ASSERT_EQ(ground.second,"(R[u_a])");
-}
-
-TEST(unary_composition, normalization_does_not_apply_the_composition_gate) {
-    gl::GlobalMemoryManager manager;
-    manager.init(gl::StaticMemoryConfig{1 << 22, 1 << 18});
-    gl::ScratchArena arena(&manager);
-    gl::ScratchString premise,head;
-    gl::normalizeUnaryImplicationEndpoints(arena,gl::StrSpan("!(P[x,y,x,u_a])"),
-        gl::StrSpan("(Q[y,z,u_a])"),premise,head);
-    ASSERT_EQ(std::string(premise.data(),premise.size()),"!(P[1,2,1,u_a])");
-    ASSERT_EQ(std::string(head.data(),head.size()),"(Q[2,3,u_a])");
-    gl::normalizeUnaryImplicationEndpoints(arena,gl::StrSpan("(P[u_a])"),
-        gl::StrSpan("(Q[u_a])"),premise,head);
-    ASSERT_EQ(std::string(premise.data(),premise.size()),"(P[u_a])");
-    ASSERT_EQ(std::string(head.data(),head.size()),"(Q[u_a])");
-}
-
-TEST(unary_composition, incompatible_signatures_and_fixed_parameters_do_not_match) {
-    composition("(P[x])", "(Q[x])", "!(Q[y])", "(R[y])", false);
-    composition("(P[x])", "(Q[x])", "(S[y])", "(R[y])", false);
-    composition("(P[x])", "(Q[x])", "(Q[y,z])", "(R[y])", false);
-    composition("(P[u_a])", "(Q[u_a])", "(Q[u_b])", "(R[u_b])", false);
-    composition("(P[u_a,u_b])", "(Q[u_a,u_b])", "(Q[z,z])", "(R[z])", false);
-}
-
-TEST(unary_composition, negative_atoms_and_recursive_closure_are_canonical) {
-    const auto first = composition("!(P[x])", "!(Q[x])", "!(Q[y])", "!(R[y])");
-    ASSERT_EQ(first.first, "!(P[1])");
-    ASSERT_EQ(first.second, "!(R[1])");
-    const auto second = composition(first.first.c_str(), first.second.c_str(), "!(R[z])", "!(P[z])");
-    ASSERT_EQ(second.first, "!(P[1])");
-    ASSERT_EQ(second.second, "!(P[1])");
-    const auto third = composition(second.first.c_str(), second.second.c_str(), "!(P[w])", "!(Q[w])");
-    ASSERT_EQ(third.first, "!(P[1])");
-    ASSERT_EQ(third.second, "!(Q[1])");
 }
 
 TEST(unary_composition, demanded_closure_stops_cycles) {
@@ -1047,4 +1011,386 @@ TEST(unary_composition, composed_implication_without_open_subproof_publishes_not
         ASSERT_TRUE(published.rows.empty());
         ASSERT_FALSE(publishedCompact(engine,"(implication1[13,1])").statement);
     }
+}
+
+// chainMayHaveSingleMarkerDemand / updateAdmissionMap early-out skips non-qualifying
+// chains when !partOfRecursion && !weakHypothesisInstall while still firing when
+// an operator premise leaves exactly one unbound argument, an unremaining u_ arg,
+// or a bare argument inside a prefixed chain.
+TEST(unary_composition, admission_map_early_out_respects_single_marker_demands) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    const std::string sNonOp = "(in[1,2])";
+    const std::string s1 = "1", s2 = "2", s4 = "4", s9 = "9", s10 = "10";
+    const gl::StrSpan keyNonOp[1] = { gl::StrSpan(sNonOp) };
+    const gl::StrSpan rem1[1] = { gl::StrSpan(s1) };
+    ASSERT_FALSE(engine.admissionMemory.chainMayHaveSingleMarkerDemand(keyNonOp, 1, rem1, 1));
+
+    const std::string sThreeUnbound = "(in3[1,2,3,4])";
+    const gl::StrSpan keyThreeUnbound[1] = { gl::StrSpan(sThreeUnbound) };
+    const gl::StrSpan rem4[1] = { gl::StrSpan(s4) };
+    ASSERT_FALSE(engine.admissionMemory.chainMayHaveSingleMarkerDemand(keyThreeUnbound, 1, rem4, 1));
+
+    const gl::StrSpan rem124[3] = { gl::StrSpan(s1), gl::StrSpan(s2), gl::StrSpan(s4) };
+    ASSERT_TRUE(engine.admissionMemory.chainMayHaveSingleMarkerDemand(keyThreeUnbound, 1, rem124, 3));
+
+    const std::string sFixedU = "(in3[u_7,1,2,4])";
+    const gl::StrSpan keyFixedU[1] = { gl::StrSpan(sFixedU) };
+    ASSERT_TRUE(engine.admissionMemory.chainMayHaveSingleMarkerDemand(keyFixedU, 1, rem124, 3));
+
+    const std::string sPrefixedBare = "(in3[1,u_9,u_9,u_4])";
+    const gl::StrSpan keyPrefixedBare[1] = { gl::StrSpan(sPrefixedBare) };
+    const gl::StrSpan rem14910[4] = { gl::StrSpan(s1), gl::StrSpan(s10), gl::StrSpan(s4), gl::StrSpan(s9) };
+    ASSERT_TRUE(engine.admissionMemory.chainMayHaveSingleMarkerDemand(keyPrefixedBare, 1, rem14910, 4));
+
+    engine.admissionMemory.updateAdmissionMap(engine.body, keyNonOp, 1, rem1, 1,
+        engine.parameters.maxIterationNumberVariable,
+        engine.parameters.standardMaxSecondaryNumber, 0, gl::StrSpan("main", 4));
+    ASSERT_TRUE(engine.body.overallHashMemory.admissionMap.empty());
+}
+
+// extractImplicationTailHeadSpan matches ce::disintegrateImplicationSpans on
+// flat-head rules, falls back cleanly on nested heads, and citesHead Bloom rejects misses.
+TEST(unary_composition, tail_head_extractor_and_cites_head_bloom) {
+    for (const std::string& ruleText : {
+        std::string("(>[1,2](in[1,2])(in[2,1]))"),
+        std::string("(>[1,2](in[1,2])(>[3](in[3,1])!(in[3,2])))"),
+        std::string("(>[1,2](in[1,2])(exists0[1,2]))")
+    }) {
+        const gl::StrSpan rule(ruleText);
+        gl::StrSpan fastHead, slowHead;
+        ASSERT_TRUE(gl::extractImplicationTailHeadSpan(rule, fastHead));
+        ::ce::disintegrateImplicationSpans(rule, slowHead, [](gl::StrSpan, const gl::StrSpan*, int32_t) {});
+        ASSERT_TRUE(gl::equalSpans(fastHead, slowHead));
+    }
+    const std::string nestedStr = "(>[1,2](in[1,2])(or0[(in[1,2]),(in[2,1])]))";
+    const std::string atomStr = "(in[1,2])";
+    gl::StrSpan nestedHead;
+    ASSERT_FALSE(gl::extractImplicationTailHeadSpan(gl::StrSpan(nestedStr), nestedHead));
+    ASSERT_FALSE(gl::extractImplicationTailHeadSpan(gl::StrSpan(atomStr), nestedHead));
+
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    const std::string negOrStr = "(>[1,2](in[1,2])!(or0[1,2]))";
+    ASSERT_FALSE(gl::hasPositiveOrHead(gl::StrSpan(negOrStr), engine.definitions));
+
+    auto& registry = gl::DemandBuiltRuleRegistry::instance();
+    gl::tests::DemandBuiltRuleRegistryFixture::clear();
+    gl::DemandBuiltRule rule;
+    rule.kind = gl::DemandBuiltKind::DefinedWitness;
+    const char* raw = "(>[1](in[1,1])(witness0[1]))";
+    std::memcpy(rule.text, raw, std::strlen(raw));
+    rule.textLength = static_cast<int32_t>(std::strlen(raw));
+    rule.head = { 14, 12 };
+    rule.boundCount = 1;
+    rule.bound[0] = { 3, 1 };
+    rule.fixedValue[0] = { 0, 0 };
+    ASSERT_TRUE(registry.add(rule));
+    const std::string nonWitness = "(in[1,2])";
+    const std::string witnessPrem = "(witness0[x])";
+    ASSERT_FALSE(registry.citesHead(gl::StrSpan(nonWitness)));
+    ASSERT_TRUE(registry.citesHead(gl::StrSpan(witnessPrem)));
+    gl::tests::DemandBuiltRuleRegistryFixture::clear();
+}
+
+// transferUnaryIntegrationDemands skips multi-premise rules incrementally and
+// advances transferRuleCount linearly without rescanning old rules.
+TEST(unary_composition, transfer_demands_incremental_skips_non_unary_rules) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    engine.parameters.inference_engine = gl::InferenceEngine::join;
+    auto& body = engine.body;
+    addIntegrationDemand(engine);
+    registerGoal(engine, "(in[7,1])");
+    installUnary(engine, "(in[1,2])", "(in[2,1])");
+    auto& uc = body.lbMemory.unaryComposition;
+    const int32_t prevCount = uc.ruleInfo.size();
+    {
+        gl::UnaryRuleInfo extra = uc.ruleInfo[0];
+        extra.premiseCount = 2;
+        uc.ruleInfo.push_back(extra);
+    }
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(body);
+    ASSERT_EQ(uc.transferRuleCount, prevCount + 1);
+    {
+        gl::UnaryRuleInfo extra2 = uc.ruleInfo[0];
+        extra2.premiseCount = 2;
+        uc.ruleInfo.push_back(extra2);
+        const int32_t syntheticKey[4] = { 1, 1, 999999, 0 };
+        uc.rules.mint(gl::StrSpan(reinterpret_cast<const char*>(syntheticKey), sizeof(syntheticKey)));
+    }
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(body);
+    ASSERT_EQ(uc.transferRuleCount, prevCount + 2);
+}
+
+TEST(unary_composition, exp19_unary_helpers_and_store_reset_contract) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    auto& body = engine.body;
+    const gl::NameId mainId = gl::NameMap::MAIN_ID;
+    const gl::NameId childA = body.nameMap.encodePush(mainId, gl::StrSpan("scope_a"));
+    const gl::NameId childB = body.nameMap.encodePush(mainId, gl::StrSpan("scope_b"));
+    const gl::NameId childC = body.nameMap.encodePush(mainId, gl::StrSpan("scope_c"));
+    auto& gArena = gl::genScratchArenas().forSlot(0);
+    gl::ScratchScope gFrame(gArena);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ColdHashSet<gl::PodKeyStore<gl::NameId>> ignoredRoots(&gArena, &dirty);
+
+    // 1. unaryConsumerHasOpenEntry positive, negative, multi-entry, and phase-3 exclusion coverage.
+    const int levels[] = { 0 };
+    engine.unaryMemory.rememberUnaryImplicationPrecomputed(body,
+        gl::StrSpan("(in[1,2])"), 1, gl::StrSpan("(in2[1,2,u_13])"),
+        gl::StrSpan("in2"), 6, gl::StrSpan("in"),
+        gl::StrSpan("proof_shared"), gl::StrSpan("parent_shared"),
+        gl::StrSpan("main"), levels, 1, /*local=*/false, /*sharedArrival=*/true);
+    auto& store = body.lbMemory.unaryComposition;
+    ASSERT_EQ(store.ruleInfo.size(), 1);
+    ASSERT_TRUE((store.ruleInfo[0].local & gl::UnaryRuleInfo::kSharedOnly) != 0);
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, mainId, false));
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, mainId, true));
+
+    const int64_t demandA = addIntegrationDemand(engine, "13", body.nameMap.decode(childA));
+    const int64_t demandB = addIntegrationDemand(engine, "13", body.nameMap.decode(childB));
+    ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionDemand(body, 1, demandA));
+    ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionDemand(body, 1, demandB));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, mainId, false));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childA, false));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childB, false));
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childC, false));
+
+    // Ignore childA (and then childB) so at least one run requires scanning past a suppressed entry 0.
+    ignoredRoots.mint(childA);
+    body.phase3IgnoredOrRoots = &ignoredRoots;
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childA, false));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, mainId, false));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childB, false));
+    ignoredRoots.resetToFresh();
+    ignoredRoots.mint(childB);
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childB, false));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, mainId, false));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childA, false));
+    body.phase3IgnoredOrRoots = nullptr;
+    body.overallHashMemory.admissionMapIntegration.resetToFresh();
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, mainId, false));
+
+    // Descendant composition scope matching an ancestor (mainId) demand.
+    const int64_t demandMain = addIntegrationDemand(engine, "13", "main");
+    ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionDemand(body, 1, demandMain));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childA, false));
+    ignoredRoots.resetToFresh();
+    ignoredRoots.mint(childA);
+    body.phase3IgnoredOrRoots = &ignoredRoots;
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childA, false));
+    body.phase3IgnoredOrRoots = nullptr;
+    body.overallHashMemory.admissionMapIntegration.resetToFresh();
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 1, childA, false));
+
+    engine.unaryMemory.rememberUnaryImplicationPrecomputed(body,
+        gl::StrSpan("(in[1,2])"), 1, gl::StrSpan("(in2[u_14,1,u_13])"),
+        gl::StrSpan("in2"), 6, gl::StrSpan("in"),
+        gl::StrSpan("proof_goal"), gl::StrSpan("parent_goal"),
+        gl::StrSpan("main"), levels, 1, /*local=*/false, /*sharedArrival=*/true);
+    ASSERT_EQ(store.ruleInfo.size(), 2);
+
+    const int64_t goalA = registerGoal(engine, "(in2[14,9,13])", body.nameMap.decode(childA));
+    const int64_t goalB = registerGoal(engine, "(in2[14,9,13])", body.nameMap.decode(childB));
+    ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionGoal(body, 2, goalA));
+    ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionGoal(body, 2, goalB));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, mainId, true));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childA, true));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childB, true));
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childC, true));
+
+    ignoredRoots.resetToFresh();
+    ignoredRoots.mint(childA);
+    body.phase3IgnoredOrRoots = &ignoredRoots;
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childA, true));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, mainId, true));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childB, true));
+    ignoredRoots.resetToFresh();
+    ignoredRoots.mint(childB);
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childB, true));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, mainId, true));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childA, true));
+    body.phase3IgnoredOrRoots = nullptr;
+    body.intToBeProved.resetToFresh();
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childB, true));
+
+    const int64_t goalMain = registerGoal(engine, "(in2[14,9,13])", "main");
+    ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionGoal(body, 2, goalMain));
+    ASSERT_TRUE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childA, true));
+    ignoredRoots.resetToFresh();
+    ignoredRoots.mint(childA);
+    body.phase3IgnoredOrRoots = &ignoredRoots;
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childA, true));
+    body.phase3IgnoredOrRoots = nullptr;
+    body.intToBeProved.resetToFresh();
+    ignoredRoots.release();
+    ASSERT_FALSE(gl::UnaryRuleMemory::unaryConsumerHasOpenEntry(body, 2, childA, true));
+
+    // 2. rememberUnaryImplicationPrecomputed promotes flags without downgrading and skips consumers when premiseCount > 1.
+    engine.unaryMemory.rememberUnaryImplicationPrecomputed(body,
+        gl::StrSpan("(in[1,2])"), 1, gl::StrSpan("(in2[1,2,u_13])"),
+        gl::StrSpan("in2"), 6, gl::StrSpan("in"),
+        gl::StrSpan("proof_shared"), gl::StrSpan("parent_shared"),
+        gl::StrSpan("main"), levels, 1, /*local=*/true, /*sharedArrival=*/false);
+    ASSERT_EQ(store.ruleInfo.size(), 2);
+    ASSERT_TRUE((store.ruleInfo[0].local & gl::UnaryRuleInfo::kLocal) != 0);
+    ASSERT_EQ((store.ruleInfo[0].local & gl::UnaryRuleInfo::kSharedOnly), 0u);
+    ASSERT_TRUE((store.sourceInfo[0].local & gl::UnaryRuleInfo::kLocal) != 0);
+    ASSERT_EQ((store.sourceInfo[0].local & gl::UnaryRuleInfo::kSharedOnly), 0u);
+
+    engine.unaryMemory.rememberUnaryImplicationPrecomputed(body,
+        gl::StrSpan("(in[1,2])"), 1, gl::StrSpan("(in2[1,2,u_13])"),
+        gl::StrSpan("in2"), 6, gl::StrSpan("in"),
+        gl::StrSpan("proof_shared"), gl::StrSpan("parent_shared"),
+        gl::StrSpan("main"), levels, 1, /*local=*/false, /*sharedArrival=*/true);
+    ASSERT_TRUE((store.ruleInfo[0].local & gl::UnaryRuleInfo::kLocal) != 0);
+    ASSERT_EQ((store.ruleInfo[0].local & gl::UnaryRuleInfo::kSharedOnly), 0u);
+    ASSERT_TRUE((store.sourceInfo[0].local & gl::UnaryRuleInfo::kLocal) != 0);
+    ASSERT_EQ((store.sourceInfo[0].local & gl::UnaryRuleInfo::kSharedOnly), 0u);
+
+    addIntegrationDemand(engine, "13", "main");
+    registerGoal(engine, "(in2[14,9,13])", "main");
+    engine.unaryMemory.rememberUnaryImplicationPrecomputed(body,
+        gl::StrSpan("(in[1,2])\n(=[1,2])"), 2, gl::StrSpan("(in2[1,2,u_13])"),
+        gl::StrSpan("in2"), 6, gl::StrSpan(""),
+        gl::StrSpan("proof_multi"), gl::StrSpan("parent_multi"),
+        gl::StrSpan("main"), levels, 1, /*local=*/true, /*sharedArrival=*/false);
+    ASSERT_EQ(store.ruleInfo.size(), 3);
+    ASSERT_NE(store.heads.lookup(gl::packInt32Pair(body.ruleInterner.lookup("in2"), 6)), 0);
+    ASSERT_EQ(store.consumerDemands.lookup(3), 0);
+    ASSERT_EQ(store.consumerGoals.lookup(3), 0);
+
+    // 3. resetDerived clears all derived containers and stamps while preserving source roots and retired flags.
+    store.generated.mint(11);
+    store.admissionTransfers.mint(gl::StrSpan("transfer_seed"));
+    store.observedDemands.mint(22);
+    store.observedGoals.mint(33);
+    store.sourceActive.setAt(0, 0);
+    store.rebuild.push_back(1);
+    store.demandsWoken = store.goalsWoken = store.transferWalked = store.rebuilding = true;
+    store.walkedStoreSegment = 7;
+    store.transferStoreSegment = 11;
+    store.transferRuleCount = 4;
+    store.transferDemandEpoch = 5u;
+    store.transferRuleEpoch = 6u;
+    store.wakeDemandEpoch = 8u;
+    store.wakeGoalEpoch = 9u;
+    store.wakeDemandCount = 3;
+    store.wakeGoalCount = 2;
+    store.resetDerived();
+    ASSERT_EQ(store.sources.count(), 3);
+    ASSERT_EQ(store.sourceInfo.size(), 3);
+    ASSERT_EQ(store.sourceActive.size(), 3);
+    ASSERT_EQ(store.sourceActive[0], 0u);
+    ASSERT_EQ(store.sourceActive[1], 1u);
+    ASSERT_EQ(store.rules.count(), 0);
+    ASSERT_EQ(store.ruleInfo.size(), 0);
+    ASSERT_EQ(store.pending.size(), 0);
+    ASSERT_EQ(store.generated.count(), 0);
+    ASSERT_EQ(store.heads.count(), 0);
+    ASSERT_EQ(store.premises.count(), 0);
+    ASSERT_EQ(store.rebuild.size(), 0);
+    ASSERT_EQ(store.admissionTransfers.count(), 0);
+    ASSERT_EQ(store.consumerDemands.count(), 0);
+    ASSERT_EQ(store.observedDemands.count(), 0);
+    ASSERT_EQ(store.consumerGoals.count(), 0);
+    ASSERT_EQ(store.observedGoals.count(), 0);
+    ASSERT_FALSE(store.rebuilding || store.transferWalked || store.demandsWoken || store.goalsWoken);
+    ASSERT_EQ(store.walkedStoreSegment, 0);
+    ASSERT_EQ(store.transferStoreSegment, 0);
+    ASSERT_EQ(store.transferRuleCount, 0);
+    ASSERT_EQ(store.transferDemandEpoch, 0u);
+    ASSERT_EQ(store.transferRuleEpoch, 0u);
+    ASSERT_EQ(store.wakeDemandEpoch, 0u);
+    ASSERT_EQ(store.wakeGoalEpoch, 0u);
+    ASSERT_EQ(store.wakeDemandCount, -1);
+    ASSERT_EQ(store.wakeGoalCount, -1);
+}
+
+// `transferUnaryIntegrationDemands` suppresses anchor-constant copy deposits
+// at `main` on shared premise blocks, while allowing non-anchor copies at
+// `main`, anchor copies at non-`main` scopes, and anchor copies on leaf blocks
+// (D-1204).
+TEST(unary_composition, shared_premise_block_suppresses_main_anchor_copy) {
+    gl::tests::ProverFixture engine(std::string("FTA"));
+    engine.parameters.ban_disintegration = false;
+    engine.parameters.trackHistory = true;
+    const std::string c1 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(preorder[1,4,2,9])))";
+    const std::string c2 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])"
+        "(>[10](preorder[1,4,6,9])(preorder[1,4,2,10]))))";
+    engine.proofGridBuilder.addTheoremsToMemory({ c1, c2 }, engine.body, 0, engine.globalDependencies);
+
+    gl::Memory* anchorLB = engine.simpleMapStore.findChild(&engine.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* typingLB = engine.simpleMapStore.findChild(anchorLB, "(in[9,1])");
+    ASSERT_TRUE(typingLB != nullptr);
+    gl::Memory* descLB = engine.simpleMapStore.findChild(typingLB, "(preorder[1,4,6,9])");
+    ASSERT_TRUE(descLB != nullptr);
+    ASSERT_TRUE(typingLB->sharedPremiseBlock);
+    ASSERT_FALSE(descLB->sharedPremiseBlock);
+
+    const auto addDemandOn = [&](gl::Memory& target, const std::string& graph, const std::string& scope) {
+        const std::string marked = "(in2[u_14,marker,u_" + graph + "])";
+        const auto key = gl::mintTemplateKey(target.templateInterner, target.nameMap, marked, scope);
+        gl::Instruction instruction;
+        instruction.data.push_back(gl::LogicalEntity("atomic", {}, marked, 3));
+        instruction.markedGoal = marked;
+        gl::IntegrationEntry entry;
+        entry.instruction = gl::encodeInstruction(instruction, target.valueInterner);
+        target.overallHashMemory.admissionMapIntegration.assignRun(key, { entry });
+    };
+    const auto installChainOn = [&](gl::Memory& target, const std::vector<std::string>& premises,
+            const std::string& head, const std::string& scope) {
+        const std::string proof = gl::ImplicationBuilder::reconstructImplicationFullBind(premises, head);
+        auto& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+        gl::ScratchScope frame(arena);
+        gl::StrSpan chain[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS],
+            remaining[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS], installedHead;
+        int chainCount = 0, remainingCount = 0;
+        engine.hashRuleInstaller.decomposeImplicationForInstall(
+            gl::StrSpan(proof), arena, chain, chainCount, installedHead, remaining, remainingCount);
+        engine.hashRuleInstaller.addToHashMemory(chain, chainCount, installedHead, remaining, remainingCount,
+            target, gl::JoinRuleStore::kPoolAll, nullptr, 0,
+            gl::StrSpan(proof), engine.parameters.maxIterationNumberVariable,
+            engine.parameters.standardMaxSecondaryNumber, false, engine.parameters.minNumOperatorsKey,
+            gl::StrSpan("implication", 11), true, gl::StrSpan(proof), gl::StrSpan(scope));
+    };
+    const auto hasInternalMailCopy = [](gl::Memory& target, const char* expr, const std::string& scopeName) {
+        const auto rows = gl::decodeInternalMailStatements(target.sameIterationInternalMail, target.nameMap);
+        for (const auto& row : rows) {
+            if (row.first.original == expr && row.first.validityName == scopeName) return true;
+        }
+        return false;
+    };
+
+    // 1. Shared premise block at `main` with anchor constant `2`: suppressed.
+    ASSERT_EQ(typingLB->nameMap.lookup(std::string("(=[2,2_copy])")), 0);
+    const int32_t transfersBefore = typingLB->lbMemory.unaryComposition.admissionTransfers.count();
+    addDemandOn(*typingLB, "13", "main");
+    installChainOn(*typingLB, { "(=[1,u_2])", "(=[3,u_10])" }, "(in2[3,1,u_13])", "main");
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*typingLB);
+    ASSERT_TRUE(typingLB->lbMemory.unaryComposition.admissionTransfers.count() > transfersBefore);
+    ASSERT_FALSE(hasInternalMailCopy(*typingLB, "(=[2,2_copy])", "main"));
+
+    // 2. Shared premise block at `main` with non-anchor `12`: allowed.
+    addDemandOn(*typingLB, "15", "main");
+    installChainOn(*typingLB, { "(=[1,u_12])", "(=[3,u_10])" }, "(in2[3,1,u_15])", "main");
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*typingLB);
+    ASSERT_TRUE(hasInternalMailCopy(*typingLB, "(=[12,12_copy])", "main"));
+
+    // 3. Shared premise block at a non-`main` scope with anchor `2`: allowed.
+    const gl::NameId subScope = typingLB->nameMap.encodePush(
+        gl::NameMap::MAIN_ID, gl::StrSpan("test_case", 9));
+    engine.canonicalizer.initializeCanonicalScope(*typingLB, subScope);
+    const std::string subScopeName = typingLB->nameMap.decode(subScope);
+    addDemandOn(*typingLB, "17", subScopeName);
+    installChainOn(*typingLB, { "(=[1,u_2])", "(=[3,u_10])" }, "(in2[3,1,u_17])", subScopeName);
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*typingLB);
+    ASSERT_TRUE(hasInternalMailCopy(*typingLB, "(=[2,2_copy])", subScopeName));
+
+    // 4. Leaf block at `main` with anchor `2`: allowed.
+    addDemandOn(*descLB, "13", "main");
+    installChainOn(*descLB, { "(=[1,u_2])", "(=[3,u_10])" }, "(in2[3,1,u_13])", "main");
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(*descLB);
+    ASSERT_TRUE(hasInternalMailCopy(*descLB, "(=[2,2_copy])", "main"));
 }

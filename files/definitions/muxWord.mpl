@@ -1,0 +1,20 @@
+(muxWord[N,+,i0,i1,n,q,A,B,C]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,B])
+		(&
+			(sequence[N,+,i0,n,C])
+			(>[i,a]
+				(in2[i,a,A])
+				(>[b]
+					(in2[i,b,B])
+					(>[c]
+						(in2[i,c,C])
+						(muxGate[i0,i1,q,a,b,c])
+					)
+				)
+			)
+		)
+	)
+)

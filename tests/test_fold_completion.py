@@ -59,12 +59,14 @@ class FoldContractTests(unittest.TestCase):
         for tag in ('Gauss', 'IncubatorGauss1', 'IncubatorGauss2'):
             data = json.loads((ROOT / f'files/runs/main/configs/Config{tag}.json').read_text())
             patterns = [re.compile(p) for p in data['patterns_to_exclude']]
-            base = ['1', '3', '4', '4', '8', '2', '9', '10']
+            # IncubatorGauss2 intentionally restricts fold m and p to i0..i3 ({2, 6, 7, 9}).
+            base = ['1', '3', '4', '4', '8', '2', '7', '9'] if tag == 'IncubatorGauss2' else ['1', '3', '4', '4', '8', '2', '9', '10']
             def excluded(arguments):
                 text = '(fold[' + ','.join(arguments) + '])'
                 return any(p.search(text) for p in patterns)
             self.assertFalse(excluded(base), tag)
-            for slot, value in ((1, '8'), (2, '5'), (3, '5'), (4, '3'), (5, '6')):
+            extra = ((7, '10'),) if tag == 'IncubatorGauss2' else ()
+            for slot, value in ((1, '8'), (2, '5'), (3, '5'), (4, '3'), (5, '6')) + extra:
                 changed = base.copy(); changed[slot] = value
                 self.assertTrue(excluded(changed), (tag, slot))
 

@@ -1,0 +1,55 @@
+% Peano axioms and proved Peano arithmetic laws (matching GL's Peano batch)
+fof(peano_s_ne_0, axiom, ![X]: s(X) != z).
+fof(peano_s_inj, axiom, ![X,Y]: (s(X) = s(Y) => X = Y)).
+fof(n1_def, axiom, n1 = s(z)).
+fof(n2_def, axiom, n2 = s(s(z))).
+
+fof(add_z_l, axiom, ![X]: add(z, X) = X).
+fof(add_s_l, axiom, ![X,Y]: add(s(X), Y) = s(add(X, Y))).
+fof(add_z_r, axiom, ![X]: add(X, z) = X).
+fof(add_s_r, axiom, ![X,Y]: add(X, s(Y)) = s(add(X, Y))).
+fof(add_comm, axiom, ![X,Y]: add(X, Y) = add(Y, X)).
+fof(add_assoc, axiom, ![X,Y,Z]: add(add(X, Y), Z) = add(X, add(Y, Z))).
+fof(add_cancel, axiom, ![X,Y,Z]: (add(X, Z) = add(Y, Z) => X = Y)).
+
+fof(mul_z_l, axiom, ![X]: mul(z, X) = z).
+fof(mul_s_l, axiom, ![X,Y]: mul(s(X), Y) = add(Y, mul(X, Y))).
+fof(mul_z_r, axiom, ![X]: mul(X, z) = z).
+fof(mul_1_r, axiom, ![X]: mul(X, n1) = X).
+fof(mul_1_l, axiom, ![X]: mul(n1, X) = X).
+fof(mul_comm, axiom, ![X,Y]: mul(X, Y) = mul(Y, X)).
+fof(mul_assoc, axiom, ![X,Y,Z]: mul(mul(X, Y), Z) = mul(X, mul(Y, Z))).
+fof(mul_distrib, axiom, ![X,Y,Z]: mul(X, add(Y, Z)) = add(mul(X, Y), mul(X, Z))).
+fof(mul_zero_prod, axiom, ![X,Y]: (mul(X, Y) = z => (X = z | Y = z))).
+fof(mul_cancel, axiom, ![X,Y,Z]: ((Z != z & mul(X, Z) = mul(Y, Z)) => X = Y)).
+
+% List constructors and product/membership/prime-list/nonincreasing definitions
+fof(list_disj, axiom, ![H,T]: cons(H, T) != nil).
+fof(list_inj, axiom, ![H1,T1,H2,T2]: (cons(H1, T1) = cons(H2, T2) => (H1 = H2 & T1 = T2))).
+fof(prod_nil, axiom, prod(nil) = n1).
+fof(prod_cons, axiom, ![H,T]: prod(cons(H, T)) = mul(H, prod(T))).
+fof(in_nil, axiom, ![X]: ~in_list(X, nil)).
+fof(in_cons, axiom, ![X,H,T]: (in_list(X, cons(H, T)) <=> (X = H | in_list(X, T)))).
+fof(pl_nil, axiom, prime_list(nil)).
+fof(pl_cons, axiom, ![H,T]: (prime_list(cons(H, T)) <=> (is_prime(H) & prime_list(T)))).
+fof(ni_nil, axiom, noninc(nil)).
+fof(ni_single, axiom, ![H]: noninc(cons(H, nil))).
+fof(ni_cons, axiom, ![H1,H2,T]: (noninc(cons(H1, cons(H2, T))) <=> (le(H2, H1) & noninc(cons(H2, T))))).
+
+% FTA definitions
+fof(le_def, axiom, ![X,Y]: (le(X, Y) <=> ?[K]: add(X, K) = Y)).
+fof(lt_def, axiom, ![X,Y]: (lt(X, Y) <=> (le(X, Y) & X != Y))).
+fof(dvd_def, axiom, ![D,N]: (dvd(D, N) <=> ?[K]: mul(D, K) = N)).
+fof(prime_def, axiom, ![P]: (is_prime(P) <=> (le(n2, P) & ![D]: (dvd(D, P) => (D = n1 | D = P))))).
+fof(coprime_def, axiom, ![A,B]: (coprime(A, B) <=> ![D]: ((dvd(D, A) & dvd(D, B)) => D = n1))).
+fof(bez1_def, axiom, ![A,B]: (bez1(A, B) <=> ?[X,Y]: (add(mul(B, Y), n1) = mul(A, X) | add(mul(A, X), n1) = mul(B, Y)))).
+fof(rem_def, axiom, ![A,D,R]: (rem_rel(A, D, R) <=> ?[Q]: (add(mul(Q, D), R) = A & lt(R, D)))).
+fof(pfs_def, axiom, ![XS,N]: (prime_factor_seq(XS, N) <=> (XS != nil & prime_list(XS) & noninc(XS) & prod(XS) = N))).
+
+% Preceding ladder lemmas
+fof(ax_l01_le_refl, axiom, ![A]: le(A, A)).
+fof(ax_l02_le_trans, axiom, ![A,B,C]: ((le(A, B) & le(B, C)) => le(A, C))).
+fof(ax_l03_le_antisym, axiom, ![A,B]: ((le(A, B) & le(B, A)) => A = B)).
+
+% Target: L04_le_total
+fof(l04_le_total, conjecture, ![A,B]: (le(A, B) | le(B, A))).

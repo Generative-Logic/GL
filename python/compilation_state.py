@@ -7,12 +7,146 @@
 """Compiled-operator retirement and cross-batch reference migration."""
 
 from copy import deepcopy
+import heapq
 import json
+import os
 from pathlib import Path
 import re
 
 CATEGORIES = ("implication", "existence", "and", "or")
 ATOM = re.compile(r"\(([^()[\],\s]+)\[([^()[\]]*)\]\)")
+_INDENT_ENCODER = json.JSONEncoder(indent=2, sort_keys=True)
+_KEY_ENCODER = json.JSONEncoder(sort_keys=True)
+_REGISTRY_BLOCK_CACHE: dict[str, tuple[object, bytes]] = {}
+_REGISTRY_BLOCK_CACHE_MAX = 50000
+
+
+def _value_mentions_any(value, markers: tuple[str, ...]) -> bool:
+    """@brief Return whether any nested string inside a JSON value contains a marker.
+
+    @details Walks strings, lists and dict values directly without serializing
+    whole registry entries to JSON.
+    @param value JSON-decoded value (`str`, `list`, `dict` or scalar).
+    @param markers Substring markers to test (`(<name>[`).
+    @return True when at least one nested string contains any marker.
+    """
+    if isinstance(value, str):
+        return any(marker in value for marker in markers)
+    if isinstance(value, list):
+        return any(_value_mentions_any(item, markers) for item in value)
+    if isinstance(value, dict):
+        return any(_value_mentions_any(item, markers) for item in value.values())
+    return False
+
+
+def _collect_auxiliary_references(entity: dict) -> list[str]:
+    """@brief Collect dependency strings from a registry entry's prepared auxiliaries.
+
+    @details Validates the same auxiliary invariants as
+    `rewrite_auxiliary_references` without mutating `entity` or rebuilding
+    reference lists when no retired operator is mentioned.
+    @param entity Registry entry to inspect.
+    @return Auxiliary expression strings referenced by `entity`.
+    @invariant Malformed auxiliary schemas assert.
+    """
+    references = []
+    for key in ("supporting_implications", "conjunction_refutations", "contraposition"):
+        if key not in entity:
+            continue
+        auxiliary = entity[key]
+        assert auxiliary["version"] in ((1, 2) if key == "supporting_implications" else (1,))
+        assert isinstance(auxiliary["rules"], list)
+        if key == "supporting_implications":
+            references.extend(auxiliary["rules"])
+            if auxiliary["version"] == 2:
+                composed = auxiliary["composed_rules"]
+                assert isinstance(composed, list) and (not composed or len(composed) == len(auxiliary["rules"]))
+                references.extend(composed)
+        elif key == "conjunction_refutations":
+            for pair in auxiliary["rules"]:
+                assert len(pair) == 2
+                references.extend(pair)
+        else:
+            for row in auxiliary["rules"]:
+                assert row["sources"]
+                references.extend(row["sources"])
+                references.append(row["source"])
+                references.append(row["reverse"])
+    return references
+
+
+def _collect_entity_atoms(entity: dict, aux_values: list[str], out: set[str]) -> None:
+    """@brief Extract every atom operator head referenced by an entity into `out`.
+
+    @details Scans prepared auxiliary expression strings, definition
+    `elements` and `implications`, and `integration_implications` compact
+    strings to populate `out` with referenced operator heads.
+    @param entity Registry entry dict.
+    @param aux_values Prepared auxiliary expression strings for `entity`.
+    @param out Destination set updated in place with atom operator heads.
+    @return None.
+    """
+    for value in aux_values:
+        out.update(match.group(1) for match in ATOM.finditer(value))
+    for key in ("elements", "implications"):
+        for value in entity.get(key, ()):
+            out.update(match.group(1) for match in ATOM.finditer(value))
+    for record in entity.get("integration_implications", ()):
+        out.update(match.group(1) for match in ATOM.finditer(record["compact"]))
+
+
+def _same_json_value(a, b) -> bool:
+    """@brief Compare two decoded JSON values with strict runtime JSON type equality.
+
+    @details Avoids Python value-equality collisions (`True == 1`, `False == 0`,
+    `1 == 1.0`) that serialize to different JSON bytes.
+    @param a First decoded JSON value.
+    @param b Second decoded JSON value.
+    @return True only when structure, runtime types and scalar values all match.
+    """
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return len(a) == len(b) and all(k in b and _same_json_value(v, b[k]) for k, v in a.items())
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same_json_value(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def write_registry_json(path: Path, data: dict) -> None:
+    """@brief Write a sorted `indent=2` JSON registry byte-identically using a block cache.
+
+    @details Encodes each top-level `(key, value)` entry independently once and
+    caches `(deepcopy(value), indented_bytes)` keyed by operator name. Line
+    endings match `os.linesep` so Windows CRLF matches `Path.write_text` /
+    `open(..., "w")` byte-for-byte.
+    @param path Output JSON file path.
+    @param data Registry mapping operator names to JSON-serializable values.
+    @return None.
+    """
+    nl = os.linesep.encode("ascii")
+    if not data:
+        path.write_bytes(b"{}" + nl)
+        return
+    if len(_REGISTRY_BLOCK_CACHE) > _REGISTRY_BLOCK_CACHE_MAX:
+        _REGISTRY_BLOCK_CACHE.clear()
+    parts = []
+    for key in sorted(data):
+        value = data[key]
+        cached = _REGISTRY_BLOCK_CACHE.get(key)
+        if cached is not None and _same_json_value(cached[0], value):
+            parts.append(cached[1])
+            continue
+        indented = _INDENT_ENCODER.encode(value).replace("\n", "\n  ")
+        entry_text = f"  {_KEY_ENCODER.encode(key)}: {indented}"
+        if os.linesep != "\n":
+            entry_text = entry_text.replace("\n", os.linesep)
+        entry_bytes = entry_text.encode("utf-8")
+        _REGISTRY_BLOCK_CACHE[key] = (deepcopy(value), entry_bytes)
+        parts.append(entry_bytes)
+    path.write_bytes(b"{" + nl + (b"," + nl).join(parts) + nl + b"}" + nl)
 
 
 def rewrite_references(text: str, replacements: dict) -> str:
@@ -189,46 +323,47 @@ def rewrite_registry(registry: dict, source: dict, replacements: dict) -> dict:
     @return Migrated registry with all retained dependencies available.
     """
     result = {}
+    markers = tuple(f"({name}[" for name in replacements)
     required = {record["target"] for record in replacements.values()}
     for name, entity in registry.items():
         if name in replacements:
             required.add(replacements[name]["target"])
             continue
-        mentions = names_retired_operator(json.dumps(entity, ensure_ascii=False), replacements)
-        copied = deepcopy(entity) if mentions else entity
+        mentions = bool(markers) and _value_mentions_any(entity, markers)
+        if not mentions:
+            _collect_entity_atoms(entity, _collect_auxiliary_references(entity), required)
+            result[name] = entity
+            continue
+        copied = deepcopy(entity)
         for key in ("signature", "definedSet"):
             if key in copied:
                 copied[key] = rewrite_references(copied[key], replacements)
         for key in ("elements", "implications"):
             if key in copied:
                 copied[key] = [rewrite_references(value, replacements) for value in copied[key]]
-                for value in copied[key]:
-                    required.update(match.group(1) for match in ATOM.finditer(value))
         for record in copied.get("integration_implications", []):
             record["compact"] = rewrite_references(record["compact"], replacements)
-            required.update(match.group(1) for match in ATOM.finditer(record["compact"]))
-        for value in rewrite_auxiliary_references(copied, replacements):
-            required.update(match.group(1) for match in ATOM.finditer(value))
+        _collect_entity_atoms(copied, rewrite_auxiliary_references(copied, replacements), required)
         result[name] = copied
-    while required:
-        name = min(required)
-        required.remove(name)
+    queued = {name for name in required if name not in result}
+    heap = sorted(queued)
+    while heap:
+        name = heapq.heappop(heap)
         if name in result:
             continue
         assert name not in replacements, f"uncomposed replacement target: {name}"
         assert name in source, f"missing retained compiler dependency: {name}"
         entity = deepcopy(source[name])
         result[name] = entity
-        for value in rewrite_auxiliary_references(entity, replacements):
-            required.update(match.group(1) for match in ATOM.finditer(value)
-                            if match.group(1) not in result)
-        for key in ("elements", "implications"):
-            for value in entity.get(key, []):
-                required.update(match.group(1) for match in ATOM.finditer(value)
-                                if match.group(1) not in result)
-        for record in entity.get("integration_implications", []):
-            required.update(match.group(1) for match in ATOM.finditer(record["compact"])
-                            if match.group(1) not in result)
+        aux_values = (rewrite_auxiliary_references(entity, replacements)
+                      if markers and _value_mentions_any(entity, markers)
+                      else _collect_auxiliary_references(entity))
+        deps: set[str] = set()
+        _collect_entity_atoms(entity, aux_values, deps)
+        for dep in deps:
+            if dep not in result and dep not in queued:
+                queued.add(dep)
+                heapq.heappush(heap, dep)
     assert not (result.keys() & replacements.keys())
     return result
 
@@ -265,20 +400,26 @@ def migrate_batch(output_dir: Path, tag: str, *, folders: list = ()) -> dict:
                if prior["replacements"].get(name) != record}
     written = 0
     if changed:
-        source = json.loads((directory / f"GL_binary_{tag}.json").read_text(encoding="utf-8"))
+        source = json.loads((directory / f"GL_binary_{tag}.json").read_bytes())
         assert not (source.keys() & replacements.keys())
         for path in sorted(directory.glob("GL_binary_*.json")):
-            registry = json.loads(path.read_text(encoding="utf-8"))
+            registry = json.loads(path.read_bytes())
             migrated = rewrite_registry(registry, source, replacements)
-            if migrated != registry:
-                path.write_text(json.dumps(migrated, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            changed_registry = len(migrated) != len(registry) or any(
+                k not in migrated or migrated[k] is not v for k, v in registry.items())
+            if changed_registry and migrated != registry:
+                write_registry_json(path, migrated)
                 written += 1
+        markers_bytes = tuple(f"({name}[".encode("utf-8") for name in replacements)
         active = [prefix / suffix for prefix in (output_dir, output_dir / "incubator")
                   for suffix in ("theorems", "raw_proof_graph", "processed_proof_graph")]
         active += [Path(folder) for folder in folders if Path(folder) not in active]
         for folder in active:
             for path in sorted(folder.rglob("*.txt")):
-                original = path.read_bytes().decode("utf-8")
+                raw = path.read_bytes()
+                if not any(marker in raw for marker in markers_bytes):
+                    continue
+                original = raw.decode("utf-8")
                 updated = rewrite_references(original, replacements)
                 if updated != original:
                     path.write_bytes(updated.encode("utf-8"))

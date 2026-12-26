@@ -7,8 +7,6 @@
 """Equality-supported case convergence without additional runtime facts."""
 
 from copy import deepcopy
-from dataclasses import replace
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -136,6 +134,38 @@ class EqualityConvergenceTests(unittest.TestCase):
                   (parse_mpl('(=[i,a])'),cases[2][1]),(parse_mpl('(=[a,n])'),PARENT)]
         self.assertIsNotNone(match_equality_convergence(target,PARENT,cases,evidence))
 
+    def test_branch_local_source_beats_ancestor_copy(self):
+        evidence = [
+            (parse_mpl(SOURCE), PARENT),
+            (parse_mpl(EQ), OLD),
+            (parse_mpl(SOURCE), ENDPOINT),
+            (parse_mpl(EQ), ENDPOINT),
+        ]
+        plan = match_equality_convergence(parse_mpl(TARGET), PARENT, CASES, evidence)
+        self.assertEqual(
+            plan,
+            [
+                {'source': 0, 'equalities': [1], 'retired': False},
+                {'source': 2, 'equalities': [3], 'retired': False},
+            ],
+        )
+
+    def test_branch_local_equality_beats_ancestor_copy(self):
+        evidence = [
+            (parse_mpl(EQ), PARENT),
+            (parse_mpl(SOURCE), OLD),
+            (parse_mpl(SOURCE), ENDPOINT),
+            (parse_mpl(EQ), ENDPOINT),
+        ]
+        plan = match_equality_convergence(parse_mpl(TARGET), PARENT, CASES, evidence)
+        self.assertEqual(
+            plan,
+            [
+                {'source': 1, 'equalities': [0], 'retired': False},
+                {'source': 2, 'equalities': [3], 'retired': False},
+            ],
+        )
+
     def test_verifier_requires_every_actual_source_and_equality_row(self):
         state=make_state_minimal(); state.current_gl_binary=DEFINITIONS
         evidence=support()
@@ -147,7 +177,6 @@ class EqualityConvergenceTests(unittest.TestCase):
             self.assertFalse(check_or_convergence(row,chapter[:missing]+chapter[missing+1:]+[row],state))
 
     def test_certificate_and_kernel_keep_equalities_inside_the_case(self):
-        root=Path(__file__).resolve().parents[1]
         for ancestor in (False,True):
             chapter,certificate=fixture(ancestor)
             lines,_=_render_chapter_steps(certificate,'or_equality',{}, {},

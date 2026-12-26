@@ -1,0 +1,17 @@
+(strictOrder[N,+,x,m])	main	implication	(>[](preorder[N,+,x,m])(>[]!(=[x,m])(strictOrder[N,+,x,m])))	main	!(=[x,m])	main	(preorder[N,+,x,m])	main
+(>[](preorder[N,+,x,m])(>[]!(=[x,m])(strictOrder[N,+,x,m])))	main	expansion	(implication6577[N,+,x,m])	main
+(implication6577[N,+,x,m])	main	reformulation for integration and	(&(preorder[N,+,x,m])!(=[x,m]))_integration_goal	main
+(&(preorder[N,+,x,m])!(=[x,m]))_integration_goal	main	expansion for integration	(strictOrder[N,+,x,m])_integration_goal	main
+(preorder[N,+,x,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[ñ](preorder[N,+,ñ,b̃])(preorder[N,+,ñ,c̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,y,m,+])	main	(preorder[N,+,x,y])	main
+(preorder[N,+,x,y])	main	disintegration	(&(preorder[N,+,x,y])!(=[x,y]))	main
+(&(preorder[N,+,x,y])!(=[x,y]))	main	expansion	(strictOrder[N,+,x,y])	main
+(in3[a,y,m,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[y,a,m,+])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[y,a,m,+])	main	disintegration	!(>[a](in[a,N])!(in3[y,a,m,+]))	main
+!(>[a](in[a,N])!(in3[y,a,m,+]))	main	expansion	(preorder[N,+,y,m])	main
+!(=[x,m])	main	symmetry of inequality	!(=[m,x])	main
+!(=[m,x])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](strictOrder[N,+,k̃,ñ])!(=[m̃,k̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,y,m])	main	(strictOrder[N,+,x,y])	main
+(strictOrder[N,+,x,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(strictOrder[N,+,x̃,ỹ])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main
+(preorder[N,+,y,m])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

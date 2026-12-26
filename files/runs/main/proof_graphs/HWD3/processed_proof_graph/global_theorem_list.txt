@@ -1,0 +1,640 @@
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,y,d](in3[a,y,d,*])(>[b,c](in3[a,b,c,*])(>[](in2[b,y,s])(in3[c,a,d,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,y,d](in3[a,y,d,+])(>[b,c](in3[a,b,c,+])(>[](in2[b,y,s])(in2[c,d,s])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,y,t](in3[a,y,t,+])(>[x](in2[x,y,s])(>[z](in2[z,t,s])(in3[a,x,z,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,d,c₁](in3[c,d,c₁,+])(>[a,b](in3[a,b,c,+])(>[e](in3[b,d,e,+])(in3[a,e,c₁,+])))))	induction	d
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[n,m](preorder[N,+,n,m])(>[k](preorder[N,+,m,k])(preorder[N,+,n,k]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[d](in3[d,b,c,+])(=[a,d]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[x,y](in2[x,y,s])(>[](in3[b,y,c,*])(in3[b,x,a,*])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,+])(>[c](in3[c,b,i1,+])(=[a,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c,d](in3[a,c,d,+])(>[b](in3[i0,b,c,*])(=[a,d]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[a,d,e,*])(>[c₁,d₁](in3[a,c₁,d₁,*])(>[](in3[b,d,c₁,+])(in3[c,e,d₁,+]))))))	induction	d
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[e,c₁](in3[a,e,c₁,*])(>[d](in3[b,d,e,*])(in3[c,d,c₁,*])))))	induction	d
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,t,c](in3[x,t,c,+])(>[y](in2[x,y,s])(>[z](in2[z,t,s])(in3[y,z,c,+])))))	induction	z
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[a,d,e,+])(>[c₁](in3[c,d,c₁,+])(in3[e,b,c₁,+])))))	induction	d
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,b,d](in3[y,b,d,+])(>[a,c](in3[a,b,c,+])(>[](in2[a,y,s])(in2[c,d,s])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,b,t](in3[y,b,t,+])(>[x](in2[x,y,s])(>[z](in2[z,t,s])(in3[x,b,z,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[z,t](in2[z,t,s])(>[]!(=[y,t])!(=[x,z])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[z,t](in2[z,t,s])(>[](=[x,z])(=[y,t])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[z,t](in2[z,t,s])(or1[y,t,x,z]))))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9,10](in2[9,10,3])(>[]!(=[8,10])!(=[7,9])))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[z,t](in2[z,t,s])(or1[y,t,x,z]))))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9,10](in2[9,10,3])(>[]!(=[8,10])!(=[7,9])))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[z](in2[z,y,s])(=[x,z]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[](in3[x,i0,y,+])(=[i0,x]))))	induction	x
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,b₁,e](in3[c,b₁,e,+])(>[a,b](in3[a,b,c,+])(>[d](in3[d,b,e,+])(in3[a,b₁,d,+])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(=[a,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i0,b,c,+])(=[b,c])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,*])(=[a,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i0,b,c,+])(in3[b,i0,c,+])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,*])(preorder[N,+,c,a])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(in3[b,a,c,+])))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a₁,c,e](in3[a₁,c,e,+])(>[a,b](in3[a,b,c,+])(>[d](in3[b,d,e,+])(in3[a,a₁,d,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[d](in3[a,d,c,+])(=[b,d]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[]!(=[i0,b])(preorder[N,+,a,c]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(or10[i0,b,N,+,a,c])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(>[]!(=[2,8])(preorder[1,4,7,9]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(or10[i0,b,N,+,a,c])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(>[]!(=[2,8])(preorder[1,4,7,9]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[]!(=[b,c])(preorder[N,+,a,c]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(or7[b,c,N,+,a])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(>[]!(=[8,9])(preorder[1,4,7,9]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(or7[b,c,N,+,a])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(>[]!(=[8,9])(preorder[1,4,7,9]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[c](in3[x,i0,c,+])(in2[c,y,s]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+])))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[e,a,c₁](in3[e,a,c₁,+])(>[b,c](in3[a,b,c,+])(>[d](in3[d,b,e,+])(in3[c,d,c₁,+])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,d,c₁](in3[c,d,c₁,+])(>[a,b](in3[a,b,c,+])(>[e](in3[d,b,e,+])(in3[e,a,c₁,+])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[](in3[a,i0,c,+])(=[i0,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[z](in2[i0,z,s])(in3[x,z,y,+]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,z,c](in3[y,z,c,+])(>[x](in2[x,y,s])(>[t](in2[z,t,s])(in3[x,t,c,+])))))	induction	z
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,d,c](in3[y,d,c,+])(>[a,b](in3[a,b,c,+])(>[](in2[b,y,s])(in2[d,a,s])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(in3[x,i1,y,+])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[y](in2[b,y,s])(>[z](in2[c,z,s])(in3[a,y,z,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,z,c](in3[y,z,c,+])(>[x](in2[x,y,s])(>[t](in2[z,t,s])(in3[t,x,c,+])))))	induction	x
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[t,x,c](in3[t,x,c,+])(>[y](in2[x,y,s])(>[z](in2[z,t,s])(in3[y,z,c,+])))))	induction	z
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[y](in2[a,y,s])(>[z](in2[c,z,s])(in3[y,b,z,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,b,d](in3[y,b,d,*])(>[a,c](in3[a,b,c,*])(>[](in2[a,y,s])(in3[b,c,d,+])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,*])(=[i0,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,c](in3[y,i0,c,*])(>[x](in2[x,y,s])(=[i0,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i0,b,c,*])(=[i0,c])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[]!(=[i0,c])(preorder[N,+,b,c]))))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(or7[i0,c,N,+,b])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(>[]!(=[2,9])(preorder[1,4,8,9]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(or7[i0,c,N,+,b])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(>[]!(=[2,9])(preorder[1,4,8,9]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,+])(in2[a,c,s])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i1,b,c,*])(=[b,c])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,*])(in3[i1,a,c,*])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(in3[i1,x,y,+])))	induction	x
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[](in3[a,i1,c,+])(=[i1,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,+])(in3[i1,a,c,+])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,b,c](in3[y,b,c,+])(>[](in2[i0,y,s])(in2[b,c,s]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[b](in3[i1,b,y,+])(=[x,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c,d](in3[b,c,d,+])(>[x,y](in2[x,y,s])(>[](in3[x,b,c,*])(in3[y,b,d,*])))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(in3[b,a,c,*])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,d,c₁](in3[c,d,c₁,*])(>[a,b](in3[a,b,c,*])(>[e](in3[d,b,e,*])(in3[e,a,c₁,*])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[e,a,c₁](in3[e,a,c₁,*])(>[b,c](in3[a,b,c,*])(>[d](in3[d,b,e,*])(in3[c,d,c₁,*])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i0,b,c,*])(preorder[N,+,c,b])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i0,b,c,*])(in3[b,i0,c,*])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,*])(in3[i0,a,c,*])))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,+])(=[i0,b])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,*])(in3[b,a,i0,*])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,+])(>[]!(=[i1,b])(=[i1,a]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,+])(or4[i1,b,a])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,6,4])(>[]!(=[6,8])(=[6,7]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,+])(or4[i1,b,a])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,6,4])(>[]!(=[6,8])(=[6,7]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[](in3[y,x,i0,*])(=[i0,x]))))	induction	x
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,+])(=[i0,a])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,a](in3[c,a,i0,*])(>[b](in3[a,b,c,+])(=[i0,a]))))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,+])(=[a,b])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[](in2[c,i1,s])(=[a,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[](in3[c,b,i1,+])(=[i1,a]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[b,c,i1,+])(>[a](in3[a,i1,c,+])(=[b,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[b](in3[y,b,i0,+])(=[x,b]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,b](in3[c,b,i1,+])(>[a](in3[a,i1,c,+])(=[b,a]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[y,b](in3[y,b,i0,*])(>[x](in2[x,y,s])(=[i0,b]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,*])(>[]!(preorder[N,+,a,b])(=[i0,b]))))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i1,b,c,+])(in3[b,i1,c,+])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,+])(in3[b,a,i1,+])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,a](in3[c,a,i1,+])(>[b](in3[a,b,c,*])(=[i1,a]))))	induction	a
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,b](in3[c,b,i1,+])(>[a](in3[a,b,c,*])(=[i1,b]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[a](in3[a,y,i1,+])(=[x,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(>[](in3[y,x,i1,*])(=[i1,x]))))	induction	x
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,+])(>[](in3[i0,b,c,+])(=[i0,a]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[n,m](preorder[N,+,n,m])(>[](preorder[N,+,m,n])(=[n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[e,c₁,d₁](in3[e,c₁,d₁,+])(>[a,b,c](in3[a,b,c,+])(>[d](in3[d,a,e,*])(>[](in3[d,b,c₁,*])(in3[d,c,d₁,*]))))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c,d,c₁](in3[c,d,c₁,*])(>[a,b](in3[a,b,c,*])(>[e](in3[b,d,e,*])(in3[a,e,c₁,*])))))	induction	d
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[n,m](preorder[N,*,n,m])(>[k](preorder[N,*,m,k])(preorder[N,*,n,k]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,*])(=[i1,a])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b,c](in3[i1,b,c,*])(in3[b,i1,c,*])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i1,*])(=[i1,b])))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,y](in3[a,y,i0,*])(>[x](in2[x,y,s])(=[i0,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(>[]!(inSequence[N,p,s])(=[i0,p]))))	induction	p
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(or0[N,p,s,i0])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[]!(inSequence[1,7,3])(=[2,7]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,*])(>[]!(=[b,i0])(=[i0,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(or0[N,p,s,i0])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[]!(inSequence[1,7,3])(=[2,7]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,*])(>[]!(=[i0,b])(preorder[N,+,a,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,*])(or7[i0,b,N,+,a])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,5])(>[]!(preorder[1,4,7,8])(=[2,8]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,*])(or7[i0,b,N,+,a])))	or theorem	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,5])(>[]!(preorder[1,4,7,8])(=[2,8]))))
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,+])(>[b](in3[a,b,c,*])(=[i1,a]))))	induction	b
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i1,c,+])(>[b](in3[b,a,c,*])(=[i1,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(preorder[N,+,x,y])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[n](preorder[N,+,n,x])(preorder[N,+,n,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,x,L])(>[](interval[N,+,i0,y,M])(interval[N,+,i0,x,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,y,M])(existence7[N,+,M,x,i0]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,9,12])(>[](interval[1,4,2,10,11])(interval[1,4,2,9,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f,g](limitSequence[N,+,x,f,g])(>[](sequence[N,+,i0,y,f])(sequence[N,+,i0,x,g])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,y,f])(existence11[N,+,x,f,i0]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSequence[1,4,9,11,12])(>[](sequence[1,4,2,10,11])(sequence[1,4,2,9,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(in3[b,a,c,*])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m,M](interval[N,+,i0,m,M])(>[f](sequence[N,+,i0,m,f])(fXY[f,M,N]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[f,X](fXY[f,X,N])(>[m](interval[N,+,i0,m,X])(sequence[N,+,i0,m,f]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m,M](interval[N,+,i0,m,M])(in[m,M])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,y,L])(>[](interval[N,+,i0,x,L])!(interval[N,+,i0,y,M])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,i1,L])(>[](interval[N,+,i0,y,L])!(interval[N,+,i0,x,M])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,i2,L])(>[](interval[N,+,i0,y,L])!(interval[N,+,i0,x,M])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m,y,c](in3[m,y,c,*])(>[p](fold[N,s,+,+,id,i0,m,p])(>[](in2[m,y,s])(in3[i2,p,c,*])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[f,X](fXY[f,X,N])(>[m](sequence[N,+,i0,m,f])(interval[N,+,i0,m,X]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])!(sequence[N,+,i0,y,f]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,x,L])(>[](interval[N,+,i0,x,M])!(interval[N,+,i0,y,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence8[N,+,M,x,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,9,12])(>[](interval[1,4,2,9,11])!(interval[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,y,L])(>[](interval[N,+,i0,y,L])!(interval[N,+,i0,x,M])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f,g](limitSequence[N,+,x,f,g])(>[](sequence[N,+,i0,y,g])(sequence[N,+,i0,x,f])))))	induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,y,L])(>[](interval[N,+,i0,y,M])!(interval[N,+,i0,x,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,y,M])(existence8[N,+,M,y,i0,x]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,10,12])(>[](interval[1,4,2,10,11])!(interval[1,4,2,9,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,x,L])(>[](interval[N,+,i0,i1,M])!(interval[N,+,i0,y,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,i1,M])(existence8[N,+,M,x,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,9,12])(>[](interval[1,4,2,6,11])!(interval[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,i1,L])(>[](interval[N,+,i0,x,M])!(interval[N,+,i0,y,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence8[N,+,M,i1,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,6,12])(>[](interval[1,4,2,9,11])!(interval[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,i2,L])(>[](interval[N,+,i0,x,M])!(interval[N,+,i0,y,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence8[N,+,M,i2,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,7,12])(>[](interval[1,4,2,9,11])!(interval[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,y,L])(>[](interval[N,+,i0,x,M])!(interval[N,+,i0,y,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence9[N,+,M,y,i0]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,10,12])(>[](interval[1,4,2,9,11])!(interval[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,y,f])!(sequence[N,+,i0,x,f]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f,g](limitSequence[N,+,i1,f,g])(>[](sequence[N,+,i0,y,g])!(sequence[N,+,i0,x,f])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f,g](limitSequence[N,+,i1,f,g])(>[](sequence[N,+,i0,x,f])!(sequence[N,+,i0,y,g])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(existence12[N,+,i1,f,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSequence[1,4,6,11,12])(>[](sequence[1,4,2,9,11])!(sequence[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f,g](limitSequence[N,+,i2,f,g])(>[](sequence[N,+,i0,y,g])!(sequence[N,+,i0,x,f])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f,g](limitSequence[N,+,i2,f,g])(>[](sequence[N,+,i0,x,f])!(sequence[N,+,i0,y,g])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(existence12[N,+,i2,f,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSequence[1,4,7,11,12])(>[](sequence[1,4,2,9,11])!(sequence[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[k](preorder[N,+,m,k])(preorder[N,+,n,k]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,i0,L])(>[](interval[N,+,i0,y,L])!(interval[N,+,i0,x,M])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M,L](limitSet[N,+,M,i0,L])(>[](interval[N,+,i0,x,M])!(interval[N,+,i0,y,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence10[N,+,M,i0,y]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11,12](limitSet[1,4,11,2,12])(>[](interval[1,4,2,9,11])!(interval[1,4,2,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[y,m,c](in3[y,m,c,*])(>[p](fold[N,s,+,+,id,i0,m,p])(>[](in2[m,y,s])(in3[i2,p,c,*])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m,p](fold[N,s,+,+,id,i0,m,p])(>[y](in2[m,y,s])(>[c](in3[i2,p,c,*])(in3[m,y,c,*])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,+,i1,a])(preorder[N,*,c,b]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,*,c,b])(preorder[N,+,i1,a]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or17[N,*,c,b,+,i1,a])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,5,11,10])(preorder[1,4,6,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or17[N,*,c,b,+,i1,a])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,5,11,10])(preorder[1,4,6,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[m]!(preorder[N,+,b,m])!(=[c,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[n](preorder[N,+,n,b])(preorder[N,+,n,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(in3[b,a,c,+])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,e,c,+])(>[](preorder[N,+,b,d])(preorder[N,+,e,a])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](strictOrder[N,+,b,c])(preorder[N,+,i1,a]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[]!(=[n,m])(strictOrder[N,+,n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[M,a,L](addToSet[M,a,L])(>[x](in2[x,a,s])(>[](interval[N,+,i0,x,M])(interval[N,+,i0,a,L])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence21[M,y,N,+,i0]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](addToSet[9,10,11])(>[12](in2[12,10,3])(>[](interval[1,4,2,12,9])(interval[1,4,2,10,11])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[]!(strictOrder[N,+,n,m])(=[n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(or15[n,m,N,+])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[]!(=[9,10])(strictOrder[1,4,9,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(or15[n,m,N,+])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[]!(=[9,10])(strictOrder[1,4,9,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[n](strictOrder[N,+,n,y])(preorder[N,+,n,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[y,z,f](in2[y,z,f])(>[x](in2[x,y,s])(>[g](limitSequence[N,+,x,f,g])(>[](sequence[N,+,i0,y,f])(appendToSequence[y,z,g,f]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[y,z,f](in2[y,z,f])(>[x](in2[x,y,s])(>[](sequence[N,+,i0,y,f])(existence23[N,+,x,f,y,z])))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in2[9,10,11])(>[12](in2[12,9,3])(>[13](limitSequence[1,4,12,11,13])(>[](sequence[1,4,2,9,11])(appendToSequence[9,10,13,11]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[k](strictOrder[N,+,m,k])!(=[n,k]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(strictOrder[N,+,x,y])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[y,a,f,g](appendToSequence[y,a,f,g])(>[x](in2[x,y,s])(>[](in[a,N])(>[](sequence[N,+,i0,x,f])(sequence[N,+,i0,y,g]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[a](in[a,N])(>[f](sequence[N,+,i0,x,f])(existence24[y,a,f,N,+,i0])))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](appendToSequence[9,10,11,12])(>[13](in2[13,9,3])(>[](in[10,1])(>[](sequence[1,4,2,13,11])(sequence[1,4,2,9,12]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(in3[b,a,c,*])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[y,a,f,g](appendToSequence[y,a,f,g])(>[m,p](fold[N,s,+,*,f,i0,m,p])(>[c](in3[a,p,c,*])(>[](in2[m,y,s])(>[](sequence[N,+,i0,m,f])(fold[N,s,+,*,g,i0,y,c])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,m,p](fold[N,s,+,*,f,i0,m,p])(>[a,c](in3[a,p,c,*])(>[y](in2[m,y,s])(>[](sequence[N,+,i0,m,f])(existence26[y,a,f,N,s,+,*,i0,c]))))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12](appendToSequence[9,10,11,12])(>[13,14](fold[1,3,4,5,11,2,13,14])(>[15](in3[10,14,15,5])(>[](in2[13,9,3])(>[](sequence[1,4,2,13,11])(fold[1,3,4,5,12,2,9,15])))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[]!(strictOrder[N,+,n,m])(preorder[N,*,m,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[]!(preorder[N,*,m,n])(strictOrder[N,+,n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(or16[N,*,m,n,+])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[]!(preorder[1,5,10,9])(strictOrder[1,4,9,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(or16[N,*,m,n,+])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[]!(preorder[1,5,10,9])(strictOrder[1,4,9,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[](preorder[N,+,i1,n])!(=[i0,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](in[a,N])(>[m](preorder[N,+,i1,m])(existence16[N,+,*,a,m]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[m](strictOrder[N,+,x,m])(preorder[N,+,y,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,b,e,*])(>[](preorder[N,+,a,d])(preorder[N,+,c,e])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,b,e,*])(>[]!(strictOrder[N,+,d,a])(preorder[N,+,c,e])))))	induction	d
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,b,e,*])(or19[N,+,c,e,d,a]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[]!(strictOrder[1,4,12,9])(preorder[1,4,11,13])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,b,e,*])(or19[N,+,c,e,d,a]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[]!(strictOrder[1,4,12,9])(preorder[1,4,11,13])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](strictOrder[N,+,n,m])!(strictOrder[N,+,m,n])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(preorder[N,*,b,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[n](preorder[N,*,n,b])(>[](preorder[N,*,n,c])(preorder[N,*,n,a])))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,e,c,*])(>[](bez1[N,+,*,i1,b,d])(preorder[N,*,d,a])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(preorder[N,*,i1,m])))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(>[m](in[m,N])(>[]!(preorder[N,+,n,m])(preorder[N,+,m,n])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(>[]!(preorder[N,+,c,e])(strictOrder[N,+,d,a])))))	induction	b
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,e,c,+])(>[]!(strictOrder[N,+,a,e])(preorder[N,+,b,d])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(or19[N,+,c,e,d,a]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,10,13,4])(>[]!(preorder[1,4,11,13])(strictOrder[1,4,12,9])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(or19[N,+,c,e,d,a]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,10,13,4])(>[]!(preorder[1,4,11,13])(strictOrder[1,4,12,9])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,e,c,+])(>[]!(preorder[N,+,b,d])(strictOrder[N,+,a,e])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,e,c,+])(or19[N,+,b,d,a,e]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,13,11,4])(>[]!(preorder[1,4,10,12])(strictOrder[1,4,9,13])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,e,c,+])(or19[N,+,b,d,a,e]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,13,11,4])(>[]!(preorder[1,4,10,12])(strictOrder[1,4,9,13])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[b](coprime[N,i0,s,*,m,b])(coprime[N,i0,s,*,b,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[n](preorder[N,*,n,a])(>[](preorder[N,*,n,b])(preorder[N,*,n,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[n](preorder[N,*,n,b])(>[](coprime[N,i0,s,*,c,n])(coprime[N,i0,s,*,n,a])))))	induction	n
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](in[a,N])(>[b](in[b,N])(>[](coprime[N,i0,s,*,a,b])(bez1[N,+,*,i1,b,a])))))	strong induction	b
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,e,c,*])(>[]!(preorder[N,*,b,d])(>[](prime[N,+,*,i1,i2,b])(preorder[N,*,d,a]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,P](inSequence[N,p,P])(>[m](sequence[N,+,i0,m,P])(>[q](fold[N,s,+,*,P,i0,m,q])(preorder[N,*,p,q])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](preorder[N,+,i2,b])(>[](preorder[N,+,i1,c])(strictOrder[N,+,a,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,e,c,*])(>[](prime[N,+,*,i1,i2,b])(or20[N,*,b,d,a])))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,13,11,5])(>[]!(preorder[1,5,10,12])(>[](prime[1,4,5,6,7,10])(preorder[1,5,12,9]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[q,p](preorder[N,*,q,p])(>[P](primeseq[N,+,*,i1,i2,P])(>[m](sequence[N,+,i0,m,P])(>[](fold[N,s,+,*,P,i0,m,p])(>[](prime[N,+,*,i1,i2,q])(inSequence[N,q,P])))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y,f](in2[x,y,f])(>[p](fold[N,s,+,*,f,i0,x,p])(>[](preorder[N,+,i1,x])(>[](primeseq[N,+,*,i1,i2,f])(>[](sequence[N,+,i0,x,f])(strictOrder[N,+,y,p])))))))	induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d](in3[d,b,c,*])(>[](preorder[N,+,i1,b])(preorder[N,+,a,d])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[k,P,n](primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])(>[m,Q](primeFactorSeq[N,s,+,*,i0,i1,i2,m,Q,n])(=[P,Q]))))	induction	k
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,e,c,*])(>[](prime[N,+,*,i1,i2,b])(or20[N,*,b,d,a])))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,13,11,5])(>[]!(preorder[1,5,10,12])(>[](prime[1,4,5,6,7,10])(preorder[1,5,12,9]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[X](subset[X,N])(>[x](in[x,X])(hasMinimum[N,+,X]))))	strong induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i2,m])(>[D](divisorSet[N,+,*,i2,m,D])(hasMinimum[N,+,D]))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i2,m])(existence25[N,+,*,i2,m])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,7,9])(>[10](divisorSet[1,4,5,7,9,10])(hasMinimum[1,4,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(>[m](in[m,N])(or18[N,+,n,m]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,9,10])(preorder[1,4,10,9])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(>[m](in[m,N])(or18[N,+,n,m]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,9,10])(preorder[1,4,10,9])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[M](EnumerationSet1[i0,M])(interval[N,+,i0,i0,M])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(existence19[i0,N,+]))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](EnumerationSet1[2,9])(interval[1,4,2,2,9])))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(>[f](EnumerationRelationSet1[i0,b,f])(sequence[N,+,i0,i0,f]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(existence20[i0,b,N,+])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(>[f](EnumerationRelationSet1[i0,b,f])(fold[N,s,+,*,f,i0,i0,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(existence22[i0,b,N,s,+,*])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(fold[1,3,4,5,10,2,2,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[M,m](minimum[N,+,M,m])(>[k](divisorSet[N,+,*,i2,k,M])(prime[N,+,*,i1,i2,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i2,m])(existence18[N,+,i0,s,*,i1,i2,m])))	strong induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,a,f,g](appendToSequence[n,a,f,g])(in2[n,a,g])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(>[](preorder[N,+,c,e])(preorder[N,+,a,d])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(>[](preorder[N,+,a,d])(preorder[N,+,c,e])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](preorder[N,+,c,b])(=[i0,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[m]!(preorder[N,*,b,m])!(=[c,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d](in3[d,b,c,*])(>[](preorder[N,+,i1,b])(preorder[N,*,a,d])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[n](preorder[N,+,n,a])(>[](preorder[N,+,n,b])(preorder[N,+,n,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](preorder[N,*,c,b])(preorder[N,*,a,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](strictOrder[N,+,c,b])(=[i0,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,i1,c,+])(>[b,d](in3[b,a,d,*])(>[e](in3[b,c,e,*])(in3[d,b,e,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[y](in2[m,y,f])(inSequence[N,y,f]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(>[n]!(preorder[N,+,n,m])!(=[i0,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(>[n]!(preorder[N,*,n,m])!(=[i1,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i2,m])(preorder[N,+,i1,m])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,*,i0,m])(=[i0,m])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(>[]!(preorder[N,+,a,d])(strictOrder[N,+,e,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(>[]!(strictOrder[N,+,e,c])(preorder[N,+,a,d])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,b,e,+])(or19[N,+,a,d,e,c]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,10,13,4])(>[]!(preorder[1,4,9,12])(strictOrder[1,4,13,11])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,*,c,b])!(=[a,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](=[a,c])(preorder[N,*,c,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or25[N,*,c,b,a])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,5,11,10])!(=[9,11]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(preorder[N,+,b,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](preorder[N,+,i1,b])(strictOrder[N,+,a,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,+,i1,a])(preorder[N,*,b,c]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or17[N,+,i1,a,*,b,c])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,6,9])(preorder[1,5,10,11]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[]!(preorder[N,*,c,b])!(=[i1,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](=[i1,a])(preorder[N,*,c,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(or21[N,*,c,b,i1,a])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[]!(preorder[1,5,11,10])!(=[6,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[]!(=[b,c])(preorder[N,+,a,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[]!(preorder[N,+,a,c])(=[b,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(or7[b,c,N,+,a])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[]!(=[10,11])(preorder[1,4,9,11]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b,f](EnumerationRelationSet1[i0,b,f])(>[g](EnumerationRelationSet1[i0,b,g])(=[f,g]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b,f](EnumerationRelationSet1[i0,b,f])(existence28[i0,b,f])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](EnumerationRelationSet1[2,9,10])(>[11](EnumerationRelationSet1[2,9,11])(=[10,11]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b,f](EnumerationRelationSet1[i0,b,f])(existence27[i0,b,f])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](EnumerationRelationSet1[2,9,10])(>[11](EnumerationRelationSet1[2,9,11])(=[10,11]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,X](fXY[f,X,N])(>[Y](fXY[f,Y,N])(=[X,Y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,f,g](limitSequence[N,+,n,f,g])(>[p](fold[N,s,+,*,g,i0,n,p])(fold[N,s,+,*,f,i0,n,p]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(>[a,g](appendToSequence[y,a,f,g])(>[p](fold[N,s,+,*,f,i0,x,p])(>[c](in3[p,a,c,*])(fold[N,s,+,*,g,i0,y,c])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(>[p](fold[N,s,+,*,f,i0,x,p])(>[b,c](in3[p,b,c,*])(existence26[y,b,f,N,s,+,*,i0,c]))))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,9,11])(>[12,13](appendToSequence[10,12,11,13])(>[14](fold[1,3,4,5,11,2,9,14])(>[15](in3[14,12,15,5])(fold[1,3,4,5,13,2,10,15])))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[]!(=[i1,y])(preorder[N,+,i1,x]))))	induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[]!(preorder[N,+,i1,x])(=[i1,y]))))	induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(or23[i1,y,N,+,x])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[]!(=[6,10])(preorder[1,4,6,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[k](strictOrder[N,+,k,n])!(=[m,k]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[](preorder[N,+,i2,n])!(=[i1,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,n]!(=[m,n])(>[](preorder[N,+,n,m])(preorder[N,+,i1,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(>[]!(preorder[N,+,i1,m])(=[m,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,+,n,m])(or22[m,n,N,+,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10]!(=[9,10])(>[](preorder[1,4,10,9])(preorder[1,4,6,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[]!(=[n,m])(preorder[N,+,i1,n]))))	induction	n
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(or22[n,m,N,+,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[]!(=[9,10])(preorder[1,4,6,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(>[z,t](in2[z,t,f])(>[]!(=[y,t])!(=[x,z]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(>[z,t](in2[z,t,f])(>[](=[x,z])(=[y,t]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(>[z,t](in2[z,t,f])(or1[y,t,x,z])))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,9,10])(>[11,12](in2[11,12,10])(>[13,14](in2[13,14,10])(>[]!(=[12,14])!(=[11,13]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,+,i1,a])(preorder[N,+,c,b]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(>[m]!(preorder[N,+,n,m])!(=[n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,+,c,b])(preorder[N,+,i1,a]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or24[N,+,i1,a,c,b])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,6,9])(preorder[1,4,11,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](preorder[N,*,b,a])(preorder[N,+,a,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[](preorder[N,*,m,n])(=[n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[](preorder[N,+,i1,m])!(=[i0,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(>[]!(=[i0,m])(preorder[N,+,i1,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[](preorder[N,+,i1,m])(preorder[N,+,i1,n]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])!(=[i0,m])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[](preorder[N,+,i1,m])(preorder[N,+,n,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[](preorder[N,+,i1,b])(preorder[N,+,a,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,e](in3[d,b,e,*])(>[](preorder[N,*,a,d])(preorder[N,*,c,e])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b](bez1[N,+,*,i1,a,b])(>[c,d](in3[b,c,d,*])(>[](preorder[N,*,a,d])(preorder[N,*,a,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(>[]!(preorder[N,+,i1,m])(=[i0,m]))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(or7[i0,m,N,+,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[]!(preorder[1,4,6,9])(=[2,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,M](interval[N,+,i0,m,M])(>[L](interval[N,+,i0,m,L])(=[M,L]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(preorder[N,+,i0,m])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,y,f])(>[z](in2[y,z,f])(>[p](fold[N,s,+,*,f,i0,x,p])(>[q](fold[N,s,+,*,f,i0,y,q])(in3[p,z,q,*])))))))	induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])(>[]!(preorder[N,+,i2,m])(=[i1,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[]!(preorder[N,+,i2,a])(preorder[N,+,c,b]))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(or24[N,+,i2,a,c,b])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[]!(preorder[1,4,7,9])(preorder[1,4,11,10]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])(>[]!(=[i1,m])(preorder[N,+,i2,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])(or7[i1,m,N,+,i2])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])(>[]!(=[6,9])(preorder[1,4,7,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](in[a,N])(>[b](in[b,N])(>[](coprime[N,i0,s,*,a,b])(bez1[N,+,*,i1,a,b])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[p₁,d₁,e₁](mac[+,*,p₁,d₁,u,e₁])(>[c](in3[p,p₁,c,+])(>[a](in3[d,d₁,a,+])(>[e₂](mac[+,*,c,a,u,e₂])(in3[e,e₁,e₂,+])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U,P,T](termSeq[N,+,*,i0,n,U,P,T])(>[R](termSeq[N,+,*,i0,n,U,P,R])(>[x,y](in2[x,y,T])(existence0[N,x,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,y,p](fold[N,s,+,+,f,i0,y,p])(>[x](in2[x,y,s])(existence39[N,s,+,f,i0,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[d](in3[c,c₁,d,+])(in3[a,b,d,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[d](in3[i2,c₁,d,*])(>[e](in3[c,d,e,+])(in3[a,b,e,+]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,f,g](limitSequence[N,+,n,f,g])(>[p](fold[N,s,+,+,f,i0,n,p])(fold[N,s,+,+,g,i0,n,p]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,m,p](fold[N,s,+,+,f,i0,m,p])(existence41[N,+,m,f,s,i0,p])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](limitSequence[1,4,9,10,11])(>[12](fold[1,3,4,4,10,2,9,12])(fold[1,3,4,4,11,2,9,12]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](andGate[i0,i1,a,b,c])(in3[a,b,c,*])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[b₁,c₂](andGate[i0,i1,c,b₁,c₂])(>[c₃](orGate[i0,i1,c₁,c₂,c₃])(in3[c₁,c₂,c₃,+]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[d](in3[a,b,d,+])(>[c₁](in3[d,c,c₁,+])(>[e](in3[i2,y,e,*])(in3[x,e,c₁,+]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(adderEq[+,*,a,b,c,x,y,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(>[a,g](appendToSequence[y,a,f,g])(>[p](fold[N,s,+,+,f,i0,x,p])(>[c](in3[p,a,c,+])(fold[N,s,+,+,g,i0,y,c])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,x,f])(>[p](fold[N,s,+,+,f,i0,x,p])(>[b,c](in3[p,b,c,+])(existence42[y,b,f,N,s,+,i0,c]))))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,9,11])(>[12,13](appendToSequence[10,12,11,13])(>[14](fold[1,3,4,4,11,2,9,14])(>[15](in3[14,12,15,4])(fold[1,3,4,4,13,2,10,15])))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(>[z](in2[x,z,f])(=[y,z])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[f](sequence[N,+,i0,y,f])(>[z](in2[y,z,f])(>[p](fold[N,s,+,+,f,i0,x,p])(>[c](in3[p,z,c,+])(fold[N,s,+,+,f,i0,y,c])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[i,t](termAt[*,i,g,f,t])(>[x](termAt[*,i,g,f,x])(=[t,x]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[n,T](termSeq[N,+,*,i0,n,g,f,T])(>[i,t](termAt[*,i,g,f,t])(onlyValue[i,t,T]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[n,T](termSeq[N,+,*,i0,n,g,f,T])(>[R](termSeq[N,+,*,i0,n,g,f,R])(=[T,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,p](fold[N,s,+,+,f,i0,i0,p])(>[y](in2[i0,y,f])(=[p,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[p](fold[N,s,+,+,f,i0,m,p])(>[q](fold[N,s,+,+,f,i0,m,q])(=[p,q])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[n,x](placeVal[N,s,+,*,i0,n,g,f,x])(>[y](placeVal[N,s,+,*,i0,n,g,f,y])(=[x,y]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[m,U](pow2Seq[N,s,+,*,i0,i1,i2,m,U])(>[x,y](in2[x,y,s])(>[](adderSpec[N,s,+,*,i0,x,U,P,Q,R,S])(adderLaw[N,s,+,*,i0,x,y,U,P,Q,R,S]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(>[f](EnumerationRelationSet1[i0,b,f])(fold[N,s,+,+,f,i0,i0,b]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(existence40[i0,b,N,s,+])))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(fold[1,3,4,4,10,2,2,9]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[y,f](in2[i0,y,f])(>[z,g](in2[i0,z,g])(>[c](in3[y,z,c,*])(placeVal[N,s,+,*,i0,i0,g,f,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[U,P,z](placeVal[N,s,+,*,i0,x,U,P,z])(>[t](in2[y,t,P])(>[u](in2[y,u,U])(>[e](mac[+,*,z,t,u,e])(placeVal[N,s,+,*,i0,y,U,P,e])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y,u](adderEq[+,*,a,b,c,x,y,u])(>[a₁,b₁,x₁,y₁](adderEq[+,*,a₁,b₁,y,x₁,y₁,i2])(>[e](mac[+,*,a,a₁,u,e])(>[e₁](mac[+,*,b,b₁,u,e₁])(>[e₂](mac[+,*,x,x₁,u,e₂])(>[d](in3[i2,u,d,*])(adderEq[+,*,e,e₁,c,e₂,y₁,d]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[m](preorder[N,+,m,n])(adderSpec[N,s,+,*,i0,m,U,P,Q,R,S]))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[m,U](pow2Seq[N,s,+,*,i0,i1,i2,m,U])(>[y](in2[n,y,s])(>[](valSumTop[N,s,+,*,i0,n,U,Q,S,P])(valSumTopLaw[N,s,+,*,i0,n,y,U,Q,S,P]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[m,U](pow2Seq[N,s,+,*,i0,i1,i2,m,U])(>[](valSum[N,s,+,*,i0,n,U,Q,S,P])(valSumLaw[N,s,+,*,i0,n,U,Q,S,P])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[q,a,b,c](muxGate[i0,i1,q,a,b,c])(>[d](in3[q,a,d,*])(>[c₁](in3[c,d,c₁,+])(>[e](in3[q,b,e,*])(in3[a,e,c₁,+]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](shiftLeft[N,+,i0,n,k,P,Q])(>[j,Q₁](shiftLeft[N,+,i0,n,j,Q,Q₁])(>[c](in3[k,j,c,+])(zeroBetween[N,+,i0,n,j,c,Q₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[e,c₁](in3[a,e,c₁,*])(>[d](in3[d,b,e,*])(in3[d,c,c₁,*])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](muxGate[i0,i1,i0,a,b,c])(=[c,a])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](muxGate[i0,i1,i1,a,b,c])(=[c,b])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](shiftRight[N,+,i0,n,i0,P,Q])(agree[N,+,n,P,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U,P](valBound[N,s,+,*,i0,n,U,P])(>[Q,x](placeVal[N,s,+,*,i0,n,U,Q,x])(>[y](in2[n,y,P])(>[](=[y,i1])(>[z](in2[n,z,Q])(>[](=[z,i0])(signedLt[N,s,+,*,i0,n,U,P,Q]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[](preorder[N,+,k,n])(>[y](in2[k,y,U])(>[t](termAt[*,i0,U,P,t])(>[x](termAt[*,k,U,Q,x])(in3[y,t,x,*])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,i0,U,P,Q])(shlInv[N,s,+,*,i0,n,i0,i0,U,P,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[p₁,c](mac[+,*,p₁,c,u,e])(>[b](in3[d,b,c,+])(mac[+,*,p₁,b,u,p])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[](strictOrder[N,+,e,u])(=[d,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[p₁,d₁](mac[+,*,p₁,d₁,u,e])(>[](strictOrder[N,+,p,u])(>[](strictOrder[N,+,p₁,u])(=[d,d₁]))))))	induction	d
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,q,P,Q,R](muxWord[N,+,i0,i1,n,q,P,Q,R])(>[x,y](in2[x,y,R])(muxCell[i0,i1,x,q,P,Q,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,q,P,Q,c](muxCell[i0,i1,i,q,P,Q,c])(strictOrder[N,+,c,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,q,P,Q,R](muxWord[N,+,i0,i1,n,q,P,Q,R])(bitWord[N,+,i0,i2,n,R])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,P,Q,c](muxCell[i0,i1,i,i0,P,Q,c])(in2[i,c,P])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](muxWord[N,+,i0,i1,n,i0,P,Q,R])(=[R,P])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](bsStage[N,+,i0,i1,n,k,i0,P,Q])(=[Q,P])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,P,Q,c](muxCell[i0,i1,i,i1,P,Q,c])(in2[i,c,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](muxWord[N,+,i0,i1,n,i1,P,Q,R])(=[R,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,q,P,Q](bsStage[N,+,i0,i1,n,k,q,P,Q])(>[](strictOrder[N,+,q,i2])(>[](strictOrder[N,+,i0,q])(>[c](in3[q,k,c,*])(shiftLeft[N,+,i0,n,c,P,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,q,P,Q](bsStage[N,+,i0,i1,n,k,q,P,Q])(>[](strictOrder[N,+,q,i2])(>[c](in3[q,k,c,*])(shiftLeft[N,+,i0,n,c,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](shiftLeft[N,+,i0,n,k,P,Q])(>[j,Q₁](shiftLeft[N,+,i0,n,j,Q,Q₁])(>[c](in3[k,j,c,+])(shiftLeft[N,+,i0,n,c,P,Q₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,q,m,P,Q](bsStageBy[N,+,*,i0,i1,i2,n,k,q,m,P,Q])(>[j,q₁,m₁,Q₁](bsStageBy[N,+,*,i0,i1,i2,n,j,q₁,m₁,Q,Q₁])(>[k₁,q₂,m₂,Q₂](bsStageBy[N,+,*,i0,i1,i2,n,k₁,q₂,m₂,Q₁,Q₂])(>[c](in3[m,m₁,c,+])(>[d](in3[c,m₂,d,+])(shiftLeft[N,+,i0,n,d,P,Q₂])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,q,m,P,Q](bsStageBy[N,+,*,i0,i1,i2,n,k,q,m,P,Q])(>[j,q₁,m₁,Q₁](bsStageBy[N,+,*,i0,i1,i2,n,j,q₁,m₁,Q,Q₁])(>[c](in3[m,m₁,c,+])(shiftLeft[N,+,i0,n,c,P,Q₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](bsStage[N,+,i0,i1,n,k,i1,P,Q])(shiftLeft[N,+,i0,n,k,P,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](bsStage[N,+,i0,i1,n,k,i1,P,Q])(>[j,Q₁](bsStage[N,+,i0,i1,n,j,i1,Q,Q₁])(>[k₁,Q₂](bsStage[N,+,i0,i1,n,k₁,i1,Q₁,Q₂])(>[c](in3[k,j,c,+])(>[d](in3[c,k₁,d,+])(shiftLeft[N,+,i0,n,d,P,Q₂])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](bsStage[N,+,i0,i1,n,k,i1,P,Q])(>[j,Q₁](bsStage[N,+,i0,i1,n,j,i1,Q,Q₁])(>[c](in3[k,j,c,+])(shiftLeft[N,+,i0,n,c,P,Q₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[p₁,d₁](mac[+,*,p₁,d₁,u,e])(>[](strictOrder[N,+,p,u])(>[](strictOrder[N,+,p₁,u])(=[p,p₁]))))))	induction	d
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(strictOrder[N,+,c,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,P,Q,R,x](sumCell[i0,i1,s,i,P,Q,R,x])(strictOrder[N,+,x,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[](sequence[N,+,i0,y,R])(>[x,z](in2[x,z,S])(sumCell[i0,i1,s,x,P,Q,R,z]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(bitWord[N,+,i0,i2,n,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[](strictOrder[N,+,p,u])(>[](strictOrder[N,+,d,i2])(>[c](in3[i2,u,c,*])(strictOrder[N,+,e,c]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P](bitWord[N,+,i0,i2,n,P])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[m](preorder[N,+,m,n])(valBound[N,s,+,*,i0,m,U,P]))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[p₁,d₁,e₁](mac[+,*,p₁,d₁,u,e₁])(>[](sumSucc[s,+,p,p₁,u])(>[](in3[d,d₁,i1,+])(>[c](in3[i2,u,c,*])(sumSucc[s,+,e,e₁,c])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](notGate[i0,i1,a,c])(in3[a,c,i1,+])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](notWord[N,+,i0,i1,n,P,Q])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[m](preorder[N,+,m,n])(complSpec[N,s,+,*,i0,m,U,P,Q]))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](notWord[N,+,i0,i1,n,P,Q])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(complSpec[N,s,+,*,i0,n,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](notGate[i0,i1,a,c])(strictOrder[N,+,c,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](notWord[N,+,i0,i1,n,P,Q])(bitWord[N,+,i0,i2,n,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[y](in2[m,y,s])(>[g](sequence[N,+,i0,y,g])(>[n](preorder[N,+,n,m])(existence80[N,s,+,*,i0,n,g,f]))))))	induction	n
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](notWord[N,+,i0,i1,n,P,Q])(>[m,U](pow2Seq[N,s,+,*,i0,i1,i2,m,U])(>[x,y](in2[x,y,s])(>[](complSpec[N,s,+,*,i0,x,U,P,Q])(complLaw[N,s,+,*,i0,x,y,U,P,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,x,u](adderEq[+,*,a,b,i1,x,i1,u])(>[a₁](sumSucc[s,+,a₁,b,u])(in3[a₁,x,a,+]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](in2[y,i1,R])(valLe[N,s,+,*,i0,n,U,Q,P]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](in2[y,i1,R])(valSum[N,s,+,*,i0,n,U,Q,S,P]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,x,u](adderEq[+,*,a,b,i1,x,i0,u])(>[a₁](sumSucc[s,+,a₁,b,u])(sumEq[+,a₁,x,a,u]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](in2[y,i0,R])(valSumTop[N,s,+,*,i0,n,U,Q,S,P]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,U,P,Q,S](valSumTop[N,s,+,*,i0,m,U,P,Q,S])(>[](valBound[N,s,+,*,i0,m,U,Q])(>[](sequence[N,+,i0,m,Q])(>[n](pow2Seq[N,s,+,*,i0,i1,i2,n,U])(valLt[N,s,+,*,i0,m,U,S,P]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](in2[y,i0,R])(valLt[N,s,+,*,i0,n,U,P,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c,x,y](halfAdder[i0,i1,a,c,x,y])(incEq[+,*,a,c,x,y,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[x](placeVal[N,s,+,*,i0,i0,g,f,x])(>[y](in2[i0,y,f])(>[z](in2[i0,z,g])(in3[y,z,x,*])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c,x,y,u](incEq[+,*,a,c,x,y,u])(>[a₁,x₁,y₁](incEq[+,*,a₁,y,x₁,y₁,i2])(>[e](mac[+,*,a,a₁,u,e])(>[e₁](mac[+,*,x,x₁,u,e₁])(>[d](in3[i2,u,d,*])(incEq[+,*,e,c,e₁,y₁,d])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,R,S](halfAdderChain[N,s,+,i0,i1,n,P,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[m](preorder[N,+,m,n])(chainSpec[N,s,+,*,i0,m,U,P,R,S]))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,R,S](halfAdderChain[N,s,+,i0,i1,n,P,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(chainSpec[N,s,+,*,i0,n,U,P,R,S])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,R,S](halfAdderChain[N,s,+,i0,i1,n,P,R,S])(>[m,U](pow2Seq[N,s,+,*,i0,i1,i2,m,U])(>[x,y](in2[x,y,s])(>[](chainSpec[N,s,+,*,i0,x,U,P,R,S])(chainLaw[N,s,+,*,i0,x,y,U,P,R,S]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,R,S](incrementer[N,s,+,i0,i1,n,P,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(incSpec[N,s,+,*,i0,i1,n,U,P,R,S])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[P,Q](agree[N,+,x,P,Q])(>[z](strictOrder[N,+,z,y])(>[t](in2[z,t,P])(in2[z,t,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,s])(>[Q](agree[N,+,x,f,Q])(>[z](in2[y,z,f])(>[](in2[y,z,Q])(agree[N,+,y,f,Q])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[y](in2[m,y,s])(>[g](sequence[N,+,i0,y,g])(>[x,z](in2[x,z,s])(>[](preorder[N,+,z,m])(>[x₁](placeVal[N,s,+,*,i0,z,g,f,x₁])(valStep[N,s,+,*,i0,x,z,g,f,x₁]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[r,j,x](valStep[N,s,+,*,i0,r,j,g,f,x])(valStepLaw[N,s,+,*,i0,r,j,g,f,x])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[k,g](sequence[N,+,i0,k,g])(>[x,y](in2[x,y,s])(>[](valBound[N,s,+,*,i0,x,g,f])(valBoundLaw[N,s,+,*,i0,x,y,g,f]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P](bitWord[N,+,i0,i2,n,P])(>[P₁](bitWord[N,+,i0,i2,n,P₁])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[x,z](in2[x,z,s])(>[](preorder[N,+,z,n])(>[](valEq[N,s,+,*,i0,z,U,P,P₁])(valEq[N,s,+,*,i0,x,U,P,P₁])))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[z,t](in2[z,t,s])(>[c](in3[z,y,c,+])(>[u](in2[c,u,s])(dropFrame[s,+,c,u,y,t,x,z]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P](bitWord[N,+,i0,i2,n,P])(>[P₁](bitWord[N,+,i0,i2,n,P₁])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[m](preorder[N,+,m,n])(>[](valEq[N,s,+,*,i0,m,U,P,P₁])(agree[N,+,m,P,P₁]))))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[U](weights[N,s,+,*,i0,i1,i2,m,U])(>[d](zeroAbove[N,+,i0,d,m,f])(>[x,y](in2[x,y,s])(>[](tailInv[N,s,+,*,i0,m,d,x,U,f])(tailInv[N,s,+,*,i0,m,d,y,U,f])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[U](weights[N,s,+,*,i0,i1,i2,m,U])(>[d](zeroAbove[N,+,i0,d,m,f])(>[n](preorder[N,+,n,m])(tailInv[N,s,+,*,i0,m,d,n,U,f]))))))	induction	n
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U](pow2Seq[N,s,+,*,i0,i1,i2,n,U])(>[a,b,c](in3[a,b,c,+])(>[y](in2[a,y,U])(>[z](in2[b,z,U])(>[t](in2[c,t,U])(in3[y,z,t,*])))))))	induction	a
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[a,c](in3[a,k,c,+])(shlCell[*,a,c,k,U,Q,P]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x](in2[x,k,s])(>[y](placeVal[N,s,+,*,i0,x,U,P,y])(shrInv[N,s,+,*,i0,n,i0,k,y,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,r,k,x,U,P,Q](shrInv[N,s,+,*,i0,n,r,k,x,U,P,Q])(>[c](in3[r,k,c,+])(>[](preorder[N,+,c,n])(shrEq[N,s,+,*,i0,r,c,k,x,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[d₁,u₁,e₁](mac[+,*,u,d₁,u₁,e₁])(>[c,e₂](mac[+,*,e,d₁,c,e₂])(>[](in3[d,u₁,c,*])(mac[+,*,p,d,e₁,e₂]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[r,k,U,P,x](valStep[N,s,+,*,i0,r,k,U,P,x])(>[r₁,j,P₁,y](valStep[N,s,+,*,i0,r₁,j,U,P₁,y])(>[k₁,z](shrEq[N,s,+,*,i0,r,r₁,k₁,z,U,P₁,P])(>[](shlCell[*,k,j,k₁,U,P,P₁])(>[t](in2[k₁,t,U])(mac[+,*,z,t,x,y])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x,y](in2[x,y,s])(>[z](shrInv[N,s,+,*,i0,n,x,k,z,U,P,Q])(shrInv[N,s,+,*,i0,n,y,k,z,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x](shrInv[N,s,+,*,i0,n,i0,k,x,U,P,Q])(>[m](preorder[N,+,m,n])(shrInv[N,s,+,*,i0,n,m,k,x,U,P,Q])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x](in2[x,k,s])(>[a](in3[a,k,n,+])(>[y](placeVal[N,s,+,*,i0,x,U,P,y])(shrEq[N,s,+,*,i0,a,n,k,y,U,P,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](shiftRight[N,+,i0,n,k,P,Q])(>[a](in3[a,k,n,+])(zeroAbove[N,+,i0,a,n,Q]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x](in2[x,k,s])(>[a](in3[a,k,n,+])(>[y](placeVal[N,s,+,*,i0,x,U,P,y])(shrEq[N,s,+,*,i0,n,n,k,y,U,P,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,r,k,U,P,Q](shlInv[N,s,+,*,i0,n,r,k,U,P,Q])(>[c](in3[r,k,c,+])(>[](preorder[N,+,c,n])(shlEq[N,s,+,*,i0,r,c,k,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[a,c](in3[a,k,c,+])(>[](preorder[N,+,c,n])(shlCell[*,a,c,k,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[r,k,U,P,x](valStep[N,s,+,*,i0,r,k,U,P,x])(>[r₁,j,P₁,y](valStep[N,s,+,*,i0,r₁,j,U,P₁,y])(>[k₁](shlEq[N,s,+,*,i0,r,r₁,k₁,U,P,P₁])(>[](shlCell[*,k,j,k₁,U,P,P₁])(>[z](in2[k₁,z,U])(in3[z,x,y,*])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x,y](in2[x,y,s])(>[](shlInv[N,s,+,*,i0,n,x,k,U,P,Q])(shlInv[N,s,+,*,i0,n,y,k,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[](shlInv[N,s,+,*,i0,n,i0,k,U,P,Q])(>[m](preorder[N,+,m,n])(shlInv[N,s,+,*,i0,n,m,k,U,P,Q])))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,i0,U,P,Q])(shlEq[N,s,+,*,i0,n,n,i0,U,P,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[g](sequence[N,+,i0,m,g])(>[](agree[N,+,m,f,g])(=[f,g])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](shiftRight[N,+,i0,n,i0,P,Q])(=[P,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P](bitWord[N,+,i0,i2,n,P])(>[P₁](bitWord[N,+,i0,i2,n,P₁])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](valEq[N,s,+,*,i0,n,U,P,P₁])(=[P,P₁])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[r,k,U,x](valStep[N,s,+,*,i0,r,k,U,f,x])(>[](valZero[N,s,+,*,i0,r,U,f])(>[](in2[k,i0,f])(=[x,i0]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[U](weights[N,s,+,*,i0,i1,i2,m,U])(>[x,y](in2[x,y,s])(>[](valZero[N,s,+,*,i0,x,U,f])(>[](in2[y,i0,f])(valZero[N,s,+,*,i0,y,U,f])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q](shiftLeft[N,+,i0,n,k,P,Q])(>[U](weights[N,s,+,*,i0,i1,i2,n,U])(>[m](strictOrder[N,+,m,k])(>[](preorder[N,+,m,n])(valZero[N,s,+,*,i0,m,U,Q]))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[r,k,U,P,x](valStep[N,s,+,*,i0,r,k,U,P,x])(>[](valZero[N,s,+,*,i0,r,U,P])(termAt[*,k,U,P,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x](in2[x,k,s])(shlInv[N,s,+,*,i0,n,i0,k,U,P,Q]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[x](in2[x,k,s])(>[a](in3[a,k,n,+])(shlEq[N,s,+,*,i0,a,n,k,U,P,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,*])(>[d,u,e](mac[+,*,b,d,u,e])(>[c₁](in3[a,d,c₁,*])(shlSplitEq[+,*,c,c₁,u,a,e])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifter[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[j,Q₁](shifterR[N,s,+,*,i0,i1,i2,n,j,U,P,Q₁])(>[m,k₁,d](dropFrame[s,+,n,m,k,j,k₁,d])(shlFull[N,s,+,*,i0,n,m,k,U,P,Q,Q₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,d,r,U,Q](tailInv[N,s,+,*,i0,n,d,r,U,Q])(>[c](in3[d,r,c,+])(>[](preorder[N,+,c,n])(tailEq[N,s,+,*,i0,d,c,U,Q])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,U,P,Q](shifterR[N,s,+,*,i0,i1,i2,n,k,U,P,Q])(>[a](in3[a,k,n,+])(tailEq[N,s,+,*,i0,a,n,U,Q]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b](xnorGate[i0,i1,a,b,i1])(=[a,b])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](xnorWord[N,+,i0,i1,n,P,Q,R])(>[S](andChain[N,s,+,i0,i1,n,R,S])(>[m](preorder[N,+,m,n])(>[y](in2[m,y,s])(>[](in2[y,i1,S])(agree[N,+,m,P,Q])))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,S](eqComparator[N,s,+,i0,i1,n,P,Q,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](in2[y,i1,S])(valEq[N,s,+,*,i0,n,U,P,Q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xnorGate[i0,i1,a,b,c])(>[](=[a,b])(=[c,i1]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](xnorGate[i0,i1,a,a,c])(=[c,i1])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[P,Q](agree[N,+,y,P,Q])(agree[N,+,x,P,Q]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,S](eqComparator[N,s,+,i0,i1,n,P,Q,S])(>[m](preorder[N,+,m,n])(>[y](in2[m,y,s])(>[](agree[N,+,m,P,Q])(in2[y,i1,S]))))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,S](eqComparator[N,s,+,i0,i1,n,P,Q,S])(>[](bitWord[N,+,i0,i2,n,P])(>[](bitWord[N,+,i0,i2,n,Q])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](valEq[N,s,+,*,i0,n,U,P,Q])(in2[y,i1,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](notGate[i0,i1,a,c])(strictOrder[N,+,a,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](notWord[N,+,i0,i1,n,P,Q])(bitWord[N,+,i0,i2,n,P])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,U,P,Q](valLt[N,s,+,*,i0,n,U,P,Q])(>[y](in2[n,y,P])(>[](in[y,N])(>[z](in2[n,z,Q])(>[](=[y,z])(>[t](in2[n,t,s])(>[u](in2[t,u,U])(>[](in[u,N])(signedLt[N,s,+,*,i0,n,U,P,Q]))))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](subtractor[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](in2[y,i0,R])(>[z](in2[n,z,P])(>[t](in2[n,t,Q])(>[](=[z,t])(signedLt[N,s,+,*,i0,n,U,P,Q])))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](strictOrder[N,+,n,k])(agree[N,+,n,P,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(sumBit[i0,i1,a,b,c,x])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y,f](in2[x,y,f])(>[z,g](in2[x,z,g])(>[t,h](in2[x,t,h])(>[](faCOut[N,i0,i1,y,z,t])(carryAtOut[N,i0,i1,x,f,g,h]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y,f](in2[x,y,f])(>[z,g](in2[x,z,g])(>[t,h](in2[x,t,h])(>[](sumBitOut[N,i0,i1,y,z,t])(sumAtOut[N,i0,i1,x,f,g,h]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[b₁,c₂](andGate[i0,i1,c,b₁,c₂])(>[c₃](xorGate[i0,i1,c,b₁,c₃])(>[c₄](orGate[i0,i1,c₁,c₂,c₄])(fullAdder[i0,i1,a,b,b₁,c₃,c₄])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[b₂,b₁](andGate[i0,i1,c,b₂,b₁])(>[c₂](xorGate[i0,i1,c,b₂,c₂])(>[](orOut[N,i0,i1,c₁,b₁])(faY[N,i0,i1,a,b,b₂,c₂])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,Q,q](loAndCell[i0,i1,i,Q,q])(=[q,i0])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R,S])(exclBelow[N,+,*,i0,k,R,S])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,f](EnumerationRelationSet1[a,b,f])(in2[a,b,f])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b,f](EnumerationRelationSet1[i0,b,f])(>[P,Q,R](sumAt[i0,i1,i0,P,Q,R,b])(>[](in[b,N])(sumRun[N,+,i0,i1,i0,P,Q,R,f])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q,R,x](sumAt[i0,i1,i0,P,Q,R,x])(>[](existence20[i0,x,N,+])(sumOut[N,+,i0,i1,i0,P,Q,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,p,c,y](carryCell[i0,i1,a,p,c,y])(>[b,c₁](andGate[i0,i1,p,b,c₁])(>[](in3[a,p,i0,*])(>[](in3[c,b,i0,*])(in3[y,c₁,i0,*]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[k,i,e,q](hiCell[i0,i1,+,k,i,P,Q,e,q])(in3[e,q,i0,*]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R,S])(>[](exclPair[*,i0,P,Q])(exclFrom[N,+,*,i0,k,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](andGate[i0,i1,a,b,c])(>[]!(=[c,i0])(=[c,i1]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](andGate[i0,i1,a,b,c])(>[]!(=[c,i1])(=[c,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](andGate[i0,i1,a,b,c])(or4[c,i0,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](andGate[2,6,9,10,11])(>[]!(=[11,2])(=[11,6]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(>[]!(=[c,i0])(=[c,i1]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[]!(=[y,i0])(=[y,i1]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[]!(=[y,i1])(=[y,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(or4[y,i0,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](fullAdder[2,6,9,10,11,12,13])(>[]!(=[13,2])(=[13,6]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[]!(=[c,i1])(=[c,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[]!(=[c,i0])(=[c,i1]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[]!(=[x,i0])(=[x,i1]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[]!(=[x,i1])(=[x,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(or4[x,i0,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](fullAdder[2,6,9,10,11,12,13])(>[]!(=[12,2])(=[12,6]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(or4[c,i0,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](xorGate[2,6,9,10,11])(>[]!(=[11,2])(=[11,6]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(preorder[N,+,x,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(>[](strictOrder[N,+,m,n])(=[m,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[m](strictOrder[N,+,n,m])(classCarry[N,*,m,P,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[n](preorder[N,+,n,m])(>[](in[n,N])(existence0[N,n,f])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[m](preorder[N,+,y,m])(strictOrder[N,+,x,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](sumRun[N,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[x](sumAt[i0,i1,y,P,Q,R,x])(>[g](appendToSequence[y,x,S,g])(>[](in[x,N])(sumRun[N,+,i0,i1,y,P,Q,R,g])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](sumRun[N,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[x](sumAt[i0,i1,y,P,Q,R,x])(>[](in[x,N])(existence141[y,x,S,N,+,i0,i1,P,Q,R]))))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](sumRun[1,4,2,6,9,10,11,12,13])(>[14](in2[9,14,3])(>[15](sumAt[2,6,14,10,11,12,15])(>[16](appendToSequence[14,15,13,16])(>[](in[15,1])(sumRun[1,4,2,6,14,10,11,12,16])))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](sumRun[N,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[](sumAtOut[N,i0,i1,y,P,Q,R])(sumOut[N,+,i0,i1,y,P,Q,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,a,f,g](appendToSequence[n,a,f,g])(>[x,y](in2[x,y,g])(>[](strictOrder[N,+,x,n])(in2[x,y,f])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,a,f,g](appendToSequence[n,a,f,g])(>[x,y](in2[x,y,f])(in2[x,y,g]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P](bitSeq[N,+,i2,P])(>[n,a,g](appendToSequence[n,a,P,g])(>[](strictOrder[N,+,a,i2])(bitSeq[N,+,i2,g])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R](carryRun[N,s,+,i0,i1,i2,n,P,Q,c,R])(>[y](in2[n,y,s])(>[y₁](carryCol[N,i0,i1,n,P,Q,R,y₁])(>[g](appendToSequence[y,y₁,R,g])(>[](strictOrder[N,+,y₁,i2])(carryRun[N,s,+,i0,i1,i2,y,P,Q,c,g])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R](carryRun[N,s,+,i0,i1,i2,n,P,Q,c,R])(>[y](in2[n,y,s])(>[y₁](carryCol[N,i0,i1,n,P,Q,R,y₁])(>[](strictOrder[N,+,y₁,i2])(existence142[y,y₁,R,N,s,+,i0,i1,i2,P,Q,c]))))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12,13](carryRun[1,3,4,2,6,7,9,10,11,12,13])(>[14](in2[9,14,3])(>[15](carryCol[1,2,6,9,10,11,13,15])(>[16](appendToSequence[14,15,13,16])(>[](strictOrder[1,4,15,7])(carryRun[1,3,4,2,6,7,14,10,11,12,16])))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(>[n](in[n,N])(>[]!(preorder[N,+,n,m])(strictOrder[N,+,m,n])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](in[m,N])(>[n](in[n,N])(or294[N,+,n,m]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,10,9])(strictOrder[1,4,9,10])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(>[]!(=[c,i1])(=[c,i0]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(or4[c,i0,i1])))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](orGate[2,6,9,10,11])(>[]!(=[11,2])(=[11,6]))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(strictOrder[N,+,y,i2])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m,c,R](carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])(>[y](carryAt[N,i0,i1,m,P,Q,R,y])(carryCol[N,i0,i1,m,P,Q,R,y])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m,c,R](carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])(>[y](in2[m,y,s])(>[](carryAtOut[N,i0,i1,m,P,Q,R])(cinOut[N,s,+,i0,i1,i2,y,P,Q,c]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[x,y](in2[x,y,f])(in[x,N]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R,S])(>[](exclPair[*,i0,P,Q])(>[](in[k,N])(exclPair[*,i0,R,S])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[n,R,S,c](ks1[N,+,i0,i1,n,P,Q,R,S,c])(exclPair[*,i0,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[n,R,S,c](ks2[N,+,i0,i1,n,P,Q,R,S,c])(exclPair[*,i0,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[n,R,S,c](ks3[N,+,i0,i1,n,P,Q,R,S,c])(exclPair[*,i0,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[n,R,S,c](ks4[N,+,i0,i1,n,P,Q,R,S,c])(exclPair[*,i0,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[n,R,S,c](ks5[N,+,i0,i1,n,P,Q,R,S,c])(exclPair[*,i0,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(>[n,R,S,c](ks6[N,+,i0,i1,n,P,Q,R,S,c])(exclPair[*,i0,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(preorder[N,*,n,i0])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(>[](in3[a,b,i0,*])(in3[a,b,c,+]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,p,c,y](carryCell[i0,i1,a,p,c,y])(>[](in3[a,p,i0,*])(mac[+,*,a,p,c,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p,d,u,e](mac[+,*,p,d,u,e])(>[b,c](in3[d,b,c,*])(>[u₁,e₁](mac[+,*,u,b,u₁,e₁])(>[e₂](mac[+,*,p,d,e₁,e₂])(mac[+,*,e,c,u₁,e₂]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[i,e,q](hiCell[i0,i1,+,k,i,P,Q,e,q])(>[c](in3[k,k,c,+])(pairStep[+,*,c,i,R,e,q]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R₁,S])(>[c](in3[k,k,c,+])(carryStep[+,*,c,R₁,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[i,e,q](hiCell[i0,i1,+,k,i,P,Q,e,q])(>[c](in3[k,k,c,+])(>[](strictOrder[N,+,i,c])(in2[i,e,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R₁,S])(>[c](in3[k,k,c,+])(agreeBetween[N,+,k,c,R₁,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,P,Q,e](loCell[i0,i1,i,P,Q,e])(in2[i,e,P])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[R₁,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R₁,S])(agreeBelow[N,+,k,R₁,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S](prefixLevel[N,+,i0,i1,n,k,P,Q,R₁,S])(>[c](in3[k,k,c,+])(carrySpan[N,+,*,i0,n,c,R₁,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks1[N,+,i0,i1,n,P,Q,R₁,S,c])(carrySpan[N,+,*,i0,n,c,R₁,S,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks2[N,+,i0,i1,n,P,Q,R₁,S,c])(carrySpan[N,+,*,i0,n,c,R₁,S,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks3[N,+,i0,i1,n,P,Q,R₁,S,c])(carrySpan[N,+,*,i0,n,c,R₁,S,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks4[N,+,i0,i1,n,P,Q,R₁,S,c])(carrySpan[N,+,*,i0,n,c,R₁,S,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks5[N,+,i0,i1,n,P,Q,R₁,S,c])(carrySpan[N,+,*,i0,n,c,R₁,S,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks6[N,+,i0,i1,n,P,Q,R₁,S,c])(carrySpan[N,+,*,i0,n,c,R₁,S,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(>[](strictOrder[N,+,n,k])(=[P,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks4[N,+,i0,i1,n,P,Q,R₁,S,c])(>[](strictOrder[N,+,n,c])(=[R₁,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks5[N,+,i0,i1,n,P,Q,R₁,S,c])(>[](strictOrder[N,+,n,c])(=[R₁,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks6[N,+,i0,i1,n,P,Q,R₁,S,c])(>[](strictOrder[N,+,n,c])(=[R₁,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[R₁,S,c](ks3[N,+,i0,i1,n,P,Q,R₁,S,c])(>[](strictOrder[N,+,n,c])(=[R₁,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](generateWord[N,s,+,i0,i1,n,P,Q,R])(>[R₁](propagateWord[N,s,+,i0,i1,n,P,Q,R₁])(>[x,y](in2[x,y,s])(>[z](in2[y,z,R])(>[t](in2[y,t,R₁])(pairAt[i0,i1,x,P,Q,z,t])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(in3[c₁,c,i0,*]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,e](sumBit[i0,i1,a,b,c,e])(in[e,N])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[e](sumBit[i0,i1,a,b,c,e])(=[e,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](sumWord[N,+,i0,i1,n,P,Q,R,S])(>[i,x](sumCell[i0,i1,s,i,P,Q,R,x])(in2[i,x,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[S₁](sumWord[N,+,i0,i1,n,P,Q,R,S₁])(agree[N,+,n,S,S₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[c₁](xorGate[i0,i1,a,b,c₁])(>[c₂](andGate[i0,i1,a,b,c₂])(mac[+,*,c₂,c₁,c,y])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[i,x,z](pairAt[i0,i1,i,P,Q,x,z])(>[y](in2[i,y,s])(>[t](in2[i,t,R])(>[u](in2[y,u,R])(mac[+,*,x,z,t,u])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[i,P,Q,x,z](pairAt[i0,i1,i,P,Q,x,z])(in3[x,z,i0,*])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](generateWord[N,s,+,i0,i1,n,P,Q,R])(>[R₁](propagateWord[N,s,+,i0,i1,n,P,Q,R₁])(>[](in2[i0,i0,R₁])(>[x,y](in2[x,y,R])(>[z](in2[x,z,R₁])(in3[y,z,i0,*])))))))	induction	x
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[S₁](sumWord[N,+,i0,i1,n,P,Q,R,S₁])(=[S,S₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[n,y,s])(>[R₁](generateWord[N,s,+,i0,i1,n,P,Q,R₁])(>[R₂](propagateWord[N,s,+,i0,i1,n,P,Q,R₂])(>[z](in2[i0,z,R])(>[](in2[i0,z,R₁])(carrySpan[N,+,*,i0,y,i1,R₁,R₂,R]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](generateWord[N,s,+,i0,i1,n,P,Q,R])(>[R₁](propagateWord[N,s,+,i0,i1,n,P,Q,R₁])(>[](in2[i0,i0,R₁])(exclPair[*,i0,R,R₁])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder3[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder3[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder6[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder6[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder5[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder5[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder4[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](ksAdder4[N,s,+,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,e](sumBit[i0,i1,a,b,c,e])(>[y](faC[N,i0,i1,a,b,c,y])(fullAdder[i0,i1,a,b,c,e,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m,P,Q,c,R](adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])(>[k,x](sumAt[i0,i1,k,P,Q,R,x])(>[y](in2[k,y,P])(>[z](in2[k,z,Q])(>[t](in2[k,t,R])(sumBit[i0,i1,y,z,t,x])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m,P,Q,c,R](adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])(>[S](sumRun[N,+,i0,i1,n,P,Q,R,S])(rippleCarry[N,s,+,i0,i1,n,P,Q,R,S]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[e](in3[c,b,e,+])(>[d](in3[b,b,d,+])(in3[a,d,e,+])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[i](lowerInClass[N,+,*,a,c,i])(>[d](in3[i,a,d,+])(preorder[N,*,c,d])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[b,d](in3[a,b,d,*])(>[]!(preorder[N,*,c,d])(lowerInClass[N,+,*,a,c,d])))))	induction	b
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[b,d](in3[a,b,d,*])(or295[N,*,c,d,+,a]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in3[9,9,10,4])(>[11,12](in3[9,11,12,5])(>[]!(preorder[1,5,10,12])(lowerInClass[1,4,5,9,10,12])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[i,e₁](finCell[N,i0,i1,+,*,k,e,i,P,Q,P₁,e₁])(>[](preorder[N,*,k,i])(in2[i,e₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](downLevel[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarryLow[N,+,*,k,e,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[e,P,R](classCarry[N,*,e,P,R])(>[n,k,P₁,Q,S](downLevel[N,+,*,i0,i1,n,k,e,P₁,Q,P,S])(classCarry[N,*,e,S,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](downLevel[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(>[](in3[k,k,e,+])(classCarry[N,*,k,S,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk1[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[m](preorder[N,*,a,m])(>[]!(lowerInClass[N,+,*,a,c,m])(preorder[N,*,c,m])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[m](preorder[N,*,a,m])(>[]!(preorder[N,*,c,m])(lowerInClass[N,+,*,a,c,m])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[m](preorder[N,*,a,m])(or295[N,*,c,m,+,a]))))	or theorem	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in3[9,9,10,4])(>[11](preorder[1,5,9,11])(>[]!(lowerInClass[1,4,5,9,10,11])(preorder[1,5,10,11])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n](in[n,N])(preorder[N,*,n,n])))	induction	n
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](preorder[N,*,b,c])(preorder[N,*,b,a]))))	induction	b
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[i,e,q](hiCell[i0,i1,+,k,i,P,Q,e,q])(>[](preorder[N,*,k,i])(>[c](in3[k,k,c,+])(pairStep[+,*,c,i,R,e,q])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[e,P,Q](exclClass[N,*,i0,e,P,Q])(>[i,e₁,q](hiCell[i0,i1,+,e,i,P,Q,e₁,q])(>[](preorder[N,*,e,i])(in3[e₁,q,i0,*])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,c](in3[a,a,c,+])(>[m](preorder[N,*,c,m])(preorder[N,*,a,m]))))	induction	m
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,e,P,Q,R,S](classLevel[N,+,*,i0,i1,n,k,e,P,Q,R,S])(>[](in3[k,k,e,+])(>[](exclClass[N,*,i0,k,P,Q])(exclClassFrom[N,+,*,i0,e,k,R,S])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,e,P,Q,R,S](classLevel[N,+,*,i0,i1,n,k,e,P,Q,R,S])(exclClassBelow[N,+,*,i0,e,k,R,S])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,e,P,Q,R,S](classLevel[N,+,*,i0,i1,n,k,e,P,Q,R,S])(>[](in3[k,k,e,+])(>[](exclClass[N,*,i0,k,P,Q])(exclClass[N,*,i0,e,R,S])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,R₁,S](classLevel[N,+,*,i0,i1,n,k,e,P,Q,R₁,S])(>[](in3[k,k,e,+])(classSpan[N,+,*,i0,n,e,R₁,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk2[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk3[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk4[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk5[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](classSpan[N,+,*,i0,n,k,P,Q,R])(>[](exclClass[N,*,i0,k,P,Q])(>[e,P₁](classCarry[N,*,e,P₁,R])(>[S](bk6[N,+,*,i0,i1,n,k,e,P,Q,P₁,S])(classCarry[N,*,k,S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[R](classCarry[N,*,i1,f,R])(agree[N,+,m,f,R]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q](exclPair[*,i0,P,Q])(exclClass[N,*,i0,i1,P,Q])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,k,P,Q,R](carrySpan[N,+,*,i0,n,k,P,Q,R])(classSpan[N,+,*,i0,n,k,P,Q,R])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[c,S](bk3[N,+,*,i0,i1,n,i1,c,P,Q,P,S])(>[](strictOrder[N,+,n,c])(=[S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder3[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[c,S](bk4[N,+,*,i0,i1,n,i1,c,P,Q,P,S])(>[](strictOrder[N,+,n,c])(=[S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder4[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[c,S](bk5[N,+,*,i0,i1,n,i1,c,P,Q,P,S])(>[](strictOrder[N,+,n,c])(=[S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder5[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R](carrySpan[N,+,*,i0,n,i1,P,Q,R])(>[](exclPair[*,i0,P,Q])(>[c,S](bk6[N,+,*,i0,i1,n,i1,c,P,Q,P,S])(>[](strictOrder[N,+,n,c])(=[S,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder6[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[R₁,R])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder6[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder5[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder4[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,R,S](rippleCarry[N,s,+,i0,i1,n,P,Q,R,S])(>[y](in2[i0,y,R])(>[R₁,S₁,m](bkAdder3[N,s,+,*,i0,i1,n,P,Q,y,R₁,S₁,m])(>[z](in2[n,z,s])(>[](strictOrder[N,+,z,m])(=[S₁,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i0])(>[x](or4[x,i0,i1])(andOut[N,i0,i1,a,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i1])(>[x](or4[x,i0,i1])(andOut[N,i0,i1,a,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](or4[x,i0,i1])(>[y](or4[y,i0,i1])(andOut[N,i0,i1,x,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i0])(>[x](or4[x,i0,i1])(orOut[N,i0,i1,a,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i1])(>[x](or4[x,i0,i1])(orOut[N,i0,i1,a,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](or4[x,i0,i1])(>[y](or4[y,i0,i1])(orOut[N,i0,i1,x,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[b₁,c₂](andGate[i0,i1,c,b₁,c₂])(>[](xorOut[N,i0,i1,c,b₁])(faX[N,i0,i1,a,b,b₁]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i0])(>[x](or4[x,i0,i1])(xorOut[N,i0,i1,a,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a](=[a,i1])(>[x](or4[x,i0,i1])(xorOut[N,i0,i1,a,x]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](or4[x,i0,i1])(>[y](or4[y,i0,i1])(xorOut[N,i0,i1,x,y]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[c₁](andGate[i0,i1,a,b,c₁])(>[x](or4[x,i0,i1])(>[](andOut[N,i0,i1,c,x])(faX[N,i0,i1,a,b,x]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[](andOut[N,i0,i1,a,b])(>[x](or4[x,i0,i1])(faX[N,i0,i1,a,b,x])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P](bitSeq[N,+,i2,P])(bits01[i0,i1,P])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](faX[N,i0,i1,a,b,c])(sumBitOut[N,i0,i1,a,b,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[y](in2[n,y,s])(>[f](sequence[N,+,i0,y,f])(>[](bitSeq[N,+,i2,f])(>[m](preorder[N,+,m,n])(sumAtOut[N,i0,i1,m,P,Q,f])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m,P,Q,c,R](adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])(>[y](preorder[N,+,y,n])(>[k,S](sumRun[N,+,i0,i1,k,P,Q,R,S])(>[](in2[k,y,s])(sumOut[N,+,i0,i1,y,P,Q,R]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m,P,Q,c,R](adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])(>[](sumOut[N,+,i0,i1,n,P,Q,R])(rcOut[N,s,+,i0,i1,n,P,Q,c]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q,R,x](sumAt[i0,i1,i0,P,Q,R,x])(>[](in[x,N])(existence140[i0,x,N,+,i1,P,Q,R]))))	reformulated statement	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](EnumerationRelationSet1[2,9,10])(>[11,12,13](sumAt[2,6,2,11,12,13,9])(>[](in[9,1])(sumRun[1,4,2,6,2,11,12,13,10])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[P,Q,R](sumAtOut[N,i0,i1,i0,P,Q,R])(sumOut[N,+,i0,i1,i0,P,Q,R])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m,P,Q,c,R](adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])(>[k](preorder[N,+,k,n])(sumOut[N,+,i0,i1,k,P,Q,R]))))	induction	k
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(preorder[N,+,m,m])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[y](in2[n,y,s])(>[c,R](carryRun[N,s,+,i0,i1,i2,y,P,Q,c,R])(adderFrame[N,s,+,i0,i1,i2,n,y,P,Q,c,R])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[y](in2[n,y,s])(>[c,y₁](carryInto[N,s,+,i0,i1,i2,y,P,Q,c,y₁])(rcOut[N,s,+,i0,i1,n,P,Q,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](or4[x,i0,i1])(>[y](or4[y,i0,i1])(>[z](or4[z,i0,i1])(>[](xorOut[N,i0,i1,x,y])(faX[N,i0,i1,x,y,z]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x](or4[x,i0,i1])(>[y](or4[y,i0,i1])(>[z](or4[z,i0,i1])(faX[N,i0,i1,x,y,z])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](faX[N,i0,i1,a,b,c])(faCOut[N,i0,i1,a,b,c])))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m,f](sequence[N,+,i0,m,f])(>[](bitSeq[N,+,i2,f])(>[](preorder[N,+,m,n])(carryAtOut[N,i0,i1,m,P,Q,f]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m](preorder[N,+,m,n])(>[c,y](carryInto[N,s,+,i0,i1,i2,m,P,Q,c,y])(>[z](in2[m,z,s])(cinOut[N,s,+,i0,i1,i2,z,P,Q,c]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[y](in2[n,y,s])(>[c](cinOut[N,s,+,i0,i1,i2,y,P,Q,c])(rcOut[N,s,+,i0,i1,n,P,Q,c])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](bkAdder3[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m](strictOrder[N,+,m,i2])(carryInto[N,s,+,i0,i1,i2,i0,P,Q,m,m]))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m](strictOrder[N,+,m,i2])(>[k](preorder[N,+,k,n])(cinOut[N,s,+,i0,i1,i2,k,P,Q,m])))))	induction	k
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m](preorder[N,+,m,n])(>[c](cinOut[N,s,+,i0,i1,i2,m,P,Q,c])(>[y](in2[m,y,s])(cinOut[N,s,+,i0,i1,i2,y,P,Q,c]))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[m](strictOrder[N,+,m,i2])(>[y](in2[n,y,s])(rcOut[N,s,+,i0,i1,n,P,Q,m])))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](bkAdder3[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](bkAdder4[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](bkAdder4[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](bkAdder5[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](bkAdder5[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](ksAdder3[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](ksAdder3[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](ksAdder4[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](ksAdder4[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](ksAdder5[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](ksAdder5[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](ksAdder6[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](ksAdder6[N,s,+,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q,c,R,S,m](bkAdder6[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](rcOut[N,s,+,i0,i1,n,P,Q,c])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S])))))))	single chapter proof	-1
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,P,Q](bitWords[N,+,i0,i2,n,P,Q])(>[c,R,S,m](bkAdder6[N,s,+,*,i0,i1,n,P,Q,c,R,S,m])(>[y](in2[n,y,s])(>[](strictOrder[N,+,y,m])(>[U](pow2Seq[N,s,+,*,i0,i1,i2,y,U])(>[](strictOrder[N,+,c,i2])(adderSpec[N,s,+,*,i0,n,U,P,Q,R,S]))))))))	single chapter proof	-1

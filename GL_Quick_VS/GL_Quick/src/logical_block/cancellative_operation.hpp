@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
-#include "../compiler.hpp"
+#include "../compiler/static_definition_image.hpp"
 #include "../parameters.hpp"
 #include "../memory_infra/str_ops.hpp"
 
@@ -47,16 +47,16 @@ namespace gl {
 /// @invariant Pure; allocates and mints nothing.
 /// @see cancellativeOperationSlots, ce::twoInputOperationSlot,
 ///      AdmissionMemory::witnessValueKnownAtScope.
-inline bool declaredOperationSlots(const ce::CoreExpressionConfig& cfg,
+inline bool declaredOperationSlots(const StaticCoreConfig& cfg,
         const StrSpan* args, int32_t argN, const StrSpan* anchorArgs, int32_t anchorN,
         const int16_t* positions, int32_t positionN, int32_t& firstInput, int32_t& secondInput,
         int32_t& output) {
     assert(argN == cfg.arity && "declaredOperationSlots: arguments disagree with the configuration");
     if (positionN == 0) return false;
     int operation = -1;
-    if (!ce::twoInputOperationSlot(cfg.arity, cfg.inputIndices.data(),
-            static_cast<int>(cfg.inputIndices.size()), cfg.outputIndices.data(),
-            static_cast<int>(cfg.outputIndices.size()), operation))
+    if (!ce::twoInputOperationSlot(cfg.arity, cfg.inputIndices.ptr,
+            cfg.inputIndices.size(), cfg.outputIndices.ptr,
+            cfg.outputIndices.size(), operation))
         return false;
     for (int32_t p = 0; p < anchorN; ++p) {
         if (!equalSpans(anchorArgs[p], args[operation])) continue;
@@ -104,13 +104,46 @@ inline bool declaredOperationSlots(const ce::CoreExpressionConfig& cfg,
 /// @invariant Pure; allocates and mints nothing.
 /// @see declaredOperationSlots, ce::twoInputOperationSlot,
 ///      AdmissionMemory::witnessValueKnownAtScope.
-inline bool cancellativeOperationSlots(const ce::CoreExpressionConfig& cfg,
+inline bool cancellativeOperationSlots(const StaticCoreConfig& cfg,
         const StrSpan* args, int32_t argN, const StrSpan* anchorArgs, int32_t anchorN,
         const ProverParameters& parameters, int32_t& firstInput, int32_t& secondInput,
         int32_t& output) {
     return declaredOperationSlots(cfg, args, argN, anchorArgs, anchorN,
         parameters.cancellativeAnchorPositions, parameters.cancellativeAnchorPositionCount,
         firstInput, secondInput, output);
+}
+
+/// @brief Whether a position of an atom is an input or an output of an
+///        operator.
+///
+/// @details
+/// An operator is a configured core with at least one result position
+/// (`CoreExpressionConfig::outputIndices`), such as `in3[a,b,c,op]`
+/// (a op b = c) or `in2[x,y,f]` (f(x) = y); a relation such as `in` or `=`
+/// has none. The position qualifies when the configuration lists it among
+/// the operator's inputs or outputs; the operation slot of `in3` and every
+/// position of a relation do not. No declaration has to determine the
+/// position: the one-name-per-value reading of the known witness value
+/// check looks a witness held there up among the known statements, which the
+/// elements then confirm, so the answer chooses where a value is looked up
+/// and nothing else.
+///
+/// @param cfg      The atom's core configuration.
+/// @param position The position (0-based), within the configured arity
+///                 (asserted).
+/// @return `true` iff the core has a result position and @p position is one
+///         of its inputs or outputs.
+/// @invariant Pure; allocates and mints nothing.
+/// @see AdmissionMemory::witnessValueKnownAtScope, cancellativeOperationSlots.
+inline bool witnessAtOperatorPosition(const StaticCoreConfig& cfg, int32_t position) {
+    assert(position >= 0 && position < cfg.arity
+        && "witnessAtOperatorPosition: a position within the configured arity");
+    if (cfg.outputIndices.empty()) return false;
+    for (const int32_t idx : cfg.inputIndices)
+        if (idx == position) return true;
+    for (const int32_t idx : cfg.outputIndices)
+        if (idx == position) return true;
+    return false;
 }
 
 }

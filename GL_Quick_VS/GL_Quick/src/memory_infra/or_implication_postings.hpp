@@ -51,8 +51,8 @@ namespace gl {
         /// @param value The stable logical reference indexed under the key.
         /// @return True exactly when a new live edge was inserted.
         bool insert(Key key, int64_t value) {
-        if (edges_.find(key, value) >= 0) return false;
-        const int32_t slot = edges_.insertAbsent(key, value);
+        const int32_t slot = edges_.insertIfAbsent(key, value);
+        if (slot < 0) return false;
         typename decltype(heads_)::InsertHint hint;
         const int32_t id = heads_.lookupForInsert(key, hint);
         const int32_t head = id == 0 ? -1 : heads_.valueAt(id);
@@ -60,6 +60,7 @@ namespace gl {
         if (head >= 0) edges_.setWord(head, 0, slot);
         if (id != 0) heads_.setValueAt(id, slot);
         else heads_.insertAt(key, slot, hint);
+        dirty_ = DirtyState::Restructured;
         return true;
     }
 
@@ -70,15 +71,17 @@ namespace gl {
         /// @param value The exact logical reference to remove.
         /// @return True exactly when an existing live edge was removed.
         bool erase(Key key, int64_t value) {
-        const int32_t slot = edges_.find(key, value);
+        int32_t hole = -1;
+        const int32_t slot = edges_.findWithBucket(key, value, hole);
         if (slot < 0) return false;
         const int32_t previous = edges_.word(slot, 0), next = edges_.word(slot, 1);
         if (previous >= 0) edges_.setWord(previous, 1, next);
         else heads_.upsert(key, next);
         if (next >= 0) edges_.setWord(next, 0, previous);
-        edges_.retire(slot);
+        edges_.retireAt(slot, hole);
         assert(retiredSinceMaintenance_ < INT32_MAX);
         ++retiredSinceMaintenance_;
+        dirty_ = DirtyState::Restructured;
         return true;
     }
 
@@ -154,8 +157,14 @@ namespace gl {
         /// @details No edge, lookup bucket, or free-list reference survives this call.
         /// @return Void.
         void clear() {
-        heads_.resetToFresh(); edges_.clear(); retiredSinceMaintenance_ = 0;
+        heads_.resetToFresh(); edges_.clear(); retiredSinceMaintenance_ = 0; dirty_ = DirtyState::Restructured;
     }
+
+        /// @brief Whether any bucket or edge column mutated since the last raw image snapshot.
+        bool hasRawChanges() const { return dirty_ != DirtyState::Clean; }
+
+        /// @brief Acknowledge a completed raw snapshot covering this posting index.
+        void markRawClean() { dirty_ = DirtyState::Clean; }
 
         /// @brief Read the live edge count without walking the index.
         /// @details The count excludes free edge slots.
@@ -169,6 +178,18 @@ namespace gl {
         bool containsKey(const Key& key) const {
             const int32_t* head = heads_.find(key);
             return head != nullptr && *head >= 0;
+        }
+
+        /// @brief Test whether an exact `(key, value)` live edge exists.
+        /// @details Queries `FusedPostingStorage::find` in O(1) expected time without
+        /// walking the key's linked list or mutating any bucket or dirty state.
+        /// @param key   The canonical posting key.
+        /// @param value The exact logical value to probe.
+        /// @return True iff the live edge `(key, value)` is currently present.
+        /// @invariant Pure read; allocates and mutates nothing.
+        /// @see insert, erase, containsKey.
+        bool contains(const Key& key, int64_t value) const {
+            return edges_.find(key, value) >= 0;
         }
 
         /// @brief Read retained posting storage for memory accounting.

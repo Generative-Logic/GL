@@ -182,7 +182,7 @@ Priority 1+2 seeded the chapter's v-numbering from this expression, so the chapt
 
 ## Stage 7 — HTML export
 
-The HTML generator renders `files/runs/main/proof_graphs/ENT1/processed_proof_graph/0_single_chapter_proof.txt` into `files/runs/main/full_proof_graph/chapter<N>.html`. For each row:
+The HTML generator renders `files/runs/main/proof_graphs/ENT2/processed_proof_graph/0_single_chapter_proof.txt` into `files/runs/main/books/ENT2/chapter<N>.html`. For each row:
 
 - The `<title>` tag shows the theorem's MPL expression and a readable caption: the premise `s(0) = v1` defines `v1`, so the caption reads *"s(0) = 0 + 1"*.
 - The proof-line `<div>` for row 1 renders:

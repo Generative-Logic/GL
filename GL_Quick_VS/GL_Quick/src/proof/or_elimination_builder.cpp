@@ -623,6 +623,10 @@ bool OrEliminationBuilder::orEliminationProbeIsCurrent() const {
         && "orEliminationProbeIsCurrent: the registry lost entries while the batch proves");
     if (entries != orElimProbeRecord.registryEntries) return false;
     std::lock_guard<std::mutex> lock(theoremListMutex);
+    if (globalTheoremList.size() == orElimProbeRecord.listSize
+        && theoremPublisher.nonAppendMutationEpoch() == orElimProbeRecord.epoch) {
+        return true;
+    }
     for (const auto& tpl : globalTheoremList) {
         if (orElimProbeRecord.rows.count(std::get<0>(tpl)) == 0) return false;
     }
@@ -693,7 +697,13 @@ void OrEliminationBuilder::constructOrEliminationInRun() {
     std::vector<std::string> newRows;
     {
         std::lock_guard<std::mutex> lock(theoremListMutex);
-        for (const auto& tpl : globalTheoremList) {
+        const uint64_t epoch = theoremPublisher.nonAppendMutationEpoch();
+        if (epoch != scannedEpoch_ || globalTheoremList.size() < scannedWatermark_) {
+            scannedWatermark_ = 0;
+            scannedEpoch_ = epoch;
+        }
+        for (std::size_t i = scannedWatermark_; i < globalTheoremList.size(); ++i) {
+            const auto& tpl = globalTheoremList[i];
             const std::string& thm = std::get<0>(tpl);
             // A lemma added only as a bridge is proved for the equivalence
             // merge alone: no derived theorem rests on it
@@ -702,6 +712,7 @@ void OrEliminationBuilder::constructOrEliminationInRun() {
             if (theoremPublisher.bridgeOnlyConjectures.count(thm) != 0) continue;
             if (orElimInRunScannedRows.insert(thm).second) newRows.push_back(thm);
         }
+        scannedWatermark_ = globalTheoremList.size();
     }
 
     // File new rows into the guard index; a second guard under one common
@@ -743,6 +754,8 @@ void OrEliminationBuilder::constructOrEliminationInRun() {
     orElimProbeRecord.rows.clear();
     {
         std::lock_guard<std::mutex> lock(theoremListMutex);
+        orElimProbeRecord.listSize = globalTheoremList.size();
+        orElimProbeRecord.epoch = theoremPublisher.nonAppendMutationEpoch();
         for (const auto& tpl : globalTheoremList) orElimProbeRecord.rows.insert(std::get<0>(tpl));
     }
     OrEliminationCandidateIndex candidateIndex;
@@ -804,8 +817,11 @@ void OrEliminationBuilder::constructOrEliminationInRun() {
 
         // Broadcast like any proved implication via the deferred-compaction
         // drain that follows this seam (empty level set at the drain; a
-        // premise-free result registers without broadcast).
-        if (gl::startsWith(merged, "(>[", 3)) {
+        // premise-free result registers without broadcast). Respects per-MPL
+        // incubator_broadcast = false.
+        const bool incubatorBroadcastAllowed = !parameters.incubator_mode
+            || this->definitions.allowsIncubatorBroadcast(mergedChain, head);
+        if (gl::startsWith(merged, "(>[", 3) && incubatorBroadcastAllowed) {
             theoremPublisher.recordPendingCompaction(merged, /*kySize=*/0, /*coreId=*/-1);
             if (parameters.trackHistory) {
                 proofHistory.addOrigin(theoremOriginMail.exprOriginMap,

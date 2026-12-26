@@ -162,12 +162,46 @@ a.proof-tag:hover { color: var(--gl-link-strong); border-color: var(--gl-link); 
 #theorem-list .section-entries > li { padding: 0.55em 0 0.75em; border-bottom: 1px solid var(--gl-rule); }
 #theorem-list .clickable { font-size: 0.92em; overflow-wrap: anywhere; }
 #theorem-list .section-entries > li:last-child { border-bottom: 0; }
-/* A tree book: the run's tree at the top of the index, a heading per section (tree_books.py). */
+/* A tree book: the sibling-book bar and run tree at the top of the index, a heading per section (tree_books.py). */
+.book-siblings { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45em; margin: 0.4em 0 0.9em 0; }
+.book-library-link { display: inline-block; padding: 0.25em 0.7em; border-radius: 999px; border: 1px solid var(--gl-rule-strong); background: var(--gl-surface-sunken); font-size: 0.9em; font-weight: 600; margin-right: 0.35em; }
+.book-library-link:hover, .book-library-link:focus { background: var(--gl-surface-hover); border-color: var(--gl-link); }
+.book-siblings-label { color: var(--gl-text-muted); font-size: 0.9em; font-weight: 600; margin-right: 0.2em; }
+.book-sibling { display: inline-block; padding: 0.25em 0.7em; border-radius: 999px; border: 1px solid var(--gl-rule-strong); background: var(--gl-surface); font-size: 0.9em; }
+a.book-sibling:hover, a.book-sibling:focus { background: var(--gl-surface-hover); border-color: var(--gl-link); }
+.book-sibling.current { background: var(--gl-surface-sunken); border-color: var(--gl-goal); color: var(--gl-text); font-weight: 600; }
+.book-sibling.stale { background: var(--gl-surface-sunken); border-color: var(--gl-rule); color: var(--gl-text-faint); opacity: 0.7; }
+.book-family-switch { margin-left: auto; font-size: 0.9em; }
+.book-breadcrumb { color: var(--gl-text-muted); font-size: 0.9em; font-weight: 500; }
+.library-page { max-width: 1120px; }
+.library-header { display: flex; align-items: center; gap: 1rem; margin: 0 0 1.4rem 0; padding-bottom: 1rem; border-bottom: 2px solid var(--gl-rule); }
+.library-header h1 { margin: 0; }
+.library-subtitle { margin: 0.25em 0 0 0; color: var(--gl-text-muted); font-size: 0.95rem; }
+.library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 1rem; margin: 1.2rem 0 2rem 0; }
+.library-book { display: flex; flex-direction: column; gap: 0.7rem; padding: 1.1rem 1.25rem; border: 1px solid var(--gl-rule); border-radius: 16px; background: var(--gl-surface); box-shadow: 0 1px 0 var(--gl-tint), 0 14px 28px -26px var(--gl-shadow); }
+.library-book.stale { background: var(--gl-surface-sunken); opacity: 0.78; }
+.library-book-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.45rem; }
+.library-book-title { margin: 0; font-size: 1.18rem; font-weight: 600; color: var(--gl-text); }
+.library-book-meta { color: var(--gl-text-muted); font-size: 0.88rem; margin: 0; }
+.library-lean-badge { display: inline-block; padding: 0.14em 0.55em; border-radius: 999px; border: 1px solid var(--gl-goal); color: var(--gl-goal); font-size: 0.78rem; font-weight: 600; }
+.library-book-sections { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+.library-book-sections li { margin: 0; }
+.library-book-sections a { display: inline-block; padding: 0.18em 0.55em; border-radius: 999px; border: 1px solid var(--gl-rule-strong); background: var(--gl-surface-sunken); font-size: 0.82rem; }
+.library-book-sections a:hover, .library-book-sections a:focus { background: var(--gl-surface-hover); border-color: var(--gl-link); }
+.library-book-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: auto; padding-top: 0.4rem; }
+.library-book-link, .library-incubator-link { display: inline-block; padding: 0.35em 0.85em; border-radius: 999px; border: 1px solid var(--gl-control-border); font-size: 0.88rem; font-weight: 600; }
+.library-book-link { background: var(--gl-control-bg); color: var(--gl-link-strong); }
+.library-book-link:hover, .library-book-link:focus { background: var(--gl-control-bg-hover); }
+.library-incubator-link { background: var(--gl-surface); }
+.library-incubator-link:hover, .library-incubator-link:focus { background: var(--gl-surface-hover); border-color: var(--gl-link); }
 .book-tree { margin: 0.4em 0 1.2em 0; }
 .book-tree summary { cursor: pointer; color: var(--gl-text-muted); font-weight: 600; }
 .book-tree-picture { display: block; max-width: 100%; height: auto; margin: 0.5em 0; }
 .book-tree-picture .tree-edge { fill: none; stroke: var(--gl-rule-strong); stroke-width: 1.5; }
+.book-tree-picture .tree-edge.on-branch { stroke: var(--gl-goal); stroke-width: 2; }
 .book-tree-picture .tree-node rect { fill: var(--gl-surface); stroke: var(--gl-link); stroke-width: 1.5; }
+.book-tree-picture .tree-node.on-branch rect { stroke: var(--gl-goal); stroke-width: 2; }
+.book-tree-picture .tree-node.other-branch rect { stroke: var(--gl-link); }
 .book-tree-picture .tree-node.other-book rect { stroke: var(--gl-text-muted); stroke-dasharray: 5 3; }
 .book-tree-picture .tree-node.left-out rect { fill: var(--gl-surface-sunken); stroke: var(--gl-text-faint); }
 .book-tree-picture .tree-node.left-out { opacity: 0.55; }

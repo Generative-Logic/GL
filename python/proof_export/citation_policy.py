@@ -6,6 +6,33 @@
 
 """Shared citation priority for processing, nested placement and certificates."""
 
+from .mpl import Atom
+
+
+def is_reflexive_equality_expression(expression):
+    """
+    @brief Whether a parsed cited expression is a positive reflexivity equality.
+
+    @details Equivalent to ``is_reflexive_equality_text(to_mpl(expression))`` without
+    serializing the AST to MPL text first: checks that @p expression is an ``Atom``
+    with head ``=`` and two identical non-empty arguments containing neither ``[``
+    nor ``(``.
+
+    @param expression Parsed cited MPL expression.
+    @return True when the expression is ``(=[a,a])`` for one argument ``a``.
+    """
+    if not isinstance(expression, Atom) or expression.head != "=" or len(expression.arguments) != 2:
+        return False
+    left, right = expression.arguments
+    return (
+        left == right
+        and left != ""
+        and "[" not in left
+        and "(" not in left
+        and "," not in left
+        and "]" not in left
+    )
+
 
 def is_reflexive_equality_text(text):
     """

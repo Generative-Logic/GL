@@ -1,0 +1,31 @@
+(sumBit[i0,i1,y,z,t,x])	main	equality1	(sumBit[i0,i1,a,b,c₁,x])	main	(=[a,y])	main	(=[b,z])	main	(=[c₁,t])	main
+(=[c₁,t])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[k,t,R])	main	(in2[k,c₁,R])	main	(sequence[N,+,i0,m,R])	main
+(=[b,z])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[k,z,Q])	main	(in2[k,b,Q])	main	(sequence[N,+,i0,n,Q])	main
+(=[a,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[x̃,ỹ](in2[x̃,ỹ,f̃])(>[z̃](in2[x̃,z̃,f̃])(=[ỹ,z̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[k,y,P])	main	(in2[k,a,P])	main	(sequence[N,+,i0,n,P])	main
+(sequence[N,+,i0,m,R])	main	disintegration	(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main
+(&(&(&(sequence[N,+,i0,m,R])(in2[i0,c,R]))(bitSeq[N,+,i2,R]))(carryLaw[N,s,i0,i1,P,Q,R]))	main	expansion	(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main
+(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R])	main	disintegration	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(sequence[N,+,i0,n,Q])(bitSeq[N,+,i2,Q]))	main
+(&(sequence[N,+,i0,n,Q])(bitSeq[N,+,i2,Q]))	main	expansion	(bitWord[N,+,i0,i2,n,Q])	main
+(bitWord[N,+,i0,i2,n,Q])	main	disintegration	(&(bitWord[N,+,i0,i2,n,P])(bitWord[N,+,i0,i2,n,Q]))	main
+(sequence[N,+,i0,n,P])	main	disintegration	(&(sequence[N,+,i0,n,P])(bitSeq[N,+,i2,P]))	main
+(&(sequence[N,+,i0,n,P])(bitSeq[N,+,i2,P]))	main	expansion	(bitWord[N,+,i0,i2,n,P])	main
+(bitWord[N,+,i0,i2,n,P])	main	disintegration	(&(bitWord[N,+,i0,i2,n,P])(bitWord[N,+,i0,i2,n,Q]))	main
+(&(bitWord[N,+,i0,i2,n,P])(bitWord[N,+,i0,i2,n,Q]))	main	expansion	(bitWords[N,+,i0,i2,n,P,Q])	main
+(bitWords[N,+,i0,i2,n,P,Q])	main	disintegration	(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main
+(&(&(bitWords[N,+,i0,i2,n,P,Q])(in2[n,m,s]))(carryRun[N,s,+,i0,i1,i2,m,P,Q,c,R]))	main	expansion	(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main
+(sumBit[i0,i1,a,b,c₁,x])	main	disintegration	!(>[c₁](in2[k,c₁,R])!(sumBit[i0,i1,a,b,c₁,x]))	main
+(in2[k,c₁,R])	main	disintegration	!(>[c₁](in2[k,c₁,R])!(sumBit[i0,i1,a,b,c₁,x]))	main
+!(>[c₁](in2[k,c₁,R])!(sumBit[i0,i1,a,b,c₁,x]))	main	expansion	(existence138[k,R,i0,i1,a,b,x])	main
+(existence138[k,R,i0,i1,a,b,x])	main	disintegration	!(>[b](in2[k,b,Q])!(existence138[k,R,i0,i1,a,b,x]))	main
+(in2[k,b,Q])	main	disintegration	!(>[b](in2[k,b,Q])!(existence138[k,R,i0,i1,a,b,x]))	main
+!(>[b](in2[k,b,Q])!(existence138[k,R,i0,i1,a,b,x]))	main	expansion	(existence139[k,Q,R,i0,i1,a,x])	main
+(existence139[k,Q,R,i0,i1,a,x])	main	disintegration	!(>[a](in2[k,a,P])!(existence139[k,Q,R,i0,i1,a,x]))	main
+(in2[k,a,P])	main	disintegration	!(>[a](in2[k,a,P])!(existence139[k,Q,R,i0,i1,a,x]))	main
+!(>[a](in2[k,a,P])!(existence139[k,Q,R,i0,i1,a,x]))	main	expansion	(sumAt[i0,i1,k,P,Q,R,x])	main
+(in2[k,t,R])	main	task formulation
+(in2[k,z,Q])	main	task formulation
+(in2[k,y,P])	main	task formulation
+(sumAt[i0,i1,k,P,Q,R,x])	main	task formulation
+(adderFrame[N,s,+,i0,i1,i2,n,m,P,Q,c,R])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

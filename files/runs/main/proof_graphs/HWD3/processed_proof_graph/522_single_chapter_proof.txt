@@ -1,0 +1,19 @@
+(=[d,i0])	main	symmetry of equality	(=[i0,d])	main
+(=[i0,d])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(>[](strictOrder[N,+,c̃,b̃])(=[i0,ã]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[d,u,c,*])	main	(strictOrder[N,+,c,u])	main
+(strictOrder[N,+,c,u])	main	implication	(>[]!(=[c,u])(strictOrder[N,+,c,u]))	main	!(=[c,u])	main
+!(=[c,u])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](strictOrder[N,+,m̃,k̃])!(=[ñ,k̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,c,e])	main	(strictOrder[N,+,e,u])	main
+(>[]!(=[c,u])(strictOrder[N,+,c,u]))	main	expansion	(implication6811[c,u,N,+])	main
+(implication6811[c,u,N,+])	main	disintegration	!(&!(=[c,u])!(strictOrder[N,+,c,u]))	main
+!(&!(=[c,u])!(strictOrder[N,+,c,u]))	main	expansion	(or15[c,u,N,+])	main
+(or15[c,u,N,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,+,ñ,m̃])(or15[ñ,m̃,N,+])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,c,u])	main
+(preorder[N,+,c,u])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[k̃](preorder[N,+,m̃,k̃])(preorder[N,+,ñ,k̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,e,u])	main	(preorder[N,+,c,e])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,c,e])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(preorder[N,+,b̃,c̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[p,c,e,+])	main
+(preorder[N,+,e,u])	main	disintegration	(&(preorder[N,+,e,u])!(=[e,u]))	main
+(&(preorder[N,+,e,u])!(=[e,u]))	main	expansion	(strictOrder[N,+,e,u])	main
+(in3[d,u,c,*])	main	disintegration	!(>[c](in3[d,u,c,*])!(in3[p,c,e,+]))	main
+(in3[p,c,e,+])	main	disintegration	!(>[c](in3[d,u,c,*])!(in3[p,c,e,+]))	main
+!(>[c](in3[d,u,c,*])!(in3[p,c,e,+]))	main	expansion	(mac[+,*,p,d,u,e])	main
+(strictOrder[N,+,e,u])	main	task formulation
+(mac[+,*,p,d,u,e])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

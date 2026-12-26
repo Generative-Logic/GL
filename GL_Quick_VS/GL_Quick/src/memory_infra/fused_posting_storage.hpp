@@ -122,12 +122,13 @@ public:
         links_.setAt(slot * LinkWords + index, value);
     }
 
-    /// @brief Find an exact live endpoint pair.
-    /// @details A missing pair is a defined result; collisions compare all bytes.
+    /// @brief Find an exact live endpoint pair and its bucket index.
+    /// @details A missing pair returns -1 without writing @p bucketOut.
     /// @param key Posting key.
     /// @param value Opposite endpoint.
+    /// @param bucketOut Receives the occupied bucket index when found.
     /// @return Stable slot, or -1 for a defined miss.
-    int32_t find(Key key, int64_t value) const {
+    int32_t findWithBucket(Key key, int64_t value, int32_t& bucketOut) const {
         if (buckets_.empty()) return -1;
         const uint64_t mask = buckets_.capacity() - 1;
         uint64_t at = hash(key, value) & mask;
@@ -136,9 +137,66 @@ public:
             if (entry == 0) return -1;
             const int32_t slot = entry - 1;
             const Key stored = keys_[slot];
-            if (values_[slot] == value && std::memcmp(&stored, &key, sizeof(Key)) == 0) return slot;
+            if (values_[slot] == value && std::memcmp(&stored, &key, sizeof(Key)) == 0) {
+                bucketOut = static_cast<int32_t>(at);
+                return slot;
+            }
             at = (at + 1) & mask;
         }
+    }
+
+    /// @brief Find an exact live endpoint pair.
+    /// @details A missing pair is a defined result; collisions compare all bytes.
+    /// @param key Posting key.
+    /// @param value Opposite endpoint.
+    /// @return Stable slot, or -1 for a defined miss.
+    int32_t find(Key key, int64_t value) const {
+        int32_t bucket = -1;
+        return findWithBucket(key, value, bucket);
+    }
+
+    /// @brief Insert an endpoint pair iff not already present in one probe.
+    /// @details Avoids separate lookup and post-insert verification scans while
+    /// preserving half-full open-addressing invariants.
+    /// @param key Posting key.
+    /// @param value Opposite endpoint.
+    /// @return Newly allocated/reused live slot, or -1 if already live.
+    int32_t insertIfAbsent(Key key, int64_t value) {
+        const uint64_t h = hash(key, value);
+        uint64_t emptyAt = 0;
+        const bool hasBuckets = !buckets_.empty();
+        if (hasBuckets) {
+            const uint64_t mask = buckets_.capacity() - 1;
+            uint64_t at = h & mask;
+            while (true) {
+                const int32_t entry = buckets_.at(static_cast<int32_t>(at));
+                if (entry == 0) {
+                    emptyAt = at;
+                    break;
+                }
+                const int32_t slot = entry - 1;
+                const Key stored = keys_[slot];
+                if (values_[slot] == value && std::memcmp(&stored, &key, sizeof(Key)) == 0) return -1;
+                at = (at + 1) & mask;
+            }
+        }
+        int32_t slot;
+        if (freeHead_ >= 0) {
+            slot = freeHead_; freeHead_ = word(slot, 1);
+            keys_.setAt(slot, key); values_.setAt(slot, value);
+            for (int i = 0; i < LinkWords; ++i) setWord(slot, i, -1);
+        } else {
+            slot = slots(); assert(slot < INT32_MAX / LinkWords);
+            keys_.push_back(key); values_.push_back(value);
+            for (int i = 0; i < LinkWords; ++i) links_.push_back(-1);
+        }
+        ++live_;
+        if (!hasBuckets || static_cast<int64_t>(live_) * 2 >= buckets_.capacity()) rebuild();
+        else {
+            buckets_.set(static_cast<int32_t>(emptyAt), slot + 1);
+            assert(buckets_.at(static_cast<int32_t>(emptyAt)) == slot + 1);
+        }
+        return slot;
     }
 
     /// @brief Allocate and index a caller-proven absent endpoint pair.
@@ -166,19 +224,18 @@ public:
         return slot;
     }
 
-    /// @brief Retire an already unlinked edge without moving surviving slots.
+    /// @brief Retire an already unlinked edge at a known bucket without re-probing.
     /// @details Backward shifts only lookup buckets whose probe path crosses the
     /// hole. The retired edge enters the reusable free list immediately.
     /// @param slot Live slot whose list neighbors have already been updated.
+    /// @param bucketIndex Exact occupied bucket index holding @p slot + 1.
     /// @return Nothing.
-    void retire(int32_t slot) {
-        assert(isLive(slot) && live_ > 0);
+    void retireAt(int32_t slot, int32_t bucketIndex) {
+        assert(isLive(slot) && live_ > 0 && !buckets_.empty());
+        assert(bucketIndex >= 0 && bucketIndex < buckets_.capacity()
+            && buckets_.at(bucketIndex) == slot + 1);
         const uint64_t mask = buckets_.capacity() - 1;
-        uint64_t hole = hash(keys_[slot], values_[slot]) & mask;
-        while (buckets_.at(static_cast<int32_t>(hole)) != slot + 1) {
-            assert(buckets_.at(static_cast<int32_t>(hole)) != 0);
-            hole = (hole + 1) & mask;
-        }
+        uint64_t hole = static_cast<uint64_t>(bucketIndex);
         uint64_t at = (hole + 1) & mask;
         while (buckets_.at(static_cast<int32_t>(at)) != 0) {
             const int32_t entry = buckets_.at(static_cast<int32_t>(at));
@@ -192,6 +249,22 @@ public:
         buckets_.set(static_cast<int32_t>(hole), 0);
         setWord(slot, 0, -2); setWord(slot, 1, freeHead_);
         freeHead_ = slot; --live_;
+    }
+
+    /// @brief Retire an already unlinked edge without moving surviving slots.
+    /// @details Backward shifts only lookup buckets whose probe path crosses the
+    /// hole. The retired edge enters the reusable free list immediately.
+    /// @param slot Live slot whose list neighbors have already been updated.
+    /// @return Nothing.
+    void retire(int32_t slot) {
+        assert(isLive(slot) && live_ > 0);
+        const uint64_t mask = buckets_.capacity() - 1;
+        uint64_t hole = hash(keys_[slot], values_[slot]) & mask;
+        while (buckets_.at(static_cast<int32_t>(hole)) != slot + 1) {
+            assert(buckets_.at(static_cast<int32_t>(hole)) != 0);
+            hole = (hole + 1) & mask;
+        }
+        retireAt(slot, static_cast<int32_t>(hole));
     }
 
     /// @brief Release every derived column and bucket page.

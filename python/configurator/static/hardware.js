@@ -27,7 +27,7 @@ function hwModuleMap(design) { return new Map(design.modules.map((m) => [m.name,
 function hwEvaluateModule(modules, name, inputs) {
   const module = modules.get(name);
   if (!module) throw new Error(`the circuit description has no module ${name}`);
-  if (module.kind === "array") throw new Error(`${name} is an array of cells over words; the live view computes modules of bits`);
+  if (hwWordModule(module)) throw new Error(`${name} is a module of words; the live view computes modules of bits`);
   const ports = (direction) => module.ports.filter((p) => p.direction === direction).map((p) => p.name);
   for (const port of ports("input")) {
     if (inputs[port] !== 0 && inputs[port] !== 1) throw new Error(`${name}: the input ${port} has no value 0 or 1`);
@@ -74,20 +74,42 @@ function hwEvaluateModule(modules, name, inputs) {
 // The top module of a circuit description evaluated on its input values (hwEvaluateModule).
 function hwEvaluate(design, inputs) { return hwEvaluateModule(hwModuleMap(design), design.top, inputs); }
 
-// The input elements of an array at a top index, in the order of its words: every element of an input word, and element
-// 0 of a word the cells drive from index 1 on. Each is named as its word element, "A[2]".
+// Whether a module of the circuit description is a module of words, with the top index as its parameter: an array of
+// cells, a wiring array, a guarded array or a structure of arrays.
+function hwWordModule(module) { return ["array", "wiring", "guarded_array", "array_structure"].includes(module.kind); }
+
+// The ports of an array in port order as the live view lists them: {bit} for a one-bit input every cell reads (a
+// multiplexer's select), {word} for a word (once, also when it has two ports: the input bit of its element 0 and the
+// output word from index 1 on).
+function hwArrayEntries(module) {
+  const entries = [], seen = new Set(), bits = module.bits || [];
+  for (const port of module.ports) {
+    if (bits.includes(port.name)) { entries.push({ bit: port.name }); continue; }
+    const word = module.words.find((w) => w.name === port.name || (w.split && `${w.name}_0` === port.name));
+    if (!word) throw new Error(`${module.name}: the port ${port.name} is no word and no bit of the array`);
+    if (!seen.has(word.name)) { seen.add(word.name); entries.push({ word }); }
+  }
+  return entries;
+}
+
+// The inputs of an array at a top index, in port order: every one-bit input the cells share by its name ("q"), every
+// element of an input word, and element 0 of a word the cells drive from index 1 on, each named as its word element,
+// "A[2]".
 function hwArrayInputs(module, top) {
   const names = [];
-  for (const word of module.words) {
-    if (word.split) names.push(`${word.name}[0]`);
+  for (const entry of hwArrayEntries(module)) {
+    if (entry.bit) { names.push(entry.bit); continue; }
+    const word = entry.word;
+    if (word.split) { if (word.zero === undefined) names.push(`${word.name}[0]`); }
     else if (word.direction === "input") for (let k = 0; k <= top + word.high; k++) names.push(`${word.name}[${k}]`);
   }
   return names;
 }
 
-// An array of cells over words evaluated at a top index on its input elements (0 or 1 each, hwArrayInputs). The cells are
-// evaluated in the order their inputs become known, each by its own module (hwEvaluateModule); a cell's output is the
-// element of its word at the cell's index or at the next one. Returns {values (every word element by name), cells (per
+// An array of cells over words evaluated at a top index on its inputs (0 or 1 each, hwArrayInputs). The cells are
+// evaluated in the order their inputs become known, each by its own module (hwEvaluateModule); a cell's input is a word's
+// element, a bit every cell reads or a constant, its output the element of its word at the cell's index or at the next
+// one. Returns {values (every word element by name), cells (per
 // index: inputs, outputs, row)}; a module that is no array, a missing input and cells waiting on each other throw.
 function hwEvaluateArray(modules, name, top, inputs) {
   const module = modules.get(name);
@@ -101,7 +123,9 @@ function hwEvaluateArray(modules, name, top, inputs) {
   }
   const pin = (index, port) => {
     const connection = module.cell.connections[port.name];
-    return typeof connection === "number" ? connection : values[`${connection.word}[${index + connection.offset}]`];
+    if (typeof connection === "number") return connection;
+    if (typeof connection === "string") return values[connection];
+    return values[`${connection.word}[${index + connection.offset}]`];
   };
   const cells = [], pending = [];
   for (let index = 0; index <= top; index++) pending.push(index);
@@ -121,10 +145,247 @@ function hwEvaluateArray(modules, name, top, inputs) {
   return { values, cells };
 }
 
-// A word of an array at a top index as its bits, the highest index first.
+// A wiring array evaluated at a top index and a shift amount on its inputs (0 or 1 each, hwArrayInputs): every clause
+// runs its loop over 0..top, and where its conditions hold it sets the element of its word to the element it reads or to
+// its constant. An index is the loop index plus clause shift times the shift amount; a condition's side is such an index
+// or a parameter, the top index or the shift amount. Returns {values (every word element by name), clauses (per clause
+// the elements it set, ["S[1] = A[0]", ...])}; a module that is no wiring array, a missing input, an element set twice or
+// left unset, and an element read or set outside its word throw.
+function hwEvaluateWiring(modules, name, top, shift, inputs) {
+  const module = modules.get(name);
+  if (!module || module.kind !== "wiring") throw new Error(`${name} is no wiring array in the circuit description`);
+  const values = {};
+  for (const element of hwArrayInputs(module, top)) {
+    if (inputs[element] !== 0 && inputs[element] !== 1) throw new Error(`${name}: the input ${element} has no value 0 or 1`);
+    values[element] = inputs[element];
+  }
+  const clauses = module.clauses.map((clause) => {
+    const set = [];
+    for (let loop = 0; loop <= top; loop++) {
+      const at = (term) => typeof term === "string" ? (term === module.parameter ? top : shift) : loop + term.shift * shift;
+      if (!clause.conditions.every((c) => c.relation === "<" ? at(c.left) < at(c.right) : at(c.left) <= at(c.right))) continue;
+      const element = at(clause.target), key = `${clause.target.word}[${element}]`;
+      if (element < 0 || element > top) throw new Error(`${name}: a clause sets ${key}, outside the word`);
+      if (key in values) throw new Error(`${name}: ${key} is set twice`);
+      let from = clause.value;
+      if (typeof clause.value === "number") values[key] = clause.value;
+      else {
+        from = `${clause.value.word}[${at(clause.value)}]`;
+        if (!(from in values)) throw new Error(`${name}: a clause reads ${from}, outside the word`);
+        values[key] = values[from];
+      }
+      set.push(`${key} = ${from}`);
+    }
+    return set;
+  });
+  for (const word of module.words) {
+    if (word.direction !== "output") continue;
+    for (let k = 0; k <= top; k++) if (!(`${word.name}[${k}]` in values)) throw new Error(`${name}: no clause sets ${word.name}[${k}]`);
+  }
+  return { values, clauses };
+}
+
+// A guarded array evaluated at a top index, shift amount and optional stride modulus on its inputs.
+// When `allowPartial` is true (sub-instance driven by a partially covered inner word), only bits actually read by
+// active clauses must be 0 or 1; top-level evaluation still validates every input bit up front.
+function hwEvaluateGuardedArray(modules, name, top, shift, modulus, inputs, allowPartial = false) {
+  const module = modules.get(name);
+  if (!module || module.kind !== "guarded_array") throw new Error(`${name} is no guarded array in the circuit description`);
+  const values = {};
+  for (const element of hwArrayInputs(module, top)) {
+    const val = inputs[element];
+    if (val === 0 || val === 1) values[element] = val;
+    else if (!allowPartial) throw new Error(`${name}: the input ${element} has no value 0 or 1`);
+  }
+  const driven = new Set();
+  const clauses = module.clauses.map((clause) => {
+    const active = [];
+    for (let loop = 0; loop <= top; loop++) {
+      const at = (term) => typeof term === "string" ? (term === module.parameter ? top : shift) : loop + term.shift * shift;
+      const holds = clause.conditions.every((c) => {
+        if (c.kind === "<") return at(c.left) < at(c.right);
+        if (c.kind === "<=") return at(c.left) <= at(c.right);
+        if (c.kind === "div") return modulus > 0 && (loop % modulus) === 0;
+        if (c.kind === "lower_div") return shift <= loop && modulus > 0 && ((loop - shift) % modulus) === 0;
+        throw new Error(`${name}: unknown guarded condition ${c.kind}`);
+      });
+      if (!holds) continue;
+      if (clause.target) {
+        const element = at(clause.target), key = `${clause.target.word}[${element}]`;
+        if (element < 0 || element > top) throw new Error(`${name}: a clause sets ${key}, outside the word`);
+        if (driven.has(key)) throw new Error(`${name}: ${key} is set twice`);
+        driven.add(key);
+        if (typeof clause.value === "number") {
+          values[key] = clause.value;
+          active.push(`${key} = ${clause.value}`);
+        } else {
+          const srcIdx = at(clause.value), from = `${clause.value.word}[${srcIdx}]`;
+          if (srcIdx < 0 || srcIdx > top) throw new Error(`${name}: a clause reads ${from}, outside the word`);
+          if (values[from] !== 0 && values[from] !== 1) throw new Error(`${name}: the input ${from} has no value 0 or 1`);
+          values[key] = values[from];
+          active.push(`${key} = ${from}`);
+        }
+      } else {
+        for (const call of clause.calls) {
+          const callee = modules.get(call.module);
+          if (!callee) throw new Error(`${name}: the cell ${call.module} has no module`);
+          const given = {};
+          for (const p of callee.ports) {
+            if (p.direction !== "input") continue;
+            const conn = call.connections[p.name];
+            if (typeof conn === "number") {
+              given[p.name] = conn;
+            } else if (typeof conn === "string") {
+              if (values[conn] !== 0 && values[conn] !== 1) throw new Error(`${name}: the input ${conn} has no value 0 or 1`);
+              given[p.name] = values[conn];
+            } else {
+              const srcIdx = at(conn), from = `${conn.word}[${srcIdx}]`;
+              if (srcIdx < 0 || srcIdx > top) throw new Error(`${name}: a clause reads ${from}, outside the word`);
+              if (values[from] !== 0 && values[from] !== 1) throw new Error(`${name}: the input ${from} has no value 0 or 1`);
+              given[p.name] = values[from];
+            }
+          }
+          const result = hwEvaluateModule(modules, call.module, given);
+          for (const p of callee.ports) {
+            if (p.direction !== "output") continue;
+            const conn = call.connections[p.name];
+            const dstIdx = at(conn), key = `${conn.word}[${dstIdx}]`;
+            if (dstIdx < 0 || dstIdx > top) throw new Error(`${name}: a clause sets ${key}, outside the word`);
+            if (driven.has(key)) throw new Error(`${name}: ${key} is set twice`);
+            driven.add(key);
+            values[key] = result.outputs[p.name];
+            active.push(`${key} = ${call.module}(${loop})`);
+          }
+        }
+      }
+    }
+    return active;
+  });
+  return { values, clauses };
+}
+
+// A module of words evaluated at a top index (and a shift amount / modulus) on its inputs (0 or 1 each, hwArrayInputs).
+function hwEvaluateWords(modules, name, top, inputs, shift = 0, modulus = 0, allowPartial = false) {
+  const module = modules.get(name);
+  if (!module || !hwWordModule(module)) throw new Error(`${name} is no module of words in the circuit description`);
+  if (module.kind === "array") return Object.assign(hwEvaluateArray(modules, name, top, inputs), { clauses: null, instances: null });
+  if (module.kind === "wiring") return Object.assign(hwEvaluateWiring(modules, name, top, shift, inputs), { cells: null, instances: null });
+  if (module.kind === "guarded_array") return Object.assign(hwEvaluateGuardedArray(modules, name, top, shift, modulus, inputs, allowPartial), { cells: null, instances: null });
+  const values = {};
+  for (const element of hwArrayInputs(module, top)) {
+    const val = inputs[element];
+    if (val === 0 || val === 1) values[element] = val;
+    else if (!allowPartial) throw new Error(`${name}: the input ${element} has no value 0 or 1`);
+  }
+  const paramVals = { [module.parameter]: top };
+  if (module.shift) paramVals[module.shift] = shift;
+  if (module.modulus) paramVals[module.modulus] = modulus;
+  for (const lp of module.localparams || []) {
+    const expr = lp.expression.trim();
+    let m;
+    if (/^\d+$/.test(expr)) paramVals[lp.name] = Number(expr);
+    else if (/^1\s*\+\s*1$/.test(expr)) paramVals[lp.name] = 2;
+    else if ((m = /^([A-Za-z_]\w*)\s*\+\s*1$/.exec(expr))) paramVals[lp.name] = paramVals[m[1]] + 1;
+    else if ((m = /^([A-Za-z_]\w*)\s*\+\s*([A-Za-z_]\w*)$/.exec(expr))) paramVals[lp.name] = paramVals[m[1]] + paramVals[m[2]];
+    else if ((m = /^(\d+)\s*\*\s*([A-Za-z_]\w*)(?:\s*\+\s*(\d+))?$/.exec(expr))) {
+      paramVals[lp.name] = Number(m[1]) * paramVals[m[2]] + (m[3] ? Number(m[3]) : 0);
+    } else {
+      throw new Error(`${name}: unsupported localparam expression ${lp.name} = ${lp.expression}`);
+    }
+    if (!Number.isFinite(paramVals[lp.name])) throw new Error(`${name}: localparam ${lp.name} = ${lp.expression} evaluated to ${paramVals[lp.name]}`);
+  }
+  for (const word of module.words) {
+    if (word.zero !== undefined) values[`${word.name}[0]`] = word.zero;
+    if (word.zero_bit !== undefined) values[`${word.name}[0]`] = values[word.zero_bit];
+  }
+  const splitBit = new Map(module.words.filter((w) => w.split).map((w) => [`${w.name}_0`, `${w.name}[0]`]));
+  const baseNet = (conn) => typeof conn === "string" ? conn.replace(/\[.*\]$/, "") : conn;
+  const resolveParam = (val) => {
+    const out = /^\d+$/.test(String(val)) ? Number(val) : paramVals[val];
+    if (!Number.isFinite(out)) throw new Error(`${name}: unresolved instance parameter value ${val}`);
+    return out;
+  };
+  const instParams = (callee, instance) => {
+    const p = instance.parameters || {};
+    const cTop = p[callee.parameter] !== undefined ? resolveParam(p[callee.parameter]) : top;
+    const cShift = callee.shift ? (p[callee.shift] !== undefined ? resolveParam(p[callee.shift]) : shift) : 0;
+    const cMod = callee.modulus ? (p[callee.modulus] !== undefined ? resolveParam(p[callee.modulus]) : modulus) : 0;
+    return [cTop, cShift, cMod];
+  };
+  const pinValue = (callee, instance, element) => {
+    const m = /^(\w+)\[(\d+)\]$/.exec(element);
+    if (!m) {
+      const connection = instance.connections[element];
+      return typeof connection === "number" ? connection : values[connection];
+    }
+    const word = callee.words.find((w) => w.name === m[1]);
+    if (word.split && Number(m[2]) === 0) {
+      const connection = instance.connections[`${m[1]}_0`];
+      if (typeof connection === "number") return connection;
+      return values[splitBit.get(connection) || connection];
+    }
+    return values[`${baseNet(instance.connections[m[1]])}[${m[2]}]`];
+  };
+  const innerNames = new Set(module.words.filter((w) => w.inner).map((w) => w.name));
+  const driverOf = new Map();
+  for (const instance of module.instances) {
+    const callee = modules.get(instance.module);
+    if (!callee) throw new Error(`${name}: the instance ${instance.name} applies ${instance.module}, which has no module`);
+    for (const word of callee.words) {
+      if (word.direction === "output" && !word.inner) {
+        const target = baseNet(instance.connections[word.name]);
+        if (innerNames.has(target)) driverOf.set(target, instance.name);
+      }
+    }
+  }
+  const instanceReads = (callee, instance) => {
+    const deps = new Set();
+    for (const word of callee.words) {
+      if (word.inner) continue;
+      if (word.direction === "input") {
+        const src = baseNet(instance.connections[word.name]);
+        if (driverOf.has(src)) deps.add(driverOf.get(src));
+      } else if (word.split && word.zero === undefined && word.zero_bit === undefined) {
+        const z = instance.connections[`${word.name}_0`];
+        const src = typeof z === "string" ? baseNet(splitBit.get(z) || z) : null;
+        if (src && driverOf.has(src)) deps.add(driverOf.get(src));
+      }
+    }
+    return deps;
+  };
+  const instances = {}, done = new Set(), pending = module.instances.slice();
+  while (pending.length) {
+    const at = pending.findIndex((instance) => {
+      const callee = modules.get(instance.module);
+      for (const dep of instanceReads(callee, instance)) if (!done.has(dep)) return false;
+      return true;
+    });
+    if (at < 0) throw new Error(`${name}: the instances ${pending.map((i) => i.name).join(", ")} wait on each other`);
+    const instance = pending.splice(at, 1)[0], callee = modules.get(instance.module), given = {};
+    const [cTop, cShift, cMod] = instParams(callee, instance);
+    for (const element of hwArrayInputs(callee, cTop)) given[element] = pinValue(callee, instance, element);
+    const result = hwEvaluateWords(modules, callee.name, cTop, given, cShift, cMod, true);
+    for (const word of callee.words) {
+      if (word.direction !== "output" || word.inner) continue;
+      const target = baseNet(instance.connections[word.name]);
+      for (let k = word.split ? 1 : 0; k <= cTop + word.high; k++) {
+        values[`${target}[${k}]`] = result.values[`${word.name}[${k}]`];
+      }
+    }
+    done.add(instance.name);
+    instances[instance.name] = { module: instance.module, top: cTop, values: result.values };
+  }
+  return { values, cells: null, clauses: null, instances };
+}
+
+// A word of an array at a top index as its bits, the highest index first; uncovered bits of partial-cover guarded
+// arrays show as "-".
 function hwWordBits(word, top, values) {
   let bits = "";
-  for (let k = top + word.high; k >= 0; k--) bits += String(values[`${word.name}[${k}]`]);
+  for (let k = top + word.high; k >= 0; k--) {
+    const v = values[`${word.name}[${k}]`];
+    bits += v === undefined ? "-" : String(v);
+  }
   return bits;
 }
 
@@ -213,7 +474,7 @@ function hwRowBits(module, row) {
 // text to find in that file, or null)}.
 function hwSvRows(systemverilog, design, texts) {
   const modules = hwModuleMap(design), rows = [];
-  let module = null, items = 0;
+  let module = null, items = 0, clause = null;
   const close = () => {
     if (module && module.kind === "truth_table" && items !== module.rows.length) {
       throw new Error(`${module.name} has ${module.rows.length} rows and ${items} case items`);
@@ -228,21 +489,53 @@ function hwSvRows(systemverilog, design, texts) {
       close();
       module = modules.get(m[1]);
       items = 0;
+      clause = null;
       if (!module) throw new Error(`the SystemVerilog has a module ${m[1]} its circuit description lacks`);
       const line = (texts[m[1]] || "").split("\n", 1)[0].trim();
       Object.assign(row, { kind: "module", mpl: line || `${m[1]}.mpl`, file: m[1] });
-    } else if (module && module.kind === "array" && (m = /^\s+parameter int (\w+) = 0$/.exec(sv))) {
-      Object.assign(row, { kind: "port", mpl: `parameter ${m[1]}, the top index: one cell for each of 0..${m[1]}`, file: module.name });
-    } else if (module && module.kind === "array" && (m = /^\s+(input|output)\s+logic (?:\[([^\]]+)\] )?(\w+),?$/.exec(sv))) {
+    } else if (module && hwWordModule(module) && (m = /^\s+parameter int (\w+) = \d+,?$/.exec(sv))) {
+      const what = m[1] === module.shift ? "the shift amount" : m[1] === module.modulus ? "the stride modulus" :
+        module.kind === "array" ? `the top index: one cell for each of 0..${m[1]}` :
+        (module.kind === "wiring" || module.kind === "guarded_array") ?
+        `the top index: each clause's loop runs over 0..${m[1]}` : "the top index, passed on to every instance";
+      Object.assign(row, { kind: "port", mpl: `parameter ${m[1]}, ${what}`, file: module.name });
+    } else if (module && hwWordModule(module) && (m = /^\s+(input|output)\s+logic (?:\[([^\]]+)\] )?(\w+),?$/.exec(sv))) {
       const kind = m[1] === "input" ? "an input" : "an output";
       const split = module.words.find((w) => w.split && `${w.name}_0` === m[3]);
-      if (!m[2] && !split) throw new Error(`${module.name}: the port ${m[3]} is no word and no element 0 of a word`);
+      const shared = (module.bits || []).includes(m[3]);
+      if (!m[2] && !split && !shared) throw new Error(`${module.name}: the port ${m[3]} is no word, no element 0 of a word and no bit of the cells`);
       Object.assign(row, { kind: "port", file: module.name, mpl: m[2] ? `parameter ${m[3]}, ${kind} word: its elements ${m[2]}` :
-        `element 0 of the parameter ${split.name}, ${kind}` });
+        shared ? `parameter ${m[3]}, ${kind} bit every cell reads` : `element 0 of the parameter ${split.name}, ${kind}` });
     } else if (module && module.kind === "array" && (m = /^\s+for \(genvar (\w+) = 0; /.exec(sv))) {
       Object.assign(row, { kind: "wire", mpl: `for every index (>[${m[1]},`, file: module.name, element: `(>[${m[1]},` });
     } else if (module && module.kind === "array" && /^\s+(\w+) (\w+) \(.*\);$/.test(sv)) {
       Object.assign(row, { kind: "instance", mpl: module.cell.mpl, file: module.name, element: module.cell.mpl });
+    } else if (module && (module.kind === "wiring" || module.kind === "guarded_array") && (m = /^\s+for \(genvar \w+ = 0; .* begin : gen_\w+_(\d+)$/.exec(sv))) {
+      clause = module.clauses[Number(m[1]) - 1];
+      if (!clause) throw new Error(`${module.name} has no clause ${m[1]} in its circuit description`);
+      Object.assign(row, { kind: "wire", mpl: clause.mpl, file: module.name, element: clause.mpl });
+    } else if (module && (module.kind === "wiring" || module.kind === "guarded_array") && clause && /^\s+if \(.*\) begin$/.test(sv)) {
+      Object.assign(row, { kind: "wire", mpl: clause.conditions.map((c) => c.mpl).join(" "), file: module.name,
+        element: clause.conditions[0].mpl });
+    } else if (module && (module.kind === "wiring" || module.kind === "guarded_array") && clause && /^\s+assign \w+\[/.test(sv)) {
+      const written = /\(in2\[[^\]]*\]\)(?=\)*$)/.exec(clause.mpl)[0];
+      Object.assign(row, { kind: "row", mpl: written, file: module.name, element: written });
+    } else if (module && module.kind === "guarded_array" && clause && (m = /^\s+(\w+) (\w+) \(.*\);$/.exec(sv))) {
+      const call = (clause.calls || []).find((c) => c.name === m[2]);
+      if (!call) throw new Error(`${module.name} has no guarded call ${m[2]} in its circuit description`);
+      Object.assign(row, { kind: "instance", mpl: call.mpl, file: module.name, element: call.mpl });
+    } else if (module && module.kind === "array_structure" && (m = /^\s+localparam int (\w+) =/.exec(sv))) {
+      const lp = (module.localparams || []).find((p) => p.name === m[1]);
+      if (lp) Object.assign(row, { kind: "wire", mpl: lp.mpl, file: module.name, element: lp.mpl });
+    } else if (module && module.kind === "array_structure" && (m = /^\s+assign (\w+)\[0\] = /.exec(sv))) {
+      const fact = (module.facts || []).find((f) => f.word === m[1]);
+      if (fact) Object.assign(row, { kind: "row", mpl: fact.mpl, file: module.name, element: fact.mpl });
+    } else if (module && module.kind === "array_structure" && (m = /^\s+logic \[[^\]]+\] (\w+);$/.exec(sv))) {
+      Object.assign(row, { kind: "wire", mpl: `witness (>[${m[1]}]`, file: module.name, element: `(>[${m[1]}]` });
+    } else if (module && module.kind === "array_structure" && (m = /^\s+(\w+) (?:#\(.*\) )?(\w+) \(.*\);$/.exec(sv))) {
+      const instance = module.instances.find((i) => i.name === m[2]);
+      if (!instance) throw new Error(`${module.name} has no instance ${m[2]} in its circuit description`);
+      Object.assign(row, { kind: "instance", mpl: instance.mpl, file: module.name, element: instance.mpl });
     } else if (module && (m = /^\s+(input|output)\s+logic (\w+),?$/.exec(sv))) {
       Object.assign(row, { kind: "port", mpl: `parameter ${m[2]}, ${m[1] === "input" ? "an input" : "an output"}`, file: module.name });
     } else if (module && module.kind === "structural" && (m = /^\s+logic (\w+);$/.exec(sv))) {
@@ -258,6 +551,7 @@ function hwSvRows(systemverilog, design, texts) {
     } else if (/^endmodule$/.test(sv)) {
       close();
       module = null;
+      clause = null;
     }
     rows.push(row);
   }
@@ -399,9 +693,10 @@ function hwCompileStatus(name, out) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { hwModuleMap, hwEvaluateModule, hwEvaluate, hwArrayInputs, hwEvaluateArray, hwWordBits, hwNetBits,
+  module.exports = { hwModuleMap, hwEvaluateModule, hwEvaluate, hwWordModule, hwArrayEntries, hwArrayInputs, hwEvaluateArray,
+    hwEvaluateWiring, hwEvaluateGuardedArray, hwEvaluateWords, hwWordBits, hwNetBits,
     hwEvaluateGates, hwRowBits, hwSvRows, hwSvListing, hwCellIndexes, hwWordStarts, hwWordLabel, hwWidthProblem, hwPickRun,
-    hwFindElement, hwErrorPlace, hwCompileStatus };
+    hwFindElement, hwErrorPlace, hwCompileStatus, hwLabelInstances };
 }
 
 // ---------------------------------------------------------------- the view's state
@@ -483,15 +778,16 @@ const HW_CHECK_HELP = { text: [
   "Check translates every theorem the chosen run proved about this design into a check of the SystemVerilog and runs " +
   "it: SymbiYosys proves it for every input, Icarus Verilog runs it on every input row. SymbiYosys then proves the gate " +
   "drawing's netlist equivalent to the SystemVerilog, and every truth-table output is flipped once, in a copy of the " +
-  "design, to see that some check catches it. A theorem the translation cannot read is listed with the reason.",
+  "design, to see that some check catches it. A theorem that says something else than a fact about single bits of this " +
+  "design, for example one about words, is listed as not checked, with the reason; it does not count against the design.",
   "The theorems come from the run's theorems files: theorems.txt in the view of every branch of the run's tree " +
   "(files/runs/<run>/proof_graphs/<tip>/), which the run writes when it finishes the branch, each theorem once. They " +
   "are proved about the MPLs as they were when the run ran; only a run on this MPL folder proves theorems about these " +
   "definitions. At first the run the run page shows is chosen, else run main, else the first run on this folder. A " +
   "theorem's proof link opens its page in the run's proof " +
-  "book; a branch that is out of date is in no book, so its theorems have no link. A check takes about half a minute."],
-examples: ["fullAdder with the HWD ladder's six rows: six theorems pass SymbiYosys and Icarus, the netlist is equivalent, " +
-  "12 of 12 flipped rows are caught."] };
+  "book; a branch that is out of date is in no book, so its theorems have no link. A check takes from half a minute to a few minutes."],
+examples: ["fullAdder with run main's theorems: those about single bits pass SymbiYosys and Icarus, the others are listed as not " +
+  "checked, the netlist is equivalent, 12 of 12 flipped rows are caught."] };
 
 // ---------------------------------------------------------------- actions
 // Compile to hardware: save the changes (as Compile does), have the server compile the MPL and draw it, show the view.
@@ -522,10 +818,10 @@ function hwTakeCompile(view, out) {
   const inputs = {};
   if (out.compiled) {
     const top = hwModuleMap(out.design).get(out.design.top);
-    for (const element of top.kind === "array" ? hwArrayInputs(top, out.parameters[top.parameter]) : []) {
+    for (const element of hwWordModule(top) ? hwArrayInputs(top, out.parameters[top.parameter]) : []) {
       inputs[element] = view.inputs[element] === 1 ? 1 : 0;
     }
-    for (const port of top.kind === "array" ? [] : top.ports) {
+    for (const port of hwWordModule(top) ? [] : top.ports) {
       if (port.direction === "input") inputs[port.name] = view.inputs[port.name] === 1 ? 1 : 0;
     }
   }
@@ -547,7 +843,7 @@ async function checkHardware(name) {
     const out = await api("POST", "/api/hardware/check", { path: E.path, name, run: view.run, width: view.width });
     hwTakeCompile(view, out.compiled);
     view.check = out;
-    setStatus(out.message ? `Not checked: ${out.message}` : out.passed ? `Checked ${name} against run ${out.run}: everything passes` :
+    setStatus(out.message ? `Not checked: ${out.message}` : out.passed ? `Checked ${name} against run ${out.run}: everything checked passes` :
       `Checked ${name} against run ${out.run}: not everything passes — see the check`, out.passed ? "ok" : "error");
   } catch (e) {
     view.checkError = e.message;
@@ -712,23 +1008,35 @@ function hwSvLine(row, line, k) {
     h("td", { class: "mpl mono" }, row.mpl === null ? null : row.file ? h("a", { "data-id": `hw-mpl-${k + 1}`,
       title: `Show it in ${row.file}.mpl`, onclick: () => hwShowElement(row.file, row.element) }, row.mpl) : row.mpl));
 }
-// The live view of an array. It has its top index as parameter, so the view shows it at the width the width control
-// chose, the top index the answer names (`parameters`): every element of an input word is a switch, the output words
-// follow, and a table gives each cell's inputs, outputs and active row (hwPaintArray). The drawings show the same width,
-// each cell's box with its index (hwLabelCells); their wires are not coloured.
+// The live view of a module of words: an array, or a structure of arrays. It has its top index as parameter, so the
+// view shows it at the width the width control chose, the top index the answer names (`parameters`): every element of
+// an input word is a switch, the output words follow (and a structure's inner words), and a table gives each cell's
+// inputs, outputs and active row, or each instance's words (hwPaintArray). The drawings show the same width, each
+// cell's box with its index (hwLabelCells) or each instance's box with its MPL (hwLabelInstances); their wires are not
+// coloured.
 function hwArrayCard(name, view, top) {
   const result = view.result, index = result.parameters[top.parameter], cells = index + 1;
+  const structure = top.kind === "array_structure", wiring = top.kind === "wiring", guarded = top.kind === "guarded_array";
+  const claused = wiring || guarded;
   view.dom = { array: true, toggles: {}, outputs: {}, words: {}, rows: h("tbody", {}) };
-  const lines = top.words.map((word) => {
+  const entries = hwArrayEntries(top).concat(structure ? top.words.filter((w) => w.inner).map((word) => ({ word })) : []);
+  const lines = entries.map(({ bit, word }) => {
+    if (bit) {
+      return h("p", { class: "hw-io", "data-id": `hw-bit-${bit}` }, h("b", {}, `${bit} `),
+        (view.dom.toggles[bit] = h("button", { type: "button", class: "small hw-toggle", "data-id": `hw-in-${bit}`,
+          title: `Switch ${bit} between 0 and 1: every cell reads it`, onclick: () => hwToggle(name, bit) }, `${bit} = 0`)),
+        h("span", { class: "muted" }, " every cell reads this bit"));
+    }
     const elements = [];
     for (let k = index + word.high; k >= 0; k--) {
       const key = `${word.name}[${k}]`, id = `${word.name}-${k}`;
-      const input = word.split ? k === 0 : word.direction === "input";
+      const input = word.split ? k === 0 && word.zero === undefined && word.zero_bit === undefined : word.direction === "input";
       elements.push(input ? (view.dom.toggles[key] = h("button", { type: "button", class: "small hw-toggle", "data-id": `hw-in-${id}`,
         title: `Switch ${key} between 0 and 1`, onclick: () => hwToggle(name, key) }, `${key} = 0`))
         : (view.dom.outputs[key] = h("span", { class: "hw-out", "data-id": `hw-out-${id}` }, `${key} = 0`)));
     }
-    return h("p", { class: "hw-io", "data-id": `hw-word-${word.name}` }, h("b", {}, `${word.name} `), ...elements,
+    return h("p", { class: "hw-io", "data-id": `hw-word-${word.name}` }, h("b", {}, `${word.name} `),
+      word.inner ? h("span", { class: "muted" }, "(inner word) ") : null, ...elements,
       (view.dom.words[word.name] = h("span", { class: "muted mono", "data-id": `hw-word-value-${word.name}` }, "")));
   });
   const range = E.lib.array_widths;
@@ -741,22 +1049,43 @@ function hwArrayCard(name, view, top) {
       title: "Compile the array again at this width: the drawings, the switches and the cells follow",
       onclick: () => hwSetWidth(name, field.value) }, "Draw at this width"),
     view.widthError ? h("span", { class: "error-text", "data-id": "hw-width-error" }, view.widthError) : null);
-  const parts = [...headed("h3", "Live view", HW_LIVE_HELP, "hardware-live"), h("p", { "data-id": "hw-array-note" },
-    `${name} is an array: one ${top.cell.module} for every index 0..${top.parameter}, whatever ${top.parameter} is. ` +
-    `The view shows it with ${top.parameter} = ${cells - 1} (${cells} cells), the width chosen below: a click switches ` +
-    "an element of an input word, the cells and the output words follow. Each word is also read as a number, its " +
-    "highest index first."), widthBar,
-    ...lines, h("h4", {}, "The cells"), h("table", { class: "grid hw-rows", "data-id": "hw-cells" },
+  const extraParams = [top.shift, top.modulus].filter(Boolean);
+  const what = structure ? `a structure of arrays: ${top.instances.map((i) => i.module).join(", ")} over words of the ` +
+    `indices 0..${top.parameter} and more, whatever ${top.parameter} is` : wiring ? `a wiring array: each of its ` +
+    `${top.clauses.length} clauses sets elements of a word, for every index 0..${top.parameter} that meets its ` +
+    `conditions, to an element of another word or to a constant, whatever ${top.parameter}` +
+    (top.shift ? ` and ${top.shift} are` : " is") : guarded ? `a guarded array: each of its ${top.clauses.length} ` +
+    `clauses instantiates cells or assigns elements for every index 0..${top.parameter} that meets its conditions, ` +
+    `whatever ${[top.parameter, ...extraParams].join(", ")} ${extraParams.length ? "are" : "is"}` :
+    `an array: one ${top.cell.module} for every index 0..${top.parameter}, whatever ${top.parameter} is`;
+  const parts_ = structure ? "instances" : claused ? "clauses" : "cells";
+  const table = structure ? h("table", { class: "grid hw-rows", "data-id": "hw-instances" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Instance"), h("th", {}, "MPL"), h("th", {}, "Its words"))), view.dom.rows) :
+    claused ? h("table", { class: "grid hw-rows", "data-id": "hw-clauses" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Clause"), h("th", {}, "MPL"), h("th", {}, "Elements it sets"))), view.dom.rows) :
+    h("table", { class: "grid hw-rows", "data-id": "hw-cells" },
       h("thead", {}, h("tr", {}, h("th", {}, "Index"), h("th", {}, "MPL"), h("th", {}, "Inputs"), h("th", {}, "Outputs"),
-        h("th", {}, "Active row"))), view.dom.rows)];
+        h("th", {}, "Active row"))), view.dom.rows);
+  const paramNote = (top.shift ? ` and ${top.shift} = ${result.parameters[top.shift]}` : "") +
+    (top.modulus ? ` and ${top.modulus} = ${result.parameters[top.modulus]}` : "") +
+    (extraParams.length ? " (the values the view shows; the round trip reads several)" : "");
+  const parts = [...headed("h3", "Live view", HW_LIVE_HELP, "hardware-live"), h("p", { "data-id": "hw-array-note" },
+    `${name} is ${what}. The view shows it with ${top.parameter} = ${cells - 1} (${cells} cells)` + paramNote + ", the width chosen below: a click " +
+    `switches an element of an input word, the ${parts_} and the output words follow. Each ` +
+    "word is also read as a number, its highest index first."), widthBar,
+    ...lines, h("h4", {}, structure ? "The instances" : claused ? "The clauses" : "The cells"), table];
   if (result.diagrams) {
-    const structure = hwSvg(result.diagrams.structure_svg, `Structure of ${name}`);
+    const drawing = hwSvg(result.diagrams.structure_svg, `Structure of ${name}`);
     const gates = hwSvg(result.diagrams.gates_svg, `Gates of ${name}`);
-    hwLabelCells(structure, hwCellIndexes(result.diagrams.structure, top.name, top.cell.module), top.cell.module);
-    hwLabelWords(structure, hwWordStarts(result.diagrams.structure, top));
+    if (structure) hwLabelInstances(drawing, top);
+    else if (!claused) hwLabelCells(drawing, hwCellIndexes(result.diagrams.structure, top.name, top.cell.module), top.cell.module);
+    hwLabelWords(drawing, hwWordStarts(result.diagrams.structure, top));
     hwLabelWords(gates, hwWordStarts(result.diagrams.gates, top));
-    parts.push(h("h4", {}, `Structure: one box per cell, ${cells} cells, each with its index (the wires of an array are not coloured)`),
-      h("div", { class: "hw-diagram", "data-id": "hw-structure" }, structure),
+    parts.push(h("h4", {}, structure ? `Structure: one box per instance, each an array of ${cells} cells (the wires are not coloured)` :
+      wiring ? `Structure: wires and constants only, no cell, at ${cells} elements per word (the wires are not coloured)` :
+      guarded ? `Structure: guarded clauses at ${cells} elements per word (the wires are not coloured)` :
+      `Structure: one box per cell, ${cells} cells, each with its index (the wires of an array are not coloured)`),
+      h("div", { class: "hw-diagram", "data-id": "hw-structure" }, drawing),
       h("h4", {}, "Gates: the same logic as Yosys maps it to AND, OR and XOR"),
       h("div", { class: "hw-diagram", "data-id": "hw-gates" }, gates));
   } else {
@@ -765,23 +1094,41 @@ function hwArrayCard(name, view, top) {
   }
   return h("div", { class: "card", "data-id": "hw-live-card" }, ...parts);
 }
-// The live view of an array after an input element changed: the switches, the output elements, each word as a number and
-// the cells' table.
+// The live view of a module of words after an input element changed: the switches, the output elements, each word as a
+// number and the cells' or the instances' table.
 function hwPaintArray(name) {
   const view = HW.views[name], result = view.result, dom = view.dom;
   const modules = hwModuleMap(result.design), top = modules.get(result.design.top), index = result.parameters[top.parameter];
-  const evaluation = hwEvaluateArray(modules, top.name, index, view.inputs);
+  const evaluation = hwEvaluateWords(modules, top.name, index, view.inputs,
+    top.shift ? result.parameters[top.shift] : 0, top.modulus ? result.parameters[top.modulus] : 0);
   for (const [key, button] of Object.entries(dom.toggles)) {
     button.textContent = `${key} = ${view.inputs[key]}`;
     button.classList.toggle("hw-on", view.inputs[key] === 1);
   }
   for (const [key, span] of Object.entries(dom.outputs)) {
-    span.textContent = `${key} = ${evaluation.values[key]}`;
-    span.classList.toggle("hw-on", evaluation.values[key] === 1);
+    const val = evaluation.values[key];
+    span.textContent = `${key} = ${val === undefined ? "-" : val}`;
+    span.classList.toggle("hw-on", val === 1);
   }
   for (const word of top.words) {
     const bits = hwWordBits(word, index, evaluation.values);
-    dom.words[word.name].textContent = ` ${bits} (${parseInt(bits, 2)})`;
+    dom.words[word.name].textContent = bits.includes("-") ? ` ${bits}` : ` ${bits} (${parseInt(bits, 2)})`;
+  }
+  if (evaluation.clauses) {
+    dom.rows.replaceChildren(...top.clauses.map((clause, k) => h("tr", { "data-id": `hw-clause-${k + 1}` },
+      h("td", { class: "mono" }, String(k + 1)), h("td", { class: "mono" }, clause.mpl),
+      h("td", { class: "mono" }, evaluation.clauses[k].length ? evaluation.clauses[k].join(", ") :
+        h("span", { class: "muted" }, "none at this width")))));
+    return;
+  }
+  if (evaluation.instances) {
+    dom.rows.replaceChildren(...top.instances.map((instance) => {
+      const callee = modules.get(instance.module), state = evaluation.instances[instance.name];
+      const words = callee.words.filter((w) => !w.inner).map((w) => `${w.name} = ${hwWordBits(w, state.top, state.values)}`);
+      return h("tr", { "data-id": `hw-instance-${instance.name}` }, h("td", { class: "mono" }, instance.name),
+        h("td", { class: "mono" }, instance.mpl), h("td", { class: "mono" }, words.join(", ")));
+    }));
+    return;
   }
   const cell = modules.get(top.cell.module);
   const listed = (values) => Object.entries(values).map(([p, v]) => `${p} = ${v}`).join(", ");
@@ -793,7 +1140,7 @@ function hwPaintArray(name) {
 }
 function hwLiveCard(name, view) {
   const result = view.result, top = hwModuleMap(result.design).get(result.design.top);
-  if (top.kind === "array") return hwArrayCard(name, view, top);
+  if (hwWordModule(top)) return hwArrayCard(name, view, top);
   const ports = (direction) => top.ports.filter((p) => p.direction === direction).map((p) => p.name);
   view.dom = { toggles: {}, outputs: {}, kinds: {}, rows: null, gatesNote: null };
   const bar = h("p", { class: "hw-io" }, h("b", {}, "Inputs "),
@@ -859,6 +1206,20 @@ function hwLabelCells(svg, indexes, cellModule) {
     label.textContent = `${cellModule} ${index}`;
     cell.setAttribute("data-id", `hw-cellbox-${index}`);
     cell.prepend(hwSvgElement("title", {}, `the cell at index ${index}: ${cellModule}, instance ${cellName}`));
+  }
+}
+// The instance boxes of a structure of arrays in its structure drawing labelled with their MPLs: Yosys names the module
+// of an array it built at one width `$paramod...`, which netlistsvg shows; the label becomes the module's name, the
+// tooltip the instance's MPL application. A box or label the drawing lacks throws.
+function hwLabelInstances(svg, module) {
+  for (const instance of module.instances) {
+    const cell = hwById(svg, `cell_${instance.name}`);
+    if (!cell) throw new Error(`netlistsvg's structure drawing has no box ${instance.name}`);
+    const label = cell.querySelector("text.nodelabel");
+    if (!label) throw new Error(`netlistsvg's box ${instance.name} has no label`);
+    label.textContent = instance.module;
+    cell.setAttribute("data-id", `hw-instancebox-${instance.name}`);
+    cell.prepend(hwSvgElement("title", {}, `${instance.name}: ${instance.mpl}`));
   }
 }
 // The splits and joins of an array's drawing labelled with the indexes of their word (hwWordStarts, hwWordLabel):
@@ -1062,9 +1423,12 @@ function hwCheckCard(name, view) {
     h("b", { class: `hw-verdict ${mutants.reverse_caught === mutants.total ? "pass" : "fail"}` },
       `${mutants.reverse_caught} of ${mutants.total}`),
     mutants.reverse_missed.length ? ` — not caught: ${mutants.reverse_missed.join("; ")}` : ""));
+  const unread = check.theorems.filter((t) => t.status === "unsupported").length, read = check.theorems.length - unread;
+  const readPass = !unread ? "Every theorem passes both tools" :
+    `${read === 1 ? "The one theorem the tools can read passes" : `The ${read} theorems the tools can read pass`} both of them ` +
+    `(${unread} ${unread === 1 ? "other is" : "others are"} marked not checked above)`;
   parts.push(h("p", { class: `hw-summary ${check.passed ? "pass" : "fail"}`, "data-id": "hw-verdict", "data-passed": String(check.passed) },
-    check.passed ? "Every theorem passes both tools, the netlist is equivalent, the circuit reverse-compiles to these " +
-      "definitions and every flipped row is caught." :
+    check.passed ? readPass + ", the netlist is equivalent, the circuit reverse-compiles to these definitions and every flipped row is caught." :
       `Not everything passes: ${check.summary.join("; ")}`));
   parts.push(h("p", { class: "muted small-text", "data-id": "hw-report" }, "Report: ", h("code", {}, check.report)));
   return h("div", { class: "card", "data-id": "hw-check-card" }, ...parts);

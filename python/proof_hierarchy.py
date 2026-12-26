@@ -7,8 +7,9 @@
 """Dependency-first placement of intact, recursively nested proof scopes."""
 from proof_export.corpora import ORDERED_BOOK_ANCHORS
 from proof_export.citation_policy import is_reflexive_equality_text, resolve_citation_source
-from collections import Counter
-from functools import cache
+import heapq
+from collections import Counter, defaultdict
+from functools import lru_cache
 from proof_export.graph import INTEGRATION_GOAL_SCOPE, parse_scoped_expression
 from proof_export.mpl import Atom, Implication, alpha_key, parse_mpl, to_mpl
 
@@ -71,6 +72,27 @@ def resolved_dependencies(rows, known_theorems, known_theorem_keys=None):
             for kind, source in citations if kind == "local"}
 
 
+@lru_cache(maxsize=65536)
+def _expr_info(text: str):
+    """
+    @brief Cache canonical MPL, alpha key, proof scope, and reflexivity for one cell text.
+
+    @details Module-level bounded LRU cache so cross-chapter and repeated
+    ordering passes avoid recomputing `parse_scoped_expression`, `to_mpl`,
+    `alpha_key`, and reflexivity checks for identical processed cell strings.
+
+    @param text Scoped expression string from a proof row.
+    @return Tuple `(canonical_mpl, alpha_key_tuple, proof_scope, is_reflexive)`.
+    """
+    sc = parse_scoped_expression(text)
+    return (
+        to_mpl(sc.expression),
+        alpha_key(sc.expression),
+        sc.proof_scope,
+        is_reflexive_equality_text(text),
+    )
+
+
 def resolved_citations(rows, known_theorems, known_theorem_keys=None):
     """
     @brief Resolve each citation with the shared scoped proof policy.
@@ -86,66 +108,113 @@ def resolved_citations(rows, known_theorems, known_theorem_keys=None):
     @invariant Every required citation resolves before its consumer is emitted.
     """
     assert rows and all(len(r) >= 3 and (len(r) - 3) % 2 == 0 for r in rows)
-    parsed = cache(parse_scoped_expression)
-    key = lambda text, ns: (
-        to_mpl(parsed(text).expression),
-        ns,
-        parsed(text).proof_scope,
-    )
-    alias = lambda text, ns: (
-        alpha_key(parsed(text).expression),
-        ns,
-        parsed(text).proof_scope,
-    )
+    expr_info = _expr_info
+
     known = (theorem_alpha_keys(known_theorems)
              if known_theorem_keys is None else known_theorem_keys)
     assert isinstance(known, frozenset)
-    produced = {key(r[0], r[1]) for r in rows}
+    row_keys = []
+    row_aliases = []
+    row_cites = []
+    for row in rows:
+        head_mpl, head_alpha, head_scope, _ = expr_info(row[0])
+        ns = row[1]
+        row_keys.append((head_mpl, ns, head_scope))
+        row_aliases.append((head_alpha, ns, head_scope))
+        cites = []
+        for j in range(3, len(row), 2):
+            c_mpl, c_alpha, c_scope, is_refl = expr_info(row[j])
+            c_ns = row[j + 1]
+            cites.append((
+                (c_mpl, c_ns, c_scope),
+                (c_alpha, c_ns, c_scope),
+                c_alpha in known,
+                c_scope == INTEGRATION_GOAL_SCOPE,
+                is_refl,
+            ))
+        row_cites.append(tuple(cites))
+    produced = set(row_keys)
+    theorem_row_aliases = {
+        row_aliases[i] for i, row in enumerate(rows) if row[2] == "theorem"
+    }
     available, theorem_available, resolved = {}, {}, {}
-    pending = list(range(len(rows) - 1, -1, -1))
-    while pending:
-        chosen = None
-        chosen_sources = []
-        for index in pending:
-            row = rows[index]
-            sources = []
-            ready = True
-            for j in range(3, len(row), 2):
-                text, ns = row[j : j + 2]
-                exact = key(text, ns)
-                imported = alpha_key(parsed(text).expression) in known
-                kind, source = resolve_citation_source(
-                    row[2],
-                    exact,
-                    alias(text, ns),
-                    available,
-                    theorem_available,
-                    produced,
-                    imported,
-                    exact[2] == INTEGRATION_GOAL_SCOPE,
-                    optional_companion=row[2] == "or theorem",
-                    reflexive=is_reflexive_equality_text(text),
-                )
-                sources.append((kind, source))
-                if kind == "pending":
-                    ready = False
-                    break
-            if ready:
-                chosen, chosen_sources = index, sources
-                break
-        assert (
-            chosen is not None
-        ), f"unresolved citation or cyclic proof rows: {pending}"
-        pending.remove(chosen)
-        resolved[chosen] = chosen_sources
+    n_rows = len(rows)
+    unmet = [0] * n_rows
+    cit_done = [[True] * len(row_cites[i]) for i in range(n_rows)]
+    waiters_exact = defaultdict(list)
+    waiters_alias = defaultdict(list)
+    for i in range(n_rows):
+        row = rows[i]
+        tag = row[2]
+        is_or_theorem = tag == "or theorem"
+        allow_alias = tag != "zoom in"
+        for k, (exact, alias_tok, imported, is_goal, is_refl) in enumerate(row_cites[i]):
+            kind, _ = resolve_citation_source(
+                tag,
+                exact,
+                alias_tok,
+                available,
+                theorem_available,
+                produced,
+                imported,
+                is_goal,
+                optional_companion=is_or_theorem,
+                reflexive=is_refl,
+            )
+            if kind == "pending":
+                unmet[i] += 1
+                cit_done[i][k] = False
+                if exact in produced:
+                    waiters_exact[exact].append((i, k))
+                if allow_alias and alias_tok in theorem_row_aliases:
+                    waiters_alias[alias_tok].append((i, k))
+    ready_heap = [-i for i in range(n_rows) if unmet[i] == 0]
+    heapq.heapify(ready_heap)
+    while ready_heap:
+        chosen = -heapq.heappop(ready_heap)
         row = rows[chosen]
-        available[key(row[0], row[1])] = chosen
-        if row[2] == "theorem":
-            token = alias(row[0], row[1])
+        tag = row[2]
+        is_or_theorem = tag == "or theorem"
+        chosen_sources = []
+        for exact, alias_tok, imported, is_goal, is_refl in row_cites[chosen]:
+            kind, source = resolve_citation_source(
+                tag,
+                exact,
+                alias_tok,
+                available,
+                theorem_available,
+                produced,
+                imported,
+                is_goal,
+                optional_companion=is_or_theorem,
+                reflexive=is_refl,
+            )
+            assert kind != "pending", f"unresolved citation at ready row {chosen}"
+            chosen_sources.append((kind, source))
+        resolved[chosen] = chosen_sources
+        exact_key = row_keys[chosen]
+        available[exact_key] = chosen
+        for waiter_row, waiter_cit in waiters_exact.pop(exact_key, ()):
+            if not cit_done[waiter_row][waiter_cit]:
+                cit_done[waiter_row][waiter_cit] = True
+                unmet[waiter_row] -= 1
+                if unmet[waiter_row] == 0:
+                    heapq.heappush(ready_heap, -waiter_row)
+        if tag == "theorem":
+            token = row_aliases[chosen]
             assert (
                 token not in theorem_available
             ), "duplicate alpha-equivalent theorem import"
             theorem_available[token] = chosen
+            for waiter_row, waiter_cit in waiters_alias.pop(token, ()):
+                if not cit_done[waiter_row][waiter_cit]:
+                    cit_done[waiter_row][waiter_cit] = True
+                    unmet[waiter_row] -= 1
+                    if unmet[waiter_row] == 0:
+                        heapq.heappush(ready_heap, -waiter_row)
+    assert len(resolved) == n_rows, (
+        f"unresolved citation or cyclic proof rows: {[i for i in range(n_rows - 1, -1, -1) if i not in resolved]}"
+    )
     return resolved
 
 
@@ -469,17 +538,38 @@ def order_main_hierarchies(theorems, stacks, filename_groups, external_theorems)
     @invariant No proof step is added, removed or rewritten.
     """
     assert len(theorems) == len(filename_groups)
+    from proof_processing import _FINALIZATION_CACHE
+    from proof_reader import reader_plan, expanded_rows
     known = [r[0] for r in theorems] + list(external_theorems)
     known_keys = theorem_alpha_keys(known)
+    fin_cache = _FINALIZATION_CACHE.get()
     result = dict(stacks)
     for theorem, names in zip(theorems, filename_groups):
         if is_reader_theorem(theorem[0]):
             for name in names:
                 assert name in stacks, f"missing processed chapter {name}"
                 rows = stacks[name]
-                from proof_reader import reader_plan, expanded_rows
+                fin_key = None
+                if fin_cache is not None and rows and all(
+                    len(r) >= 3 and (len(r) - 3) % 2 == 0 for r in rows
+                ):
+                    rows_key = tuple(map(tuple, rows))
+                    relevant_keys = frozenset(
+                        _expr_info(r[j])[1]
+                        for r in rows
+                        for j in range(3, len(r), 2)
+                        if _expr_info(r[j])[1] in known_keys
+                    )
+                    fin_key = ("hierarchy", rows_key, relevant_keys)
+                    cached_rows = fin_cache.get(fin_key)
+                    if cached_rows is not None:
+                        result[name] = [list(r) for r in cached_rows]
+                        continue
                 edges = resolved_dependencies(rows, known, known_keys)
                 plan = reader_plan(rows, edges)
-                result[name] = [list(rows[i]) for i in reversed(expanded_rows(plan))]
-                hierarchical_scope_items(result[name])
+                ordered_rows = [list(rows[i]) for i in reversed(expanded_rows(plan))]
+                hierarchical_scope_items(ordered_rows)
+                if fin_key is not None:
+                    fin_cache[fin_key] = tuple(map(tuple, ordered_rows))
+                result[name] = ordered_rows
     return result

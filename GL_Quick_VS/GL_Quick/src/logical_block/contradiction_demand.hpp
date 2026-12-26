@@ -125,15 +125,15 @@ void forEachFactKey(StrSpan fact, ScratchArena& strings, Sink&& sink) const {
             const ScratchString generic = gl::DefinitionExpansion::prefixArgumentsWithUScratch(strings, fact);
             const StrSpan genericView(generic);
             const StrSpan name = extractExpressionSpan(genericView);
-            const ce::CoreExpressionConfig* cfg = definitions.coreConfig(name);
+            const StaticCoreConfig* cfg = definitions.staticImage().coreConfig(name);
             if (cfg == nullptr) return;
             StrSpan args[ExecutionParameters::MAX_ARITY];
             const int32_t argN = getArgsSpans(genericView, args, ExecutionParameters::MAX_ARITY);
             bool numeral[ExecutionParameters::MAX_ARITY];
             for (int32_t i = 0; i < argN; ++i) {
-                const std::pair<std::string, bool>* ds =
-                    gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, i + 1);
-                numeral[i] = ds != nullptr && equalSpans(StrSpan(ds->first), StrSpan("(1)", 3));
+                const StaticDefSetEntry* ds =
+                    gl::StaticDefinitionImage::findDefinitionSet(cfg, i + 1);
+                numeral[i] = ds != nullptr && equalSpans(ds->pattern, StrSpan("(1)", 3));
             }
             // The negating head carries the opposite sign.
             const bool headNegated = !(fact.len > 0 && fact.ptr[0] == '!');
@@ -157,17 +157,21 @@ private:
 /// @brief Whether a registered contradiction scope takes part in a drain.
 ///
 /// @details
-/// A scope under a Phase-3-ignored OR root, and a scope filtered for the
+/// A scope under a Phase-3-ignored OR root, a numbered implication reductio
+/// scope (`contradiction_!(implication<digits>...)`) or any scope below one
+/// (D-1161), and a scope filtered for the
 /// end-of-burst wipe or below a filtered scope (a discharged scope and its
-/// subtree), are closing: they are neither served nor bootstrapped, and a
+/// subtree) do not participate: they are neither served nor bootstrapped, and a
 /// demand staged for them is not run.
 ///
 /// @param mb      Owning block.
 /// @param scopeId A registered contradiction scope.
-/// @return True iff the scope is not Phase-3 ignored and neither it nor an
-///         ancestor is filtered.
+/// @return True iff the scope is not Phase-3 ignored, is not at or below a
+///         numbered implication reductio scope, and neither it nor an ancestor
+///         is filtered.
 /// @invariant Pure.
-/// @see drainContradictionDemands.
+/// @see drainContradictionDemands,
+///      ScopeSyntax::atOrBelowNumberedImplicationContradictionScope.
 bool participates(const Memory& mb, NameId scopeId) const;
 
 /// @brief File one known fact in the fact index under every key of

@@ -19,9 +19,10 @@ Contributions require CLA — see CONTRIBUTING.md.
 > are preserved verbatim. F3 is proved in its conditional form, with unique Fold
 > values; E1 is retained for consistency, with its ground instances deferred; I2
 > was dropped as not needed. The per-entry notes below record each entry as it
-> was proved. Since v0.14.0 run `main` proves the theorem in two batches: FTA1
-> conjectures part of the route itself, and FTA2 is given the lemmas that are
-> still supplied ([FTA discovery](fta_discovery_full_list.md)).
+> was proved. Since v0.15.0 run `main` proves the theorem twice: the batch FTA1
+> from 45 supplied conjectures of this route, and the batch FTAD from
+> conjectures it generates itself, with none supplied
+> ([FTA discovery](fta_discovery_full_list.md)).
 > Every sequence in the revised route is nonempty. Proofs stop at singletons.
 > Existence selects the least nontrivial divisor and appends it to construct
 > a nonincreasing factorization directly. No empty product, recursive definition,

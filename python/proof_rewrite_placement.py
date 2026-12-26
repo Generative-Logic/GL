@@ -7,7 +7,6 @@
 """Move repeated argument substitutions to an implication conclusion."""
 from proof_export.corpora import MAIN_ANCHORS
 from collections import Counter
-from functools import cache
 from proof_processing import order_scope_rows, citation_key
 from proof_export.mpl import Atom, Negation, parse_mpl, to_mpl
 from proof_export.rule_matching import _rule_binding
@@ -97,7 +96,10 @@ def place_conclusion_rewrite(rows, known_theorems=()):
     """
     assert rows and all(len(r) >= 3 and (len(r) - 3) % 2 == 0 for r in rows)
     result = [list(r) for r in rows]
-    key_for = cache(citation_key)
+    if sum(1 for r in result if r[2] == "equality1") < 2 or not any(r[2] == "implication" for r in result):
+        assert len({(r[0], r[1]) for r in result}) == len(result), "ambiguous exact scoped row identity"
+        return result
+    key_for = citation_key
     known_theorems = set(known_theorems)
     while True:
         by = {(r[0], r[1]): i for i, r in enumerate(result)}
@@ -247,7 +249,7 @@ def place_conclusion_rewrite(rows, known_theorems=()):
             return result
 
 
-def apply_main_rows(theorems, stacks, filename_groups, external_theorems=()):
+def apply_main_rows(theorems, stacks, filename_groups, external_theorems=(), active_files=None):
     """
     @brief Apply this experiment only to the three certified main-book anchors.
 
@@ -258,6 +260,7 @@ def apply_main_rows(theorems, stacks, filename_groups, external_theorems=()):
     @param stacks Mapping from physical chapter filenames to rows.
     @param filename_groups Parallel theorem-to-file bundles.
     @param external_theorems Exact registered external theorem spellings.
+    @param active_files Optional set of chapter filenames requiring transformation.
     @return Mapping with main-book rows transformed by this experiment.
     """
     from proof_export.mpl import Atom, Implication, parse_mpl
@@ -273,5 +276,7 @@ def apply_main_rows(theorems, stacks, filename_groups, external_theorems=()):
         )
         if expression.premise.head in MAIN_ANCHORS:
             for name in names:
+                if active_files is not None and name not in active_files:
+                    continue
                 result[name] = place_conclusion_rewrite(stacks[name], known)
     return result

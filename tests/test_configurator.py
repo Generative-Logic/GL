@@ -196,12 +196,15 @@ class RunFolderSettingsTest(unittest.TestCase):
 
     def test_book_folders_lie_in_the_run_folder(self):
         with patch.object(model, "RUNS_DIR", Path("X") / "runs"):
-            self.assertEqual(report.book_folder("hwv", "main"), Path("X/runs/hwv/full_proof_graph"))
-            self.assertEqual(report.book_folder("hwv", "incubator"), Path("X/runs/hwv/incubator/full_proof_graph"))
-            # The shortcut writes the run's books: it has none of its own.
+            self.assertEqual(report.books_folder("hwv"), Path("X/runs/hwv/books"))
+            self.assertEqual(report.book_folder("hwv", "ENT2", "main"), Path("X/runs/hwv/books/ENT2"))
+            self.assertEqual(report.book_folder("hwv", "ENT2", "incubator"), Path("X/runs/hwv/books/ENT2/incubator"))
+            for bad_tip in ("", ".", "..", "a/b"):
+                with self.subTest(bad_tip=bad_tip), self.assertRaises(AssertionError):
+                    report.book_folder("hwv", bad_tip, "main")
             for book in ("lean", "shortcut", "shortcut_incubator"):
                 with self.subTest(book=book), self.assertRaises(AssertionError):
-                    report.book_folder("hwv", book)
+                    report.book_folder("hwv", "ENT2", book)
 
     def test_shortcut_status_asks_the_check_for_the_runs_last_batches(self):
         seen = {}
@@ -315,6 +318,222 @@ class FilterCompilerTest(unittest.TestCase):
         self.assertEqual(config["slot_values"], {"in3": {"1": {"never": [2, 6]}}})
         config, _ = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, [])          # generation off
         self.assertEqual((config["slot_values"], config["uniform_slots"]), ({}, {}))
+
+    def test_slot_tuples_and_allowed_producer_pairs(self):
+        interfaces = {i["name"]: i for i in model.ATOMIC_INTERFACES}
+        interfaces.update({
+            "ERS1": {"name": "ERS1", "args": [{"name": a} for a in ("a", "b", "X")]},
+            "ERS2": {"name": "ERS2", "args": [{"name": a} for a in ("a", "b", "c", "d", "X")]},
+            "appendToSequence": {"name": "appendToSequence", "args": [{"name": a} for a in ("n", "a", "f", "g")]},
+        })
+        used = ["ERS1", "ERS2", "appendToSequence", "AnchorPeano"]
+        rules = {
+            "slots": {"ERS2": {"a": {"only": ["i0", "i1"]}, "b": {"never": ["i1"]}}},
+            "slot_tuples": {
+                "ERS2": {
+                    "slots": ["a", "b", "c", "d"],
+                    "tuples": [["i0", "i0", "i1", "i0"], ["i0", "i1", "i0", "i0"], ["i0", "i0", "i0", "i1"]],
+                }
+            },
+            "allowed_producer_pairs": {
+                "appendToSequence": {
+                    "slots": ["f", "g"],
+                    "allow_same": True,
+                    "pairs": [["ERS1", "ERS2"]],
+                }
+            },
+        }
+        config, _ = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, ["ERS1", "ERS2", "appendToSequence"])
+        self.assertEqual(config["slot_tuples"], {
+            "ERS2": {
+                "slots": [1, 2, 3, 4],
+                "tuples": [[2, 2, 2, 6], [2, 2, 6, 2], [2, 6, 2, 2]],
+            }
+        })
+        # Column 1 intersected with only [2, 6] -> [2]; Column 2 intersected with never [6] -> [2].
+        self.assertEqual(config["slot_values"]["ERS2"]["1"], {"only": [2]})
+        self.assertEqual(config["slot_values"]["ERS2"]["2"], {"only": [2]})
+        self.assertEqual(config["slot_values"]["ERS2"]["3"], {"only": [2, 6]})
+        self.assertEqual(config["allowed_producer_pairs"], {
+            "appendToSequence": {
+                "slots": [3, 4],
+                "allow_same": True,
+                "pairs": [["ERS1", "ERS2"]],
+            }
+        })
+        # Ungenerated producer drops the pair (so allowed_producer_pairs omits appendToSequence).
+        config_no_ers1, _ = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, ["ERS2", "appendToSequence"])
+        self.assertNotIn("allowed_producer_pairs", config_no_ers1)
+        # Generation off omits both compiled sections.
+        config_off, _ = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, [])
+        self.assertNotIn("slot_tuples", config_off)
+        self.assertNotIn("allowed_producer_pairs", config_off)
+        # Negative validation checks.
+        with self.assertRaises(AssertionError):  # disjoint slot_tuples vs slot_values "only"
+            bad = json.loads(json.dumps(rules))
+            bad["slots"]["ERS2"]["a"] = {"only": ["i1"]}
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, ["ERS2"])
+        with self.assertRaises(AssertionError):  # wrong row length in slot_tuples
+            bad = json.loads(json.dumps(rules))
+            bad["slot_tuples"]["ERS2"]["tuples"] = [["i0", "i0"]]
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, ["ERS2"])
+        with self.assertRaises(AssertionError):  # producer outside batch
+            bad = json.loads(json.dumps(rules))
+            bad["allowed_producer_pairs"]["appendToSequence"]["pairs"] = [["ERS1", "NoSuchMPL"]]
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+
+    def test_allowed_producer_pairs_containment(self):
+        interfaces = {i["name"]: i for i in model.ATOMIC_INTERFACES}
+        interfaces.update({
+            "emptyRelation": {"name": "emptyRelation", "args": [{"name": "X"}]},
+            "ERS1": {"name": "ERS1", "args": [{"name": a} for a in ("a", "b", "X")]},
+            "ERS2": {"name": "ERS2", "args": [{"name": a} for a in ("a", "b", "c", "d", "X")]},
+            "ES1": {"name": "ES1", "args": [{"name": a} for a in ("a", "M")]},
+            "ES2": {"name": "ES2", "args": [{"name": a} for a in ("a", "b", "M")]},
+            "appendToSequence": {"name": "appendToSequence", "args": [{"name": a} for a in ("n", "a", "f", "g")]},
+            "addToSet": {"name": "addToSet", "args": [{"name": a} for a in ("M", "a", "L")]},
+        })
+        used = ["emptyRelation", "ERS1", "ERS2", "ES1", "ES2", "appendToSequence", "addToSet", "AnchorPeano"]
+        rules = {
+            "allowed_producer_pairs": {
+                "appendToSequence": {
+                    "slots": ["f", "g"],
+                    "allow_same": True,
+                    "pairs": [["emptyRelation", "ERS1"], ["ERS1", "ERS2"]],
+                    "containment": "sub",
+                    "element_arity": 2,
+                },
+                "addToSet": {
+                    "slots": ["M", "L"],
+                    "allow_same": False,
+                    "pairs": [["ES2", "ES1"]],
+                    "containment": "sup",
+                    "element_arity": 1,
+                },
+            }
+        }
+        # live_rules preserves both containment keys.
+        live = filters.live_rules(rules, used)
+        self.assertEqual(live["allowed_producer_pairs"]["appendToSequence"]["containment"], "sub")
+        self.assertEqual(live["allowed_producer_pairs"]["appendToSequence"]["element_arity"], 2)
+        self.assertEqual(live["allowed_producer_pairs"]["addToSet"]["containment"], "sup")
+        self.assertEqual(live["allowed_producer_pairs"]["addToSet"]["element_arity"], 1)
+
+        config, report = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, used)
+        self.assertEqual(config["allowed_producer_pairs"]["appendToSequence"], {
+            "slots": [3, 4],
+            "allow_same": True,
+            "pairs": [["ERS1", "ERS2"], ["emptyRelation", "ERS1"]],
+            "containment": "sub",
+            "element_arity": 2,
+        })
+        self.assertEqual(config["allowed_producer_pairs"]["addToSet"], {
+            "slots": [1, 3],
+            "allow_same": False,
+            "pairs": [["ES2", "ES1"]],
+            "containment": "sup",
+            "element_arity": 1,
+        })
+        self.assertIn("sub, element_arity=2", report["allowed_producer_pairs"]["appendToSequence"])
+        self.assertIn("sup, element_arity=1", report["allowed_producer_pairs"]["addToSet"])
+
+        # Absent keys stay omitted in compiled output.
+        plain = json.loads(json.dumps(rules))
+        del plain["allowed_producer_pairs"]["addToSet"]["containment"]
+        del plain["allowed_producer_pairs"]["addToSet"]["element_arity"]
+        plain_cfg, plain_report = filters.compile_filters(plain, interfaces, used, PEANO_ANCHOR, used)
+        self.assertNotIn("containment", plain_cfg["allowed_producer_pairs"]["addToSet"])
+        self.assertNotIn("element_arity", plain_cfg["allowed_producer_pairs"]["addToSet"])
+        self.assertNotIn("element_arity", plain_report["allowed_producer_pairs"]["addToSet"])
+
+        # Negative validation checks.
+        with self.assertRaises(AssertionError):  # containment without element_arity
+            bad = json.loads(json.dumps(rules))
+            del bad["allowed_producer_pairs"]["appendToSequence"]["element_arity"]
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+        with self.assertRaises(AssertionError):  # element_arity without containment
+            bad = json.loads(json.dumps(rules))
+            del bad["allowed_producer_pairs"]["appendToSequence"]["containment"]
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+        with self.assertRaises(AssertionError):  # invalid containment string
+            bad = json.loads(json.dumps(rules))
+            bad["allowed_producer_pairs"]["appendToSequence"]["containment"] = "eq"
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+        with self.assertRaises(AssertionError):  # boolean element_arity
+            bad = json.loads(json.dumps(rules))
+            bad["allowed_producer_pairs"]["appendToSequence"]["element_arity"] = True
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+        with self.assertRaises(AssertionError):  # element_arity < 1
+            bad = json.loads(json.dumps(rules))
+            bad["allowed_producer_pairs"]["appendToSequence"]["element_arity"] = 0
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+        with self.assertRaises(AssertionError):  # producer non-output count not divisible by element_arity
+            bad = json.loads(json.dumps(rules))
+            bad["allowed_producer_pairs"]["addToSet"]["element_arity"] = 2
+            filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
+
+    def test_producer_contains_slot(self):
+        interfaces = {i["name"]: i for i in model.ATOMIC_INTERFACES}
+        interfaces.update({
+            "emptyRelation": {"name": "emptyRelation", "args": [{"name": "X"}]},
+            "ERS1": {"name": "ERS1", "args": [{"name": a} for a in ("a", "b", "X")]},
+            "ERS2": {"name": "ERS2", "args": [{"name": a} for a in ("a", "b", "c", "d", "X")]},
+            "ES1": {"name": "ES1", "args": [{"name": a} for a in ("a", "M")]},
+            "fold": {"name": "fold", "args": [{"name": a} for a in ("N", "s", "+", "op", "f", "n", "m", "p")]},
+            "addToSet": {"name": "addToSet", "args": [{"name": a} for a in ("M", "a", "L")]},
+        })
+        used = ["emptyRelation", "ERS1", "ERS2", "ES1", "fold", "addToSet", "AnchorPeano"]
+        rules = {
+            "producer_contains_slot": {
+                "fold": {
+                    "producer_slot": "f",
+                    "value_slot": "m",
+                    "producers": ["ERS2", "emptyRelation", "ERS1"],
+                    "element_arity": 2,
+                    "coord_offset": 0,
+                }
+            }
+        }
+        live = filters.live_rules(rules, ["fold", "ERS1", "ERS2"])
+        self.assertEqual(live["producer_contains_slot"]["fold"]["producers"], ["ERS2", "ERS1"])
+        config, report = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, ["fold", "ERS1", "ERS2"])
+        self.assertEqual(config["producer_contains_slot"], {
+            "fold": {
+                "producer_slot": 5,
+                "value_slot": 7,
+                "producers": ["ERS1", "ERS2"],
+                "element_arity": 2,
+                "coord_offset": 0,
+            }
+        })
+        self.assertIn("slot 7 in slot 5", report["producer_contains_slot"]["fold"])
+        # Ungenerated head or all producers ungenerated omits the section.
+        cfg_no_head, _ = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, ["ERS1", "ERS2"])
+        self.assertNotIn("producer_contains_slot", cfg_no_head)
+        cfg_no_prod, _ = filters.compile_filters(rules, interfaces, used, PEANO_ANCHOR, ["fold"])
+        self.assertNotIn("producer_contains_slot", cfg_no_prod)
+        cfg_absent, _ = filters.compile_filters({}, interfaces, used, PEANO_ANCHOR, used)
+        self.assertNotIn("producer_contains_slot", cfg_absent)
+        # Negative validation checks.
+        cases = [
+            lambda b: b["producer_contains_slot"]["fold"].update(extra=1),
+            lambda b: b["producer_contains_slot"]["fold"].update(value_slot="f"),
+            lambda b: b["producer_contains_slot"]["fold"].update(producer_slot="no_such_slot"),
+            lambda b: b["producer_contains_slot"]["fold"].update(producers=[]),
+            lambda b: b["producer_contains_slot"]["fold"].update(producers=["UnknownMPL"]),
+            lambda b: b["producer_contains_slot"]["fold"].update(element_arity=True),
+            lambda b: b["producer_contains_slot"]["fold"].update(element_arity=0),
+            lambda b: b["producer_contains_slot"]["fold"].update(element_arity=22),
+            lambda b: b["producer_contains_slot"]["fold"].update(coord_offset=True),
+            lambda b: b["producer_contains_slot"]["fold"].update(coord_offset=-1),
+            lambda b: b["producer_contains_slot"]["fold"].update(coord_offset=2),
+            lambda b: b["producer_contains_slot"]["fold"].update(producers=["ES1"]),
+        ]
+        for mutate in cases:
+            bad = json.loads(json.dumps(rules))
+            mutate(bad)
+            with self.assertRaises(AssertionError):
+                filters.compile_filters(bad, interfaces, used, PEANO_ANCHOR, used)
 
     def test_only_rule_on_several_values(self):
         pattern = re.compile(filters.compile_slot_rules(
@@ -536,6 +755,219 @@ class FilterCompilerTest(unittest.TestCase):
         with self.assertRaises(AssertionError):     # a rule on an MPL outside the batch is still refused
             filters.compile_filters(dict(self.RULES, restated=["fold"]), interfaces, used, PEANO_ANCHOR, [])
 
+    def test_prohibit_mixing_filters(self):
+        interfaces = {
+            name: {"args": [{"name": a} for a in args]}
+            for name, args in {
+                "in": ["1", "2"],
+                "in2": ["1", "2", "3"],
+                "EnumerationRelationSet1": ["1", "2", "3"],
+                "sequence": ["N", "+", "n", "m", "seq"],
+                "limitSequence": ["N", "+", "n", "f", "g"],
+                "appendToSequence": ["n", "a", "f", "g"],
+            }.items()
+        }
+        anchor = ["N", "0", "s", "+", "*", "1", "2", "id"]
+        used = ["in", "in2", "EnumerationRelationSet1", "sequence", "limitSequence", "appendToSequence"]
+        rules = {
+            "slots": {
+                "sequence": {
+                    "m": {
+                        "conclusion_only_from": {
+                            "values": ["0"],
+                            "premises": ["in", "EnumerationRelationSet1"],
+                        }
+                    }
+                }
+            },
+            "forbidden_premise_pairs": [["appendToSequence", "limitSequence"]],
+            "disjoint_slot_groups": [{
+                "group_a": [
+                    {"mpl": "sequence", "slot": "m"},
+                    {"mpl": "in2", "slot": "2", "when": {"3": "s"}},
+                ],
+                "group_b": [
+                    {"mpl": "appendToSequence", "slot": "a"},
+                    {"mpl": "in2", "slot": "2", "when_not": {"3": "s"}},
+                ],
+            }],
+        }
+        config, report = filters.compile_filters(rules, interfaces, used, anchor, used)
+        self.assertEqual(config["prohibited_premise_combinations"], [["limitSequence", "appendToSequence"]])
+        self.assertEqual(config["disjoint_slot_groups"], [{
+            "group_a": [
+                {"mpl": "sequence", "slot": 4},
+                {"mpl": "in2", "slot": 2, "when": [[3, 3]]},
+            ],
+            "group_b": [
+                {"mpl": "appendToSequence", "slot": 2},
+                {"mpl": "in2", "slot": 2, "when_not": [[3, 3]]},
+            ],
+        }])
+        self.assertEqual(len(config["patterns_to_exclude"]), 1)
+        pat = config["patterns_to_exclude"][0]
+        self.assertRegex("(>[1,2,3,4,5,6,7,8](Anchor[1,2,3,4,5,6,7,8])(>[9,10](sequence[1,4,2,2,9])(in2[10,11,3])))", pat)
+        self.assertRegex("(>[1,2,3,4,5,6,7,8](Anchor[1,2,3,4,5,6,7,8])(>[9,10,11](appendToSequence[9,10,11,12])(sequence[1,4,2,2,12])))", pat)
+        self.assertNotRegex("(>[1,2,3,4,5,6,7,8](Anchor[1,2,3,4,5,6,7,8])(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10]))))", pat)
+        self.assertIn("conclusion_only_from", report)
+
+        # Generation off or ungenerated partner drops optional top-level keys cleanly.
+        off_cfg, _ = filters.compile_filters(rules, interfaces, used, anchor, [])
+        self.assertNotIn("prohibited_premise_combinations", off_cfg)
+        self.assertNotIn("disjoint_slot_groups", off_cfg)
+        no_app_cfg, _ = filters.compile_filters(rules, interfaces, used, anchor, ["in", "sequence", "limitSequence"])
+        self.assertNotIn("prohibited_premise_combinations", no_app_cfg)
+        self.assertNotIn("disjoint_slot_groups", no_app_cfg)
+
+        # Invalid premise pair or unknown slot raises AssertionError.
+        with self.assertRaises(AssertionError):
+            filters.compile_filters({"forbidden_premise_pairs": [["in2", "in2"]]}, interfaces, used, anchor, used)
+        with self.assertRaises(AssertionError):
+            filters.compile_filters({
+                "disjoint_slot_groups": [{"group_a": [{"mpl": "sequence", "slot": "bad"}],
+                                          "group_b": [{"mpl": "appendToSequence", "slot": "a"}]}]
+            }, interfaces, used, anchor, used)
+
+        # Valid propagate_a / propagate_b compilation, dead-MPL omission, and invalid edge assertions.
+        prop_rules = {
+            "disjoint_slot_groups": [{
+                "group_a": [{"mpl": "sequence", "slot": "m"}],
+                "group_b": [{"mpl": "appendToSequence", "slot": "a"}],
+                "propagate_a": [{"mpl": "in2", "slots": ["1", "2"], "when": {"3": "s"}}],
+                "propagate_b": [{"mpl": "in2", "slots": ["1", "2"], "when_not": {"3": "s"}}],
+            }]
+        }
+        prop_compiled, _ = filters.compile_filters(prop_rules, interfaces, used, anchor, used)
+        self.assertEqual(prop_compiled["disjoint_slot_groups"], [{
+            "group_a": [{"mpl": "sequence", "slot": 4}],
+            "group_b": [{"mpl": "appendToSequence", "slot": 2}],
+            "propagate_a": [{"mpl": "in2", "slots": [1, 2], "when": [[3, 3]]}],
+            "propagate_b": [{"mpl": "in2", "slots": [1, 2], "when_not": [[3, 3]]}],
+        }])
+
+        gen_no_in2 = ["sequence", "appendToSequence"]
+        dead_prop, _ = filters.compile_filters(prop_rules, interfaces, used, anchor, gen_no_in2)
+        self.assertEqual(dead_prop["disjoint_slot_groups"], [{
+            "group_a": [{"mpl": "sequence", "slot": 4}],
+            "group_b": [{"mpl": "appendToSequence", "slot": 2}],
+        }])
+
+        live_all = filters.live_rules(prop_rules, used)
+        self.assertEqual(live_all["disjoint_slot_groups"], prop_rules["disjoint_slot_groups"])
+        live_no_in2 = filters.live_rules(prop_rules, gen_no_in2)
+        self.assertEqual(live_no_in2["disjoint_slot_groups"], [{
+            "group_a": [{"mpl": "sequence", "slot": "m"}],
+            "group_b": [{"mpl": "appendToSequence", "slot": "a"}],
+        }])
+
+        for bad_edge in (
+            {"mpl": "in2", "slots": ["1", "1"]},
+            {"mpl": "in2", "slots": ["1"]},
+            {"mpl": "in2", "slots": ["1", "2", "3"]},
+            {"mpl": "in2", "slots": "1"},
+            {"mpl": "in2", "slots": ["1", "bad"]},
+            {"mpl": "unknownMpl", "slots": ["1", "2"]},
+        ):
+            with self.assertRaises(AssertionError):
+                filters.compile_filters({
+                    "disjoint_slot_groups": [{
+                        "group_a": [{"mpl": "sequence", "slot": "m"}],
+                        "group_b": [{"mpl": "appendToSequence", "slot": "a"}],
+                        "propagate_a": [bad_edge],
+                    }]
+                }, interfaces, used, anchor, used)
+
+    def test_required_premises_filter(self):
+        interfaces = {
+            name: {"args": [{"name": a} for a in args]}
+            for name, args in {
+                "sequence": ["N", "+", "n", "m", "seq"],
+                "fold": ["N", "s", "+", "op", "f", "n", "m", "p"],
+                "in2": ["1", "2", "3"],
+            }.items()
+        }
+        anchor = ["N", "0", "s", "+", "*", "1", "2", "id"]
+        used = ["in2", "sequence", "fold"]
+        rules = {
+            "required_premises": [{
+                "premise": "fold",
+                "requires": "sequence",
+                "shared_slots": [["f", "seq"], ["n", "n"], ["m", "m"]],
+            }],
+        }
+        config, report = filters.compile_filters(rules, interfaces, used, anchor, used)
+        self.assertEqual(config["required_premises"], [{
+            "premise": "fold",
+            "requires": "sequence",
+            "shared_slots": [[5, 5], [6, 3], [7, 4]],
+        }])
+        self.assertEqual(report["required_premises"], ["fold requires sequence on 3 slots"])
+
+        # Generation off or ungenerated premise/requires drops the optional key cleanly.
+        off_cfg, _ = filters.compile_filters(rules, interfaces, used, anchor, [])
+        self.assertNotIn("required_premises", off_cfg)
+        no_fold_cfg, _ = filters.compile_filters(rules, interfaces, used, anchor, ["in2", "sequence"])
+        self.assertNotIn("required_premises", no_fold_cfg)
+
+        # Unknown MPL, identical premise/requires, invalid slot, empty shared_slots assert.
+        for bad in (
+            [{"premise": "missing", "requires": "sequence", "shared_slots": [["f", "seq"]]}],
+            [{"premise": "fold", "requires": "fold", "shared_slots": [["f", "f"]]}],
+            [{"premise": "fold", "requires": "sequence", "shared_slots": [["bad", "seq"]]}],
+            [{"premise": "fold", "requires": "sequence", "shared_slots": []}],
+            [{"premise": "fold", "requires": "sequence", "shared_slots": [["f", "seq"]], "conclusion_requires": []}],
+            [{"premise": "fold", "requires": "sequence", "shared_slots": [["f", "seq"]],
+              "conclusion_requires": [{"requires": "missing", "shared_slots": [["f", "seq"]]}]}],
+            [{"premise": "fold", "requires": "sequence", "shared_slots": [["f", "seq"]],
+              "conclusion_requires": [{"requires": "fold", "shared_slots": [["f", "f"]]}]}],
+            [{"premise": "fold", "requires": "sequence", "shared_slots": [["f", "seq"]],
+              "conclusion_requires": [{"requires": "sequence", "shared_slots": [["bad", "seq"]]}]}],
+        ):
+            with self.assertRaises(AssertionError):
+                filters.compile_filters({"required_premises": bad}, interfaces, used, anchor, used)
+
+        # Optional conclusion_requires: validates, deduplicates/sorts, drops ungenerated alternatives.
+        ext_interfaces = dict(interfaces)
+        ext_interfaces["EnumerationRelationSet1"] = {"args": [{"name": a} for a in ("a", "b", "X")]}
+        ext_interfaces["appendToSequence"] = {"args": [{"name": a} for a in ("n", "a", "f", "g")]}
+        ext_used = ["in2", "EnumerationRelationSet1", "sequence", "appendToSequence", "fold"]
+        concl_rules = {
+            "required_premises": [{
+                "premise": "fold",
+                "requires": "sequence",
+                "shared_slots": [["m", "m"], ["f", "seq"], ["n", "n"]],
+                "conclusion_requires": [
+                    {"requires": "sequence", "shared_slots": [["f", "seq"], ["n", "n"], ["m", "m"]]},
+                    {"requires": "EnumerationRelationSet1", "shared_slots": [["m", "a"], ["f", "X"], ["n", "a"]]},
+                    {"requires": "appendToSequence", "shared_slots": [["f", "g"], ["m", "n"]]},
+                ],
+            }],
+        }
+        concl_cfg, concl_rep = filters.compile_filters(concl_rules, ext_interfaces, ext_used, anchor, ext_used)
+        self.assertEqual(concl_cfg["required_premises"], [{
+            "premise": "fold",
+            "requires": "sequence",
+            "shared_slots": [[5, 5], [6, 3], [7, 4]],
+            "conclusion_requires": [
+                {"requires": "EnumerationRelationSet1", "shared_slots": [[5, 3], [6, 1], [7, 1]]},
+                {"requires": "appendToSequence", "shared_slots": [[5, 4], [7, 1]]},
+                {"requires": "sequence", "shared_slots": [[5, 5], [6, 3], [7, 4]]},
+            ],
+        }])
+        self.assertEqual(
+            concl_rep["required_premises"],
+            ["fold requires sequence on 3 slots (conclusion: 3 alternatives)"],
+        )
+        # Pruning an unused conclusion alternative omits it without dropping the rule.
+        partial_gen_cfg, _ = filters.compile_filters(
+            concl_rules, ext_interfaces, ext_used, anchor, ["sequence", "fold"]
+        )
+        self.assertEqual(len(partial_gen_cfg["required_premises"][0]["conclusion_requires"]), 1)
+        self.assertEqual(
+            partial_gen_cfg["required_premises"][0]["conclusion_requires"][0]["requires"],
+            "sequence",
+        )
+
 
 class ExplanationExampleTest(unittest.TestCase):
     """Every explanation of the page carries examples, and the filter examples hold for the compiled expressions."""
@@ -561,15 +993,16 @@ class ExplanationExampleTest(unittest.TestCase):
         self.assertTrue(catalog.NOTATION)
 
     def test_skip_compression_values_match_the_main_run(self):
-        # The page's "values" line of Skip compression states the main run's batches: FTA2, ENT1, ENT2 and HWD1
+        # The page's "values" line of Skip compression states the main run's batches: ENT1, ENT2, HWD1 to HWD3 and FTA2
         # skip compression, the other main batches compress (incubator batches never compress).
         entry = next(e for e in catalog.PROVER_PARAMETERS if e["key"] == "skip_compression")
-        self.assertEqual(entry["values"], "Off in Peano, Gauss and FTA1; on in FTA2, ENT1, ENT2 and HWD1.")
+        self.assertEqual(entry["values"], "Off in Peano, Gauss, FTA1 and FTAD; on in ENT1, ENT2, HWD1, HWD2, FTA2 and HWD3.")
         run = model.load_run("main")
         main_batches = {c["name"]: c["prover"].get("skip_compression", False)
                         for c in run["configs"] if not c["name"].startswith("Incubator")}
-        self.assertEqual(main_batches, {"Peano": False, "Gauss": False, "FTA1": False, "FTA2": True, "ENT1": True,
-                                        "ENT2": True, "HWD1": True})
+        self.assertEqual(main_batches, {"Peano": False, "Gauss": False, "FTA1": False, "ENT1": True,
+                                        "ENT2": True, "HWD1": True, "HWD2": True, "HWD3": True, "FTAD": False,
+                                        "FTA2": True})
 
     def test_keep_history_values_match_the_main_run(self):
         # The page's "values" line of Keep history states the main run's batches: on by default, the incubator
@@ -734,6 +1167,28 @@ class BatchCompilerTest(unittest.TestCase):
                                                     {"name": "AnchorPeano", "count": 0}]),
                                    self.interfaces, self.definitions, "files/definitions")
 
+    def test_max_operator_output_uses_compiles_and_parses(self):
+        compiled, _ = compiler.compile_batch(
+            self.batch(conjecturer={"max_number_simple_expressions": 5, "max_operator_output_uses": 2}),
+            self.interfaces, self.definitions, "files/definitions")
+        self.assertEqual(compiled["parameters"]["max_operator_output_uses"], 2)
+        with self.assertRaises(AssertionError):
+            compiler.compile_batch(
+                self.batch(conjecturer={"max_number_simple_expressions": 5, "max_operator_output_uses": 0}),
+                self.interfaces, self.definitions, "files/definitions")
+        with self.assertRaises(AssertionError):
+            compiler.compile_batch(
+                self.batch(conjecturer={"max_number_simple_expressions": 5, "max_operator_output_uses": True}),
+                self.interfaces, self.definitions, "files/definitions")
+
+        self.assertEqual(configuration_reader.ConfigurationParameters.from_json({}).max_operator_output_uses, 1)
+        self.assertEqual(
+            configuration_reader.ConfigurationParameters.from_json({"max_operator_output_uses": 2}).max_operator_output_uses,
+            2)
+        for bad in (0, -1, True, "2"):
+            with self.assertRaises(AssertionError):
+                configuration_reader.ConfigurationParameters.from_json({"max_operator_output_uses": bad})
+
     def fta_batch(self, tag, operators=("+", "*")):
         return {"tag": tag, "anchor": "AnchorFTA", "mpls": with_uses([{"name": "in3", "count": 1},
                                                                        {"name": "AnchorFTA", "count": 0}]),
@@ -779,7 +1234,7 @@ class BatchCompilerTest(unittest.TestCase):
         compiler.check_tag("IncubatorPeano1")
         # A tag names its config and its batch's folder, so the run folder's own entries are no tags, whatever
         # their capitals.
-        for tag in ("Visu", "Bad-Tag", "", "configs", "Proof_Graphs", "INCUBATOR", "full_proof_graph"):
+        for tag in ("Visu", "Bad-Tag", "", "configs", "Proof_Graphs", "BOOKS", "books"):
             with self.subTest(tag=tag), self.assertRaises(AssertionError):
                 compiler.check_tag(tag)
         with self.assertRaises(AssertionError):
@@ -799,7 +1254,9 @@ class BatchCompilerTest(unittest.TestCase):
 
     def test_usage_values_have_their_types(self):
         for field, value in (("count", 1.5), ("count", -1), ("max_size_building", "5"), ("negation", "yes"),
-                             ("negated_conclusion", 1), ("positive_premise", "no"), ("min_size", -1)):
+                             ("negated_conclusion", 1), ("positive_premise", "no"),
+                             ("special_shapes", "yes"), ("domain", 1),
+                             ("incubator_equality_head", "no"), ("min_size", -1)):
             with self.subTest(field=field, value=value), self.assertRaises(AssertionError):
                 compiler.compile_batch(self.batch(mpls=[{"name": "in", field: value}, {"name": "AnchorPeano", "count": 0}]),
                                        self.interfaces, self.definitions, "files/definitions")
@@ -834,6 +1291,250 @@ class BatchCompilerTest(unittest.TestCase):
                                            self.interfaces, self.definitions, "files/definitions")
         self.assertEqual(config["in"]["allow_negated_conclusion"], True)
         self.assertNotIn("allow_negation", config["in"])
+
+    def test_special_shapes_and_domain_compile_only_when_stated(self):
+        # Special shapes and domain default to off: omitted when unset, written when set,
+        # read back by configuration_reader, and include count=0 MPL slot rules in slot_values.
+        config, _ = compiler.compile_batch(
+            self.batch(mpls=[{"name": "in", "count": 1}, {"name": "AnchorPeano", "count": 0}]),
+            self.interfaces, self.definitions, "files/definitions")
+        self.assertNotIn("allow_special_shapes", config["in"])
+        self.assertNotIn("allow_as_domain", config["in"])
+
+        batch = self.batch(
+            mpls=[{"name": "in", "count": 1, "domain": True},
+                  {"name": "in3", "count": 0, "special_shapes": True},
+                  {"name": "AnchorPeano", "count": 0}],
+            filters={"slots": {"in3": {"4": {"only": ["+"]}}, "in": {"2": {"only": ["N"]}}}},
+        )
+        config, _ = compiler.compile_batch(batch, self.interfaces, self.definitions, "files/definitions")
+        self.assertIs(config["in"]["allow_as_domain"], True)
+        self.assertNotIn("allow_special_shapes", config["in"])
+        self.assertIs(config["in3"]["allow_special_shapes"], True)
+        self.assertNotIn("allow_as_domain", config["in3"])
+        self.assertIn("in3", config.get("slot_values", {}))
+        self.assertIn("in", config.get("slot_values", {}))
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ConfigTest.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            reader = configuration_reader.configuration_reader(path)
+            self.assertIs(reader["in"].allow_as_domain, True)
+            self.assertIs(reader["in"].allow_special_shapes, False)
+            self.assertIs(reader["in3"].allow_special_shapes, True)
+            self.assertIs(reader["in3"].allow_as_domain, False)
+            self.assertIs(reader["AnchorPeano"].allow_special_shapes, False)
+
+            bad = json.loads(json.dumps(config))
+            bad["in"]["allow_as_domain"] = "yes"
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                configuration_reader.configuration_reader(path)
+
+        # Invalid role/type combinations reject cleanly during batch compilation.
+        for bad_mpl in (
+            {"name": "in", "count": 0, "special_shapes": True},          # relation with 0 outputs
+            {"name": "AnchorPeano", "count": 0, "special_shapes": True}, # 0 inputs and 0 outputs
+            {"name": "interval", "count": 0, "special_shapes": True},    # P(1) output, not (1)
+            {"name": "in3", "count": 0, "domain": True},                 # operator with output
+            {"name": "AnchorPeano", "count": 0, "domain": True},         # 0 inputs
+        ):
+            mpls = [bad_mpl] + ([{"name": "AnchorPeano", "count": 0}] if bad_mpl["name"] != "AnchorPeano" else [])
+            with self.subTest(bad_mpl=bad_mpl), self.assertRaises(AssertionError):
+                compiler.compile_batch(self.batch(mpls=mpls), self.interfaces, self.definitions, "files/definitions")
+
+        # Main batches accept non-(1) output operators for special_shapes, while
+        # incubator_mode restricts allow_special_shapes to (1)-typed outputs.
+        non_num_ifaces = json.loads(json.dumps(self.interfaces))
+        seq_iface = next(i for i in non_num_ifaces["interfaces"] if i["name"] == "sequence")
+        for slot in seq_iface["args"]:
+            if slot["name"] == "m":
+                slot["role"] = "input"
+            elif slot["name"] == "seq":
+                slot["role"] = "output"
+        main_non_num, _ = compiler.compile_batch(
+            self.batch(mpls=[
+                {"name": "sequence", "count": 0, "special_shapes": True},
+                {"name": "interval", "count": 0},
+                {"name": "fXY", "count": 0},
+                {"name": "in", "count": 0},
+                {"name": "AnchorPeano", "count": 0},
+            ]),
+            non_num_ifaces,
+            self.definitions,
+            "files/definitions",
+        )
+        self.assertIs(main_non_num["sequence"]["allow_special_shapes"], True)
+        with self.assertRaises(AssertionError):
+            compiler.compile_batch(
+                self.batch(
+                    prover={"incubator_mode": True, "maxIterationNumberProof": 22},
+                    mpls=[
+                        {"name": "sequence", "count": 0, "special_shapes": True},
+                        {"name": "interval", "count": 0},
+                        {"name": "fXY", "count": 0},
+                        {"name": "in", "count": 0},
+                        {"name": "AnchorPeano", "count": 0},
+                    ],
+                ),
+                non_num_ifaces,
+                self.definitions,
+                "files/definitions",
+            )
+
+    def test_incubator_equality_head_compiles_only_when_stated(self):
+        # incubator_equality_head defaults to yes: omitted when unset, written when stated,
+        # read back by configuration_reader, and restricted to single-output operators.
+        config, _ = compiler.compile_batch(
+            self.batch(mpls=[{"name": "in3", "count": 1}, {"name": "AnchorPeano", "count": 0}]),
+            self.interfaces, self.definitions, "files/definitions")
+        self.assertNotIn("incubator_equality_head", config["in3"])
+
+        batch = self.batch(
+            mpls=[{"name": "in3", "count": 1, "incubator_equality_head": False},
+                  {"name": "in2", "count": 1, "incubator_equality_head": True},
+                  {"name": "AnchorPeano", "count": 0}],
+        )
+        config, _ = compiler.compile_batch(batch, self.interfaces, self.definitions, "files/definitions")
+        self.assertIs(config["in3"]["incubator_equality_head"], False)
+        self.assertIs(config["in2"]["incubator_equality_head"], True)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ConfigTest.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            reader = configuration_reader.configuration_reader(path)
+            self.assertIs(reader["in3"].incubator_equality_head, False)
+            self.assertIs(reader["in2"].incubator_equality_head, True)
+            self.assertIs(reader["AnchorPeano"].incubator_equality_head, True)
+
+            bad = json.loads(json.dumps(config))
+            bad["in3"]["incubator_equality_head"] = "no"
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                configuration_reader.configuration_reader(path)
+
+        for bad_mpl in (
+            {"name": "in", "count": 0, "incubator_equality_head": False},
+            {"name": "AnchorPeano", "count": 0, "incubator_equality_head": False},
+        ):
+            mpls = [bad_mpl] + ([{"name": "AnchorPeano", "count": 0}] if bad_mpl["name"] != "AnchorPeano" else [])
+            with self.subTest(bad_mpl=bad_mpl), self.assertRaises(AssertionError):
+                compiler.compile_batch(self.batch(mpls=mpls), self.interfaces, self.definitions, "files/definitions")
+
+    def test_incubator_back_reformulation_compiles_only_when_stated(self):
+        # incubator_back_reformulation defaults to yes: omitted when unset, written when stated,
+        # read back by configuration_reader, and restricted to single-output operators.
+        config, _ = compiler.compile_batch(
+            self.batch(mpls=[{"name": "in3", "count": 1}, {"name": "AnchorPeano", "count": 0}]),
+            self.interfaces, self.definitions, "files/definitions")
+        self.assertNotIn("incubator_back_reformulation", config["in3"])
+
+        batch = self.batch(
+            mpls=[{"name": "in3", "count": 1, "incubator_back_reformulation": False},
+                  {"name": "in2", "count": 1, "incubator_back_reformulation": True},
+                  {"name": "AnchorPeano", "count": 0}],
+        )
+        config, _ = compiler.compile_batch(batch, self.interfaces, self.definitions, "files/definitions")
+        self.assertIs(config["in3"]["incubator_back_reformulation"], False)
+        self.assertIs(config["in2"]["incubator_back_reformulation"], True)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ConfigTest.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            reader = configuration_reader.configuration_reader(path)
+            self.assertIs(reader["in3"].incubator_back_reformulation, False)
+            self.assertIs(reader["in2"].incubator_back_reformulation, True)
+            self.assertIs(reader["AnchorPeano"].incubator_back_reformulation, True)
+
+            bad = json.loads(json.dumps(config))
+            bad["in3"]["incubator_back_reformulation"] = "no"
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                configuration_reader.configuration_reader(path)
+
+        for bad_mpl in (
+            {"name": "in", "count": 0, "incubator_back_reformulation": False},
+            {"name": "AnchorPeano", "count": 0, "incubator_back_reformulation": False},
+            {"name": "in3", "count": 1, "incubator_equality_head": False, "incubator_back_reformulation": True},
+        ):
+            mpls = [bad_mpl] + ([{"name": "AnchorPeano", "count": 0}] if bad_mpl["name"] != "AnchorPeano" else [])
+            with self.subTest(bad_mpl=bad_mpl), self.assertRaises(AssertionError):
+                compiler.compile_batch(self.batch(mpls=mpls), self.interfaces, self.definitions, "files/definitions")
+
+    def test_incubator_broadcast_compiles_for_any_mpl_and_validates_type(self):
+        # incubator_broadcast defaults to yes: omitted when unset, compiles for both relations and operators,
+        # reads back via configuration_reader, and asserts on non-boolean values.
+        config, _ = compiler.compile_batch(
+            self.batch(mpls=[{"name": "in", "count": 1}, {"name": "in3", "count": 1}, {"name": "AnchorPeano", "count": 0}]),
+            self.interfaces, self.definitions, "files/definitions")
+        self.assertNotIn("incubator_broadcast", config["in"])
+        self.assertNotIn("incubator_broadcast", config["in3"])
+
+        batch = self.batch(
+            mpls=[{"name": "in", "count": 1, "incubator_broadcast": False},
+                  {"name": "in3", "count": 1, "incubator_broadcast": True},
+                  {"name": "AnchorPeano", "count": 0}],
+        )
+        config, _ = compiler.compile_batch(batch, self.interfaces, self.definitions, "files/definitions")
+        self.assertIs(config["in"]["incubator_broadcast"], False)
+        self.assertIs(config["in3"]["incubator_broadcast"], True)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ConfigTest.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            reader = configuration_reader.configuration_reader(path)
+            self.assertIs(reader["in"].incubator_broadcast, False)
+            self.assertIs(reader["in3"].incubator_broadcast, True)
+            self.assertIs(reader["AnchorPeano"].incubator_broadcast, True)
+
+            bad = json.loads(json.dumps(config))
+            bad["in"]["incubator_broadcast"] = "no"
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                configuration_reader.configuration_reader(path)
+
+        with self.assertRaises(AssertionError):
+            compiler.compile_batch(
+                self.batch(mpls=[{"name": "in", "count": 1, "incubator_broadcast": "no"}, {"name": "AnchorPeano", "count": 0}]),
+                self.interfaces, self.definitions, "files/definitions")
+
+    def test_incubator_negated_head_contradiction_compiles_for_any_mpl_and_validates_type(self):
+        # incubator_negated_head_contradiction defaults to no: omitted when unset, compiles for any MPL,
+        # reads back via configuration_reader, and asserts on non-boolean values.
+        config, _ = compiler.compile_batch(
+            self.batch(mpls=[{"name": "in", "count": 1}, {"name": "in3", "count": 1}, {"name": "AnchorPeano", "count": 0}]),
+            self.interfaces, self.definitions, "files/definitions")
+        self.assertNotIn("incubator_negated_head_contradiction", config["in"])
+        self.assertNotIn("incubator_negated_head_contradiction", config["in3"])
+
+        batch = self.batch(
+            mpls=[{"name": "in", "count": 1, "incubator_negated_head_contradiction": True},
+                  {"name": "in3", "count": 1, "incubator_negated_head_contradiction": False},
+                  {"name": "AnchorPeano", "count": 0}],
+        )
+        config, _ = compiler.compile_batch(batch, self.interfaces, self.definitions, "files/definitions")
+        self.assertIs(config["in"]["incubator_negated_head_contradiction"], True)
+        self.assertIs(config["in3"]["incubator_negated_head_contradiction"], False)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ConfigTest.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            reader = configuration_reader.configuration_reader(path)
+            self.assertIs(reader["in"].incubator_negated_head_contradiction, True)
+            self.assertIs(reader["in3"].incubator_negated_head_contradiction, False)
+            self.assertIs(reader["AnchorPeano"].incubator_negated_head_contradiction, False)
+
+            bad = json.loads(json.dumps(config))
+            bad["in"]["incubator_negated_head_contradiction"] = "yes"
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                configuration_reader.configuration_reader(path)
+
+        with self.assertRaises(AssertionError):
+            compiler.compile_batch(
+                self.batch(mpls=[{"name": "in", "count": 1, "incubator_negated_head_contradiction": "yes"},
+                                 {"name": "AnchorPeano", "count": 0}]),
+                self.interfaces, self.definitions, "files/definitions")
 
     def test_unknown_keys_assert(self):
         # A key the page does not know would be invisible there and silently left out of the configs.
@@ -983,8 +1684,8 @@ class BatchCompilerTest(unittest.TestCase):
         for raw, message in ((".", "names a folder relative to the batch's folder"),
                              ("theorems", "Peano: its raw proof-graph folder theorems is the run's theorems folder"),
                              ("GL_binaries", "Peano: its raw proof-graph folder GL_binaries is the compiled registries"),
-                             ("incubator", "Peano: its raw proof-graph folder incubator holds the incubator proof book"),
-                             ("full_proof_graph/raw", "lies in the main proof book")):
+                             ("books", "Peano: its raw proof-graph folder books is the proof books"),
+                             ("books/raw", "lies in the proof books")):
             with self.subTest(raw=raw):
                 peano = dict(family[2], raw_proof_graph_folder=raw)
                 with self.assertRaisesRegex(AssertionError, message):
@@ -1080,19 +1781,6 @@ class BatchCompilerTest(unittest.TestCase):
         self.assertEqual((configs["Peano"]["theorems_folder"], configs["Peano"]["raw_proof_graph_folder"]),
                          ("peano/theorems", "peano/raw"))
 
-class ParameterMaximumTest(unittest.TestCase):
-    """A whole-number parameter with a maximum is refused above it (D-805)."""
-
-    def test_premise_orderings_at_most_eight(self):
-        entry = catalog.PROVER_BY_KEY["sizeAllPermutationsAna"]
-        compiler.check_parameter("HWD1", entry, 8)
-        with self.assertRaisesRegex(AssertionError, "HWD1: sizeAllPermutationsAna must be at most 8, found 9"):
-            compiler.check_parameter("HWD1", entry, 9)
-
-    def test_parameter_without_maximum_takes_any_whole_number(self):
-        compiler.check_parameter("HWD1", catalog.PROVER_BY_KEY["maxIterationNumberProof"], 100000)
-
-
 FOLDER = ROOT / "files" / "definitions"
 
 
@@ -1120,6 +1808,51 @@ class BatchUsesTest(unittest.TestCase):
                  "mpls": with_uses([{"name": "in", "count": 1}, {"name": "AnchorPeano", "count": 0}])}
         config, _ = compiler.compile_batch(batch, self.interfaces, self.definitions, "files/definitions")
         self.assertIn("NaturalNumbers", config)
+
+class ParameterRangeTest(unittest.TestCase):
+    """The compile refuses a setting outside the range its catalog entry states (Rule 42: the run page took 65536 for
+    Facts matched per round, and only the native compiler stopped on it, after Save had kept the run as a draft)."""
+
+    ENTRY = catalog.PROVER_BY_KEY["maxNumberFilteredStatements"]
+
+    def test_a_value_outside_the_range_is_refused_with_the_label_and_the_range(self):
+        for value in (0, 65536):
+            with self.subTest(value=value), self.assertRaisesRegex(AssertionError, re.escape(
+                    f"HWD2: Facts matched per round (maxNumberFilteredStatements) must be from 1 to 65535, found {value}")):
+                compiler.check_parameter("HWD2", self.ENTRY, value)
+        for value in (1, 16384, 65535):
+            compiler.check_parameter("HWD2", self.ENTRY, value)
+
+    def test_the_run_page_check_refuses_the_batch(self):
+        # The page's check and Save compile each batch (compile_run, compile_batch); the setting fails there.
+        definitions = {d["name"]: d for d in mpl_check.library(mpl_check.check_saved_folder(model.DEFINITIONS_DIR))}
+        batch = {"tag": "Peano", "anchor": "AnchorPeano",
+                 "mpls": with_uses([{"name": "in", "count": 1}, {"name": "AnchorPeano", "count": 0}]),
+                 "prover": {"maxNumberFilteredStatements": 65536}}
+        with self.assertRaisesRegex(AssertionError, "Peano: Facts matched per round .* must be from 1 to 65535"):
+            compiler.compile_batch(batch, project_interfaces(), definitions, "files/definitions")
+        batch["prover"]["maxNumberFilteredStatements"] = 65535
+        config, _ = compiler.compile_batch(batch, project_interfaces(), definitions, "files/definitions")
+        self.assertEqual(config["prover_parameters"], {"maxNumberFilteredStatements": 65535})
+
+    def test_the_range_is_the_native_loaders_and_the_help_states_it(self):
+        # ProverInitialization::initialize asserts 0 < value <= ExecutionParameters::MAX_FILTERED_POSITION_CODE.
+        source = ROOT / "GL_Quick_VS" / "GL_Quick" / "src"
+        self.assertIn(b"MAX_FILTERED_POSITION_CODE = UINT16_MAX;", (source / "parameters.hpp").read_bytes())
+        loader = (source / "proof" / "prover_initialization.cpp").read_bytes()
+        self.assertIn(b"filteredLimit > 0", loader)
+        self.assertIn(b"filteredLimit <= ExecutionParameters::MAX_FILTERED_POSITION_CODE", loader)
+        self.assertEqual(self.ENTRY["range"], [1, (1 << 16) - 1])
+        self.assertTrue(self.ENTRY["help"].endswith("later facts take no part in that round. Allowed range 1 to 65535."))
+
+    def test_a_range_is_two_ordered_whole_numbers_of_an_int_entry(self):
+        stated = dict(key="k", default=1, group="g", label="l", help_text="h.", values="v", examples=["e"])
+        self.assertEqual(catalog._p(kind=catalog.INT, value_range=(2, 3), **stated)["range"], [2, 3])
+        self.assertIsNone(catalog._p(kind=catalog.INT, **stated)["range"])
+        for kind, value_range in ((catalog.BOOL, (0, 1)), (catalog.INT, (3, 2)), (catalog.INT, (1,)), (catalog.INT, (1, 2.5))):
+            with self.subTest(kind=kind, value_range=value_range), self.assertRaises(AssertionError):
+                catalog._p(kind=kind, value_range=value_range, **stated)
+
 
 class CheckSuppliedNativelyTest(unittest.TestCase):
     """Save and Run compile each batch's supplied conjectures under the batch's own config (Rule 42: a batch whose
@@ -1158,13 +1891,13 @@ class CheckSuppliedNativelyTest(unittest.TestCase):
         name = "test_" + uuid.uuid4().hex[:8]
         folder = f".debug/test_runs/{name}"
         main = model.load_run("main")
-        peano = next(c for c in main["configs"] if c["name"] == "Peano")
-        self.assertIn("supplied_conjectures", peano)
+        fta2 = next(c for c in main["configs"] if c["name"] == "FTA2")
+        self.assertIn("supplied_conjectures", fta2)
         run = {"description": "native batch check", "mpl_folder": main["mpl_folder"], "compiled_configs": folder,
-               "configs": [peano], "batches": [{"name": "Peano", "config": "Peano"}]}
+               "configs": [fta2], "batches": [{"name": "FTA2", "config": "FTA2"}]}
         try:
-            server.compile_and_write(name, run)     # the real native compiler compiles Peano's supplied conjectures
-            config = ROOT / folder / "ConfigPeano.json"
+            server.compile_and_write(name, run)     # the real native compiler compiles FTA2's supplied conjectures
+            config = ROOT / folder / "ConfigFTA2.json"
             before = config.read_text(encoding="utf-8")
             changed = json.loads(json.dumps(run))
             changed["description"] = "changed"
@@ -1173,7 +1906,7 @@ class CheckSuppliedNativelyTest(unittest.TestCase):
             def stopped(tag, rows, config_dir):
                 raise AssertionError(f"{tag}: the native compiler stopped on the batch's definitions, before the conjectures")
             with patch("run_modes.check_supplied_rows", stopped):
-                with self.assertRaisesRegex(AssertionError, "Peano: the native compiler stopped on the batch's definitions"):
+                with self.assertRaisesRegex(AssertionError, "FTA2: the native compiler stopped on the batch's definitions"):
                     server.compile_saved(name)
             self.assertEqual(config.read_text(encoding="utf-8"), before)   # a draft keeps its last compiled configs
         finally:
@@ -1352,11 +2085,13 @@ class RunFormatTest(unittest.TestCase):
 
     def test_only_a_tip_holds_a_shortcut_choice_up_to_its_path(self):
         run = model.load_run("main")
-        tip = run["batches"][-1]
-        self.assertEqual(compiler.check_tree(run), [b["name"] for b in run["batches"]])
+        tip = next(b for b in run["batches"] if b["name"] == "ENT2")
+        self.assertEqual(compiler.check_tree(run), run_tree.tree_order(run["batches"]))
         for record, message in (({"name": "FTA2", "shortcut_batches": 2}, "only a branch's tip does"),
                                 ({"name": tip["name"], "shortcut_batches": 12}, "1 to 11 last batches"),
                                 ({"name": tip["name"], "shortcut_batches": "2"}, "1 to 11 last batches"),
+                                ({"name": "FTA2", "book_title": "Not a tip"}, "only a branch's tip does"),
+                                ({"name": tip["name"], "book_title": "   "}, "non-empty text"),
                                 ({"name": tip["name"], "colour": "blue"}, "unknown setting colour")):
             changed = json.loads(json.dumps(run))
             next(b for b in changed["batches"] if b["name"] == record["name"]).update(record)
@@ -1370,7 +2105,7 @@ class RunFormatTest(unittest.TestCase):
                  ("a config name used twice", lambda r: r["configs"].append(dict(r["configs"][0])), "used twice"),
                  ("a config name that names no file", lambda r: r["configs"][0].update(name="a b"), "letters, digits"),
                  ("a second root", lambda r: r["batches"][-1].pop("parent"), "have no parent"),
-                 ("a reserved batch name", lambda r: r["batches"][-1].update(name="Visu"), "reserved"),
+                 ("a reserved batch name", lambda r: next(b for b in r["batches"] if b["name"] == "FTAD").update(name="Visu"), "reserved"),
                  ("an incubator that no main batch follows on its branch",
                   lambda r: r["batches"].append({"name": "IncubatorENT1", "config": "IncubatorFTA1", "parent": "FTA2"}),
                   "have no main batch after them")]
@@ -1382,21 +2117,21 @@ class RunFormatTest(unittest.TestCase):
         # A config no batch uses is allowed; two batches may use one config, also on one branch.
         unused = json.loads(json.dumps(run))
         unused["configs"].append(dict(config_named(run, "FTA2"), name="Spare"))
-        unused["batches"].append({"name": "FTA3", "config": "FTA2", "parent": "FTA2"})
-        self.assertEqual(compiler.check_tree(unused)[-5:], ["FTA2", "ENT1", "ENT2", "HWD1", "FTA3"])
+        unused["batches"].append({"name": "FTA4", "config": "FTA2", "parent": "FTA2"})
+        self.assertEqual(compiler.check_tree(unused)[-4:], ["FTA4", "IncubatorFTA1", "IncubatorFTA2", "FTAD"])
 
     def test_a_batch_compiles_from_its_configs_settings_under_its_own_name(self):
         run = model.load_run("main")
         fork = json.loads(json.dumps(run))
-        fork["batches"].append({"name": "FTA3", "config": "FTA2", "parent": "FTA2"})
-        third = fork["batches"][-1]
-        self.assertIs(model.config_of(fork, third), next(c for c in fork["configs"] if c["name"] == "FTA2"))
-        record = compiler.batch_record(fork, third)
+        fork["batches"].append({"name": "FTA4", "config": "FTA2", "parent": "FTA2"})
+        fourth = fork["batches"][-1]
+        self.assertIs(model.config_of(fork, fourth), next(c for c in fork["configs"] if c["name"] == "FTA2"))
+        record = compiler.batch_record(fork, fourth)
         self.assertEqual(list(record)[0], "tag")
-        self.assertEqual(record, dict({"tag": "FTA3"}, **{k: v for k, v in config_named(run, "FTA2").items()
+        self.assertEqual(record, dict({"tag": "FTA4"}, **{k: v for k, v in config_named(run, "FTA2").items()
                                                            if k != "name"}))
-        with self.assertRaisesRegex(AssertionError, "batch FTA3: its config 'Nope' is no config of the run"):
-            model.config_of(fork, dict(third, config="Nope"))
+        with self.assertRaisesRegex(AssertionError, "batch FTA4: its config 'Nope' is no config of the run"):
+            model.config_of(fork, dict(fourth, config="Nope"))
 
     def test_upgrade_takes_only_the_previous_format(self):
         with self.assertRaises(AssertionError):
@@ -1644,8 +2379,14 @@ class ScheduleTest(unittest.TestCase):
 
     def test_incubator_base_and_default_order(self):
         self.assertEqual(run_modes.incubator_base("IncubatorGauss3"), "Gauss")
-        # Without a run file the tree is run main's: its common part, the branch ENT1 and ENT2 and the branch HWD1.
-        self.assertEqual([b["name"] for b in run_modes.default_batches()], self.MAIN + ["HWD1"])
+        # Without a run file the tree is run main's: its tree order.
+        expected_main = [
+            "IncubatorPeano1", "IncubatorPeano2", "Peano",
+            "IncubatorGauss1", "IncubatorGauss2", "IncubatorGauss3", "Gauss",
+            "FTA1", "FTA2", "ENT1", "ENT2", "HWD1", "HWD2", "HWD3",
+            "IncubatorFTA1", "IncubatorFTA2", "FTAD",
+        ]
+        self.assertEqual(run_tree.tree_order(run_modes.default_batches()), expected_main)
 
     def test_default_order_follows_the_main_run_file(self):
         # The order main.py runs without --run is the main run file's, whatever it holds.
@@ -1658,16 +2399,25 @@ class ScheduleTest(unittest.TestCase):
             with patch.object(model, "RUNS_DIR", runs):
                 self.assertEqual(run_modes.default_batches(), chain("Peano", "ENT1"))
 
-    def units(self, batches):
+    def units(self, batches, anchors=None):
         """The batch steps and precursors a full run of `batches` runs, each batch's own steps left out."""
         calls = []
+        default_anchors = {"Peano": "AnchorPeano", "Primes": "AnchorPeano", "Gauss": "AnchorGauss",
+                           "FTA1": "AnchorFTA", "FTA2": "AnchorFTA", "FTAD": "AnchorFTA", "Next": "AnchorFTA",
+                           "IncubatorPeano1": "AnchorIncubator8", "IncubatorFTA1": "AnchorIncubator8"}
+        anchor_map = {**default_anchors, **(anchors or {})}
         with patch.object(run_modes, "CLEAN_RUN", False), patch.object(run_modes, "RUN_INCUBATOR", False), \
+                patch.object(run_modes, "_check_run_folders"), \
                 patch.object(run_modes, "check_supplied_batches"), \
+                patch.object(run_modes, "batch_config_path", side_effect=lambda tag: tag), \
+                patch.object(run_modes, "configuration_reader", side_effect=lambda tag: tag), \
+                patch.object(run_modes.expression_utils, "get_anchor_name", side_effect=anchor_map.get), \
                 patch.object(run_modes, "_run_unit",
                              side_effect=lambda step, run_dir, precursors:
                              calls.append((step, precursors))), \
                 patch.object(run_modes.run_tree, "replay"), \
                 patch.object(run_modes, "_finish_full_graphs", return_value=(0, 0)), \
+                patch.object(run_modes, "verify_run_hardware", return_value=0), \
                 patch.object(run_modes, "batch_tracks_history", return_value=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             run_modes.full_run(batches=chain(*batches))
@@ -1679,18 +2429,23 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(calls[1][0]["prev_tags"], ["Peano"])
         self.assertFalse(calls[1][0]["add_cross_anchor"])
         self.assertEqual([precursors for _, precursors in calls], [[], ["Peano"]])
-
+        new_anchor = self.units(["Peano", "Gauss", "FTA1"])
+        self.assertEqual((new_anchor[2][0]["add_cross_anchor"], new_anchor[2][0]["prev_tags"]),
+                         (True, ["Peano", "Gauss"]))
 
     def test_numbered_first_main_drives_conversion_and_later_anchor_lookup(self):
         calls = self.units(["IncubatorFTA1", "FTA1", "FTA2", "Next"])
         self.assertEqual([step["tag"] for step, _ in calls], ["FTA1", "FTA2", "Next"])
         # The group's first main batch, numbered, converts the group's incubator facts.
         self.assertEqual([step["incubator_facts"] for step, _ in calls], ["FTA", None, None])
-        self.assertTrue(calls[0][0]["add_cross_anchor"])
+        self.assertFalse(calls[0][0]["add_cross_anchor"])
         self.assertFalse(calls[1][0]["add_cross_anchor"])
         self.assertEqual(calls[2][0]["prev_tags"], ["FTA1"])
         # The incubator, left out, is still FTA1's precursor: its subfolder serves FTA1.
         self.assertEqual(calls[0][1], ["IncubatorFTA1"])
+        ftad = self.units(["IncubatorFTA1", "FTAD"])
+        self.assertEqual([(step["tag"], step["incubator_facts"], precursors) for step, precursors in ftad],
+                         [("FTAD", "FTA", ["IncubatorFTA1"])])
 
 
 class HelpTextTest(unittest.TestCase):
@@ -1701,13 +2456,14 @@ class HelpTextTest(unittest.TestCase):
     run file gives that setting.
     """
 
-    BATCH_WORD = re.compile(r"\b(?:Incubator[A-Z][A-Za-z]*\d*|Peano\d*|Gauss\d*|FTA\d*|ENT\d*)\b")
-    NUMBER_WORDS = {8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen"}
+    BATCH_WORD = re.compile(r"\b(?:Incubator[A-Z][A-Za-z]*\d*|Peano\d*|Gauss\d*|FTA(?:D|\d*)|ENT\d*|HWD\d*)\b")
+    NUMBER_WORDS = {8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen",
+                    14: "fourteen", 15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen"}
 
     @classmethod
     def setUpClass(cls):
         cls.main_run = model.load_run("main")
-        cls.tags = [b["name"] for b in cls.main_run["batches"]]
+        cls.tags = run_tree.tree_order(cls.main_run["batches"])
         cls.app = (ROOT / "python" / "configurator" / "static" / "app.js").read_text(encoding="utf-8")
 
     def unknown_batches(self, text):
@@ -1724,10 +2480,11 @@ class HelpTextTest(unittest.TestCase):
                 self.assertEqual(self.unknown_batches(text), [], f"{key}: {text}")
 
     def test_the_run_page_introduces_run_main(self):
-        count, first, ends = re.search(r"The run main has (\w+) batches, from (\w+) to the branch tips (\w+ and \w+):",
+        count, first, ends = re.search(r"The run main has (\w+) batches, from (\w+) to the branch tips ([^:]+):",
                                        self.app).groups()
-        self.assertEqual((count, first, ends.split(" and ")),
-                         (self.NUMBER_WORDS[len(self.tags)], self.tags[0], run_tree.tips(self.main_run["batches"])))
+        self.assertEqual((count, first, ends),
+                         (self.NUMBER_WORDS[len(self.tags)], self.tags[0],
+                          self.listed(run_tree.tips(self.main_run["batches"]))))
         example = re.search(r"A batch with no incubators before it \(such as (\w+)\)", self.app).group(1)
         self.assertIn({"kind": "standalone", "tag": example}, run_modes.batch_schedule(self.tags))
 
@@ -1745,9 +2502,6 @@ class HelpTextTest(unittest.TestCase):
                              f"On in {listed(batches(section, 'incubator_mode', True))}.")
         self.assertEqual(catalog.PROVER_BY_KEY["axed_anchor_exception"]["values"],
                          f"On in {listed(batches('prover', 'axed_anchor_exception', True))}.")
-        copies = batches('prover', 'allow_multiplication', True)
-        self.assertEqual(catalog.PROVER_BY_KEY["allow_multiplication"]["values"],
-                         f"On in {listed(copies)}." if copies else "Off everywhere.")
         self.assertEqual(catalog.PROVER_BY_KEY["ban_disintegration"]["values"],
                          f"On in {listed(batches('prover', 'ban_disintegration', True))}, "
                          f"off in {listed(batches('prover', 'ban_disintegration', False))}.")
@@ -2136,6 +2890,53 @@ class ServerSaveTest(unittest.TestCase):
         self.assertNotIn("compress_or_theorems", model.load_run(self.name)["configs"][0]["prover"])
         self.assertEqual(server.dispatch("GET", "/api/run", {"name": self.name}, None)["removed_retired"], [])
 
+    def test_a_run_holding_the_retired_premise_orderings_opens_and_saves_without_it(self):
+        # A run file saved before GL retired sizeAllPermutationsAna (every rule gets its join record): the compile
+        # names the retired setting, the page receives the run without it and what was removed, and Save writes the
+        # run without it.
+        held = json.loads(json.dumps(self.run))
+        held["configs"][0]["prover"] = {"sizeAllPermutationsAna": 8}
+        model.save_run(self.name, held)
+        self.assertNotIn("sizeAllPermutationsAna", catalog.PROVER_BY_KEY)
+        with self.assertRaisesRegex(AssertionError, "Peano: prover parameter sizeAllPermutationsAna is retired"):
+            server.compile_saved(self.name)
+        answer = server.dispatch("GET", "/api/run", {"name": self.name}, None)
+        self.assertEqual(answer["run"]["configs"][0]["prover"], {})
+        self.assertEqual(answer["removed_retired"], [{"config": "Peano", "setting": "sizeAllPermutationsAna", "value": 8,
+                                                      "reason": model.RETIRED_PROVER_PARAMETERS["sizeAllPermutationsAna"]}])
+        server.save_files(self.name, answer["run"])
+        server.compile_saved(self.name)
+        self.assertNotIn("sizeAllPermutationsAna", model.load_run(self.name)["configs"][0]["prover"])
+        self.assertEqual(server.dispatch("GET", "/api/run", {"name": self.name}, None)["removed_retired"], [])
+
+    def test_a_run_holding_the_wave1_retired_parameters_opens_and_saves_without_them(self):
+        retired = {
+            "allow_multiplication": False,
+            "max_partition_size": 5,
+            "enable_quiesce_skip": True,
+            "enable_extent_deload": True,
+        }
+        held = json.loads(json.dumps(self.run))
+        held["configs"][0]["prover"] = dict(retired)
+        model.save_run(self.name, held)
+        for key in retired:
+            self.assertNotIn(key, catalog.PROVER_BY_KEY)
+        with self.assertRaisesRegex(AssertionError, "Peano: prover parameter .* is retired"):
+            server.compile_saved(self.name)
+        answer = server.dispatch("GET", "/api/run", {"name": self.name}, None)
+        self.assertEqual(answer["run"]["configs"][0]["prover"], {})
+        self.assertEqual(answer["removed_retired"], [
+            {"config": "Peano", "setting": key, "value": value,
+             "reason": model.RETIRED_PROVER_PARAMETERS[key]}
+            for key, value in retired.items()
+        ])
+        server.save_files(self.name, answer["run"])
+        server.compile_saved(self.name)
+        saved_prover = model.load_run(self.name)["configs"][0]["prover"]
+        for key in retired:
+            self.assertNotIn(key, saved_prover)
+        self.assertEqual(server.dispatch("GET", "/api/run", {"name": self.name}, None)["removed_retired"], [])
+
     def test_a_run_that_does_not_compile_is_a_draft(self):
         config = (ROOT / self.folder / "ConfigPeano.json").read_text(encoding="utf-8")
         draft = json.loads(json.dumps(self.run))
@@ -2517,7 +3318,7 @@ class RunStopTest(unittest.TestCase):
         self.assertEqual(peano, {"tag": "Peano", "theorems": 7, "conjecturer": 2.0, "ce_filter": None,
                                  "prover": 3.0, "total": 7.0})
         self.assertEqual(gauss["theorems"], None)
-        self.assertIn("main", status["books"])
+        self.assertTrue(isinstance(status["books"], list))
 
     def test_stop_request_without_a_run_asserts(self):
         with patch.object(server, "RUN_PROCESS", server.RunProcess()):
@@ -2527,7 +3328,13 @@ class RunStopTest(unittest.TestCase):
     def test_a_failed_run_tells_its_own_book_from_an_earlier_runs(self):
         # The incubator book is an earlier run's; the run writes the main book's index page, then fails.
         runs = self.folder / "runs"
-        book, incubator = runs / "demo" / "full_proof_graph", runs / "demo" / "incubator" / "full_proof_graph"
+        (runs / "demo").mkdir(parents=True)
+        (runs / "demo" / "run.json").write_text(json.dumps({
+            "format": model.RUN_FORMAT, "name": "demo", "mpl_folder": "files/definitions",
+            "compiled_configs": "files/runs/demo/configs",
+            "configs": [{"name": "A"}], "batches": [{"name": "A", "config": "A", "book_title": "Branch A"}]}),
+            encoding="utf-8")
+        book, incubator = runs / "demo" / "books" / "A", runs / "demo" / "books" / "A" / "incubator"
         book.mkdir(parents=True)
         incubator.mkdir(parents=True)
         (incubator / "index.html").write_text("<p>earlier</p>", encoding="utf-8")
@@ -2540,8 +3347,8 @@ class RunStopTest(unittest.TestCase):
             run.process.wait(60)
             status = run.status()
         self.assertEqual((status["state"], status["exit_code"]), ("finished", 1))
-        self.assertEqual(status["run_books"], {"main": True, "incubator": True})
-        self.assertEqual(status["run_books_written"], {"main": True, "incubator": False})
+        self.assertEqual(status["run_books"], [{"tip": "A", "title": "Branch A", "main": True, "incubator": True}])
+        self.assertEqual(status["run_books_written"], {"A": {"main": True, "incubator": False}})
 
 
 class RunReportTest(unittest.TestCase):
@@ -2574,7 +3381,8 @@ class RunReportTest(unittest.TestCase):
 
     def test_empty_log_and_timing(self):
         result = report.run_report("", "", ["A"], "main")
-        self.assertEqual((result["overall"], result["verifier"], result["lean"]), (None, None, None))
+        self.assertEqual((result["overall"], result["verifier"], result["lean"], result["hardware"]),
+                         (None, None, None, None))
         self.assertEqual(result["batches"][0]["theorems"], None)
 
     def test_more_batches_in_the_log_than_in_the_run_asserts(self):
@@ -2585,39 +3393,51 @@ class RunReportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             runs = Path(folder)
             (runs / "demo").mkdir()
-            (runs / "demo" / "run.json").write_text("{}", encoding="utf-8")
-            book, incubator = runs / "demo" / "full_proof_graph", runs / "demo" / "incubator" / "full_proof_graph"
-            book.mkdir()
+            (runs / "demo" / "run.json").write_text(json.dumps({
+                "format": model.RUN_FORMAT, "name": "demo", "mpl_folder": "files/definitions",
+                "compiled_configs": "files/runs/demo/configs",
+                "configs": [{"name": "A"}], "batches": [{"name": "A", "config": "A", "book_title": "Demo Book"}]}),
+                encoding="utf-8")
+            book, incubator = runs / "demo" / "books" / "A", runs / "demo" / "books" / "A" / "incubator"
+            book.mkdir(parents=True)
             incubator.mkdir(parents=True)
             (book / "index.html").write_text("<p>book</p>", encoding="utf-8")
             (book / "chapter 1.html").write_text("<p>chapter</p>", encoding="utf-8")
             (incubator / "index.html").write_text("<p>incubator book</p>", encoding="utf-8")
             with patch.object(model, "RUNS_DIR", runs):
-                # The full run and the shortcut write the same two books of the run.
-                self.assertEqual(report.books("demo"), {"main": True, "incubator": True})
+                self.assertEqual(report.books("missing"), [])
+                self.assertEqual(report.books_written("missing", 0), {})
+                self.assertEqual(report.books("demo"),
+                                 [{"tip": "A", "title": "Demo Book", "main": True, "incubator": True}])
                 # A book counts as written by a run when its index page is not older than the run's start.
                 written = (book / "index.html").stat().st_mtime
                 os.utime(incubator / "index.html", (written - 60, written - 60))
-                self.assertEqual(report.books_written("demo", written), {"main": True, "incubator": False})
-                self.assertEqual(report.books_written("demo", written + 1), {"main": False, "incubator": False})
-                self.assertEqual(report.books_written("demo", written - 120), {"main": True, "incubator": True})
+                self.assertEqual(report.books_written("demo", written), {"A": {"main": True, "incubator": False}})
+                self.assertEqual(report.books_written("demo", written + 1), {"A": {"main": False, "incubator": False}})
+                self.assertEqual(report.books_written("demo", written - 120), {"A": {"main": True, "incubator": True}})
                 (book / "index.html").unlink()
-                self.assertEqual(report.books_written("demo", 0), {"main": False, "incubator": True})
+                self.assertEqual(report.books_written("demo", 0), {"A": {"main": False, "incubator": True}})
                 (book / "index.html").write_text("<p>book</p>", encoding="utf-8")
+                (runs / "demo" / "books" / "index.html").write_text("<p>library</p>", encoding="utf-8")
                 http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
                 threading.Thread(target=http.serve_forever, daemon=True).start()
                 base = f"http://127.0.0.1:{http.server_address[1]}"
                 try:
-                    with urllib.request.urlopen(base + "/proofs/demo/main/index.html") as answer:
+                    for library_url in ("/proofs/demo", "/proofs/demo/", "/proofs/demo/index.html"):
+                        with urllib.request.urlopen(base + library_url) as answer:
+                            self.assertEqual(answer.read(), b"<p>library</p>", library_url)
+                            self.assertTrue(answer.headers["Content-Type"].startswith("text/html"))
+                    with urllib.request.urlopen(base + "/proofs/demo/A/index.html") as answer:
                         self.assertEqual(answer.read(), b"<p>book</p>")
                         self.assertTrue(answer.headers["Content-Type"].startswith("text/html"))
-                    with urllib.request.urlopen(base + "/proofs/demo/main/chapter%201.html") as answer:
+                    with urllib.request.urlopen(base + "/proofs/demo/A/chapter%201.html") as answer:
                         self.assertEqual(answer.read(), b"<p>chapter</p>")
-                    with urllib.request.urlopen(base + "/proofs/demo/incubator/") as answer:
+                    with urllib.request.urlopen(base + "/proofs/demo/A/incubator/") as answer:
                         self.assertEqual(answer.read(), b"<p>incubator book</p>")
-                    for path in ("/proofs/demo/main/missing.html", "/proofs/demo/other/index.html",
-                                 "/proofs/other/main/index.html", "/proofs/demo/main/%2e%2e/%2e%2e/run.json",
-                                 "/proofs/demo/shortcut/index.html", "/proofs/demo", "/proofs/main/index.html"):
+                    for path in ("/proofs/demo/A/missing.html", "/proofs/demo/other/index.html",
+                                 "/proofs/other/A/index.html", "/proofs/demo/A/%2e%2e/%2e%2e/run.json",
+                                 "/proofs/demo/%2e%2e/run.json",
+                                 "/proofs/demo/shortcut/index.html", "/proofs/main/index.html"):
                         with self.assertRaises(urllib.error.HTTPError) as caught:
                             urllib.request.urlopen(base + path)
                         self.assertEqual(caught.exception.code, 404, path)

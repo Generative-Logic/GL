@@ -1,0 +1,11 @@
+(in[14,1])	main	disintegration	(&(&(&(&(implication41[force_lev_6_2,1,4,2])(implication42[force_lev_6_2,1,4,14]))(implication43[1,4,2,14,force_lev_6_2]))(in[2,1]))(in[14,1]))	main
+(&(&(&(&(implication41[force_lev_6_2,1,4,2])(implication42[force_lev_6_2,1,4,14]))(implication43[1,4,2,14,force_lev_6_2]))(in[2,1]))(in[14,1]))	main	expansion	(interval[1,4,2,14,force_lev_6_2])	main
+(interval[1,4,2,14,force_lev_6_2])	main	disintegration	!(>[force_lev_6_2](interval[1,4,2,14,force_lev_6_2])!(fXY[force_lev_6_1,force_lev_6_2,1]))	main
+!(>[force_lev_6_2](interval[1,4,2,14,force_lev_6_2])!(fXY[force_lev_6_1,force_lev_6_2,1]))	main	expansion	(sequence[1,4,2,14,force_lev_6_1])	main
+(sequence[1,4,2,14,force_lev_6_1])	main	disintegration	(&(sequence[1,4,2,14,force_lev_6_1])(implication7081[force_lev_6_1,5,13,10]))	main
+(&(sequence[1,4,2,14,force_lev_6_1])(implication7081[force_lev_6_1,5,13,10]))	main	expansion	(termSeq[1,4,5,2,14,13,10,force_lev_6_1])	main
+(termSeq[1,4,5,2,14,13,10,force_lev_6_1])	main	disintegration	!(>[force_lev_6_1](termSeq[1,4,5,2,14,13,10,force_lev_6_1])!(fold[1,3,4,4,force_lev_6_1,2,14,force_lev_6_0]))	main
+!(>[force_lev_6_1](termSeq[1,4,5,2,14,13,10,force_lev_6_1])!(fold[1,3,4,4,force_lev_6_1,2,14,force_lev_6_0]))	main	expansion	(placeVal[1,3,4,5,2,14,13,10,force_lev_6_0])	main
+(placeVal[1,3,4,5,2,14,13,10,force_lev_6_0])	main	disintegration	!(>[force_lev_6_0](placeVal[1,3,4,5,2,14,13,10,force_lev_6_0])!(placeVal[1,3,4,5,2,14,13,11,force_lev_6_0]))	main
+!(>[force_lev_6_0](placeVal[1,3,4,5,2,14,13,10,force_lev_6_0])!(placeVal[1,3,4,5,2,14,13,11,force_lev_6_0]))	main	expansion	(valEq[1,3,4,5,2,14,13,10,11])	main
+(valEq[1,3,4,5,2,14,13,10,11])	main	task formulation

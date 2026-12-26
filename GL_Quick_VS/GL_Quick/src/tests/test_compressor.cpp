@@ -368,17 +368,18 @@ TEST(compressor, theorem_demands_read_the_install_time_demand_slots) {
     gl::tests::ProverFixture ea(std::string("FTA"));
     ASSERT_EQ(ea.anchor().name, ea.anchorInfo.name);
 
-    // a + b = c, b < c ⇒ a ≠ 0: the D-370 route through a.
+    // a + b = c, d | b, d | c => d | a ([FTA1:9]): connected D-370 route through a
+    // whose head names both candidate a and non-anchor known d.
     const std::string relationTheorem =
         "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])"
-        "(>[](strictOrder[1,4,10,11])!(=[2,9]))))";
+        "(>[12](preorder[1,5,12,10])(>[](preorder[1,5,12,11])(preorder[1,5,12,9])))))";
     gl::StrSpan key[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
     int32_t keyN = 0;
     gl::StrSpan head;
     gl::AdmissionPolicy::InputSlotDemandSlot slots[8];
     ASSERT_EQ(ea.admissionPolicy.theoremInputSlotDemandSlots(
         gl::StrSpan(relationTheorem), key, keyN, head, slots, 8), 1);
-    ASSERT_EQ(keyN, 3);
+    ASSERT_EQ(keyN, 4);
     ASSERT_EQ(slots[0].index, 1);
     ASSERT_EQ(slots[0].inputPos, 0);
     ASSERT_TRUE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(relationTheorem)));
@@ -388,9 +389,40 @@ TEST(compressor, theorem_demands_read_the_install_time_demand_slots) {
     ASSERT_EQ(demands.size(), static_cast<std::size_t>(1));
     ASSERT_EQ(demands[0].markedKey, std::string("(in3[marker,10,11,4])"));
     ASSERT_EQ(demands[0].twinKey, std::string("(in3[10,marker,11,4])"));
-    ASSERT_EQ(demands[0].subkey.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(demands[0].subkey.size(), static_cast<std::size_t>(3));
     ASSERT_EQ(demands[0].subkey[0], kFtaAnchor);
-    ASSERT_EQ(demands[0].subkey[1], std::string("(strictOrder[1,4,10,11])"));
+    ASSERT_EQ(demands[0].subkey[1], std::string("(preorder[1,5,12,10])"));
+    ASSERT_EQ(demands[0].subkey[2], std::string("(preorder[1,5,12,11])"));
+
+    // Unary-anchor heads (c <= b, a + b = c => 0 = a), candidate-free heads,
+    // and disconnected multi-relation subkeys introducing an external variable
+    // file no D-370 demand; a marked-bound disconnected subkey (FTA1:25) does.
+    const std::string unaryHeadTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])"
+        "(>[](preorder[1,4,11,10])(=[2,9]))))";
+    ASSERT_EQ(ea.admissionPolicy.theoremInputSlotDemandSlots(
+        gl::StrSpan(unaryHeadTheorem), key, keyN, head, slots, 8), 0);
+    ASSERT_FALSE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(unaryHeadTheorem)));
+    const std::string disconnectedTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+        "(>[](preorder[1,4,7,10])(>[](preorder[1,4,6,11])(strictOrder[1,4,9,11])))))";
+    ASSERT_EQ(ea.admissionPolicy.theoremInputSlotDemandSlots(
+        gl::StrSpan(disconnectedTheorem), key, keyN, head, slots, 8), 1);
+    ASSERT_TRUE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(disconnectedTheorem)));
+    const std::string disconnectedExtVarTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+        "(>[](preorder[1,4,7,10])(>[12](preorder[1,5,11,12])(strictOrder[1,4,9,12])))))";
+    ASSERT_EQ(ea.admissionPolicy.theoremInputSlotDemandSlots(
+        gl::StrSpan(disconnectedExtVarTheorem), key, keyN, head, slots, 8), 0);
+    ASSERT_FALSE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(disconnectedExtVarTheorem)));
+    const std::string candFreeHeadTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])"
+        "(>[](preorder[1,4,11,10])(=[10,11]))))";
+    ASSERT_EQ(ea.admissionPolicy.theoremInputSlotDemandSlots(
+        gl::StrSpan(candFreeHeadTheorem), key, keyN, head, slots, 8), 0);
+    ASSERT_FALSE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(candFreeHeadTheorem)));
+    ASSERT_TRUE(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+        ea.configuration(), ea.anchor().name, candFreeHeadTheorem).empty());
 
     // Under another anchor name the commutative positions are not the
     // theorem's: no twin.
@@ -631,6 +663,32 @@ TEST(compressor, scheduled_threshold_uses_exact_three_quarters_boundary) {
     if (invalid && *invalid == "doubling") large.record(large.value(), large.value());
     large.record(large.value(), 0);
     ASSERT_EQ(large.value(), (std::numeric_limits<size_t>::max() / 2) * 2);
+}
+
+TEST(compressor, additive_threshold_advances_from_survivors) {
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_COMPRESSION_THRESHOLD");
+    gl::CompressionThreshold peano(0, 50), gauss(32, 50), fta(54, 50), ftad(147, 50);
+    ASSERT_EQ(peano.step(), size_t(50));
+    ASSERT_EQ(gauss.step(), size_t(50));
+    ASSERT_EQ(fta.step(), size_t(50));
+    ASSERT_EQ(ftad.step(), size_t(73));
+    ASSERT_EQ(ftad.value(), size_t(294));
+    if (invalid && *invalid == "additive_early") ftad.recordAdditive(293, 200);
+    if (invalid && *invalid == "additive_survivors") ftad.recordAdditive(294, 295);
+    ftad.recordAdditive(338, 245);
+    ASSERT_EQ(ftad.value(), size_t(318));
+    ftad.recordAdditive(540, 350);
+    ASSERT_EQ(ftad.value(), size_t(423));
+    ftad.recordAdditive(460, 373);
+    ASSERT_EQ(ftad.value(), size_t(446));
+    gl::CompressionThreshold exact(0, 50);
+    exact.recordAdditive(50, 0);
+    ASSERT_EQ(exact.value(), size_t(50));
+    exact.recordAdditive(50, 50);
+    ASSERT_EQ(exact.value(), size_t(100));
+    gl::CompressionThreshold large(std::numeric_limits<size_t>::max() / 2, 1);
+    if (invalid && *invalid == "additive_overflow")
+        large.recordAdditive(large.value(), large.value());
 }
 
 // ---------------------------------------------------------------------------
@@ -983,6 +1041,148 @@ TEST(compressor, conjecture_filter_reads_contradictory_facts_before_the_forced_t
     ASSERT_TRUE(forced[0].empty());
 }
 
+TEST(compressor, filter_redundant_conjectures_chunked_identity) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const std::string pairRow = kFtaChain
+        + "(>[9,10,11](in3[9,10,11,4])(>[12](in3[12,10,11,4])(preorder[1,4,9,12]))))";
+    const std::string antisymmetricRow = kFtaChain
+        + "(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,10,9])!(=[9,2]))))";
+    const std::string boundRow = kFtaChain
+        + "(>[9](preorder[1,4,7,9])(>[](preorder[1,4,6,9])!(=[9,2]))))";
+    const std::string b9Row = kFtaChain
+        + "(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[](preorder[1,4,6,10])"
+          "(>[](preorder[1,4,11,13])(preorder[1,4,9,12]))))))";
+    const std::string bridge = kFtaChain + "(AnchorGauss[1,2,3,4,5,6,7,8]))";
+    const std::string contradictoryRow = kForcedPremises + "(>[]!(=[9,2])(preorder[1,4,9,10])))))";
+    const std::vector<std::string> conjectures = {
+        pairRow, antisymmetricRow, boundRow, b9Row, bridge, kForcedHeadRow, kForcedOtherRow, contradictoryRow
+    };
+    const std::unordered_set<std::string> forcedTestOnly = { antisymmetricRow };
+    const std::vector<std::string> rules = filterTestRules();
+
+    std::vector<gl::RedundantConjecture> baseDropped;
+    std::vector<std::vector<gl::ForcedValue>> baseForced;
+    const std::vector<std::string> baseKept = gl::filterRedundantConjectures(
+        ea, conjectures, rules, 3, baseDropped, baseForced, forcedTestOnly, 1000);
+    ASSERT_TRUE((baseKept == std::vector<std::string>{ antisymmetricRow, b9Row, bridge, kForcedHeadRow }));
+    ASSERT_EQ(baseDropped.size(), static_cast<std::size_t>(4));
+    ASSERT_EQ(baseDropped[0].conjecture, pairRow);
+    ASSERT_EQ(baseDropped[0].reason, std::string("equal 12 9"));
+    ASSERT_EQ(baseDropped[1].conjecture, boundRow);
+    ASSERT_EQ(baseDropped[1].reason, std::string("premise (preorder[1,4,6,9])"));
+    ASSERT_EQ(baseDropped[2].conjecture, kForcedOtherRow);
+    ASSERT_EQ(baseDropped[2].reason, std::string("forced 9 2"));
+    ASSERT_EQ(baseDropped[3].conjecture, contradictoryRow);
+    ASSERT_EQ(baseDropped[3].reason, std::string("contradictory premises"));
+    ASSERT_EQ(baseForced.size(), static_cast<std::size_t>(8));
+    for (std::size_t i : { 0, 1, 2, 3, 4, 7 }) ASSERT_TRUE(baseForced[i].empty());
+    for (std::size_t i : { 5, 6 }) {
+        ASSERT_EQ(baseForced[i].size(), static_cast<std::size_t>(1));
+        ASSERT_EQ(baseForced[i][0].variable, std::string("9"));
+        ASSERT_EQ(baseForced[i][0].value, std::string("2"));
+    }
+
+    for (const std::size_t chunkSize : {
+             static_cast<std::size_t>(5), static_cast<std::size_t>(2), static_cast<std::size_t>(1) }) {
+        std::vector<gl::RedundantConjecture> chunkDropped;
+        std::vector<std::vector<gl::ForcedValue>> chunkForced;
+        const std::vector<std::string> chunkKept = gl::filterRedundantConjectures(
+            ea, conjectures, rules, 3, chunkDropped, chunkForced, forcedTestOnly, chunkSize);
+        ASSERT_TRUE(chunkKept == baseKept);
+        ASSERT_EQ(chunkDropped.size(), baseDropped.size());
+        for (std::size_t i = 0; i < baseDropped.size(); ++i) {
+            ASSERT_EQ(chunkDropped[i].conjecture, baseDropped[i].conjecture);
+            ASSERT_EQ(chunkDropped[i].reason, baseDropped[i].reason);
+        }
+        ASSERT_EQ(chunkForced.size(), baseForced.size());
+        for (std::size_t i = 0; i < baseForced.size(); ++i) {
+            ASSERT_EQ(chunkForced[i].size(), baseForced[i].size());
+            for (std::size_t j = 0; j < baseForced[i].size(); ++j) {
+                ASSERT_EQ(chunkForced[i][j].variable, baseForced[i][j].variable);
+                ASSERT_EQ(chunkForced[i][j].value, baseForced[i][j].value);
+            }
+        }
+    }
+
+    // Negative coverage, run by hand: chunkSize == 0 asserts.
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_FILTER_CHUNK_SIZE");
+    if (invalid && *invalid == "zero") {
+        std::vector<gl::RedundantConjecture> zeroDropped;
+        std::vector<std::vector<gl::ForcedValue>> zeroForced;
+        (void)gl::filterRedundantConjectures(ea, conjectures, rules, 3, zeroDropped, zeroForced, forcedTestOnly, 0);
+        ASSERT_TRUE(false);
+    }
+}
+
+TEST(compressor, destroy_compression_block_releases_raw_extent_slab) {
+    auto makeSampleExpr = [](int16_t seed) {
+        gl::IntEncodedExpr e{};
+        e.nameId = seed;
+        e.originalId = static_cast<int16_t>(seed * 3 + 1);
+        e.validityId = 1;
+        e.arity = 1;
+        e.maxIteration = -1;
+        return e;
+    };
+
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ASSERT_FALSE(gl::staticMemory().useExtent());
+    const std::filesystem::path dir = std::filesystem::path(".debug") / "test_cf_extent_slab";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    gl::staticMemory().openExtentFile(dir / "extent.bin", 0);
+    ASSERT_TRUE(gl::staticMemory().useExtent());
+
+    {
+        // Idempotent helper coverage: no-op without slab, frees once when raw-evicted.
+        gl::Memory helperLb;
+        helperLb.releaseExtentSlab();
+        helperLb.setExprKey("(cf_helper_extent_test)");
+        helperLb.isActive = true;
+        helperLb.nameMap.encode("main");
+        for (int16_t i = 0; i < 20; ++i) helperLb.intEncodedStatements.push_back(makeSampleExpr(i));
+        helperLb.deloadStaticContainersRaw(dir.string());
+        ASSERT_EQ(gl::staticMemory().extentSlabRegistry().size(), static_cast<std::size_t>(1));
+        helperLb.releaseExtentSlab();
+        ASSERT_TRUE(gl::staticMemory().extentSlabRegistry().empty());
+        ASSERT_EQ(gl::staticMemory().extentAllocatedBytes(), int64_t{ 0 });
+        ASSERT_EQ(gl::staticMemory().extentLiveBytes(), int64_t{ 0 });
+        helperLb.releaseExtentSlab();
+        ASSERT_TRUE(gl::staticMemory().extentSlabRegistry().empty());
+        gl::staticMemory().trimExtentFile();
+        ASSERT_EQ(gl::staticMemory().extentFileBytes(), int64_t{ 0 });
+    }
+
+    ea.setCompressionMode(true);
+    gl::Memory* block = ea.createCompressionBlock();
+    block->setExprKey("(cf_extent_test)");
+    block->isActive = true;
+    block->nameMap.encode("main");
+    for (int16_t i = 0; i < 20; ++i) block->intEncodedStatements.push_back(makeSampleExpr(i));
+    block->deloadStaticContainersRaw(dir.string());
+    ASSERT_FALSE(block->lbMemory.manager.resident());
+    ASSERT_EQ(gl::staticMemory().extentSlabRegistry().size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE(gl::staticMemory().extentAllocatedBytes() > 0);
+    ASSERT_TRUE(gl::staticMemory().extentLiveBytes() > 0);
+
+    block->ensureLoadedForRead(dir.string());
+    ASSERT_TRUE(block->lbMemory.manager.resident());
+    ASSERT_TRUE(gl::staticMemory().extentAllocatedBytes() > 0);
+
+    ea.destroyCompressionBlock(block);
+    gl::staticMemory().trimExtentFile();
+    ASSERT_TRUE(gl::staticMemory().extentSlabRegistry().empty());
+    ASSERT_EQ(gl::staticMemory().extentAllocatedBytes(), int64_t{ 0 });
+    ASSERT_EQ(gl::staticMemory().extentLiveBytes(), int64_t{ 0 });
+    ASSERT_EQ(gl::staticMemory().extentFileBytes(), int64_t{ 0 });
+
+    ea.setCompressionMode(false);
+    gl::staticMemory().closeExtentFile();
+    ASSERT_FALSE(gl::staticMemory().useExtent());
+    std::filesystem::remove_all(dir, ec);
+}
+
 // ---------------------------------------------------------------------------
 // The conjecture filter's fewer-premise test (D-766)
 // ---------------------------------------------------------------------------
@@ -1145,13 +1345,15 @@ TEST(compressor, conjecture_subsumes_one_to_one_up_to_premise_order_and_twins) {
         + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,6,9])(>[](preorder[1,4,7,11])"
           "(preorder[1,4,9,11])))))";
     ASSERT_FALSE(subsumes(twoSums, oneSum, kFtaCommutative));
-    // Anchor arguments are constants: s(a) = b => a <= b does not reach
-    // s(0) = a, 2 <= a => 0 <= a by sending a to 0, and s(0) = a => 0 <= a
-    // does not reach s(b) = a, 2 <= a => b <= a by sending 0 to b.
+    // Anchor arguments are constants: a variable may go to one, an anchor
+    // argument only to itself (D-988). s(a) = b =>
+    // a <= b reaches s(0) = a, 2 <= a => 0 <= a by sending a to 0, but
+    // s(0) = a => 0 <= a does not reach s(b) = a, 2 <= a => b <= a by
+    // sending 0 to b.
     const std::string variableSuccessor = kFtaChain + "(>[9,10](in2[9,10,3])(preorder[1,4,9,10])))";
     const std::string zeroSuccessor = kFtaChain
         + "(>[9](in2[2,9,3])(>[](preorder[1,4,7,9])(preorder[1,4,2,9]))))";
-    ASSERT_FALSE(subsumes(variableSuccessor, zeroSuccessor, kFtaCommutative));
+    ASSERT_TRUE(subsumes(variableSuccessor, zeroSuccessor, kFtaCommutative));
     const std::string zeroOnly = kFtaChain + "(>[9](in2[2,9,3])(preorder[1,4,2,9])))";
     const std::string variableTwoPremises = kFtaChain
         + "(>[9,10](in2[10,9,3])(>[](preorder[1,4,7,9])(preorder[1,4,10,9]))))";
@@ -1209,6 +1411,566 @@ TEST(compressor, drop_subsumed_conjectures_cites_the_first_kept_subsumer_and_spa
     const auto invalid = gl::tests::testEnvironment("GL_TEST_SUBSUMED_CONJECTURES");
     if (invalid && *invalid == "dropped")
         (void)gl::dropSubsumedConjectures(conjectures, {}, configurations, kFtaCommutative, withSupplied);
+}
+
+// ---------------------------------------------------------------------------
+// A constant instance is subsumed (D-988)
+// ---------------------------------------------------------------------------
+
+namespace {
+// a + b = c, d | b, d | c => d | a (divisibility: preorder over the product
+// at anchor position 5).
+const std::string kGeneralDivides = kFtaChain
+    + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,5,12,10])(>[](preorder[1,5,12,11])"
+      "(preorder[1,5,12,9])))))";
+// a + b = c, 2 | b, 2 | c => 2 | a: kGeneralDivides with the anchor's 2
+// (position 7) for d.
+const std::string kTwoDivides = kFtaChain
+    + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,5,7,10])(>[](preorder[1,5,7,11])"
+      "(preorder[1,5,7,9])))))";
+// a + b = c, 1 | b, 1 | c => 1 | a: the same relation with another constant.
+const std::string kOneDivides = kFtaChain
+    + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,5,6,10])(>[](preorder[1,5,6,11])"
+      "(preorder[1,5,6,9])))))";
+// a + b = c, 1 <= b, 1 <= c => 1 <= a: another relation (the order of the sum,
+// position 4) and another constant.
+const std::string kOneBelow = kFtaChain
+    + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,6,10])(>[](preorder[1,4,6,11])"
+      "(preorder[1,4,6,9])))))";
+// a + b = c, d <= a => d <= c
+const std::string kGeneralBound = kFtaChain
+    + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,12,9])(preorder[1,4,12,11]))))";
+// a + 1 = c, 2 <= a => 2 <= c: kGeneralBound with 1 for b and 2 for d.
+const std::string kTwoConstants = kFtaChain
+    + "(>[9,10](in3[9,6,10,4])(>[](preorder[1,4,7,9])(preorder[1,4,7,10]))))";
+} // namespace
+
+// A conjecture subsumes its instance with an anchor argument for one or more
+// of its variables, also with as many premises; never the other way round,
+// and two rows that differ in a constant or a relation only do not subsume
+// each other. A renaming with as many premises is no instance.
+TEST(compressor, conjecture_subsumes_its_constant_instance) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto subsumes = [&](const std::string& general, const std::string& instance) {
+        return gl::conjectureSubsumes(atomChain(configurations, general, kFtaCommutative),
+            atomChain(configurations, instance, kFtaCommutative));
+    };
+    // One constant, as many premises.
+    ASSERT_TRUE(subsumes(kGeneralDivides, kTwoDivides));
+    ASSERT_TRUE(subsumes(kGeneralDivides, kOneDivides));
+    // Two constants, as many premises: b goes to 1, d to 2.
+    ASSERT_TRUE(subsumes(kGeneralBound, kTwoConstants));
+    // The instance does not subsume its general row: an anchor argument goes
+    // to itself only.
+    ASSERT_FALSE(subsumes(kTwoDivides, kGeneralDivides));
+    ASSERT_FALSE(subsumes(kTwoConstants, kGeneralBound));
+    // Another constant, or another relation and constant.
+    ASSERT_FALSE(subsumes(kTwoDivides, kOneDivides));
+    ASSERT_FALSE(subsumes(kOneDivides, kTwoDivides));
+    ASSERT_FALSE(subsumes(kTwoDivides, kOneBelow));
+    ASSERT_FALSE(subsumes(kOneBelow, kTwoDivides));
+    ASSERT_FALSE(subsumes(kGeneralDivides, kOneBelow));
+    // A renaming with as many premises sends no variable to a constant:
+    // b + a = c, 1 <= a => b < c is a + b = c, 1 <= b => a < c renamed.
+    const std::string renamedSubsumer = kFtaChain
+        + "(>[10,9,11](in3[10,9,11,4])(>[](preorder[1,4,6,9])(strictOrder[1,4,10,11]))))";
+    ASSERT_FALSE(subsumes(kSubsumer, renamedSubsumer));
+    ASSERT_FALSE(subsumes(renamedSubsumer, kSubsumer));
+    ASSERT_FALSE(subsumes(kGeneralDivides, kGeneralDivides));
+}
+
+// The fewer-premise test judges a general row before its instances (more
+// variables first within a premise count), so an instance listed first still
+// goes, citing the general row; a supplied instance stays; two rows that
+// differ in a constant only both stay.
+TEST(compressor, drop_subsumed_conjectures_drops_constant_instances_in_any_list_order) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedConjectures(
+        { kTwoDivides, kTwoConstants, kOneBelow, kGeneralDivides, kGeneralBound }, {}, configurations,
+        kFtaCommutative, dropped);
+    ASSERT_TRUE((kept == std::vector<std::string>{ kOneBelow, kGeneralDivides, kGeneralBound }));
+    ASSERT_EQ(dropped.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(dropped[0].conjecture, kTwoDivides);
+    ASSERT_EQ(dropped[0].reason, "subsumed " + kGeneralDivides);
+    ASSERT_EQ(dropped[1].conjecture, kTwoConstants);
+    ASSERT_EQ(dropped[1].reason, "subsumed " + kGeneralBound);
+
+    // A supplied instance stays.
+    std::vector<gl::RedundantConjecture> supplied;
+    ASSERT_TRUE((gl::dropSubsumedConjectures({ kTwoDivides, kGeneralDivides }, { kTwoDivides }, configurations,
+        kFtaCommutative, supplied) == std::vector<std::string>{ kTwoDivides, kGeneralDivides }));
+    ASSERT_TRUE(supplied.empty());
+
+    // Two instances of different constants, without their general row.
+    std::vector<gl::RedundantConjecture> none;
+    ASSERT_TRUE((gl::dropSubsumedConjectures({ kTwoDivides, kOneDivides, kOneBelow }, {}, configurations,
+        kFtaCommutative, none) == std::vector<std::string>{ kTwoDivides, kOneDivides, kOneBelow }));
+    ASSERT_TRUE(none.empty());
+}
+
+// anchorTypingFactsFromFactFiles intersects positive (in[slot_i,slot_j]) pairs
+// derived from the unique matching anchor row in each counterexample fact file,
+// ignores negated rows, and handles empty intersections and asserted inputs.
+TEST(compressor, anchor_typing_facts_from_fact_files_intersects_anchor_in_rows) {
+    const std::string ftaAnchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    ASSERT_TRUE(gl::anchorTypingFactsFromFactFiles(ftaAnchor, {}).empty());
+
+    const std::vector<std::string> file1 = {
+        "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+        "(AnchorPeano[N,i0,s,+,*,i1])",
+        "(in[i0,N])",
+        "!(in[i0,N])",
+        "(in[i1,N])",
+        "(in[i2,N])",
+        "!(in[i2,N])",
+        "(in[i3,N])"
+    };
+    const std::unordered_set<std::string> singleExpected = { "(in[2,1])", "(in[6,1])", "(in[7,1])" };
+    ASSERT_EQ(gl::anchorTypingFactsFromFactFiles(ftaAnchor, { file1 }), singleExpected);
+
+    const std::vector<std::string> file2 = {
+        "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+        "(in[i0,N])",
+        "(in[i1,N])"
+    };
+    const std::unordered_set<std::string> intersectedExpected = { "(in[2,1])", "(in[6,1])" };
+    ASSERT_EQ(gl::anchorTypingFactsFromFactFiles(ftaAnchor, { file1, file2 }), intersectedExpected);
+
+    // Negated-only / zero positive `in` rows produce an empty set and empty intersection.
+    const std::vector<std::string> noPositiveInFile = {
+        "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+        "!(in[i0,N])",
+        "!(in[i1,N])"
+    };
+    ASSERT_TRUE(gl::anchorTypingFactsFromFactFiles(ftaAnchor, { noPositiveInFile }).empty());
+    ASSERT_TRUE(gl::anchorTypingFactsFromFactFiles(ftaAnchor, { file1, noPositiveInFile }).empty());
+
+    // Negative coverage, run by hand: malformed anchors, empty fact files,
+    // missing/duplicate anchor rows, and anchor arity mismatches assert.
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_ANCHOR_TYPING_FACTS");
+    if (invalid && *invalid == "non_anchor")
+        (void)gl::anchorTypingFactsFromFactFiles("(in[1,2])", { file1 });
+    if (invalid && *invalid == "no_slots")
+        (void)gl::anchorTypingFactsFromFactFiles("(AnchorFTA[])", { file1 });
+    if (invalid && *invalid == "empty_file")
+        (void)gl::anchorTypingFactsFromFactFiles(ftaAnchor, { {} });
+    if (invalid && *invalid == "missing_anchor")
+        (void)gl::anchorTypingFactsFromFactFiles(ftaAnchor, { { "(in[i0,N])" } });
+    if (invalid && *invalid == "duplicate_anchor")
+        (void)gl::anchorTypingFactsFromFactFiles(ftaAnchor, {
+            { "(AnchorFTA[N,i0,s,+,*,i1,i2,id])", "(AnchorFTA[N,i0,s,+,*,i1,i2,id])" } });
+    if (invalid && *invalid == "arity_mismatch")
+        (void)gl::anchorTypingFactsFromFactFiles(ftaAnchor, { { "(AnchorFTA[N,i0,s])" } });
+}
+
+// A typed general row discharges positive (in[u, w]) premises when both
+// arguments resolve to anchor constants whose (in[c1, c2]) fact holds across
+// every counterexample fact file, preserving transitivity and premise-order
+// independence; never when the typing fact is absent or a variable stays unbound.
+TEST(compressor, conjecture_subsumes_discharges_anchor_typing_premises_for_constants) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    // Row 5: a in N, EnumerationRelationSet1(0, a, P) => sequence(0, 0, P)
+    const std::string row5Typed = kFtaChain
+        + "(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10]))))";
+    // Constant instances a = 1 (slot 6) and a = 2 (slot 7) without in[...]:
+    const std::string constOne = kFtaChain
+        + "(>[9](EnumerationRelationSet1[2,6,9])(sequence[1,4,2,2,9])))";
+    const std::string constTwo = kFtaChain
+        + "(>[9](EnumerationRelationSet1[2,7,9])(sequence[1,4,2,2,9])))";
+    // Untyped general form (no in[9,1] premise):
+    const std::string row5Untyped = kFtaChain
+        + "(>[9,10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10])))";
+    // Disconnected typing premise in[11,1]: variable 11 never binds to any constant:
+    const std::string disconnectedTyping = kFtaChain
+        + "(>[11](in[11,1])(>[9](EnumerationRelationSet1[2,6,9])(sequence[1,4,2,2,9]))))";
+
+    const gl::AtomChainConjecture row5Shape = atomChain(configurations, row5Typed, kFtaCommutative);
+    const gl::AtomChainConjecture constOneShape = atomChain(configurations, constOne, kFtaCommutative);
+    const gl::AtomChainConjecture constTwoShape = atomChain(configurations, constTwo, kFtaCommutative);
+    const gl::AtomChainConjecture untypedShape = atomChain(configurations, row5Untyped, kFtaCommutative);
+    const gl::AtomChainConjecture disconnectedShape = atomChain(configurations, disconnectedTyping, kFtaCommutative);
+
+    const std::unordered_set<std::string> typingFacts = { "(in[2,1])", "(in[6,1])", "(in[7,1])" };
+    ASSERT_TRUE(gl::conjectureSubsumes(row5Shape, constOneShape, typingFacts));
+    ASSERT_TRUE(gl::conjectureSubsumes(row5Shape, constTwoShape, typingFacts));
+
+    // Without the matching anchor-typing fact, subsumption must refuse.
+    ASSERT_FALSE(gl::conjectureSubsumes(row5Shape, constOneShape, {}));
+    ASSERT_FALSE(gl::conjectureSubsumes(row5Shape, constOneShape, { "(in[2,1])" }));
+
+    // A constant instance never subsumes the general row, nor does a
+    // disconnected typing premise discharge.
+    ASSERT_FALSE(gl::conjectureSubsumes(constOneShape, row5Shape, typingFacts));
+    ASSERT_FALSE(gl::conjectureSubsumes(disconnectedShape, constOneShape, typingFacts));
+
+    // Untyped general form still subsumes the typed general row even with
+    // anchor-typing facts enabled, and takes precedence in dropSubsumedConjectures.
+    ASSERT_TRUE(gl::conjectureSubsumes(untypedShape, row5Shape, typingFacts));
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedConjectures(
+        { row5Typed, row5Untyped, constOne }, {}, configurations, kFtaCommutative, dropped, typingFacts);
+    ASSERT_EQ(kept, std::vector<std::string>{ row5Untyped });
+    ASSERT_EQ(dropped.size(), static_cast<std::size_t>(2));
+
+    // Transitivity chain S < R < T with non-anchor set variable in S:
+    // S: a in X, fXY(f, X, N) => inSequence(N, a, f)
+    // R: a in N, fXY(f, N, N) => inSequence(N, a, f)
+    // T: fXY(f, N, N) => inSequence(N, 1, f)
+    const std::string chainS = kFtaChain
+        + "(>[9,10](in[9,10])(>[11](fXY[11,10,1])(inSequence[1,9,11]))))";
+    const std::string chainR = kFtaChain
+        + "(>[9](in[9,1])(>[10](fXY[10,1,1])(inSequence[1,9,10]))))";
+    const std::string chainT = kFtaChain
+        + "(>[9](fXY[9,1,1])(inSequence[1,6,9])))";
+    const gl::AtomChainConjecture shapeS = atomChain(configurations, chainS, kFtaCommutative);
+    const gl::AtomChainConjecture shapeR = atomChain(configurations, chainR, kFtaCommutative);
+    const gl::AtomChainConjecture shapeT = atomChain(configurations, chainT, kFtaCommutative);
+    ASSERT_TRUE(gl::conjectureSubsumes(shapeS, shapeR, typingFacts));
+    ASSERT_TRUE(gl::conjectureSubsumes(shapeR, shapeT, typingFacts));
+    ASSERT_TRUE(gl::conjectureSubsumes(shapeS, shapeT, typingFacts));
+    ASSERT_FALSE(gl::conjectureSubsumes(shapeR, shapeS, typingFacts));
+    ASSERT_FALSE(gl::conjectureSubsumes(shapeT, shapeR, typingFacts));
+    ASSERT_FALSE(gl::conjectureSubsumes(shapeT, shapeS, typingFacts));
+
+    // Order independence across multiple `in` premises: in[9,1] precedes in[9,10],
+    // while `9 -> 6` is bound only when in[9,10] matches in[6,9].
+    const std::string multiInFrom = kFtaChain
+        + "(>[9](in[9,1])(>[10](in[9,10])(>[](EnumerationSet1[2,10])(interval[1,4,2,2,10])))))";
+    const std::string multiInTo = kFtaChain
+        + "(>[9](in[6,9])(>[](EnumerationSet1[2,9])(interval[1,4,2,2,9]))))";
+    ASSERT_TRUE(gl::conjectureSubsumes(
+        atomChain(configurations, multiInFrom, kFtaCommutative),
+        atomChain(configurations, multiInTo, kFtaCommutative),
+        typingFacts));
+}
+
+// dropSubsumedConjectures uses pairwise bucketed dominance so typed general
+// rows drop constant instances and strictly weaker typed variants drop in
+// every input list order; supplied instances stay.
+TEST(compressor, drop_subsumed_conjectures_drops_constant_instances_of_typed_general_row) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const std::string row5Typed = kFtaChain
+        + "(>[9](in[9,1])(>[10](EnumerationRelationSet1[2,9,10])(sequence[1,4,2,2,10]))))";
+    const std::string constOne = kFtaChain
+        + "(>[9](EnumerationRelationSet1[2,6,9])(sequence[1,4,2,2,9])))";
+    const std::string constTwo = kFtaChain
+        + "(>[9](EnumerationRelationSet1[2,7,9])(sequence[1,4,2,2,9])))";
+    const std::unordered_set<std::string> typingFacts = { "(in[2,1])", "(in[6,1])", "(in[7,1])" };
+
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedConjectures(
+        { constOne, constTwo, row5Typed }, {}, configurations, kFtaCommutative, dropped, typingFacts);
+    ASSERT_EQ(kept, std::vector<std::string>{ row5Typed });
+    ASSERT_EQ(dropped.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(dropped[0].conjecture, constOne);
+    ASSERT_EQ(dropped[0].reason, "subsumed " + row5Typed);
+    ASSERT_EQ(dropped[1].conjecture, constTwo);
+    ASSERT_EQ(dropped[1].reason, "subsumed " + row5Typed);
+
+    std::vector<gl::RedundantConjecture> suppliedDropped;
+    const std::vector<std::string> suppliedKept = gl::dropSubsumedConjectures(
+        { constOne, row5Typed }, { constOne }, configurations, kFtaCommutative, suppliedDropped, typingFacts);
+    ASSERT_EQ(suppliedKept, (std::vector<std::string>{ constOne, row5Typed }));
+    ASSERT_TRUE(suppliedDropped.empty());
+
+    // Counterexample A (D-988) + transitivity S < R < T in both forward and reversed orders:
+    // nonTypingCount(S)=2 vs nonTypingCount(R)=1 must still keep S and drop R and T citing S.
+    const std::string chainS = kFtaChain
+        + "(>[9,10](in[9,10])(>[11](fXY[11,10,1])(inSequence[1,9,11]))))";
+    const std::string chainR = kFtaChain
+        + "(>[9](in[9,1])(>[10](fXY[10,1,1])(inSequence[1,9,10]))))";
+    const std::string chainT = kFtaChain
+        + "(>[9](fXY[9,1,1])(inSequence[1,6,9])))";
+    for (const auto& input : {
+             std::vector<std::string>{ chainS, chainR, chainT },
+             std::vector<std::string>{ chainT, chainR, chainS } }) {
+        std::vector<gl::RedundantConjecture> transDropped;
+        const std::vector<std::string> transKept = gl::dropSubsumedConjectures(
+            input, {}, configurations, kFtaCommutative, transDropped, typingFacts);
+        ASSERT_EQ(transKept, std::vector<std::string>{ chainS });
+        ASSERT_EQ(transDropped.size(), static_cast<std::size_t>(2));
+        for (const auto& d : transDropped) {
+            ASSERT_EQ(d.reason, "subsumed " + chainS);
+        }
+    }
+
+    // Counterexample B (D-766): fewer-premise general row S_int drops extra-typing rows
+    // R_int_N and R_int_M even when R has more variables via a typing premise, in both orders.
+    const std::string sInt = kFtaChain
+        + "(>[9](EnumerationSet1[2,9])(interval[1,4,2,2,9])))";
+    const std::string rIntN = kFtaChain
+        + "(>[9](in[9,1])(>[10](EnumerationSet1[2,10])(interval[1,4,2,2,10]))))";
+    const std::string rIntM = kFtaChain
+        + "(>[9,10](in[10,9])(>[](EnumerationSet1[2,9])(interval[1,4,2,2,9]))))";
+    for (const std::string& weaker : { rIntN, rIntM }) {
+        for (const auto& input : {
+                 std::vector<std::string>{ sInt, weaker },
+                 std::vector<std::string>{ weaker, sInt } }) {
+            std::vector<gl::RedundantConjecture> fewerDropped;
+            const std::vector<std::string> fewerKept = gl::dropSubsumedConjectures(
+                input, {}, configurations, kFtaCommutative, fewerDropped, typingFacts);
+            ASSERT_EQ(fewerKept, std::vector<std::string>{ sInt });
+            ASSERT_EQ(fewerDropped.size(), static_cast<std::size_t>(1));
+            ASSERT_EQ(fewerDropped[0].conjecture, weaker);
+            ASSERT_EQ(fewerDropped[0].reason, "subsumed " + sInt);
+        }
+    }
+}
+
+// Above the parallel pair threshold (256 pairs), pre-parsed, bitmask-filtered,
+// parallel dropSubsumedConjectures matches a sequential pairwise reference
+// calling conjectureSubsumes and conjectureSymmetricEquivalent directly,
+// covering asymmetric subsumption, typing discharge, supplied rows, bitmask
+// mismatches, and commutative-twin symmetric equivalence.
+TEST(compressor, drop_subsumed_conjectures_parallel_matches_pairwise_reference) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const std::unordered_set<std::string> typingFacts = { "(in[2,1])", "(in[6,1])", "(in[7,1])" };
+    const std::vector<std::string> conjectures = {
+        kFtaChain + "(>[9,10](in[9,10])(>[11](fXY[11,10,1])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9](in[9,1])(>[10](fXY[10,1,1])(inSequence[1,9,10]))))",
+        kFtaChain + "(>[9](fXY[9,1,1])(inSequence[1,6,9])))",
+        kFtaChain + "(>[9](fXY[9,1,1])(inSequence[1,7,9])))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](in[9,1])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[10,9,11,4])(>[](in[10,1])(inSequence[1,10,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](in[10,1])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(inSequence[1,9,11])))",
+        kFtaChain + "(>[9,10,11](in3[10,9,11,4])(inSequence[1,10,11])))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](in2[9,10,3])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](in2[10,9,3])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,9,10])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](strictOrder[1,4,9,10])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](EnumerationSet1[2,9])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](EnumerationSet1[2,10])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](sequence[1,4,2,9,11])(inSequence[1,9,11]))))",
+        kFtaChain + "(>[9,10,11,12](appendToSequence[9,10,11,12])(inSequence[1,9,12])))",
+        kFtaChain + "(>[9,10,11,12](appendToSequence[9,10,11,12])(>[](in[9,1])(inSequence[1,9,12]))))",
+        kFtaChain + "(>[9,10](in[9,1])(>[](in2[9,10,3])(inSequence[1,9,10]))))",
+        kFtaChain + "(>[9,10](in2[9,10,3])(inSequence[1,9,10])))",
+        kFtaChain + "(>[9,10](in2[9,10,3])(>[](preorder[1,4,9,10])(inSequence[1,9,10]))))",
+        kFtaChain + "(>[9,10](in2[9,10,3])(>[](strictOrder[1,4,9,10])(inSequence[1,9,10]))))",
+    };
+    ASSERT_TRUE(conjectures.size() * (conjectures.size() - 1) >= static_cast<std::size_t>(256));
+    const std::unordered_set<std::string> supplied = { conjectures[2] };
+
+    const std::size_t m = conjectures.size();
+    std::vector<gl::AtomChainConjecture> shapes(m);
+    for (std::size_t i = 0; i < m; ++i) shapes[i] = atomChain(configurations, conjectures[i], kFtaCommutative);
+    std::vector<std::vector<char>> sub(m, std::vector<char>(m, 0));
+    for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t j = 0; j < m; ++j) {
+            if (i != j && (gl::conjectureSubsumes(shapes[i], shapes[j], typingFacts)
+                           || gl::conjectureSymmetricEquivalent(shapes[i], shapes[j]))) {
+                sub[i][j] = 1;
+            }
+        }
+    }
+    const auto prefers = [&](std::size_t a, std::size_t b) {
+        if (shapes[a].premises.size() != shapes[b].premises.size())
+            return shapes[a].premises.size() < shapes[b].premises.size();
+        const bool sa = supplied.count(conjectures[a]) != 0;
+        const bool sb = supplied.count(conjectures[b]) != 0;
+        if (sa != sb) return sa;
+        if (shapes[a].variables.size() != shapes[b].variables.size())
+            return shapes[a].variables.size() > shapes[b].variables.size();
+        return a < b;
+    };
+    const auto dominates = [&](std::size_t a, std::size_t b) {
+        return sub[a][b] != 0 && (sub[b][a] == 0 || prefers(a, b));
+    };
+    std::vector<int> state(m, 0);
+    std::vector<std::size_t> refSubsumer(m, m);
+    for (std::size_t i = 0; i < m; ++i) if (supplied.count(conjectures[i]) != 0) state[i] = 1;
+    while (true) {
+        bool anyUndecided = false, anyNewlyKept = false;
+        for (std::size_t i = 0; i < m; ++i) {
+            if (state[i] != 0) continue;
+            anyUndecided = true;
+            bool hasLive = false;
+            for (std::size_t j = 0; j < m; ++j) {
+                if (j != i && state[j] != 2 && dominates(j, i)) { hasLive = true; break; }
+            }
+            if (!hasLive) { state[i] = 1; anyNewlyKept = true; }
+        }
+        if (!anyUndecided) break;
+        bool anyDropped = false;
+        for (std::size_t i = 0; i < m; ++i) {
+            if (state[i] != 0) continue;
+            for (std::size_t j = 0; j < m; ++j) {
+                if (state[j] == 1 && dominates(j, i)) {
+                    state[i] = 2;
+                    refSubsumer[i] = j;
+                    anyDropped = true;
+                    break;
+                }
+            }
+        }
+        if (!anyNewlyKept && !anyDropped) {
+            std::size_t best = m;
+            for (std::size_t i = 0; i < m; ++i)
+                if (state[i] == 0 && (best == m || prefers(i, best))) best = i;
+            state[best] = 1;
+        }
+    }
+    std::vector<std::string> refKept;
+    std::vector<gl::RedundantConjecture> refDropped;
+    for (std::size_t i = 0; i < m; ++i) {
+        if (refSubsumer[i] == m) refKept.push_back(conjectures[i]);
+        else refDropped.push_back({ conjectures[i], "subsumed " + conjectures[refSubsumer[i]] });
+    }
+    ASSERT_TRUE(refDropped.size() >= static_cast<std::size_t>(5));
+
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedConjectures(
+        conjectures, supplied, configurations, kFtaCommutative, dropped, typingFacts);
+    ASSERT_EQ(kept, refKept);
+    ASSERT_EQ(dropped.size(), refDropped.size());
+    for (std::size_t i = 0; i < refDropped.size(); ++i) {
+        ASSERT_EQ(dropped[i].conjecture, refDropped[i].conjecture);
+        ASSERT_EQ(dropped[i].reason, refDropped[i].reason);
+    }
+}
+
+// The builder of a reduced conjecture: the anchor, the other premises in
+// their order and the conclusion, every name bound at its first occurrence,
+// as the batch's conjectures are written.
+TEST(compressor, conjecture_without_premise_writes_the_chain_without_one_premise) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    // a + b = c, s(a) = c, a <= b => a <= c
+    const std::string row = kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](in2[9,11,3])"
+        "(>[](preorder[1,4,9,10])(preorder[1,4,9,11])))))";
+    const gl::AtomChainConjecture shape = atomChain(configurations, row, {});
+    ASSERT_EQ(gl::conjectureWithoutPremise(shape, 0),
+        kFtaChain + "(>[9,11](in2[9,11,3])(>[10](preorder[1,4,9,10])(preorder[1,4,9,11]))))");
+    ASSERT_EQ(gl::conjectureWithoutPremise(shape, 1),
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,9,10])(preorder[1,4,9,11]))))");
+    ASSERT_EQ(gl::conjectureWithoutPremise(shape, 2),
+        kFtaChain + "(>[9,10,11](in3[9,10,11,4])(>[](in2[9,11,3])(preorder[1,4,9,11]))))");
+
+    // Negative coverage, run by hand: a premise the chain does not have, and
+    // a removal that leaves a variable of the conclusion unbound, assert.
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_UNNEEDED_PREMISE");
+    if (invalid && *invalid == "premise")
+        (void)gl::conjectureWithoutPremise(shape, 3);
+    if (invalid && *invalid == "unbound")
+        (void)gl::conjectureWithoutPremise(atomChain(configurations, kGeneralBound, {}), 0);
+}
+
+TEST(compressor, anchor_domain_set_returns_unique_power_set_slot) {
+    gl::tests::ProverFixture fta(std::string("FTA"));
+    ASSERT_EQ(gl::anchorDomainSet("(AnchorFTA[1,2,3,4,5,6,7,8])",
+        fta.definitionRegistry().configurations()), std::string("1"));
+    gl::tests::ProverFixture peano(std::string("Peano"));
+    ASSERT_EQ(gl::anchorDomainSet("(AnchorPeano[1,2,3,4,5,6])",
+        peano.definitionRegistry().configurations()), std::string("1"));
+
+    // Synthetic anchors with zero and two P(1) slots return empty string.
+    ce::CoreExpressionMap synthetic;
+    ce::CoreExpressionConfig noDomain;
+    noDomain.definitionSets["1"] = { "(1)", true };
+    noDomain.definitionSets["2"] = { "(1)", true };
+    synthetic["AnchorNone"] = noDomain;
+    ASSERT_EQ(gl::anchorDomainSet("(AnchorNone[1,2])", synthetic), std::string(""));
+
+    ce::CoreExpressionConfig twoDomains;
+    twoDomains.definitionSets["1"] = { "P(1)", true };
+    twoDomains.definitionSets["2"] = { "P(1)", true };
+    synthetic["AnchorTwo"] = twoDomains;
+    ASSERT_EQ(gl::anchorDomainSet("(AnchorTwo[1,2])", synthetic), std::string(""));
+
+    // Slot 0 must be the P(1) slot (matches ceParseJoinAtom's kAnchorFactNames[0] == "N").
+    ce::CoreExpressionConfig slotOne;
+    slotOne.definitionSets["1"] = { "(1)", true };
+    slotOne.definitionSets["2"] = { "P(1)", true };
+    synthetic["AnchorSlotOne"] = slotOne;
+    ASSERT_EQ(gl::anchorDomainSet("(AnchorSlotOne[1,2])", synthetic), std::string(""));
+
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_ANCHOR_DOMAIN_SET");
+    if (invalid && *invalid == "non_anchor")
+        (void)gl::anchorDomainSet("(prime[1])", synthetic);
+    if (invalid && *invalid == "unconfigured")
+        (void)gl::anchorDomainSet("(AnchorMissing[1])", synthetic);
+}
+
+TEST(compressor, conjecture_with_domain_replacement_appends_typing_atoms) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    // a * b = c, !(d | c), prime(d) => 1 <= b
+    const std::string row = kFtaChain + "(>[9,10,11](in3[9,10,11,5])(>[12]!(preorder[1,5,12,11])"
+        "(>[](prime[1,4,5,6,7,12])(preorder[1,4,6,10])))))";
+    const gl::AtomChainConjecture shape = atomChain(configurations, row, {});
+    ASSERT_EQ(gl::conjectureWithDomainReplacement(shape, 2, { "(in[12,1])" }),
+        kFtaChain + "(>[9,10,11](in3[9,10,11,5])(>[12]!(preorder[1,5,12,11])"
+        "(>[](in[12,1])(preorder[1,4,6,10])))))");
+
+    // Replacing a premise that binds a head variable preserves binding order.
+    const std::string setRow = kFtaChain + "(>[9](hasMinimum[1,4,9])(subset[9,1])))";
+    const gl::AtomChainConjecture setShape = atomChain(configurations, setRow, {});
+    const std::string withTwo = gl::conjectureWithDomainReplacement(
+        shape, 0, { "(in[10,1])", "(in[11,1])" });
+    ASSERT_EQ(withTwo,
+        kFtaChain + "(>[12,11]!(preorder[1,5,12,11])(>[](prime[1,4,5,6,7,12])"
+        "(>[10](in[10,1])(>[](in[11,1])(preorder[1,4,6,10]))))))");
+
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_DOMAIN_REPLACEMENT");
+    if (invalid && *invalid == "empty")
+        (void)gl::conjectureWithDomainReplacement(shape, 2, {});
+    if (invalid && *invalid == "tautology")
+        (void)gl::conjectureWithDomainReplacement(setShape, 0, { "(subset[9,1])" });
+    if (invalid && *invalid == "unbound")
+        (void)gl::conjectureWithDomainReplacement(shape, 0, { "(in[9,1])" });
+}
+
+TEST(compressor, fact_file_domain_coverage_checks_every_file_and_non_domain_witnesses) {
+    const gl::FactFileDomainCoverage empty = gl::factFileDomainCoverage({});
+    ASSERT_FALSE(empty.everyFileHasIn);
+    ASSERT_FALSE(empty.everyFileHasSubset);
+    ASSERT_FALSE(empty.anyFileHasNonDomainIn);
+    ASSERT_FALSE(empty.anyFileHasNonDomainSubset);
+
+    const std::vector<std::string> completeNoNeg = {
+        "(in[i0,N])", "(in[i0,set_0])", "!(in[i0,set_empty])",
+        "(subset[set_0,N])", "(subset[set_0,set_1])", "!(subset[set_0,set_1])"
+    };
+    const gl::FactFileDomainCoverage noNegCov = gl::factFileDomainCoverage({ completeNoNeg });
+    ASSERT_TRUE(noNegCov.everyFileHasIn);
+    ASSERT_TRUE(noNegCov.everyFileHasSubset);
+    ASSERT_FALSE(noNegCov.anyFileHasNonDomainIn);
+    ASSERT_FALSE(noNegCov.anyFileHasNonDomainSubset);
+
+    const std::vector<std::string> withNegWitnesses = {
+        "(in[i0,N])", "!(in[nm1,N])", "(subset[set_0,N])", "!(subset[set_nm1,N])"
+    };
+    const gl::FactFileDomainCoverage negCov =
+        gl::factFileDomainCoverage({ completeNoNeg, withNegWitnesses });
+    ASSERT_TRUE(negCov.everyFileHasIn);
+    ASSERT_TRUE(negCov.everyFileHasSubset);
+    ASSERT_TRUE(negCov.anyFileHasNonDomainIn);
+    ASSERT_TRUE(negCov.anyFileHasNonDomainSubset);
+
+    // Partial multi-file: file 2 lacks positive (in[*,N]) while carrying !(in[nm1,N])
+    // and non-N (in[i0,set_0]), so everyFileHasIn is false while anyFileHasNonDomainIn is true.
+    const std::vector<std::string> missingInN = {
+        "(in[i0,set_0])", "!(in[nm1,N])", "(subset[set_1,N])"
+    };
+    const gl::FactFileDomainCoverage partialCov =
+        gl::factFileDomainCoverage({ completeNoNeg, missingInN });
+    ASSERT_FALSE(partialCov.everyFileHasIn);
+    ASSERT_TRUE(partialCov.everyFileHasSubset);
+    ASSERT_TRUE(partialCov.anyFileHasNonDomainIn);
+    ASSERT_FALSE(partialCov.anyFileHasNonDomainSubset);
+
+    const auto invalid = gl::tests::testEnvironment("GL_TEST_DOMAIN_COVERAGE");
+    if (invalid && *invalid == "bad_in_arity")
+        (void)gl::factFileDomainCoverage({ { "(in[i0])" } });
+    if (invalid && *invalid == "bad_subset_arity")
+        (void)gl::factFileDomainCoverage({ { "(subset[set_0])" } });
 }
 
 // The call site, pass 1 of the conjecture filter: a supplied conjecture
@@ -1985,4 +2747,1404 @@ TEST(compressor, mark_single_valued_slots_records_the_probed_functions) {
     }
     ASSERT_EQ(total, static_cast<std::size_t>(marked));
     ASSERT_FALSE(ea.configuration().compressor_mode);
+}
+
+TEST(compressor, indexed_reachability_matches_vector_constructor) {
+    const gl::ExpressionWithValidity premise("P", "main");
+    const gl::ExpressionWithValidity head("(goal)", "main");
+    const gl::ExpressionWithValidity settler("S", "main");
+    gl::CompressorNode node;
+    node.head = head;
+    node.premises.insert(premise);
+    node.settlers = { settler };
+    node.graph[head] = {
+        { premise, gl::ExpressionWithValidity("T2", "main") },
+        { gl::ExpressionWithValidity("T1", "other_scope"), gl::ExpressionWithValidity("T0", "main") }
+    };
+    node.graph[settler] = { { gl::ExpressionWithValidity("T1", "main") } };
+
+    const std::vector<std::string> theorems = { "Unused", "T2", "T0", "T1" };
+    std::unordered_map<std::string, std::size_t> theoremIndex;
+    for (std::size_t i = 0; i < theorems.size(); ++i) theoremIndex.emplace(theorems[i], i);
+
+    const gl::CompressorReachability vecBuilt(node, theorems);
+    const gl::CompressorReachability idxBuilt =
+        gl::CompressorReachability::fromTheoremIndex(node, theoremIndex);
+    ASSERT_EQ(idxBuilt.theoremSeeds(), vecBuilt.theoremSeeds());
+    ASSERT_EQ(idxBuilt.reachedTarget({}), vecBuilt.reachedTarget({}));
+    ASSERT_EQ(idxBuilt.reachedTarget({"T2"}), vecBuilt.reachedTarget({"T2"}));
+    ASSERT_EQ(idxBuilt.isDerivable({"T1", "T2"}), vecBuilt.isDerivable({"T1", "T2"}));
+}
+
+TEST(compressor, drop_subsumed_domain_special_shapes_prunes_redundant_domains_per_group) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+
+    const auto makeRemConj = [](const std::string& domA, const std::string& domD) {
+        return "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9]" + domA
+            + "(>[10]" + domD + "!(>[11](in[11,1])!(remainder[1,4,5,9,10,11])))))";
+    };
+    const std::vector<std::string> domainsA = {
+        "(in[9,1])", "(preorder[1,4,2,9])", "(preorder[1,4,6,9])", "(preorder[1,4,7,9])",
+        "(preorder[1,5,2,9])", "(preorder[1,5,6,9])", "(preorder[1,5,7,9])", "(prime[1,4,5,6,7,9])"
+    };
+    const std::vector<std::string> domainsD = {
+        "(preorder[1,4,6,10])", "(preorder[1,4,7,10])", "(prime[1,4,5,6,7,10])"
+    };
+
+    // Build all 24 surviving remainder special shapes plus an unrelated ordinary conjecture.
+    std::vector<std::string> pool;
+    for (const auto& da : domainsA) {
+        for (const auto& dd : domainsD) pool.push_back(makeRemConj(da, dd));
+    }
+    const std::string unrelated =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(=[9,9])))";
+    pool.push_back(unrelated);
+
+    // Build simple facts over i0..i5 matching FTA1 domain extensions:
+    // ext(in)=ext(0<=)=ext(1|)={i0..i5}; ext(1<=)={i1..i5}; ext(2<=)={i2..i5};
+    // ext(2|)={i0,i2,i4}; ext(0|)={i0}; ext(prime)={i2,i3,i5}.
+    std::vector<std::string> facts;
+    facts.push_back("(AnchorFTA[N,i0,s,+,*,i1,i2,id])");
+    for (int i = 0; i <= 5; ++i) {
+        const std::string xi = "i" + std::to_string(i);
+        facts.push_back("(in[" + xi + ",N])");
+        facts.push_back("(preorder[N,+,i0," + xi + "])");
+        if (i >= 1) facts.push_back("(preorder[N,+,i1," + xi + "])");
+        if (i >= 2) facts.push_back("(preorder[N,+,i2," + xi + "])");
+        if (i == 0) facts.push_back("(preorder[N,*,i0," + xi + "])");
+        facts.push_back("(preorder[N,*,i1," + xi + "])");
+        if (i % 2 == 0) facts.push_back("(preorder[N,*,i2," + xi + "])");
+        if (i == 2 || i == 3 || i == 5) facts.push_back("(prime[N,+,*,i1,i2," + xi + "])");
+    }
+
+    // 1. All 24 remainder shapes reduce to 1 maximal survivor (exact Row 3), plus unrelated.
+    const std::string row3 = makeRemConj("(in[9,1])", "(preorder[1,4,6,10])");
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedDomainSpecialShapes(
+        pool, { facts }, {}, {}, configurations, dropped);
+    ASSERT_TRUE((kept == std::vector<std::string>{ row3, unrelated }));
+    ASSERT_EQ(dropped.size(), static_cast<std::size_t>(23));
+    for (const auto& d : dropped) {
+        ASSERT_EQ(d.reason, std::string("domain-subsumed " + row3));
+    }
+
+    // 2. Empty factFiles is a no-op.
+    std::vector<gl::RedundantConjecture> noFactsDropped;
+    ASSERT_TRUE((gl::dropSubsumedDomainSpecialShapes(pool, {}, {}, {}, configurations, noFactsDropped) == pool));
+    ASSERT_TRUE(noFactsDropped.empty());
+
+    // 3. Multi-file fact tables: neither survives domination if inclusions disagree across files.
+    const std::string cLe2 = makeRemConj("(in[9,1])", "(preorder[1,4,7,10])");
+    const std::string cPrime = makeRemConj("(in[9,1])", "(prime[1,4,5,6,7,10])");
+    const std::vector<std::string> file2 = {
+        "(in[i0,N])", "(in[i1,N])",
+        "(prime[N,+,*,i1,i2,i1])" // prime has i1 in file2, while 2<= has nothing in file2
+    };
+    std::vector<gl::RedundantConjecture> multiDropped;
+    ASSERT_TRUE((gl::dropSubsumedDomainSpecialShapes(
+        { cLe2, cPrime }, { facts, file2 }, {}, {}, configurations, multiDropped)
+        == std::vector<std::string>{ cLe2, cPrime }));
+    ASSERT_TRUE(multiDropped.empty());
+
+    // 4. Disjoint groups (different fixed op slots: +,*,+ vs +,*,- represented by slot swaps) never subsume.
+    const std::string otherFixed =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,5,6,9])"
+        "(>[10](prime[1,4,5,6,7,10])!(>[11](in[11,1])!(remainder[1,5,4,9,10,11])))))";
+    std::vector<gl::RedundantConjecture> groupDropped;
+    ASSERT_TRUE((gl::dropSubsumedDomainSpecialShapes(
+        { row3, otherFixed }, { facts }, {}, {}, configurations, groupDropped)
+        == std::vector<std::string>{ row3, otherFixed }));
+    ASSERT_TRUE(groupDropped.empty());
+
+    // 5. Spared dominated row stays and still subsumes an even smaller non-spared row.
+    const std::string cLe1_Le2 = makeRemConj("(preorder[1,4,6,9])", "(preorder[1,4,7,10])");
+    const std::string cLe2_Prime = makeRemConj("(preorder[1,4,7,9])", "(prime[1,4,5,6,7,10])");
+    std::vector<gl::RedundantConjecture> sparedDropped;
+    const std::vector<std::string> sparedKept = gl::dropSubsumedDomainSpecialShapes(
+        { row3, cLe1_Le2, cLe2_Prime }, { facts }, {}, { cLe1_Le2 }, configurations, sparedDropped);
+    ASSERT_TRUE((sparedKept == std::vector<std::string>{ row3, cLe1_Le2 }));
+    ASSERT_EQ(sparedDropped.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(sparedDropped[0].conjecture, cLe2_Prime);
+
+    // 6. Held-out (unjudged) candidates are neither dropped nor allowed to subsume others.
+    const std::string falseWide = makeRemConj("(in[9,1])", "(in[10,1])");
+    std::vector<gl::RedundantConjecture> heldOutDropped;
+    const std::vector<std::string> heldOutKept = gl::dropSubsumedDomainSpecialShapes(
+        { falseWide, row3, cLe2_Prime }, { facts }, { falseWide }, {}, configurations, heldOutDropped);
+    ASSERT_TRUE((heldOutKept == std::vector<std::string>{ falseWide, row3 }));
+    ASSERT_EQ(heldOutDropped.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(heldOutDropped[0].conjecture, cLe2_Prime);
+    ASSERT_EQ(heldOutDropped[0].reason, std::string("domain-subsumed " + row3));
+
+    std::vector<gl::RedundantConjecture> bothHeldOutDropped;
+    ASSERT_TRUE((gl::dropSubsumedDomainSpecialShapes(
+        { row3, cLe2_Prime }, { facts }, { row3, cLe2_Prime }, {}, configurations, bothHeldOutDropped)
+        == std::vector<std::string>{ row3, cLe2_Prime }));
+    ASSERT_TRUE(bothHeldOutDropped.empty());
+}
+
+TEST(compressor, extract_symmetric_predicate_rules_and_twins) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+
+    const std::string coprimeSym = kFta
+        + "(>[9,10](coprime[1,4,5,6,9,10])(coprime[1,4,5,6,10,9])))";
+    const std::string bez1Sym = kFta
+        + "(>[9,10](bez1[1,4,5,6,9,10])(bez1[1,4,5,6,10,9])))";
+    // Non-rules rejected: extra premise, swapped anchor slot, free extra variable, negated polarity, other anchor.
+    const std::string extraPremise = kFta
+        + "(>[9,10](in[9,1])(>[](coprime[1,4,5,6,9,10])(coprime[1,4,5,6,10,9]))))";
+    const std::string swappedAnchorSlot = kFta
+        + "(>[9](coprime[1,4,5,6,2,9])(coprime[1,4,5,6,9,2])))";
+    const std::string freeNonAnchorSlot = kFta
+        + "(>[9,10,11](coprime[1,4,5,11,9,10])(coprime[1,4,5,11,10,9])))";
+    const std::string negatedPolarity = kFta
+        + "(>[9,10]!(coprime[1,4,5,6,9,10])!(coprime[1,4,5,6,10,9])))";
+    const std::string gaussAnchor = "(>[1,2,3,4,5,6](AnchorGauss[1,2,3,4,5,6])"
+        "(>[7,8](coprime[1,4,5,6,7,8])(coprime[1,4,5,6,8,7])))";
+
+    const std::vector<gl::SymmetricPredicateRule> rules = gl::extractSymmetricPredicateRules(
+        { coprimeSym, coprimeSym, bez1Sym, extraPremise, swappedAnchorSlot, freeNonAnchorSlot,
+          negatedPolarity, gaussAnchor },
+        anchor, configurations);
+    ASSERT_EQ(rules.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(rules[0].predName, std::string("coprime"));
+    ASSERT_EQ(rules[0].anchorName, std::string("AnchorFTA"));
+    ASSERT_EQ(rules[0].anchorArity, 8);
+    ASSERT_EQ(rules[0].arity, 6);
+    ASSERT_EQ(rules[0].slotA, 4);
+    ASSERT_EQ(rules[0].slotB, 5);
+    ASSERT_EQ(rules[0].anchorSlotPositions.size(), static_cast<std::size_t>(4));
+    ASSERT_EQ(rules[1].predName, std::string("bez1"));
+
+    // Positive & negated twin generation preserves leading '!'.
+    const std::string cNeg = kFta
+        + "(>[9,10](coprime[1,4,5,6,9,10])!(bez1[1,4,5,6,9,10])))";
+    gl::AtomChainConjecture shape;
+    ASSERT_TRUE(gl::readAtomChainConjecture(cNeg, configurations, {}, shape, rules));
+    ASSERT_TRUE((shape.premiseTwins == std::vector<std::string>{ "(coprime[1,4,5,6,10,9])" }));
+    ASSERT_EQ(shape.headTwin, std::string("!(bez1[1,4,5,6,10,9])"));
+
+    // Symmetry rule extracted for AnchorFTA must NOT apply to a different anchor (AnchorGauss).
+    const std::string cGauss =
+        "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])"
+        "(>[9,10](coprime[1,4,5,6,9,10])(coprime[1,4,5,6,10,9])))";
+    gl::AtomChainConjecture gaussShape;
+    ASSERT_TRUE(gl::readAtomChainConjecture(cGauss, configurations, {}, gaussShape, rules));
+    ASSERT_TRUE((gaussShape.premiseTwins == std::vector<std::string>{ "" }));
+    ASSERT_TRUE(gaussShape.headTwin.empty());
+
+    // Equal arguments at swapped slots produce empty twin; wrong anchor constant prevents match.
+    const std::string cSelfAndWrongSlot = kFta
+        + "(>[9](coprime[1,4,5,6,9,9])(coprime[1,4,5,7,9,6])))";
+    gl::AtomChainConjecture shape2;
+    ASSERT_TRUE(gl::readAtomChainConjecture(cSelfAndWrongSlot, configurations, {}, shape2, rules));
+    ASSERT_TRUE((shape2.premiseTwins == std::vector<std::string>{ "" }));
+    ASSERT_TRUE(shape2.headTwin.empty());
+}
+
+TEST(compressor, conjecture_symmetric_equivalent_and_drop_subsumed) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+    const std::vector<int16_t> kComm = { 4, 5 };
+
+    const std::string coprimeSym = kFta
+        + "(>[9,10](coprime[1,4,5,6,9,10])(coprime[1,4,5,6,10,9])))";
+    const std::string bez1Sym = kFta
+        + "(>[9,10](bez1[1,4,5,6,9,10])(bez1[1,4,5,6,10,9])))";
+    const std::vector<gl::SymmetricPredicateRule> rules = gl::extractSymmetricPredicateRules(
+        { coprimeSym, bez1Sym }, anchor, configurations);
+
+    // Same conjecture under swapped coprime/bez1 + variable renaming (9<->10).
+    const std::string c1 = kFta
+        + "(>[9,10](coprime[1,4,5,6,9,10])(>[](in[9,1])(bez1[1,4,5,6,9,10]))))";
+    const std::string c2 = kFta
+        + "(>[9,10](in[10,1])(>[](coprime[1,4,5,6,9,10])(bez1[1,4,5,6,10,9]))))";
+    // Constant-instantiated variant (uses anchor constant 6 instead of variable): NOT symmetric-equivalent.
+    const std::string cConst = kFta
+        + "(>[9](coprime[1,4,5,6,9,6])(>[](in[9,1])(bez1[1,4,5,6,9,6]))))";
+    // Duplicate vs distinct premises must require bijection (cannot collapse two onto one).
+    const std::string cDupA = kFta
+        + "(>[9,10](coprime[1,4,5,6,9,10])(>[](in[9,1])(preorder[1,4,9,10]))))";
+    const std::string cDupB = kFta
+        + "(>[9,10](coprime[1,4,5,6,9,10])(>[](coprime[1,4,5,6,10,9])(preorder[1,4,9,10]))))";
+    // Weakened with an extra premise, still subsumed modulo symmetric twin.
+    const std::string cWeak = kFta
+        + "(>[9,10](coprime[1,4,5,6,10,9])(>[](in[9,1])(>[](in[10,1])(bez1[1,4,5,6,10,9])))))";
+
+    gl::AtomChainConjecture s1, s2, sConst, sDupA, sDupB;
+    ASSERT_TRUE(gl::readAtomChainConjecture(c1, configurations, kComm, s1, rules));
+    ASSERT_TRUE(gl::readAtomChainConjecture(c2, configurations, kComm, s2, rules));
+    ASSERT_TRUE(gl::readAtomChainConjecture(cConst, configurations, kComm, sConst, rules));
+    ASSERT_TRUE(gl::readAtomChainConjecture(cDupA, configurations, kComm, sDupA, rules));
+    ASSERT_TRUE(gl::readAtomChainConjecture(cDupB, configurations, kComm, sDupB, rules));
+
+    ASSERT_TRUE(gl::conjectureSymmetricEquivalent(s1, s2));
+    ASSERT_TRUE(gl::conjectureSymmetricEquivalent(s2, s1));
+    ASSERT_FALSE(gl::conjectureSymmetricEquivalent(s1, sConst));
+    ASSERT_FALSE(gl::conjectureSymmetricEquivalent(sConst, s1));
+    ASSERT_FALSE(gl::conjectureSymmetricEquivalent(sDupA, sDupB));
+
+    // Without rules, c2 survives alongside c1. With rules, c2 and cWeak drop citing c1,
+    // and cConst also drops (since subsumption checks constant instance too).
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedConjectures(
+        { c1, c2, cWeak, cConst }, {}, configurations, kComm, dropped, {}, rules);
+    ASSERT_TRUE((kept == std::vector<std::string>{ c1 }));
+    ASSERT_EQ(dropped.size(), static_cast<std::size_t>(3));
+    for (const gl::RedundantConjecture& row : dropped)
+        ASSERT_EQ(row.reason, std::string("subsumed " + c1));
+
+    // When c2 is supplied/protected, c2 stays kept and dominates c1 regardless of list order.
+    std::vector<gl::RedundantConjecture> droppedSupplied;
+    const std::vector<std::string> keptSupplied = gl::dropSubsumedConjectures(
+        { c1, c2 }, { c2 }, configurations, kComm, droppedSupplied, {}, rules);
+    ASSERT_TRUE((keptSupplied == std::vector<std::string>{ c2 }));
+    ASSERT_EQ(droppedSupplied.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(droppedSupplied[0].conjecture, c1);
+    ASSERT_EQ(droppedSupplied[0].reason, std::string("subsumed " + c2));
+}
+
+TEST(compressor, drop_subsumed_domain_special_shapes_handles_multi_binder_existentials) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    auto configs = ea.definitionRegistry().configurations();
+    ce::CoreExpressionConfig opCfg;
+    opCfg.arity = 10;
+    opCfg.inputIndices = { 8 };
+    opCfg.outputIndices = { 9 };
+    configs["primeFactorSeq"] = opCfg;
+
+    const auto makePfsConj = [](const std::string& domN) {
+        return "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9]" + domN
+            + "!(>[10](in[10,1])(>[11](sequence[1,4,2,10,11])!(primeFactorSeq[1,2,3,4,5,6,7,10,11,9])))))";
+    };
+    const std::string cLe2 = makePfsConj("(preorder[1,4,7,9])");
+    const std::string cPrime = makePfsConj("(prime[1,4,5,6,7,9])");
+    // Same outer operator & input domain, different inner existential template.
+    const std::string cOtherWitnessDom =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](prime[1,4,5,6,7,9])"
+        "!(>[10](in[10,1])(>[11](preorder[1,4,10,11])!(primeFactorSeq[1,2,3,4,5,6,7,10,11,9])))))";
+
+    std::vector<std::string> facts;
+    facts.push_back("(AnchorFTA[N,i0,s,+,*,i1,i2,id])");
+    for (int i = 0; i <= 5; ++i) {
+        const std::string xi = "i" + std::to_string(i);
+        facts.push_back("(in[" + xi + ",N])");
+        if (i >= 2) facts.push_back("(preorder[N,+,i2," + xi + "])");
+        if (i == 2 || i == 3 || i == 5) facts.push_back("(prime[N,+,*,i1,i2," + xi + "])");
+    }
+
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedDomainSpecialShapes(
+        { cLe2, cPrime, cOtherWitnessDom }, { facts }, {}, {}, configs, dropped);
+    ASSERT_TRUE((kept == std::vector<std::string>{ cLe2, cOtherWitnessDom }));
+    ASSERT_EQ(dropped.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(dropped[0].conjecture, cPrime);
+    ASSERT_EQ(dropped[0].reason, std::string("domain-subsumed " + cLe2));
+}
+
+TEST(compressor, extract_definitional_implication_rules_extracts_strict_conjuncts) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto& entries = ea.definitionRegistry().entries();
+
+    const std::vector<gl::UnaryImplicationRule> rules =
+        gl::extractDefinitionalImplicationRules(configurations, entries);
+    const auto hasRule = [&rules](const std::string& premPred, bool concNeg,
+                                  const std::string& concPred) {
+        return std::any_of(rules.begin(), rules.end(), [&](const gl::UnaryImplicationRule& r) {
+            return r.anchorName.empty() && r.anchorArity == 0 && r.strict
+                && !r.premiseNegated && r.premisePred == premPred
+                && r.conclusionNegated == concNeg && r.conclusionPred == concPred;
+        });
+    };
+
+    ASSERT_TRUE(hasRule("prime", false, "preorder"));
+    ASSERT_TRUE(hasRule("strictOrder", false, "preorder"));
+    ASSERT_TRUE(hasRule("strictOrder", true, "="));
+    ASSERT_TRUE(hasRule("minimum", false, "in"));
+
+    for (const gl::UnaryImplicationRule& r : rules) {
+        ASSERT_TRUE(r.anchorName.empty());
+        ASSERT_EQ(r.anchorArity, 0);
+        ASSERT_TRUE(r.strict);
+        ASSERT_TRUE(r.premisePred.rfind("Anchor", 0) != 0);
+        ASSERT_NE(r.premisePred, std::string("="));
+        ASSERT_NE(r.premisePred, r.conclusionPred);
+        ASSERT_TRUE(r.conclusionPred.rfind("Anchor", 0) != 0);
+        ASSERT_TRUE(r.conclusionPred == "=" || configurations.count(r.conclusionPred) != 0);
+    }
+
+    // Synthetic check: single-conjunct, compound-only, and unbound-var conjuncts emit nothing.
+    ce::CoreExpressionMap synthConfigs;
+    ce::CoreExpressionConfig eqCfg;
+    eqCfg.arity = 2;
+    synthConfigs["="] = eqCfg;
+    ce::CoreExpressionConfig pCfg;
+    pCfg.arity = 2;
+    pCfg.signature = "(P[a,b])";
+    pCfg.definition = std::string("(Q[a,b])");
+    synthConfigs["P"] = pCfg;
+    ce::CoreExpressionConfig qCfg;
+    qCfg.arity = 2;
+    qCfg.signature = "(Q[a,b])";
+    synthConfigs["Q"] = qCfg;
+    ce::CoreExpressionConfig rCfg;
+    rCfg.arity = 2;
+    rCfg.signature = "(R[a,b])";
+    rCfg.definition = std::string("(&!(>[c](Q[a,c]))(Q[a,c]))");
+    synthConfigs["R"] = rCfg;
+    ce::CoreExpressionConfig opCfg;
+    opCfg.arity = 2;
+    opCfg.signature = "(Op[a,b])";
+    opCfg.definition = std::string("(&(Q[a,b])!(=[a,b]))");
+    opCfg.outputIndices = { 1 };
+    synthConfigs["Op"] = opCfg;
+    ce::CoreExpressionConfig andHelperCfg;
+    andHelperCfg.arity = 2;
+    andHelperCfg.signature = "(and99[a,b])";
+    andHelperCfg.definition = std::string("(&(Q[a,b])!(=[a,b]))");
+    synthConfigs["and99"] = andHelperCfg;
+    gl::CompiledExpressionMap synthEntries;
+    synthEntries["and99"] = gl::LogicalEntity(
+        "and", { "(Q[u_1,u_2])", "!(=[u_1,u_2])" }, "(and99[u_1,u_2])", 2);
+    ASSERT_TRUE(gl::extractDefinitionalImplicationRules(synthConfigs, synthEntries).empty());
+}
+
+TEST(compressor, extract_unary_implication_rules_handles_bridges_and_strictness) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+    const std::string bridge = kFta + "(AnchorGauss[1,2,3,4,5,6,7,8]))";
+
+    // Same-anchor rules: 2<=x => 1<=x (strict), a<b => !(b<=a) (non-strict),
+    // bez1 => coprime (non-strict).
+    const std::string twoLeImpliesOneLe = kFta
+        + "(>[9](preorder[1,4,7,9])(preorder[1,4,6,9])))";
+    const std::string ltImpliesNotGe = kFta
+        + "(>[9,10](strictOrder[1,4,9,10])!(preorder[1,4,10,9])))";
+    const std::string bezImpliesCoprime = kFta
+        + "(>[9,10](bez1[1,4,5,6,9,10])(coprime[1,2,3,5,9,10])))";
+    // Bridged AnchorGauss pure-relation rule mapped onto AnchorFTA.
+    const std::string gaussStrictLe =
+        "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])"
+        "(>[9,10](strictOrder[1,4,9,10])(preorder[1,4,9,10])))";
+    // Ambient-typed equivalence lemmas (bridge-only shape with in[v,N] premises).
+    const std::string notGeImpliesLt = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,9,10])(strictOrder[1,4,10,9])))))";
+    const std::string copImpliesBez = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[](coprime[1,2,3,5,9,10])(bez1[1,4,5,6,10,9])))))";
+    // Rejected: operation premises (in2), variable-dropping projection,
+    // disconnected ambient typing, duplicate atom, extra premise, unbound head var.
+    const std::string succImpliesNeZero = kFta
+        + "(>[9,10](in2[9,10,3])!(=[2,10])))";
+    const std::string gaussSuccLe =
+        "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])"
+        "(>[9,10](in2[9,10,3])(preorder[1,4,9,10])))";
+    const std::string strictDropVar = kFta
+        + "(>[9,10](strictOrder[1,4,9,10])!(=[2,10])))";
+    const std::string strayTyping = kFta
+        + "(>[9,11](in[11,1])(>[](preorder[1,4,7,9])(preorder[1,4,6,9])))";
+    const std::string strayTypingNew = kFta
+        + "(>[9,10,11](in[11,1])(>[](preorder[1,4,9,10])!(preorder[1,4,10,9])))";
+    const std::string identical = kFta + "(>[9](preorder[1,4,7,9])(preorder[1,4,7,9])))";
+    const std::string extraPrem = kFta
+        + "(>[9](in[9,1])(>[](preorder[1,4,7,9])(preorder[1,4,6,9]))))";
+    const std::string unboundHead = kFta
+        + "(>[9,10](preorder[1,4,7,9])(preorder[1,4,6,10])))";
+
+    const std::vector<std::string> theorems = {
+        bridge, twoLeImpliesOneLe, succImpliesNeZero, ltImpliesNotGe, bezImpliesCoprime,
+        gaussStrictLe, notGeImpliesLt, copImpliesBez, gaussSuccLe, strictDropVar,
+        strayTyping, strayTypingNew, identical, extraPrem, unboundHead
+    };
+
+    // Without factFiles, every extracted proved rule has strict == false.
+    const std::vector<gl::UnaryImplicationRule> noFactRules =
+        gl::extractUnaryImplicationRules(theorems, anchor, configurations);
+    ASSERT_EQ(noFactRules.size(), static_cast<std::size_t>(6));
+    for (const gl::UnaryImplicationRule& r : noFactRules) ASSERT_FALSE(r.strict);
+
+    // Build small fact file with ambient N typing plus explicit non-domain nm1 witness.
+    std::vector<std::string> facts;
+    facts.push_back("(AnchorFTA[N,i0,s,+,*,i1,i2,id])");
+    facts.push_back("!(in[nm1,N])");
+    facts.push_back("!(preorder[N,+,i0,nm1])");
+    facts.push_back("!(strictOrder[N,+,nm1,i0])");
+    for (int a = 0; a <= 3; ++a) {
+        const std::string xa = "i" + std::to_string(a);
+        facts.push_back("(in[" + xa + ",N])");
+        for (int b = 0; b <= 3; ++b) {
+            const std::string xb = "i" + std::to_string(b);
+            facts.push_back(b == a + 1 ? "(in2[" + xa + "," + xb + ",s])"
+                                       : "!(in2[" + xa + "," + xb + ",s])");
+            facts.push_back(a == b ? "(=[" + xa + "," + xb + "])" : "!(=[" + xa + "," + xb + "])");
+            facts.push_back(a <= b ? "(preorder[N,+," + xa + "," + xb + "])"
+                                   : "!(preorder[N,+," + xa + "," + xb + "])");
+            facts.push_back(a < b ? "(strictOrder[N,+," + xa + "," + xb + "])"
+                                  : "!(strictOrder[N,+," + xa + "," + xb + "])");
+            const bool cop = (a == 1 && b >= 1) || (b == 1 && a >= 1)
+                || (a == 2 && b == 3) || (a == 3 && b == 2);
+            facts.push_back(cop ? "(coprime[N,i0,s,*," + xa + "," + xb + "])"
+                                : "!(coprime[N,i0,s,*," + xa + "," + xb + "])");
+            facts.push_back(cop ? "(bez1[N,+,*,i1," + xa + "," + xb + "])"
+                                : "!(bez1[N,+,*,i1," + xa + "," + xb + "])");
+        }
+    }
+
+    ce::CoreExpressionMap configsWithHelpers = configurations;
+    ce::CoreExpressionConfig orHelperCfg;
+    orHelperCfg.arity = 2;
+    orHelperCfg.signature = "(or99[u_1,u_2])";
+    configsWithHelpers["or99"] = orHelperCfg;
+    ce::CoreExpressionConfig existHelperCfg;
+    existHelperCfg.arity = 2;
+    existHelperCfg.signature = "(existence99[u_1,u_2])";
+    configsWithHelpers["existence99"] = existHelperCfg;
+    const std::string inRunOr = kFta + "(>[9,10](in2[9,10,3])(or99[9,10])))";
+    const std::string inRunExist = kFta + "(>[9,10](in2[9,10,3])(existence99[9,10])))";
+    const std::vector<std::string> theoremsWithHelpers = {
+        bridge, twoLeImpliesOneLe, succImpliesNeZero, ltImpliesNotGe, bezImpliesCoprime,
+        gaussStrictLe, notGeImpliesLt, copImpliesBez, gaussSuccLe, strictDropVar,
+        strayTyping, strayTypingNew, identical, extraPrem, unboundHead, inRunOr, inRunExist
+    };
+
+    const std::vector<gl::UnaryImplicationRule> rules =
+        gl::extractUnaryImplicationRules(theoremsWithHelpers, anchor, configsWithHelpers, { facts });
+    ASSERT_EQ(rules.size(), static_cast<std::size_t>(6));
+    const auto findRule = [&rules](const std::string& prem, bool concNeg, const std::string& conc) {
+        return std::find_if(rules.begin(), rules.end(), [&](const gl::UnaryImplicationRule& r) {
+            return r.premisePred == prem && r.conclusionNegated == concNeg
+                && r.conclusionPred == conc;
+        });
+    };
+    const auto itTwoOne = findRule("preorder", false, "preorder");
+    ASSERT_TRUE(itTwoOne != rules.end() && itTwoOne->strict
+        && itTwoOne->domainAnchorSlot == 0 && itTwoOne->varDomainRequirements.empty());
+    const auto itGaussStrictLe = findRule("strictOrder", false, "preorder");
+    ASSERT_TRUE(itGaussStrictLe != rules.end() && itGaussStrictLe->strict
+        && itGaussStrictLe->domainAnchorSlot == 0 && itGaussStrictLe->varDomainRequirements.empty());
+    const auto itLtNotGe = findRule("strictOrder", true, "preorder");
+    ASSERT_TRUE(itLtNotGe != rules.end() && !itLtNotGe->strict
+        && itLtNotGe->domainAnchorSlot == 0 && itLtNotGe->varDomainRequirements.empty());
+    const auto itBezCop = findRule("bez1", false, "coprime");
+    ASSERT_TRUE(itBezCop != rules.end() && !itBezCop->strict
+        && itBezCop->domainAnchorSlot == 0 && itBezCop->varDomainRequirements.empty());
+    const auto itNotGeLt = findRule("preorder", false, "strictOrder");
+    ASSERT_TRUE(itNotGeLt != rules.end() && itNotGeLt->premiseNegated && !itNotGeLt->strict
+        && itNotGeLt->domainAnchorSlot == 1
+        && (itNotGeLt->varDomainRequirements
+            == std::vector<gl::AmbientDomainKind>{
+                gl::AmbientDomainKind::InDomain, gl::AmbientDomainKind::InDomain }));
+    const auto itCopBez = findRule("coprime", false, "bez1");
+    ASSERT_TRUE(itCopBez != rules.end() && !itCopBez->strict
+        && itCopBez->domainAnchorSlot == 1
+        && (itCopBez->varDomainRequirements
+            == std::vector<gl::AmbientDomainKind>{
+                gl::AmbientDomainKind::InDomain, gl::AmbientDomainKind::InDomain }));
+    for (const gl::UnaryImplicationRule& r : rules) {
+        ASSERT_NE(r.premisePred, std::string("in2"));
+        ASSERT_NE(r.conclusionPred, std::string("="));
+    }
+
+    // Typed-before-untyped coalescing replaces the typed duplicate with the untyped rule;
+    // incomparable per-variable requirement tuples remain distinct.
+    const std::string notGeImpliesLtUntyped = kFta
+        + "(>[9,10]!(preorder[1,4,9,10])(strictOrder[1,4,10,9])))";
+    const std::vector<gl::UnaryImplicationRule> coalesced =
+        gl::extractUnaryImplicationRules(
+            { notGeImpliesLt, notGeImpliesLtUntyped }, anchor, configurations);
+    ASSERT_EQ(coalesced.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(coalesced[0].domainAnchorSlot, 0);
+    ASSERT_TRUE(coalesced[0].varDomainRequirements.empty());
+
+    const std::string copTypedFirst = kFta
+        + "(>[9](in[9,1])(>[10](coprime[1,2,3,5,9,10])(bez1[1,4,5,6,10,9]))))";
+    const std::string copTypedSecond = kFta
+        + "(>[10](in[10,1])(>[9](coprime[1,2,3,5,9,10])(bez1[1,4,5,6,10,9]))))";
+    const std::vector<gl::UnaryImplicationRule> incomparable =
+        gl::extractUnaryImplicationRules(
+            { copTypedFirst, copTypedSecond }, anchor, configurations);
+    ASSERT_EQ(incomparable.size(), static_cast<std::size_t>(2));
+
+    // Heterogeneous fact files (skipDecided = false): file 0 lacks preorder rows
+    // while file 1 refutes the converse 1<=x => 2<=x, so strict must become true.
+    std::vector<std::string> factsNoPreorder = {
+        "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+        "(in[i0,N])",
+        "(in[i1,N])",
+        "(in[i2,N])"
+    };
+    const std::vector<gl::UnaryImplicationRule> heteroRules =
+        gl::extractUnaryImplicationRules(
+            { twoLeImpliesOneLe }, anchor, configurations, { factsNoPreorder, facts });
+    ASSERT_EQ(heteroRules.size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE(heteroRules[0].strict);
+}
+
+TEST(compressor, drop_subsumed_conjectures_implication_premise_and_proved_head) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto& entries = ea.definitionRegistry().entries();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+    const std::vector<int16_t> kComm = { 4, 5 };
+
+    std::vector<gl::UnaryImplicationRule> implRules =
+        gl::extractDefinitionalImplicationRules(configurations, entries);
+    // Add strict 2<=x => 1<=x, non-strict bez1 => coprime, non-strict a<b => !(b<=a).
+    const std::string twoLeOneLe = kFta + "(>[9](preorder[1,4,7,9])(preorder[1,4,6,9])))";
+    const std::string bezCoprime = kFta + "(>[9,10](bez1[1,4,5,6,9,10])(coprime[1,2,3,5,9,10])))";
+    const std::string ltNotGe = kFta + "(>[9,10](strictOrder[1,4,9,10])!(preorder[1,4,10,9])))";
+    const std::string copSym = kFta + "(>[9,10](coprime[1,2,3,5,9,10])(coprime[1,2,3,5,10,9])))";
+    const std::vector<gl::SymmetricPredicateRule> symRules =
+        gl::extractSymmetricPredicateRules({ copSym }, anchor, configurations);
+    for (gl::UnaryImplicationRule r :
+         gl::extractUnaryImplicationRules({ twoLeOneLe, bezCoprime, ltNotGe }, anchor, configurations)) {
+        if (r.premisePred == "preorder" && r.conclusionPred == "preorder") r.strict = true;
+        implRules.push_back(std::move(r));
+    }
+
+    // 1. Strict premise strengthening: prime => 2<= and transitive prime => 2<= => 1<=,
+    //    a<b => a<=b, and a<b => !(b=a) via =-swap.
+    const std::string cLe2 = kFta + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,7,9])(preorder[1,4,6,11]))))";
+    const std::string cPrime = kFta + "(>[9,10,11](in3[9,10,11,4])(>[](prime[1,4,5,6,7,9])(preorder[1,4,6,11]))))";
+    const std::string cLe1 = kFta + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,6,9])(preorder[1,4,6,11]))))";
+    const std::string cNeSwapped = kFta + "(>[9,10]!(=[10,9])!(=[2,9])))";
+    const std::string cLt = kFta + "(>[9,10](strictOrder[1,4,9,10])!(=[2,9])))";
+    // 2. minimum + divisorSet => prime MUST stay when in + divisorSet => prime is absent.
+    const std::string cMinDivPrime = kFta
+        + "(>[9,10,11](minimum[1,4,9,10])(>[](divisorSet[1,4,5,7,11,9])(prime[1,4,5,6,7,10]))))";
+    // 3. 2-premise conjunction a<=b, !(a=b) => H must NOT subsume 1-premise a<b => H
+    //    (use head !(1=b) so cNeSwapped's !(b=a) => !(0=a) does not subsume cTwoPremConj).
+    const std::string cTwoPremConj = kFta
+        + "(>[9,10](preorder[1,4,9,10])(>[]!(=[9,10])!(=[6,10]))))";
+    const std::string cOnePremLt = kFta
+        + "(>[9,10](strictOrder[1,4,9,10])!(=[6,10])))";
+
+    std::vector<gl::RedundantConjecture> dropped1;
+    const std::vector<std::string> kept1 = gl::dropSubsumedConjectures(
+        { cPrime, cLe2, cLe1, cNeSwapped, cLt, cMinDivPrime, cTwoPremConj, cOnePremLt },
+        {}, configurations, kComm, dropped1, {}, symRules, implRules, {});
+    const auto isKept = [](const std::vector<std::string>& v, const std::string& s) {
+        return std::find(v.begin(), v.end(), s) != v.end();
+    };
+    ASSERT_TRUE(isKept(kept1, cLe1));
+    ASSERT_FALSE(isKept(kept1, cLe2));
+    ASSERT_FALSE(isKept(kept1, cPrime));
+    ASSERT_TRUE(isKept(kept1, cNeSwapped));
+    ASSERT_FALSE(isKept(kept1, cLt));
+    ASSERT_TRUE(isKept(kept1, cMinDivPrime));
+    ASSERT_TRUE(isKept(kept1, cTwoPremConj));
+    ASSERT_TRUE(isKept(kept1, cOnePremLt));
+
+    // 4. Non-strict rule (bez1 => coprime) does NOT drop open R for unproved open S,
+    //    but DOES drop open R when S is in provedSubsumers (including symmetric twin).
+    const std::string cCopPrem = kFta
+        + "(>[9,10,11](in3[9,10,11,4])(>[](coprime[1,2,3,5,10,9])(preorder[1,4,6,11]))))";
+    const std::string cBezPrem = kFta
+        + "(>[9,10,11](in3[9,10,11,4])(>[](bez1[1,4,5,6,9,10])(preorder[1,4,6,11]))))";
+    std::vector<gl::RedundantConjecture> droppedOpen;
+    const std::vector<std::string> keptOpen = gl::dropSubsumedConjectures(
+        { cCopPrem, cBezPrem }, {}, configurations, kComm, droppedOpen, {}, symRules, implRules, {});
+    ASSERT_TRUE(isKept(keptOpen, cCopPrem));
+    ASSERT_TRUE(isKept(keptOpen, cBezPrem));
+    std::vector<gl::RedundantConjecture> droppedProved;
+    const std::vector<std::string> keptProved = gl::dropSubsumedConjectures(
+        { cCopPrem, cBezPrem }, { cCopPrem }, configurations, kComm, droppedProved, {}, symRules,
+        implRules, { cCopPrem });
+    ASSERT_TRUE(isKept(keptProved, cCopPrem));
+    ASSERT_FALSE(isKept(keptProved, cBezPrem));
+
+    // 5. Proved-rule conclusion weakening (cross-bucket), while unproved open row does NOT weaken.
+    const std::string cHeadPrime = kFta + "(>[9](in[9,1])(prime[1,4,5,6,7,9])))";
+    const std::string cHeadLe2 = kFta + "(>[9](in[9,1])(preorder[1,4,7,9])))";
+    const std::string cHeadLe1 = kFta + "(>[9](in[9,1])(preorder[1,4,6,9])))";
+    const std::string cHeadBez = kFta + "(>[9,10](in2[9,10,3])(bez1[1,4,5,6,9,10])))";
+    const std::string cHeadCop = kFta + "(>[9,10](in2[9,10,3])(coprime[1,2,3,5,10,9])))";
+    std::vector<gl::RedundantConjecture> droppedOpenHead;
+    const std::vector<std::string> keptOpenHead = gl::dropSubsumedConjectures(
+        { cHeadPrime, cHeadLe2 }, {}, configurations, kComm, droppedOpenHead, {}, symRules,
+        implRules, {});
+    ASSERT_TRUE(isKept(keptOpenHead, cHeadPrime));
+    ASSERT_TRUE(isKept(keptOpenHead, cHeadLe2));
+    std::vector<gl::RedundantConjecture> droppedProvedHead;
+    const std::vector<std::string> keptProvedHead = gl::dropSubsumedConjectures(
+        { cHeadLe2, cHeadLe1, cHeadBez, cHeadCop }, { cHeadLe2, cHeadBez },
+        configurations, kComm, droppedProvedHead, {}, symRules, implRules, { cHeadLe2, cHeadBez });
+    ASSERT_TRUE(isKept(keptProvedHead, cHeadLe2));
+    ASSERT_FALSE(isKept(keptProvedHead, cHeadLe1));
+    ASSERT_TRUE(isKept(keptProvedHead, cHeadBez));
+    ASSERT_FALSE(isKept(keptProvedHead, cHeadCop));
+
+    // 6. Ambient-typed equivalence rule !(a<=b) => b<a + definitional b<a => b<=a
+    //    subsumes a+b=c, d+e=c, !(b<=d) => a<=e under proved b<=d => e<=a,
+    //    but does NOT fire on bare untyped !(a<=b) => !(0=b).
+    const std::string notGeLt = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,9,10])(strictOrder[1,4,10,9])))))";
+    std::vector<gl::UnaryImplicationRule> ambientImplRules = implRules;
+    for (gl::UnaryImplicationRule& r :
+         gl::extractUnaryImplicationRules({ notGeLt }, anchor, configurations)) {
+        ambientImplRules.push_back(std::move(r));
+    }
+    const std::string provedLe = kFta
+        + "(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,13,11,4])(>[](preorder[1,4,10,12])(preorder[1,4,13,9])))))";
+    const std::string openNotGe = kFta
+        + "(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[12,13,11,4])(>[]!(preorder[1,4,10,12])(preorder[1,4,9,13])))))";
+    std::vector<gl::RedundantConjecture> droppedAmbient;
+    const std::vector<std::string> keptAmbient = gl::dropSubsumedConjectures(
+        { provedLe, openNotGe }, { provedLe }, configurations, kComm, droppedAmbient,
+        {}, symRules, ambientImplRules, { provedLe });
+    ASSERT_TRUE((keptAmbient == std::vector<std::string>{ provedLe }));
+    ASSERT_EQ(droppedAmbient.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(droppedAmbient[0].conjecture, openNotGe);
+    ASSERT_EQ(droppedAmbient[0].reason, std::string("subsumed " + provedLe));
+
+    const std::string provedPosTyped = kFta + "(>[9,10](preorder[1,4,10,9])!(=[2,10])))";
+    const std::string openBareNeg = kFta + "(>[9,10]!(preorder[1,4,9,10])!(=[2,10])))";
+    std::vector<gl::RedundantConjecture> droppedUntyped;
+    const std::vector<std::string> keptUntyped = gl::dropSubsumedConjectures(
+        { provedPosTyped, openBareNeg }, { provedPosTyped }, configurations, kComm,
+        droppedUntyped, {}, symRules, ambientImplRules, { provedPosTyped });
+    ASSERT_TRUE(isKept(keptUntyped, provedPosTyped));
+    ASSERT_TRUE(isKept(keptUntyped, openBareNeg));
+}
+
+TEST(compressor, intermittent_filter_implication_subsumption_respects_negated_siblings) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.redundancy_filter_hash_bursts = 3;
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string provedBez = kFta + "(>[9,10](in2[9,10,3])(bez1[1,4,5,6,9,10])))";
+    const std::string bezImpliesCop = kFta + "(>[9,10](bez1[1,4,5,6,9,10])(coprime[1,2,3,5,9,10])))";
+    const std::string openCop = kFta + "(>[9,10](in2[9,10,3])(coprime[1,2,3,5,9,10])))";
+    const std::string openNegCop = kFta + "(>[9,10](in2[9,10,3])!(coprime[1,2,3,5,9,10])))";
+    const std::string openPrime = kFta + "(>[9,10](in2[9,10,3])(>[](prime[1,4,5,6,7,9])(preorder[1,4,6,10]))))";
+    const std::string openLe2 = kFta + "(>[9,10](in2[9,10,3])(>[](preorder[1,4,7,9])(preorder[1,4,6,10]))))";
+    const std::vector<std::string> registered = { openCop, openNegCop, openPrime, openLe2 };
+    for (const std::string& row : registered)
+        ea.proofGridBuilder.addTheoremToMemory(row, ea.body, 0, false, ea.globalDependencies);
+
+    std::vector<std::string> rules = filterTestRules();
+    rules.push_back(provedBez);
+    rules.push_back(bezImpliesCop);
+    // openPrime is retired via strict definitional prime => 2<= under openLe2;
+    // openCop is guarded because openNegCop stays open on the same premise chain.
+    ASSERT_EQ(ea.runIntermittentConjectureFilter(rules, registered, {}, 1),
+              static_cast<std::size_t>(1));
+    const auto& retired = ea.theoremPublisher.retiredConjectures;
+    ASSERT_EQ(static_cast<int>(retired.count(openPrime)), 1);
+    ASSERT_EQ(static_cast<int>(retired.count(openLe2)), 0);
+    ASSERT_EQ(static_cast<int>(retired.count(openCop)), 0);
+    ASSERT_EQ(static_cast<int>(retired.count(openNegCop)), 0);
+    ASSERT_TRUE(ea.theoremPublisher.conjectureOpen(openCop));
+    ASSERT_TRUE(ea.theoremPublisher.conjectureOpen(openNegCop));
+}
+
+TEST(compressor, drop_subsumed_preserves_uncovered_input_slot_demands) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto& entries = ea.definitionRegistry().entries();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+    const std::vector<int16_t> kComm = { 4, 5 };
+
+    std::vector<gl::UnaryImplicationRule> implRules =
+        gl::extractDefinitionalImplicationRules(configurations, entries);
+    const std::string twoLeOneLe = kFta + "(>[9](preorder[1,4,7,9])(preorder[1,4,6,9])))";
+    for (gl::UnaryImplicationRule r :
+         gl::extractUnaryImplicationRules({ twoLeOneLe }, anchor, configurations)) {
+        if (r.premisePred == "preorder" && r.conclusionPred == "preorder") r.strict = true;
+        implRules.push_back(std::move(r));
+    }
+
+    const gl::SubsumptionDemandContext demandCtx{
+        &ea.admissionPolicy, &ea.definitionRegistry(), &ea.configuration(), ea.anchor().name
+    };
+    const auto isKept = [](const std::vector<std::string>& v, const std::string& s) {
+        return std::find(v.begin(), v.end(), s) != v.end();
+    };
+
+    // 1. Definitional a*b=c && b<c => a<=c files a D-370 demand while
+    //    a*b=c && b!=c => a<=c files none: drop without demandCtx, keep with demandCtx.
+    const std::string cLtLe = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](strictOrder[1,4,10,11])(preorder[1,4,9,11]))))";
+    const std::string cNeLe = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[]!(=[10,11])(preorder[1,4,9,11]))))";
+    ASSERT_EQ(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                  ea.configuration(), ea.anchor().name, cLtLe).size(),
+              static_cast<std::size_t>(1));
+    ASSERT_TRUE(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                    ea.configuration(), ea.anchor().name, cNeLe).empty());
+    std::vector<gl::RedundantConjecture> dropped1NoCtx;
+    const std::vector<std::string> kept1NoCtx = gl::dropSubsumedConjectures(
+        { cNeLe, cLtLe }, {}, configurations, kComm, dropped1NoCtx, {}, {}, implRules, {}, nullptr);
+    ASSERT_TRUE(isKept(kept1NoCtx, cNeLe));
+    ASSERT_FALSE(isKept(kept1NoCtx, cLtLe));
+    std::vector<gl::RedundantConjecture> dropped1WithCtx;
+    const std::vector<std::string> kept1WithCtx = gl::dropSubsumedConjectures(
+        { cNeLe, cLtLe }, {}, configurations, kComm, dropped1WithCtx, {}, {}, implRules, {}, &demandCtx);
+    ASSERT_TRUE(isKept(kept1WithCtx, cNeLe));
+    ASSERT_TRUE(isKept(kept1WithCtx, cLtLe));
+
+    // 2. a*b=c && 2<=b && 2<=c => a<c vs 2<=b && 1<=c => a<c under strict 2<=x => 1<=x:
+    //    subkey mismatch keeps the target when demandCtx is supplied.
+    const std::string cTwoTwoLt = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,7,10])(>[](preorder[1,4,7,11])(strictOrder[1,4,9,11])))))";
+    const std::string cTwoOneLt = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,7,10])(>[](preorder[1,4,6,11])(strictOrder[1,4,9,11])))))";
+    ASSERT_EQ(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                  ea.configuration(), ea.anchor().name, cTwoTwoLt).size(),
+              static_cast<std::size_t>(1));
+    ASSERT_EQ(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                  ea.configuration(), ea.anchor().name, cTwoOneLt).size(),
+              static_cast<std::size_t>(1));
+    std::vector<gl::RedundantConjecture> dropped2NoCtx;
+    const std::vector<std::string> kept2NoCtx = gl::dropSubsumedConjectures(
+        { cTwoOneLt, cTwoTwoLt }, {}, configurations, kComm, dropped2NoCtx, {}, {}, implRules, {}, nullptr);
+    ASSERT_TRUE(isKept(kept2NoCtx, cTwoOneLt));
+    ASSERT_FALSE(isKept(kept2NoCtx, cTwoTwoLt));
+    std::vector<gl::RedundantConjecture> dropped2WithCtx;
+    const std::vector<std::string> kept2WithCtx = gl::dropSubsumedConjectures(
+        { cTwoOneLt, cTwoTwoLt }, {}, configurations, kComm, dropped2WithCtx, {}, {}, implRules, {}, &demandCtx);
+    ASSERT_TRUE(isKept(kept2WithCtx, cTwoOneLt));
+    ASSERT_TRUE(isKept(kept2WithCtx, cTwoTwoLt));
+
+    // 3. Covered demand drop: extra premise 1<=b leaves the demand syntactically covered.
+    const std::string cTwoOneExtra = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,7,10])(>[](preorder[1,4,6,11])(>[](preorder[1,4,6,10])(strictOrder[1,4,9,11]))))))";
+    ASSERT_EQ(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                  ea.configuration(), ea.anchor().name, cTwoOneExtra).size(),
+              static_cast<std::size_t>(1));
+    std::vector<gl::RedundantConjecture> dropped3;
+    const std::vector<std::string> kept3 = gl::dropSubsumedConjectures(
+        { cTwoOneLt, cTwoOneExtra }, {}, configurations, kComm, dropped3, {}, {}, implRules, {}, &demandCtx);
+    ASSERT_TRUE(isKept(kept3, cTwoOneLt));
+    ASSERT_FALSE(isKept(kept3, cTwoOneExtra));
+
+    // 4. Non-demand conjecture (a*b=c && d*b=c && prime(b) => a|d) still drops under 1<=b.
+    const std::string cPrimeDiv = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[12](in3[12,10,11,5])(>[](prime[1,4,5,6,7,10])(preorder[1,5,9,12])))))";
+    const std::string cLe1Div = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[12](in3[12,10,11,5])(>[](preorder[1,4,6,10])(preorder[1,5,9,12])))))";
+    ASSERT_TRUE(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                    ea.configuration(), ea.anchor().name, cPrimeDiv).empty());
+    std::vector<gl::RedundantConjecture> dropped4;
+    const std::vector<std::string> kept4 = gl::dropSubsumedConjectures(
+        { cLe1Div, cPrimeDiv }, {}, configurations, kComm, dropped4, {}, {}, implRules, {}, &demandCtx);
+    ASSERT_TRUE(isKept(kept4, cLe1Div));
+    ASSERT_FALSE(isKept(kept4, cPrimeDiv));
+
+    // 5. Cross-bucket proved-head weakening: proved a*b=c && b!=c => a<c must not drop
+    //    demand-bearing cLtLe when demandCtx is supplied, while still dropping a
+    //    non-demand target with the same weakened implication.
+    const std::string cNeLtProved = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[]!(=[10,11])(strictOrder[1,4,9,11]))))";
+    const std::string cLtLeNoDemand = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[12](in3[12,10,11,5])(>[](strictOrder[1,4,10,11])(preorder[1,4,9,11])))))";
+    ASSERT_TRUE(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                    ea.configuration(), ea.anchor().name, cNeLtProved).empty());
+    ASSERT_TRUE(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                    ea.configuration(), ea.anchor().name, cLtLeNoDemand).empty());
+    std::vector<gl::RedundantConjecture> dropped5NoCtx;
+    const std::vector<std::string> kept5NoCtx = gl::dropSubsumedConjectures(
+        { cNeLtProved, cLtLe, cLtLeNoDemand }, { cNeLtProved }, configurations, kComm,
+        dropped5NoCtx, {}, {}, implRules, { cNeLtProved }, nullptr);
+    ASSERT_TRUE(isKept(kept5NoCtx, cNeLtProved));
+    ASSERT_FALSE(isKept(kept5NoCtx, cLtLe));
+    ASSERT_FALSE(isKept(kept5NoCtx, cLtLeNoDemand));
+    std::vector<gl::RedundantConjecture> dropped5WithCtx;
+    const std::vector<std::string> kept5WithCtx = gl::dropSubsumedConjectures(
+        { cNeLtProved, cLtLe, cLtLeNoDemand }, { cNeLtProved }, configurations, kComm,
+        dropped5WithCtx, {}, {}, implRules, { cNeLtProved }, &demandCtx);
+    ASSERT_TRUE(isKept(kept5WithCtx, cNeLtProved));
+    ASSERT_TRUE(isKept(kept5WithCtx, cLtLe));
+    ASSERT_FALSE(isKept(kept5WithCtx, cLtLeNoDemand));
+
+    // 6. Classic D-766 fewer-premise subsumption stays ungated: kSubsumer
+    //    (0 demands) still drops kSubsumed (1 demand) even when demandCtx is passed.
+    ASSERT_TRUE(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                    ea.configuration(), ea.anchor().name, kSubsumer).empty());
+    ASSERT_EQ(gl::theoremDemands(ea.admissionPolicy, ea.definitionRegistry(),
+                  ea.configuration(), ea.anchor().name, kSubsumed).size(),
+              static_cast<std::size_t>(1));
+    std::vector<gl::RedundantConjecture> dropped6;
+    const std::vector<std::string> kept6 = gl::dropSubsumedConjectures(
+        { kSubsumed, kSubsumer }, {}, configurations, kComm, dropped6, {}, {}, implRules, {},
+        &demandCtx);
+    ASSERT_TRUE((kept6 == std::vector<std::string>{ kSubsumer }));
+    ASSERT_EQ(dropped6.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(dropped6[0].conjecture, kSubsumed);
+}
+
+TEST(compressor, extract_domain_typing_rules_derives_sound_anchor_and_predicate_domains) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+    const std::string bridge = kFta + "(AnchorGauss[1,2,3,4,5,6,7,8]))";
+    const std::string provedIn = kFta + "(>[9,10](coprime[1,2,3,5,9,10])(in[9,1])))";
+    const std::string provedSubsetBridge =
+        "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])"
+        "(>[9](empty[9])(subset[9,1])))";
+    // Rejected: multi-premise, negated premise, negated head, anchor constant head,
+    // and diagonal premises repeating a non-anchor variable (P(x,x) or P(x,y,y)).
+    const std::string multiPrem = kFta
+        + "(>[9](in[9,1])(>[10](coprime[1,2,3,5,9,10])(in[10,1]))))";
+    const std::string negPrem = kFta + "(>[9,10]!(coprime[1,2,3,5,9,10])(in[9,1])))";
+    const std::string negHead = kFta + "(>[9,10](coprime[1,2,3,5,9,10])!(in[9,1])))";
+    const std::string anchorHead = kFta + "(>[9,10](coprime[1,2,3,5,9,10])(in[3,1])))";
+    const std::string diagSameVar = kFta + "(>[9](coprime[1,2,3,5,9,9])(in[9,1])))";
+    const std::string diagOtherVar = kFta + "(>[9,10](remainder[1,4,5,9,10,10])(in[9,1])))";
+
+    const gl::DomainTypingTable table = gl::extractDomainTypingRules(
+        anchor, configurations,
+        { bridge, provedIn, provedSubsetBridge, multiPrem, negPrem, negHead, anchorHead,
+          diagSameVar, diagOtherVar });
+    ASSERT_EQ(table.anchorName, std::string("AnchorFTA"));
+    ASSERT_EQ(table.anchorArity, 8);
+    ASSERT_EQ(table.domainAnchorSlot, 1);
+    ASSERT_TRUE((table.inAnchorSlots == std::vector<int>{ 2, 6, 7 }));
+    ASSERT_TRUE((table.subsetAnchorSlots == std::vector<int>{ 1 }));
+
+    const auto hasRule = [&table](const std::string& pred, int arity,
+                                  const std::vector<std::pair<int, int>>& fixed,
+                                  const std::vector<std::pair<int, gl::AmbientDomainKind>>& implied) {
+        return std::any_of(table.rules.begin(), table.rules.end(),
+            [&](const gl::DomainTypingRule& r) {
+                return r.predName == pred && r.arity == arity
+                    && r.fixedAnchorSlots == fixed && r.impliedSlots == implied;
+            });
+    };
+    const auto kIn = gl::AmbientDomainKind::InDomain;
+    const auto kSub = gl::AmbientDomainKind::SubsetDomain;
+    ASSERT_TRUE(hasRule("in2", 3, { { 2, 3 } }, { { 0, kIn }, { 1, kIn } }));
+    ASSERT_TRUE(hasRule("in3", 4, { { 3, 4 } }, { { 0, kIn }, { 1, kIn }, { 2, kIn } }));
+    ASSERT_TRUE(hasRule("in3", 4, { { 3, 5 } }, { { 0, kIn }, { 1, kIn }, { 2, kIn } }));
+    ASSERT_TRUE(hasRule("in2", 3, { { 2, 8 } }, { { 0, kIn }, { 1, kIn } }));
+    ASSERT_TRUE(hasRule("coprime", 6,
+        { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 5 } }, { { 4, kIn } }));
+    ASSERT_TRUE(hasRule("empty", 1, {}, { { 0, kSub } }));
+    ASSERT_FALSE(hasRule("coprime", 6,
+        { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 5 } }, { { 5, kIn } }));
+    for (const gl::DomainTypingRule& r : table.rules) {
+        ASSERT_NE(r.predName, std::string("remainder"));
+        if (r.predName == "coprime") {
+            ASSERT_TRUE((r.impliedSlots
+                == std::vector<std::pair<int, gl::AmbientDomainKind>>{ { 4, kIn } }));
+        }
+    }
+
+    // Diagonal universal guards (>[x](DiagRel[x,x])(in[x,N])) and
+    // (>[x,y](DiagRel3[x,y,y])(in[x,N])) inside an anchor definition must emit
+    // zero DomainTypingRules and must not trigger ambient-typed rules on distinct args.
+    ce::CoreExpressionMap diagConfigs = configurations;
+    ce::CoreExpressionConfig diagRelCfg;
+    diagRelCfg.arity = 2;
+    diagRelCfg.signature = "(DiagRel[a,b])";
+    diagConfigs["DiagRel"] = diagRelCfg;
+    ce::CoreExpressionConfig diagRel3Cfg;
+    diagRel3Cfg.arity = 3;
+    diagRel3Cfg.signature = "(DiagRel3[a,b,c])";
+    diagConfigs["DiagRel3"] = diagRel3Cfg;
+    ce::CoreExpressionConfig anchorDiagCfg;
+    anchorDiagCfg.arity = 2;
+    anchorDiagCfg.signature = "(AnchorDiag[N,c])";
+    anchorDiagCfg.definition = std::string(
+        "(&(>[x](DiagRel[x,x])(in[x,N]))(>[x,y](DiagRel3[x,y,y])(in[x,N])))");
+    anchorDiagCfg.definitionSets["1"] = { "P(1)", "1" };
+    anchorDiagCfg.definitionSets["2"] = { "(1)", "1" };
+    diagConfigs["AnchorDiag"] = anchorDiagCfg;
+    const gl::DomainTypingTable diagTable =
+        gl::extractDomainTypingRules("(AnchorDiag[1,2])", diagConfigs);
+    ASSERT_EQ(diagTable.domainAnchorSlot, 1);
+    ASSERT_TRUE(diagTable.rules.empty());
+
+    gl::UnaryImplicationRule diagAmbientRule;
+    diagAmbientRule.anchorName = "AnchorDiag";
+    diagAmbientRule.anchorArity = 2;
+    diagAmbientRule.premisePred = "DiagRel";
+    diagAmbientRule.premiseArity = 2;
+    diagAmbientRule.premiseSlotMap = { 0, -1 };
+    diagAmbientRule.conclusionPred = "DiagRel3";
+    diagAmbientRule.conclusionArity = 3;
+    diagAmbientRule.conclusionSlotMap = { 0, -1, 2 };
+    diagAmbientRule.domainAnchorSlot = 1;
+    diagAmbientRule.varDomainRequirements = { kIn, kIn };
+    const std::string kDiag = "(>[1,2](AnchorDiag[1,2])";
+    const std::string provedDiagTarget = kDiag + "(>[3,4](DiagRel3[3,4,2])!(=[3,2])))";
+    const std::string openDiagDistinct = kDiag + "(>[3,4](DiagRel[3,4])!(=[3,2])))";
+    std::vector<gl::RedundantConjecture> droppedDiag;
+    const std::vector<std::string> keptDiag = gl::dropSubsumedConjectures(
+        { provedDiagTarget, openDiagDistinct }, { provedDiagTarget }, diagConfigs, {},
+        droppedDiag, {}, {}, { diagAmbientRule }, { provedDiagTarget }, nullptr, &diagTable);
+    ASSERT_EQ(keptDiag.size(), static_cast<std::size_t>(2));
+    ASSERT_TRUE(droppedDiag.empty());
+}
+
+TEST(compressor, drop_subsumed_conjectures_ambient_domain_typing_soundness) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto& entries = ea.definitionRegistry().entries();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+    const std::vector<int16_t> kComm = { 4, 5 };
+
+    const std::string copImpliesBez = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[](coprime[1,2,3,5,9,10])(bez1[1,4,5,6,9,10])))))";
+    const std::string notGeImpliesLt = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,9,10])(strictOrder[1,4,10,9])))))";
+    const std::string wellOrdering = kFta
+        + "(>[9](subset[9,1])(>[]!(empty[9])(hasMinimum[1,4,9]))))";
+    std::vector<gl::UnaryImplicationRule> implRules =
+        gl::extractDefinitionalImplicationRules(configurations, entries);
+    for (gl::UnaryImplicationRule& r : gl::extractUnaryImplicationRules(
+             { copImpliesBez, notGeImpliesLt, wellOrdering }, anchor, configurations)) {
+        implRules.push_back(std::move(r));
+    }
+    const gl::DomainTypingTable domainTable =
+        gl::extractDomainTypingRules(anchor, configurations);
+    const auto isKept = [](const std::vector<std::string>& v, const std::string& s) {
+        return std::find(v.begin(), v.end(), s) != v.end();
+    };
+
+    // Positives: explicit in[v,N], anchor fXYZ (in3*), bez1 disjunction intersection,
+    // and divisorSet subset introduction.
+    const std::string provedBezH = kFta + "(>[9,10](bez1[1,4,5,6,9,10])!(=[2,10])))";
+    const std::string openInCopH = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[](coprime[1,2,3,5,9,10])!(=[2,10])))))";
+    const std::string provedMulBezH = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](bez1[1,4,5,6,9,10])!(=[2,10]))))";
+    const std::string openMulCopH = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](coprime[1,2,3,5,9,10])!(=[2,10]))))";
+    std::vector<gl::RedundantConjecture> droppedPosCop;
+    const std::vector<std::string> keptPosCop = gl::dropSubsumedConjectures(
+        { provedBezH, openInCopH }, { provedBezH }, configurations, kComm, droppedPosCop,
+        {}, {}, implRules, { provedBezH }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptPosCop, provedBezH));
+    ASSERT_FALSE(isKept(keptPosCop, openInCopH));
+    std::vector<gl::RedundantConjecture> droppedPosMul;
+    const std::vector<std::string> keptPosMul = gl::dropSubsumedConjectures(
+        { provedMulBezH, openMulCopH }, { provedMulBezH }, configurations, kComm, droppedPosMul,
+        {}, {}, implRules, { provedMulBezH }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptPosMul, provedMulBezH));
+    ASSERT_FALSE(isKept(keptPosMul, openMulCopH));
+
+    const std::string provedLeH = kFta + "(>[9,10](preorder[1,4,10,9])!(=[2,10])))";
+    const std::string openBezNotGe = kFta
+        + "(>[9,10](bez1[1,4,5,6,9,10])(>[]!(preorder[1,4,9,10])!(=[2,10]))))";
+    std::vector<gl::RedundantConjecture> droppedPosBez;
+    const std::vector<std::string> keptPosBez = gl::dropSubsumedConjectures(
+        { provedLeH, openBezNotGe }, { provedLeH }, configurations, kComm, droppedPosBez,
+        {}, {}, implRules, { provedLeH }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptPosBez, provedLeH));
+    ASSERT_FALSE(isKept(keptPosBez, openBezNotGe));
+
+    const std::string provedHasMin = kFta + "(>[9](hasMinimum[1,4,9])(hasMinimum[1,4,9])))";
+    const std::string openDivNotEmpty = kFta
+        + "(>[9,10](divisorSet[1,4,5,7,10,9])(>[]!(empty[9])(hasMinimum[1,4,9]))))";
+    std::vector<gl::RedundantConjecture> droppedPosSub;
+    const std::vector<std::string> keptPosSub = gl::dropSubsumedConjectures(
+        { provedHasMin, openDivNotEmpty }, { provedHasMin }, configurations, kComm, droppedPosSub,
+        {}, {}, implRules, { provedHasMin }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptPosSub, provedHasMin));
+    ASSERT_FALSE(isKept(keptPosSub, openDivNotEmpty));
+
+    // Negative 1: bare untyped coprime(a,b) => coprime(b,a) is NOT retired by bez1 => coprime(b,a).
+    const std::string provedBezCopSym = kFta
+        + "(>[9,10](bez1[1,4,5,6,9,10])(coprime[1,2,3,5,10,9])))";
+    const std::string openBareCopSym = kFta
+        + "(>[9,10](coprime[1,2,3,5,9,10])(coprime[1,2,3,5,10,9])))";
+    std::vector<gl::RedundantConjecture> droppedNeg1;
+    const std::vector<std::string> keptNeg1 = gl::dropSubsumedConjectures(
+        { provedBezCopSym, openBareCopSym }, { provedBezCopSym }, configurations, kComm,
+        droppedNeg1, {}, {}, implRules, { provedBezCopSym }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptNeg1, provedBezCopSym));
+    ASSERT_TRUE(isKept(keptNeg1, openBareCopSym));
+
+    // Negative 2: coprime(a,b), !(a<=b) => H is NOT retired via !(a<=b) => b<a.
+    const std::string openCopNotGe = kFta
+        + "(>[9,10](coprime[1,2,3,5,9,10])(>[]!(preorder[1,4,9,10])!(=[2,10]))))";
+    std::vector<gl::RedundantConjecture> droppedNeg2;
+    const std::vector<std::string> keptNeg2 = gl::dropSubsumedConjectures(
+        { provedLeH, openCopNotGe }, { provedLeH }, configurations, kComm,
+        droppedNeg2, {}, {}, implRules, { provedLeH }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptNeg2, provedLeH));
+    ASSERT_TRUE(isKept(keptNeg2, openCopNotGe));
+
+    // Negative 3: in[a,M], in[b,M], !(a<=b) => H (M != N) is NOT retired via !(a<=b) => b<a.
+    const std::string openInMNotGe = kFta
+        + "(>[9,10,11](in[9,11])(>[](in[10,11])(>[]!(preorder[1,4,9,10])!(=[2,10])))))";
+    std::vector<gl::RedundantConjecture> droppedNeg3;
+    const std::vector<std::string> keptNeg3 = gl::dropSubsumedConjectures(
+        { provedLeH, openInMNotGe }, { provedLeH }, configurations, kComm,
+        droppedNeg3, {}, {}, implRules, { provedLeH }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptNeg3, provedLeH));
+    ASSERT_TRUE(isKept(keptNeg3, openInMNotGe));
+
+    // Negative 4: in[x,M], !(empty[M]) and subset[A,M], !(empty[M]) are NOT retired.
+    const std::string openInMNotEmpty = kFta
+        + "(>[9,10](in[10,9])(>[]!(empty[9])(hasMinimum[1,4,9]))))";
+    const std::string openSubAMNotEmpty = kFta
+        + "(>[9,10](subset[10,9])(>[]!(empty[9])(hasMinimum[1,4,9]))))";
+    std::vector<gl::RedundantConjecture> droppedNeg4;
+    const std::vector<std::string> keptNeg4 = gl::dropSubsumedConjectures(
+        { provedHasMin, openInMNotEmpty, openSubAMNotEmpty }, { provedHasMin },
+        configurations, kComm, droppedNeg4, {}, {}, implRules, { provedHasMin },
+        nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptNeg4, provedHasMin));
+    ASSERT_TRUE(isKept(keptNeg4, openInMNotEmpty));
+    ASSERT_TRUE(isKept(keptNeg4, openSubAMNotEmpty));
+
+    // Negative 5 (head-typing leak): proved coprime(a,b) => coprime(b,a) does NOT
+    // cross-bucket weaken via copImpliesBez to retire untyped coprime(a,b) => bez1(a,b).
+    const std::string openCopBez = kFta
+        + "(>[9,10](coprime[1,2,3,5,9,10])(bez1[1,4,5,6,9,10])))";
+    std::vector<gl::RedundantConjecture> droppedNeg5;
+    const std::vector<std::string> keptNeg5 = gl::dropSubsumedConjectures(
+        { openBareCopSym, openCopBez }, { openBareCopSym }, configurations, kComm,
+        droppedNeg5, {}, {}, implRules, { openBareCopSym }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptNeg5, openBareCopSym));
+    ASSERT_TRUE(isKept(keptNeg5, openCopBez));
+
+    // Negative 6: mismatched domainAnchorSlot on a rule never fires even when
+    // variables are verified in domainTable's domainAnchorSlot (1 != 2).
+    std::vector<gl::UnaryImplicationRule> wrongSlotRules =
+        gl::extractUnaryImplicationRules({ copImpliesBez }, anchor, configurations);
+    ASSERT_EQ(wrongSlotRules.size(), static_cast<std::size_t>(1));
+    wrongSlotRules[0].domainAnchorSlot = 2;
+    std::vector<gl::RedundantConjecture> droppedNeg6;
+    const std::vector<std::string> keptNeg6 = gl::dropSubsumedConjectures(
+        { provedBezH, openInCopH }, { provedBezH }, configurations, kComm,
+        droppedNeg6, {}, {}, wrongSlotRules, { provedBezH }, nullptr, &domainTable);
+    ASSERT_TRUE(isKept(keptNeg6, provedBezH));
+    ASSERT_TRUE(isKept(keptNeg6, openInCopH));
+}
+
+TEST(compressor, drop_subsumed_conjectures_two_premise_in_conjunction_no_false_drop) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ce::CoreExpressionMap configs = ea.definitionRegistry().configurations();
+    ce::CoreExpressionConfig qCfg;
+    qCfg.arity = 2;
+    qCfg.signature = "(QRel[a,b])";
+    configs["QRel"] = qCfg;
+    ce::CoreExpressionConfig pCfg;
+    pCfg.arity = 3;
+    pCfg.signature = "(PConj[nSet,a,b])";
+    pCfg.definition = std::string("(&(in[a,nSet])(QRel[a,b]))");
+    configs["PConj"] = pCfg;
+
+    const std::vector<gl::UnaryImplicationRule> implRules =
+        gl::extractDefinitionalImplicationRules(configs, ea.definitionRegistry().entries());
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::unordered_set<std::string> anchorTyping = { "(in[6,1])" };
+    const std::string twoPrem = kFta
+        + "(>[9](in[9,1])(>[10](QRel[9,10])(preorder[1,4,6,10]))))";
+    const std::string onePremP = kFta
+        + "(>[9,10](PConj[1,9,10])(preorder[1,4,6,10])))";
+    const std::string constInstP = kFta
+        + "(>[10](PConj[1,6,10])(preorder[1,4,6,10])))";
+
+    // Without anchor-typing discharge, 2-premise (in[a,N]), QRel(a,b) => H must NOT
+    // drop 1-premise PConj(N,a,b) => H.
+    std::vector<gl::RedundantConjecture> droppedNoDischarge;
+    const std::vector<std::string> keptNoDischarge = gl::dropSubsumedConjectures(
+        { twoPrem, onePremP }, {}, configs, { 4, 5 }, droppedNoDischarge, anchorTyping,
+        {}, implRules);
+    ASSERT_EQ(keptNoDischarge.size(), static_cast<std::size_t>(2));
+    ASSERT_TRUE(droppedNoDischarge.empty());
+
+    // When (in[6,1]) genuinely discharges at the leaf, effective premise count is
+    // 1 + 1 - 1 == 1 <= 1, so twoPrem still drops constInstP.
+    std::vector<gl::RedundantConjecture> droppedDischarged;
+    const std::vector<std::string> keptDischarged = gl::dropSubsumedConjectures(
+        { twoPrem, constInstP }, {}, configs, { 4, 5 }, droppedDischarged, anchorTyping,
+        {}, implRules);
+    ASSERT_TRUE((keptDischarged == std::vector<std::string>{ twoPrem }));
+    ASSERT_EQ(droppedDischarged.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(droppedDischarged[0].conjecture, constInstP);
+}
+
+TEST(compressor, retire_subsumed_open_conjectures_bridge_only_demands_and_fact_files) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+
+    // 1. Bridge-only rows must NEVER directly retire broadcastable open conjectures.
+    const std::string openCop = kFta
+        + "(>[9,10](in2[9,10,3])(coprime[1,2,3,5,9,10])))";
+    const std::string openPrime = kFta
+        + "(>[9,10](in2[9,10,3])(>[](prime[1,4,5,6,7,9])(preorder[1,4,6,10]))))";
+    const std::string bridgeShorter = kFta
+        + "(>[9,10](in2[9,10,3])(preorder[1,4,6,10])))";
+    ea.proofGridBuilder.addTheoremToMemory(openCop, ea.body, 0, false, ea.globalDependencies);
+    ea.proofGridBuilder.addTheoremToMemory(openPrime, ea.body, 0, false, ea.globalDependencies);
+    ea.theoremPublisher.bridgeOnlyInductionProofs = { openCop, bridgeShorter };
+    ASSERT_EQ(ea.retireSubsumedOpenConjectures(
+                  filterTestRules(), { openCop, openPrime }, { openCop, openPrime }, "test-bridge"),
+              static_cast<std::size_t>(0));
+    ASSERT_TRUE(ea.theoremPublisher.conjectureOpen(openCop));
+    ASSERT_TRUE(ea.theoremPublisher.conjectureOpen(openPrime));
+
+    // 2. Bridge-only copImpliesBez IS used read-only for rule extraction so a
+    //    broadcast proved row retires an open conjecture.
+    const std::string copImpliesBez = kFta
+        + "(>[9](in[9,1])(>[10](in[10,1])(>[](coprime[1,2,3,5,9,10])(bez1[1,4,5,6,9,10])))))";
+    const std::string provedMulBezH = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](bez1[1,4,5,6,9,10])!(=[2,10]))))";
+    const std::string openMulCopH = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](coprime[1,2,3,5,9,10])!(=[2,10]))))";
+    ea.proofGridBuilder.addTheoremToMemory(openMulCopH, ea.body, 0, false, ea.globalDependencies);
+    ea.theoremPublisher.bridgeOnlyInductionProofs = { copImpliesBez };
+    std::vector<std::string> rulesWithMulBez = filterTestRules();
+    rulesWithMulBez.push_back(provedMulBezH);
+    ASSERT_EQ(ea.retireSubsumedOpenConjectures(
+                  rulesWithMulBez, { openMulCopH }, { openMulCopH }, "test-extract"),
+              static_cast<std::size_t>(1));
+    ASSERT_EQ(static_cast<int>(ea.theoremPublisher.retiredConjectures.count(openMulCopH)), 1);
+
+    // 3. Demand-context preservation inside retireSubsumedOpenConjectures keeps
+    //    D-370 demand-bearing a*b=c, b<c => a<=c open against b!=c => a<=c.
+    const std::string cLtLe = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](strictOrder[1,4,10,11])(preorder[1,4,9,11]))))";
+    const std::string cNeLe = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[]!(=[10,11])(preorder[1,4,9,11]))))";
+    ea.theoremPublisher.bridgeOnlyInductionProofs.clear();
+    ea.proofGridBuilder.addTheoremToMemory(cLtLe, ea.body, 0, false, ea.globalDependencies);
+    std::vector<std::string> rulesWithNeLe = filterTestRules();
+    rulesWithNeLe.push_back(cNeLe);
+    ASSERT_EQ(ea.retireSubsumedOpenConjectures(rulesWithNeLe, { cLtLe }, { cLtLe }, "test-demand"),
+              static_cast<std::size_t>(0));
+    ASSERT_TRUE(ea.theoremPublisher.conjectureOpen(cLtLe));
+
+    // 4. Cached ceFactFiles_ enables strict converse refutation for Pass 2.
+    const std::string twoLeOneLe = kFta + "(>[9](preorder[1,4,7,9])(preorder[1,4,6,9])))";
+    const std::string openLe1 = kFta
+        + "(>[9,10](in2[9,10,3])(>[](preorder[1,4,6,9])(preorder[1,4,6,10]))))";
+    ea.proofGridBuilder.addTheoremToMemory(openLe1, ea.body, 0, false, ea.globalDependencies);
+    std::vector<std::string> rulesWithTwoOne = filterTestRules();
+    rulesWithTwoOne.push_back(twoLeOneLe);
+    ea.ceFactFiles_.clear();
+    ASSERT_EQ(ea.retireSubsumedOpenConjectures(
+                  rulesWithTwoOne, { openPrime, openLe1 }, { openPrime, openLe1 }, "test-nofacts"),
+              static_cast<std::size_t>(0));
+    ea.ceFactFiles_ = { {
+        "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+        "(in[i1,N])",
+        "(in[i2,N])",
+        "(preorder[N,+,i1,i1])",
+        "!(preorder[N,+,i2,i1])"
+    } };
+    ASSERT_EQ(ea.retireSubsumedOpenConjectures(
+                  rulesWithTwoOne, { openPrime, openLe1 }, { openPrime, openLe1 }, "test-facts"),
+              static_cast<std::size_t>(1));
+    ASSERT_EQ(static_cast<int>(ea.theoremPublisher.retiredConjectures.count(openPrime)), 1);
+    ASSERT_TRUE(ea.theoremPublisher.conjectureOpen(openLe1));
+}
+
+TEST(compressor, extract_definitional_existential_implication_rules_and_subsumption) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto& entries = ea.definitionRegistry().entries();
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string kFta = "(>[1,2,3,4,5,6,7,8]" + anchor;
+
+    const std::vector<gl::UnaryImplicationRule> rules =
+        gl::extractDefinitionalExistentialImplicationRules(anchor, configurations, entries);
+
+    const auto findRule = [&](const std::string& premPred, const std::string& concPred)
+        -> const gl::UnaryImplicationRule* {
+        for (const gl::UnaryImplicationRule& r : rules) {
+            if (r.premisePred == premPred && r.conclusionPred == concPred) return &r;
+        }
+        return nullptr;
+    };
+
+    const gl::UnaryImplicationRule* preRule = findRule("in3", "preorder");
+    ASSERT_TRUE(preRule != nullptr);
+    ASSERT_EQ(preRule->anchorName, std::string("AnchorFTA"));
+    ASSERT_EQ(preRule->anchorArity, 8);
+    ASSERT_TRUE(preRule->strict);
+    ASSERT_TRUE(!preRule->premiseNegated && !preRule->conclusionNegated);
+    ASSERT_EQ(preRule->domainAnchorSlot, 1);
+    ASSERT_EQ(preRule->premiseSlotMap, (std::vector<int>{ 0, -1, -2, -3 }));
+    ASSERT_EQ(preRule->conclusionSlotMap, (std::vector<int>{ 1, -3, 0, -2 }));
+    ASSERT_EQ(preRule->varDomainRequirements,
+              (std::vector<gl::AmbientDomainKind>{
+                  gl::AmbientDomainKind::None, gl::AmbientDomainKind::InDomain,
+                  gl::AmbientDomainKind::None, gl::AmbientDomainKind::None }));
+
+    const gl::UnaryImplicationRule* seqRule = findRule("in2", "inSequence");
+    ASSERT_TRUE(seqRule != nullptr);
+    ASSERT_EQ(seqRule->premiseSlotMap, (std::vector<int>{ 0, -1, -2 }));
+    ASSERT_EQ(seqRule->conclusionSlotMap, (std::vector<int>{ 1, -1, -2 }));
+    ASSERT_EQ(seqRule->varDomainRequirements,
+              (std::vector<gl::AmbientDomainKind>{
+                  gl::AmbientDomainKind::InDomain, gl::AmbientDomainKind::None,
+                  gl::AmbientDomainKind::None }));
+
+    const gl::UnaryImplicationRule* minRule = findRule("minimum", "hasMinimum");
+    ASSERT_TRUE(minRule != nullptr);
+    ASSERT_EQ(minRule->premiseSlotMap, (std::vector<int>{ 1, 0, -1, -2 }));
+    ASSERT_EQ(minRule->conclusionSlotMap, (std::vector<int>{ 1, 0, -1 }));
+    ASSERT_EQ(minRule->varDomainRequirements,
+              (std::vector<gl::AmbientDomainKind>{
+                  gl::AmbientDomainKind::None, gl::AmbientDomainKind::None,
+                  gl::AmbientDomainKind::InDomain }));
+
+    for (const gl::UnaryImplicationRule& r : rules) {
+        ASSERT_TRUE(r.strict);
+        ASSERT_EQ(r.domainAnchorSlot, 1);
+        ASSERT_NE(r.conclusionPred, std::string("bez1"));
+        ASSERT_NE(r.conclusionPred, std::string("coprime"));
+        ASSERT_NE(r.conclusionPred, std::string("prime"));
+        ASSERT_NE(r.conclusionPred, std::string("strictOrder"));
+    }
+
+    // Synthetic checks: subset-guard positive, non-P(1)/multi-binder/compound/missing-formal/no-domain-anchor rejections.
+    ce::CoreExpressionMap synthConfigs;
+    ce::CoreExpressionConfig anchorCfg;
+    anchorCfg.arity = 2;
+    anchorCfg.signature = "(AnchorSyn[N,c])";
+    anchorCfg.definitionSets["1"] = { "P(1)", "" };
+    anchorCfg.definitionSets["2"] = { "(1)", "" };
+    synthConfigs["AnchorSyn"] = anchorCfg;
+    ce::CoreExpressionConfig noDomAnchorCfg;
+    noDomAnchorCfg.arity = 1;
+    noDomAnchorCfg.signature = "(AnchorNoDom[c])";
+    noDomAnchorCfg.definitionSets["1"] = { "(1)", "" };
+    synthConfigs["AnchorNoDom"] = noDomAnchorCfg;
+    ce::CoreExpressionConfig rCfg;
+    rCfg.arity = 2;
+    rCfg.signature = "(R[S,x])";
+    synthConfigs["R"] = rCfg;
+    ce::CoreExpressionConfig goodSub;
+    goodSub.arity = 2;
+    goodSub.signature = "(HasSub[N,x])";
+    goodSub.definition = std::string("!(>[S](subset[S,N])!(R[S,x]))");
+    goodSub.definitionSets["1"] = { "P(1)", "" };
+    goodSub.definitionSets["2"] = { "(1)", "" };
+    synthConfigs["HasSub"] = goodSub;
+    ce::CoreExpressionConfig badNonP1;
+    badNonP1.arity = 2;
+    badNonP1.signature = "(BadNonP1[A,x])";
+    badNonP1.definition = std::string("!(>[S](in[S,A])!(R[S,x]))");
+    badNonP1.definitionSets["1"] = { "(1)", "" };
+    badNonP1.definitionSets["2"] = { "(1)", "" };
+    synthConfigs["BadNonP1"] = badNonP1;
+    ce::CoreExpressionConfig badMulti;
+    badMulti.arity = 2;
+    badMulti.signature = "(BadMulti[N,x])";
+    badMulti.definition = std::string("!(>[S,T](subset[S,N])!(R[S,x]))");
+    badMulti.definitionSets["1"] = { "P(1)", "" };
+    badMulti.definitionSets["2"] = { "(1)", "" };
+    synthConfigs["BadMulti"] = badMulti;
+    ce::CoreExpressionConfig badMissingFormal;
+    badMissingFormal.arity = 3;
+    badMissingFormal.signature = "(BadMiss[N,x,y])";
+    badMissingFormal.definition = std::string("!(>[S](subset[S,N])!(R[S,x]))");
+    badMissingFormal.definitionSets["1"] = { "P(1)", "" };
+    badMissingFormal.definitionSets["2"] = { "(1)", "" };
+    badMissingFormal.definitionSets["3"] = { "(1)", "" };
+    synthConfigs["BadMiss"] = badMissingFormal;
+    ce::CoreExpressionConfig badCompound;
+    badCompound.arity = 2;
+    badCompound.signature = "(BadComp[N,x])";
+    badCompound.definition = std::string("!(>[S](subset[S,N])!(&(R[S,x])(R[S,x])))");
+    badCompound.definitionSets["1"] = { "P(1)", "" };
+    badCompound.definitionSets["2"] = { "(1)", "" };
+    synthConfigs["BadComp"] = badCompound;
+    gl::CompiledExpressionMap synthEntries;
+    ASSERT_TRUE(gl::extractDefinitionalExistentialImplicationRules(
+                    "(AnchorNoDom[1])", synthConfigs, synthEntries).empty());
+    const std::vector<gl::UnaryImplicationRule> synthRules =
+        gl::extractDefinitionalExistentialImplicationRules(
+            "(AnchorSyn[1,2])", synthConfigs, synthEntries);
+    ASSERT_EQ(static_cast<int>(synthRules.size()), 1);
+    ASSERT_EQ(synthRules[0].premisePred, std::string("R"));
+    ASSERT_EQ(synthRules[0].conclusionPred, std::string("HasSub"));
+    ASSERT_EQ(synthRules[0].varDomainRequirements,
+              (std::vector<gl::AmbientDomainKind>{
+                  gl::AmbientDomainKind::SubsetDomain, gl::AmbientDomainKind::None }));
+
+    // End-to-end subsumption: unused-witness in3[12,13,11,5] and its commuted
+    // twin in3[13,12,11,5] are dropped by preorder[1,5,12,11], while an untyped
+    // arbitrary function variable F (no fXYZ[1,F]) does NOT fire projection,
+    // and D-716 demandContext preserves an uncovered D-370 demand-bearing row.
+    const gl::DomainTypingTable domainTyping =
+        gl::extractDomainTypingRules(anchor, configurations);
+    const std::vector<int16_t> commPos{ 4, 5 };
+    const gl::AdmissionPolicy demandPolicy(ea.definitionRegistry(), ea.configuration());
+    const gl::SubsumptionDemandContext demandCtx{
+        &demandPolicy, &ea.definitionRegistry(), &ea.configuration(), "AnchorFTA"
+    };
+    const std::string shorterPre = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[12](preorder[1,5,12,11])"
+          "(>[]!(preorder[1,5,12,10])(>[](prime[1,4,5,6,7,9])(preorder[1,5,9,12]))))))";
+    const std::string unusedIn3Right = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,13,11,5])"
+          "(>[]!(preorder[1,5,12,10])(>[](prime[1,4,5,6,7,9])(preorder[1,5,9,12]))))))";
+    const std::string unusedIn3Left = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[13,12,11,5])"
+          "(>[]!(preorder[1,5,12,10])(>[](prime[1,4,5,6,7,9])(preorder[1,5,9,12]))))))";
+    std::vector<gl::RedundantConjecture> dropped;
+    const std::vector<std::string> kept = gl::dropSubsumedConjectures(
+        { shorterPre, unusedIn3Right, unusedIn3Left }, {}, configurations, commPos, dropped,
+        {}, {}, rules, {}, &demandCtx, &domainTyping);
+    ASSERT_EQ(static_cast<int>(kept.size()), 1);
+    ASSERT_EQ(kept[0], shorterPre);
+    ASSERT_EQ(static_cast<int>(dropped.size()), 2);
+
+    // Untyped operation variable 14 (not known to be fXYZ[1, 14]): witness 10
+    // is not deductively verified in N, so in3[9,10,11,14] must NOT project.
+    const std::string genericPre = kFta
+        + "(>[9,11,14](preorder[1,14,9,11])(preorder[1,4,9,11])))";
+    const std::string untypedIn3 = kFta
+        + "(>[9,10,11,14](in3[9,10,11,14])(preorder[1,4,9,11])))";
+    std::vector<gl::RedundantConjecture> droppedUntyped;
+    const std::vector<std::string> keptUntyped = gl::dropSubsumedConjectures(
+        { genericPre, untypedIn3 }, {}, configurations, commPos, droppedUntyped,
+        {}, {}, rules, {}, &demandCtx, &domainTyping);
+    ASSERT_EQ(static_cast<int>(keptUntyped.size()), 2);
+    ASSERT_TRUE(droppedUntyped.empty());
+
+    // D-716 demand preservation: a*b=c, 2<=b, 2<=c => a<c files a D-370 demand
+    // on in3[marker,b,c,*] that a|c, 2<=c => a<c does NOT cover, so demandCtx keeps it.
+    const std::string weakerDiv = kFta
+        + "(>[9,11](preorder[1,5,9,11])(>[](preorder[1,4,7,11])(strictOrder[1,4,9,11]))))";
+    const std::string demandIn3 = kFta
+        + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,7,10])(>[](preorder[1,4,7,11])(strictOrder[1,4,9,11]))))";
+    std::vector<gl::RedundantConjecture> droppedDemand;
+    const std::vector<std::string> keptDemand = gl::dropSubsumedConjectures(
+        { weakerDiv, demandIn3 }, {}, configurations, commPos, droppedDemand,
+        {}, {}, rules, {}, &demandCtx, &domainTyping);
+    ASSERT_EQ(static_cast<int>(keptDemand.size()), 2);
+    ASSERT_TRUE(droppedDemand.empty());
+}
+
+TEST(compressor, implication_subsumption_contract_asserts) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const auto& configurations = ea.definitionRegistry().configurations();
+    const auto mode = gl::tests::testEnvironment("GL_TEST_IMPLICATION_SUBSUMPTION_ASSERT");
+    if (!mode.has_value()) return;
+    std::vector<gl::RedundantConjecture> dropped;
+    if (*mode == "non_anchor_unary") {
+        (void)gl::extractUnaryImplicationRules({}, "(in2[1,2,3])", configurations);
+    } else if (*mode == "non_anchor_exproj") {
+        (void)gl::extractDefinitionalExistentialImplicationRules(
+            "(in2[1,2,3])", configurations, ea.definitionRegistry().entries());
+    } else if (*mode == "non_anchor_domain") {
+        (void)gl::extractDomainTypingRules("(in2[1,2,3])", configurations);
+    } else if (*mode == "proved_outside_supplied") {
+        (void)gl::dropSubsumedConjectures(
+            {}, {}, configurations, {}, dropped, {}, {}, {}, { kSubsumer });
+    } else if (*mode == "incomplete_demand_ctx") {
+        gl::SubsumptionDemandContext incomplete;
+        (void)gl::dropSubsumedConjectures(
+            {}, {}, configurations, {}, dropped, {}, {}, {}, {}, &incomplete);
+    }
 }

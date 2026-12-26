@@ -12,12 +12,14 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 # FTA discovery — lemmas not conjectured yet
 
+> **Status (v0.15.0):** closed. The batch FTAD of run `main` proves the theorem
+> without a supplied lemma, so no lemma waits here any more. The list below is
+> the last state of the campaign in the batch FTA1 (15 December 2026).
+
 The lemmas of the [full list](fta_discovery_full_list.md) that FTA1's conjecturer does not produce yet, in the same order, simple to difficult. The first entry is the next discovery step ([playbook](../agentic_swdd/_meta/fta_discovery_playbook.md)). A lemma leaves this list when FTA1's conjecturer produces its row and the counterexample filter keeps it, or when a full run without it still proves I4 and I5; the full list then names the step (`not needed` in the second case). Step, shortlist entry and row are those of the full list.
 
 | Step | Shortlist | Row | Statement |
 |---|---|---|---|
-| 35 | C5 | 35 | from v₁ ∣ v₂, v₂ ∣ v₃ follows v₁ ∣ v₃ |
-| 36 | C7 | 36 | from v₁ ∣ v₂ follows v₁ ∣ v₂ · v₃ |
 | 37 | C8 helper | 39 | from v₁ · (v₂ + v₇) = v₁ · v₂ + v₄ follows v₁ · v₇ = v₄ |
 | 38 | C8 | 37 | from v₁ ∣ v₂, v₁ ∣ v₂ + v₃ follows v₁ ∣ v₃ |
 | 39 | C9 | 40 | from v₁ ∣ v₂, 1 ≤ v₂ follows v₁ ≤ v₂ |
@@ -26,20 +28,13 @@ The lemmas of the [full list](fta_discovery_full_list.md) that FTA1's conjecture
 | 43 | D1 | 44 | from v₁ ∈ ℕ, 1 ≤ v₂ follows ∃ y₁ ∈ ℕ: v₁ mod v₂ = y₁ |
 | 44 | E3 | 46 | from v₁ is prime, v₂ ∣ v₁, 2 ≤ v₂ follows v₂ = v₁ |
 | 45 | E5 | 47 | from v₁ is prime, v₁ ∤ v₂, v₃ ∣ v₁, v₃ ∣ v₂ follows v₃ = 1 |
-| 46 | F1 | 48 | from V₁ = {0} follows V₁ = [0, 0] |
-| 47 | F1 | 49 | from v₁ ∈ ℕ, V₁ = {0 ↦ v₁} follows V₁: [0, 0] → ℕ |
-| 49 | F2 | 50 | from v₁ ∈ ℕ, V₁ = {0 ↦ v₁} follows ∏(i=0..0) V₁(i) = v₁ |
 | 51 | F3 | 56 | from V₁: [0, s(v₁)] → ℕ follows ∏(i=0..s(v₁)) V₁(i) = (∏(i=0..v₁) V₁(i)) · V₁(s(v₁)) |
 | 52 | F3 | 100 | from V₁: [0, v₁] → ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows (∏(i=0..v₁) V₁(i)) · v₃ = ∏(i=0..s(v₁)) V₂(i) |
-| 54 | F4 | 58 | from V₁: [0, s(v₁)] → ℕ, V₂ = V₁\|≤ v₁ follows V₁ = V₂ ∪ {s(v₁) ↦ V₁(s(v₁))} |
-| 56 | F5 | 52 | from V₁ = [0, v₁], V₂ = V₁ ∪ {s(v₁)} follows V₂ = [0, s(v₁)] |
-| 57 | F5 | 53 | from V₁: [0, v₁] → ℕ, v₃ ∈ ℕ, V₂ = V₁ ∪ {s(v₁) ↦ v₃} follows V₂: [0, s(v₁)] → ℕ |
 | 58 | F5 | 70 | from V₂ = V₁ ∪ {v₁ ↦ v₂} follows V₂(v₁) = v₂ |
 | 60 | F6 | 63 | from V₁ = {0 ↦ v₁}, v₁ = v₂ follows v₂ is a value of V₁ |
 | 62 | F6 | 64 | from V₁: [0, v₁] → ℕ follows V₁(v₁) is a value of V₁ |
 | 63 | F7 | 65 | from v₁ is prime, V₁ = {0 ↦ v₁} follows all values of V₁ are prime |
 | 65 | F7 | 67 | from all values of V₁ are prime, v₁ is prime, V₂ = V₁ ∪ {v₂ ↦ v₁} follows all values of V₂ are prime |
-| 66 | F8 | 68 | from V₁: [0, v₁] → ℕ, v₃ is a value of V₁ follows v₃ ∣ ∏(i=0..v₁) V₁(i) |
 | 69 | F10 | 57 | from V₂ = V₁\|≤ v₁ follows ∏(i=0..v₁) V₂(i) = ∏(i=0..v₁) V₁(i) |
 | 70 | F13 | 60 | from V₁: [0, v₁] → ℕ, V₁(v₂) = v₃, V₁(v₄) = v₅, v₃ ≠ v₅ follows v₂ ≠ v₄ |
 | 71 | F13 | 54 | from V₁ = [0, v₁], V₂ = [0, v₁] follows V₁ = V₂ |

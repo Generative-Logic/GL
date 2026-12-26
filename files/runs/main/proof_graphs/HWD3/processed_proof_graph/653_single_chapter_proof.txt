@@ -1,0 +1,8 @@
+(fullAdder[i0,i1,a,b,b₁,c₃,c₄])	main	implication	(>[c₅](xorGate[i0,i1,a,b,c₅])(>[c₆](andGate[i0,i1,a,b,c₆])(>[c₇](andGate[i0,i1,c₅,b₁,c₇])(>[](xorGate[i0,i1,c₅,b₁,c₃])(>[](orGate[i0,i1,c₆,c₇,c₄])(fullAdder[i0,i1,a,b,b₁,c₃,c₄]))))))	main	(andGate[i0,i1,c,b₁,c₂])	main	(andGate[i0,i1,a,b,c₁])	main	(orGate[i0,i1,c₁,c₂,c₄])	main	(xorGate[i0,i1,c,b₁,c₃])	main	(xorGate[i0,i1,a,b,c])	main
+(>[c₅](xorGate[i0,i1,a,b,c₅])(>[c₆](andGate[i0,i1,a,b,c₆])(>[c₇](andGate[i0,i1,c₅,b₁,c₇])(>[](xorGate[i0,i1,c₅,b₁,c₃])(>[](orGate[i0,i1,c₆,c₇,c₄])(fullAdder[i0,i1,a,b,b₁,c₃,c₄]))))))	main	expansion	(implication7175[i0,i1,a,b,b₁,c₃,c₄])	main
+(implication7175[i0,i1,a,b,b₁,c₃,c₄])	main	reformulation for integration flattened	(fullAdder[i0,i1,a,b,b₁,c₃,c₄])_integration_goal	main
+(orGate[i0,i1,c₁,c₂,c₄])	main	task formulation
+(xorGate[i0,i1,c,b₁,c₃])	main	task formulation
+(andGate[i0,i1,c,b₁,c₂])	main	task formulation
+(andGate[i0,i1,a,b,c₁])	main	task formulation
+(xorGate[i0,i1,a,b,c])	main	task formulation

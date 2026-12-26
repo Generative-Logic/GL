@@ -261,14 +261,17 @@ in the hot path because there is nothing shared to lock.</li>
 </ul>
 
 <p>
-<b>Barriered phases + the flat split pool.</b> The elementary step is three phase
-helpers — <code>performElemPhase1</code> (absorb incoming mail), the burst,
-<code>performElemPhase3</code> (post-burst absorb) — with a join between each.
-Phases&nbsp;1 and&nbsp;3 are plain across-block work-stealing sweeps. The
-<b>burst (phase&nbsp;2)</b> is a <i>flat</i> pool over every active block and every
-part of a split block. No block spawns its own sub-threads. After the pool joins, a
-per-block step concatenates and canonically sorts that block's firing records before
-applying them.</p>
+<b>Single-pass fused sweep + cooperative straggler and dynamic join help.</b> The elementary step keeps
+its three phase helpers — <code>performElemPhase1</code> (absorb incoming mail), the
+join burst, <code>performElemPhase3</code> (post-burst absorb and off-arena outgoing-mail
+staging) — inside one worker pool and one steward sweep per cycle. An unsplit block runs
+phases&nbsp;1, 2 (fire and apply), and&nbsp;3 end to end under a single claim; when idle worker
+cores exist during its phase&nbsp;2, helpers can join its open chunk counter dynamically over one
+shared prepared block snapshot. A pre-split straggler runs phase&nbsp;1 first while held claimed,
+workers cooperatively steal its phase&nbsp;2 chunks off a flat counter, and whichever core finishes
+the last part immediately merges the parts' firing records deterministically in ascending chunk
+order with burst deduplication (retaining canonical sorting for bracket-lemma heads), applies them,
+runs phase&nbsp;3, and releases the block.</p>
 
 <p><b>Phase&nbsp;2 is a join on the processor.</b> Phase&nbsp;2 runs one way, in every
 batch: the block builds its rows — the known statements some rule uses as a premise,
@@ -317,7 +320,7 @@ fact rows on the processor cores with the same join core, and uses no rule store
 <path d="M198 51 H264" stroke="#5DCAA5" stroke-width="2"/>
 <rect x="264" y="20" width="228" height="62" rx="8" fill="#17212b" stroke="#5DCAA5"/>
 <text x="378" y="46" text-anchor="middle" fill="#fff" font-size="13">Records up to the stop chunk</text>
-<text x="378" y="66" text-anchor="middle" fill="#aaa" font-size="12">canonical sort and deposit</text>
+<text x="378" y="66" text-anchor="middle" fill="#aaa" font-size="12">chunk-order merge and deposit</text>
 <path d="M492 51 H550" stroke="#5DCAA5" stroke-width="2"/>
 <rect x="550" y="20" width="200" height="62" rx="8" fill="#17212b" stroke="#5DCAA5"/>
 <text x="650" y="46" text-anchor="middle" fill="#fff" font-size="13">Phase 3</text>
@@ -338,18 +341,20 @@ After the barrier one thread applies what the workers only recorded, each collec
 in a <b>sorted order chosen so worker finish-order cannot change the outcome</b>:
 </p>
 <ul class="inv">
-<li><b><code>MailLog</code> commit barrier + phase-1 pull.</b> Each LB's
-<code>mailOut</code> is committed once to its retained <code>MailLog</code> chain at
-the post-join barrier; the root, and in an incubator batch the anchor block, commit a
-second time after the theorem drains below. Outboxes and their private interners may already be cold;
-the barrier probes only an always-resident pending bit, then claim/reloads one
-producer before serializing and clearing it. If every block was active when the grid completed, the
-already-delivered blob/reference window and its global mail-id table are reset
-immediately before that commit; otherwise both remain for dormant catch-up. Receivers pull in
-phase-1: a per-(recipient, ancestor) cursor advances over un-ingested batches and
-<code>MailLog::mergeBatchInto</code> merges them per recipient — statements/implications
-set-wise (commutative), origins by linear de-dup. Byte-reproducible regardless of
-fill order.</li>
+<li><b><code>MailLog</code> commit barrier + phase-1 pull.</b> At the end of phase&nbsp;3,
+non-anchor blocks stage their serialized <code>mailOut</code> payload onto a private per-slot
+buffer on the dedicated mail pool (<code>StagedMailOutStore</code>) using per-block string ids
+and immediately clear <code>mailOut</code> before claim release. At the post-join barrier,
+every staged mailbox is re-interned globally in canonical order and committed to its
+retained <code>MailLog</code> chain without reloading evicted producer blocks (falling back
+to reload only for unstaged outboxes such as the shared-facts incubator anchor); the root
+and incubator anchor commit a second time after the theorem drains below. If every block
+was active when the grid completed, the already-delivered blob/reference window and its
+global mail-id table are reset immediately before that commit; otherwise both remain for
+dormant catch-up. Receivers pull in phase&nbsp;1: a per-(recipient, ancestor) cursor advances
+over un-ingested batches and <code>MailLog::mergeBatchInto</code> merges them per recipient —
+statements/implications set-wise (commutative), origins by linear de-dup. Byte-reproducible
+regardless of fill order.</li>
 <li><b>Sort queues.</b> The per-core <code>updateGlobal*</code> /
 <code>inductionMemoryBlocks</code> queues are sorted before anything consumes them.</li>
 <li><b><code>activateZeroCondition</code>.</b> Drains the queued induction

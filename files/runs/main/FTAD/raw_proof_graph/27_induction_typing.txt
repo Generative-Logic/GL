@@ -1,0 +1,5 @@
+(in[9,1])	main	disintegration	(&(&(&(&(implication41[force_lev_4_0,1,4,2])(implication42[force_lev_4_0,1,4,9]))(implication43[1,4,2,9,force_lev_4_0]))(in[2,1]))(in[9,1]))	main
+(&(&(&(&(implication41[force_lev_4_0,1,4,2])(implication42[force_lev_4_0,1,4,9]))(implication43[1,4,2,9,force_lev_4_0]))(in[2,1]))(in[9,1]))	main	expansion	(interval[1,4,2,9,force_lev_4_0])	main
+(interval[1,4,2,9,force_lev_4_0])	main	disintegration	!(>[force_lev_4_0](interval[1,4,2,9,force_lev_4_0])!(fXY[11,force_lev_4_0,1]))	main
+!(>[force_lev_4_0](interval[1,4,2,9,force_lev_4_0])!(fXY[11,force_lev_4_0,1]))	main	expansion	(sequence[1,4,2,9,11])	main
+(sequence[1,4,2,9,11])	main	task formulation

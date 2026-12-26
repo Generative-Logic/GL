@@ -12,9 +12,17 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 #ifdef _WIN32
-#include <process.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <cwchar>
+#include <windows.h>
 #else
 #include <spawn.h>
 #include <sys/wait.h>
@@ -70,13 +78,58 @@ inline void runInIsolatedProject(const char* testName) {
     fs::copy(projectRoot() / "tests" / "fixtures" / "native_config",
         directory.root / "tests" / "fixtures" / "native_config", fs::copy_options::recursive);
     fs::create_directories(directory.root / mainRun / "GL_binaries");
-    std::vector<std::string> environment;
 #ifdef _WIN32
-    char** inherited = _environ;
+    wchar_t* const strings = GetEnvironmentStringsW();
+    ASSERT_TRUE(strings != nullptr);
+    std::wstring block;
+    const auto hasPrefixInsensitive = [](std::wstring_view text, std::wstring_view prefix) {
+        return text.size() >= prefix.size()
+            && _wcsnicmp(text.data(), prefix.data(), prefix.size()) == 0;
+    };
+    for (const wchar_t* entry = strings; *entry; entry += std::wcslen(entry) + 1) {
+        const std::wstring_view view(entry);
+        if (!hasPrefixInsensitive(view, L"GL_UNIT_TEST_ONLY=")
+            && !hasPrefixInsensitive(view, L"GL_UNIT_TEST_WORKER=")
+            && !hasPrefixInsensitive(view, L"GL_ISOLATED_EXPORT_ROOT=")) {
+            block.append(view);
+            block.push_back(L'\0');
+        }
+    }
+    FreeEnvironmentStringsW(strings);
+    const std::string onlyValue = std::string("GL_UNIT_TEST_ONLY=") + testName;
+    block.append(onlyValue.begin(), onlyValue.end());
+    block.push_back(L'\0');
+    block.append(L"GL_ISOLATED_EXPORT_ROOT=");
+    block.append(directory.root.wstring());
+    block.push_back(L'\0');
+    block.push_back(L'\0');
+
+    // Quote the executable in commandLine so a project folder containing a
+    // space is not split into several arguments.
+    const std::wstring application = executable.wstring();
+    std::wstring commandLine = L"\"" + application + L"\" --unit-tests";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION process{};
+    const BOOL started = CreateProcessW(
+        application.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
+        CREATE_UNICODE_ENVIRONMENT, block.data(), nullptr, &startup, &process);
+    ASSERT_TRUE(started != 0);
+    CloseHandle(process.hThread);
+    const DWORD waited = WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exitCode = 0;
+    const BOOL readExit = GetExitCodeProcess(process.hProcess, &exitCode);
+    CloseHandle(process.hProcess);
+    ASSERT_EQ(waited, WAIT_OBJECT_0);
+    ASSERT_TRUE(readExit != 0);
+    ASSERT_EQ(exitCode, DWORD{0});
 #else
-    char** inherited = environ;
-#endif
-    for (char** entry = inherited; *entry; ++entry) {
+    std::vector<std::string> environment;
+    for (char** entry = environ; *entry; ++entry) {
         const std::string value(*entry);
         if (value.rfind("GL_UNIT_TEST_ONLY=", 0) != 0
             && value.rfind("GL_UNIT_TEST_WORKER=", 0) != 0
@@ -89,15 +142,6 @@ inline void runInIsolatedProject(const char* testName) {
     envp.push_back(nullptr);
     std::string binary = executable.string();
     std::string flag = "--unit-tests";
-#ifdef _WIN32
-    // The C runtime joins the arguments into one command line without quoting
-    // them, so the executable's path is quoted: a project folder containing a
-    // space would otherwise split it into several arguments.
-    std::string quotedBinary = "\"" + binary + "\"";
-    char* arguments[] = {quotedBinary.data(), flag.data(), nullptr};
-    const auto result = _spawnve(_P_WAIT, binary.c_str(), arguments, envp.data());
-    ASSERT_EQ(result, 0);
-#else
     char* arguments[] = {binary.data(), flag.data(), nullptr};
     pid_t child;
     ASSERT_EQ(posix_spawn(&child, binary.c_str(), nullptr, nullptr, arguments, envp.data()), 0);

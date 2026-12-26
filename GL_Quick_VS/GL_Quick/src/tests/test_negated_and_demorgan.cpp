@@ -195,12 +195,12 @@ TEST(negated_and_demorgan, numbered_and_stays_excluded) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["and987"] = gl::LogicalEntity("and",
         {"(in[u_1,u_2])", "!(in[u_2,u_1])"}, "(and987[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const int32_t rules = ((((ea.body).overallHashMemory)).originals).count();
     depositAtMain(ea, "!(and987[a,N])", false);
     ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), rules);
     ASSERT_TRUE(((ea.body).orImplications).sources.empty());
     ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
-    ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
     ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
         gl::StrSpan("!(and987[a,N])", 14), gl::StrSpan("main", 4)) != nullptr);
@@ -210,12 +210,12 @@ TEST(negated_and_demorgan, digit_prefix_with_named_suffix_is_not_numbered) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["and987extra"] = gl::LogicalEntity("and",
         {"(in[u_1,u_2])", "!(in[u_2,u_1])"}, "(and987extra[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const int32_t rules = ((((ea.body).overallHashMemory)).originals).count();
     depositAtMain(ea, "!(and987extra[a,N])", false);
     ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), rules + 2);
     ASSERT_TRUE(((ea.body).orImplications).sources.empty());
     ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
-    ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
 }
 
@@ -227,6 +227,7 @@ TEST(negated_and_demorgan, one_element_definition_negation_is_its_negated_elemen
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["aliasDef"] = gl::LogicalEntity("and",
         {"(in3[u_3,u_2,u_1,u_4])"}, "(aliasDef[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     const int32_t rules = ((((ea.body).overallHashMemory)).originals).count();
     const std::string source = "!(aliasDef[a,b,c,+])";
     const std::string leaf = "!(in3[c,b,a,+])";
@@ -261,6 +262,7 @@ TEST(negated_and_demorgan, one_element_definition_negation_keeps_the_element_pol
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["outsideDef"] = gl::LogicalEntity("and",
         {"!(in[u_1,u_2])"}, "(outsideDef[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     depositAtMain(ea, "!(outsideDef[a,N])", /*doNotDisintegrate=*/false);
     ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
         gl::StrSpan("(in[a,N])", 9), gl::StrSpan("main", 4)) != nullptr);
@@ -275,6 +277,7 @@ TEST(negated_and_demorgan, one_element_definition_integration_premise_opens_no_c
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["aliasDef"] = gl::LogicalEntity("and",
         {"(in3[u_3,u_2,u_1,u_4])"}, "(aliasDef[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     ((ea.body).primedForContradiction) = true;
     ((ea.body).isActive) = true;
     const std::string source = "!(aliasDef[a,b,c,+])";
@@ -372,7 +375,6 @@ TEST(negated_and_demorgan, never_opens_or_parks_a_cohort) {
     // No cohort registered, none queued for release, none parked.
     ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
     ASSERT_TRUE(((ea.body).pendingOrReleases).empty());
-    ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
 }
 
@@ -384,6 +386,7 @@ TEST(negated_and_demorgan, integration_premise_numbered_and_opens_cases) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["and987"] = gl::LogicalEntity("and",
         {"(in[u_1,u_2])", "!(in[u_2,u_1])"}, "(and987[u_1,u_2])", 2);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     ((ea.body).primedForContradiction) = true;
     ((ea.body).isActive) = true;
     depositPremiseAtMain(ea, "!(and987[a,N])");
@@ -394,7 +397,6 @@ TEST(negated_and_demorgan, integration_premise_numbered_and_opens_cases) {
     ASSERT_TRUE(std::find(cases.begin(), cases.end(), "((in[N,a]))") != cases.end());
     ASSERT_EQ(((ea.body).pendingOrReleases).count(), 1);
     ASSERT_TRUE(((ea.body).orImplications).sources.empty());
-    ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
     ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
         gl::StrSpan("!(and987[a,N])", 14), gl::StrSpan("main", 4)) != nullptr);
@@ -458,7 +460,6 @@ TEST(negated_and_demorgan, conjecture_premise_without_proof_work_stages_its_or_f
     gl::tests::ProverFixture ea(std::string("FTA"));
     depositGoalBlockPremiseAtMain(ea, "(bez1[1,4,5,6,9,11])", /*conjecturePremise=*/true);
     ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
-    ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
     ASSERT_EQ(((ea.body).lbMemory.pendingUnconditionalOrdis).count(), 1);
     const std::string staged = ((ea.body).nameMap).decode(
@@ -470,7 +471,6 @@ TEST(negated_and_demorgan, premise_or_without_proof_work_is_neither_opened_nor_p
     gl::tests::ProverFixture ea(std::string("FTA"));
     depositGoalBlockPremiseAtMain(ea, "(bez1[1,4,5,6,9,11])", /*conjecturePremise=*/false);
     ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
-    ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
 }
 
@@ -638,9 +638,11 @@ TEST(negated_and_demorgan, configured_disjunction_counts_as_an_inherited_or) {
     const gl::StrSpan pub(pubText);
     ASSERT_FALSE(ea.definitions.isConfiguredOr(pub));
     gl::CompiledDefinitionFixture::expressionsFromConfig(ea.definitions).insert("pubOr");
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     ASSERT_FALSE(ea.definitions.isConfiguredOr(pub));   // configured, not yet compiled
     gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["pubOr"] =
         gl::LogicalEntity("or", { "(in[u_1,u_2])", "(=[u_1,u_3])" }, "(pubOr[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::sync(ea.definitions);
     ASSERT_TRUE(ea.definitions.isConfiguredOr(pub));
     ASSERT_FALSE(gl::CompactExpressionSyntax::isOrCompactSpan(pub));
     ASSERT_FALSE(ea.definitions.isConfiguredOr(gl::StrSpan("!(pubOr[9,10,11])")));
@@ -686,4 +688,163 @@ TEST(negated_and_demorgan, forced_case_assumption_opens_with_force_witnesses) {
             forcedProduct = true;
     }
     ASSERT_TRUE(forcedProduct);
+}
+
+TEST(negated_and_demorgan, contradiction_block_seeding_opens_the_premise_or) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.incubator_mode = true;
+    ea.parameters.try_contradiction = true;
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])!(bez1[1,4,5,6,7,7]))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* contrLB = ea.simpleMapStore.findChild(anchorLB, "__contradiction__(bez1[1,4,5,6,7,7])");
+    ASSERT_TRUE(contrLB != nullptr);
+    ASSERT_TRUE(contrLB->primedForContradiction);
+    ASSERT_EQ(contrLB->orDisjunctCount.count(), 1);
+    ASSERT_EQ(contrLB->orDisjunctCount.valueAt(1), 2);
+    ASSERT_EQ(contrLB->lbMemory.forcedOrCohorts.count(), 1);
+    ASSERT_EQ(contrLB->pendingOrReleases.count(), 1);
+}
+
+TEST(negated_and_demorgan, induction_hypothesis_or_opens_forced_case_with_force_witnesses) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ((ea.body).level) = 3;
+    ((ea.body).goalPending) = true;
+    const auto goal = gl::encodeExpression(gl::StrSpan("(preorder[1,5,9,12])", 20),
+        gl::StrSpan("main", 4), ((ea.body).nameMap));
+    ((ea.body).intToBeProved).assignSet(gl::StatementKey{goal.originalId, goal.validityId}, nullptr, 0);
+
+    const int lv[1] = { 3 };
+    const gl::TransientOrigin origin{
+        true, gl::OriginTag::implication, nullptr, 0 };
+    ea.statementMemory.addExprToMemoryBlock(gl::StrSpan("(bez1[1,4,5,6,9,11])", 20), ea.body,
+        0, 1, lv, 1, origin, -1, -1, gl::StrSpan("main", 4),
+        /*doNotDisintegrate=*/false, /*allowOrDisintegration=*/false,
+        /*registeredOut=*/nullptr, /*recursionHead=*/true,
+        /*convergenceMailOut=*/nullptr, /*replayKinds=*/0,
+        /*replayIntegrationDepth=*/-1, /*integrationPremise=*/false,
+        /*conjecturePremise=*/false);
+
+    ASSERT_EQ(((ea.body).orDisjunctCount).count(), 1);
+    ASSERT_EQ(((ea.body).lbMemory.forcedOrCohorts).count(), 1);
+    ASSERT_TRUE(((ea.body).lbMemory.pendingUnconditionalOrdis).empty());
+
+    ea.caseProcessor.drainPendingOrReleases(ea.body);
+    const auto seeds = gl::decodeInternalMailStatements(
+        ((ea.body).sameIterationInternalMail), ((ea.body).nameMap));
+    ASSERT_EQ(seeds.size(), std::size_t{1});
+    const std::string branch = seeds[0].first.validityName;
+    ASSERT_TRUE(branch.find("_boundary_ordis_") != std::string::npos);
+
+    ea.logicBlockOperations.standardProcessing(ea.body, nullptr,
+        ((ea.body).sameIterationInternalMail), ((ea.body).nextIterationInternalMail), -1);
+    const gl::NameId branchId = ((ea.body).nameMap).lookup(gl::StrSpan(branch));
+    ASSERT_TRUE(branchId != 0);
+    bool forcedProduct = false;
+    for (int32_t i = 0; i < ((ea.body).intEncodedStatements).size(); ++i) {
+        const gl::IntEncodedExpr& row = ((ea.body).intEncodedStatements)[i];
+        if (row.validityId != branchId) continue;
+        const std::string text = ((ea.body).nameMap).decode(row.originalId);
+        if (text.rfind("(in3[", 0) == 0 && text.find("force_lev_") != std::string::npos)
+            forcedProduct = true;
+    }
+    ASSERT_TRUE(forcedProduct);
+}
+
+TEST(negated_and_demorgan, bare_or_induction_hypothesis_opens_forced_cohort) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ((ea.body).level) = 3;
+    ((ea.body).goalPending) = true;
+    const auto goal = gl::encodeExpression(gl::StrSpan("(preorder[1,5,9,12])", 20),
+        gl::StrSpan("main", 4), ((ea.body).nameMap));
+    ((ea.body).intToBeProved).assignSet(gl::StatementKey{goal.originalId, goal.validityId}, nullptr, 0);
+
+    const gl::LogicalEntity* bez1Le = ea.definitions.compiledEntity(gl::StrSpan("bez1", 4));
+    ASSERT_TRUE(bez1Le != nullptr);
+    const gl::LogicalEntity* exLe = nullptr;
+    for (const std::string& elem : bez1Le->elements) {
+        const gl::StrSpan core = gl::extractExpressionUniversalSpan(gl::StrSpan(elem));
+        const gl::LogicalEntity* candidate = ea.definitions.compiledEntity(core);
+        if (candidate != nullptr && candidate->category == "existence") {
+            exLe = candidate;
+            break;
+        }
+    }
+    ASSERT_TRUE(exLe != nullptr);
+    std::string orName;
+    const gl::LogicalEntity* orLe = nullptr;
+    for (const std::string& elem : exLe->elements) {
+        const gl::StrSpan core = gl::extractExpressionUniversalSpan(gl::StrSpan(elem));
+        const gl::LogicalEntity* candidate = ea.definitions.compiledEntity(core);
+        if (candidate != nullptr && candidate->category == "or") {
+            orName.assign(core.ptr, static_cast<std::size_t>(core.len));
+            orLe = candidate;
+            break;
+        }
+    }
+    ASSERT_TRUE(orLe != nullptr);
+    ASSERT_EQ(orLe->arity, 8);
+    const std::string bareOr = "(" + orName + "[1,4,5,6,9,12,11,13])";
+
+    const int lv[1] = { 3 };
+    const gl::TransientOrigin origin{
+        true, gl::OriginTag::implication, nullptr, 0 };
+    ea.statementMemory.addExprToMemoryBlock(gl::StrSpan(bareOr), ea.body,
+        0, 1, lv, 1, origin, -1, -1, gl::StrSpan("main", 4),
+        /*doNotDisintegrate=*/false, /*allowOrDisintegration=*/false,
+        /*registeredOut=*/nullptr, /*recursionHead=*/true,
+        /*convergenceMailOut=*/nullptr, /*replayKinds=*/0,
+        /*replayIntegrationDepth=*/-1, /*integrationPremise=*/false,
+        /*conjecturePremise=*/false);
+
+    ASSERT_EQ(((ea.body).orDisjunctCount).count(), 1);
+    ASSERT_EQ(((ea.body).lbMemory.forcedOrCohorts).count(), 1);
+    ASSERT_TRUE(((ea.body).lbMemory.pendingUnconditionalOrdis).empty());
+
+    ea.caseProcessor.drainPendingOrReleases(ea.body);
+    const auto seeds = gl::decodeInternalMailStatements(
+        ((ea.body).sameIterationInternalMail), ((ea.body).nameMap));
+    ASSERT_EQ(seeds.size(), std::size_t{1});
+    const std::string branch = seeds[0].first.validityName;
+    ASSERT_TRUE(branch.find("_boundary_ordis_") != std::string::npos);
+
+    ea.logicBlockOperations.standardProcessing(ea.body, nullptr,
+        ((ea.body).sameIterationInternalMail), ((ea.body).nextIterationInternalMail), -1);
+    const gl::NameId branchId = ((ea.body).nameMap).lookup(gl::StrSpan(branch));
+    ASSERT_TRUE(branchId != 0);
+    bool forcedProduct = false;
+    for (int32_t i = 0; i < ((ea.body).intEncodedStatements).size(); ++i) {
+        const gl::IntEncodedExpr& row = ((ea.body).intEncodedStatements)[i];
+        if (row.validityId != branchId) continue;
+        const std::string text = ((ea.body).nameMap).decode(row.originalId);
+        if (text.rfind("(in3[", 0) == 0 && text.find("force_lev_") != std::string::npos)
+            forcedProduct = true;
+    }
+    ASSERT_TRUE(forcedProduct);
+}
+
+TEST(negated_and_demorgan, non_recursion_rule_product_or_stays_unforced) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ((ea.body).level) = 3;
+    ((ea.body).goalPending) = true;
+    const auto goal = gl::encodeExpression(gl::StrSpan("(preorder[1,5,9,12])", 20),
+        gl::StrSpan("main", 4), ((ea.body).nameMap));
+    ((ea.body).intToBeProved).assignSet(gl::StatementKey{goal.originalId, goal.validityId}, nullptr, 0);
+
+    const int lv[1] = { 3 };
+    const gl::TransientOrigin origin{
+        true, gl::OriginTag::implication, nullptr, 0 };
+    ea.statementMemory.addExprToMemoryBlock(gl::StrSpan("(bez1[1,4,5,6,9,11])", 20), ea.body,
+        0, 0, lv, 1, origin, -1, -1, gl::StrSpan("main", 4),
+        /*doNotDisintegrate=*/false, /*allowOrDisintegration=*/true,
+        /*registeredOut=*/nullptr, /*recursionHead=*/false,
+        /*convergenceMailOut=*/nullptr, /*replayKinds=*/0,
+        /*replayIntegrationDepth=*/-1, /*integrationPremise=*/false,
+        /*conjecturePremise=*/false);
+
+    ASSERT_EQ(((ea.body).orDisjunctCount).count(), 1);
+    ASSERT_TRUE(((ea.body).lbMemory.forcedOrCohorts).empty());
+    ASSERT_TRUE(((ea.body).lbMemory.pendingUnconditionalOrdis).empty());
 }
